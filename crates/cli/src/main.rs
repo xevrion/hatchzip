@@ -3370,33 +3370,37 @@ fn parts_to_get_again(e: &anyhow::Error) {
     let Some(found) = e.chain().find_map(|c| c.downcast_ref::<DamageFound>()) else {
         return;
     };
-    if found.parts.is_empty() {
-        return;
+    let located = &found.parts;
+    if located.iter().any(DamagedParts::whole_set) {
+        eprintln!(
+            "The damaged data could be in any part of the set. Download the whole set again. \
+             Nothing was modified."
+        );
+    } else if !located.is_empty() {
+        let named: Vec<String> = located
+            .iter()
+            .map(|p| match p.names.as_slice() {
+                [one] => one.clone(),
+                [first, .., last] => format!("one of {first} to {last}"),
+                [] => String::new(),
+            })
+            .collect();
+        eprintln!("Damaged parts: {}.", named.join(", "));
+        let files: usize = located.iter().map(|p| p.names.len()).sum();
+        let span = if located.iter().all(|p| p.pinned()) {
+            ""
+        } else {
+            " Where the damaged data reaches across several parts, get each of them."
+        };
+        let (what, it, copy) = match files {
+            1 => ("that part", "it", "copy"),
+            _ => ("those parts", "them", "copies"),
+        };
+        eprintln!(
+            "Download {what} again, put {it} in place of the damaged {copy}, and run this again; \
+             the other parts can stay.{span} Nothing was modified."
+        );
     }
-    let named: Vec<String> = found
-        .parts
-        .iter()
-        .map(|p| match p.names.as_slice() {
-            [one] => one.clone(),
-            [first, .., last] => format!("one of {first} to {last}"),
-            [] => String::new(),
-        })
-        .collect();
-    eprintln!("Damaged parts: {}.", named.join(", "));
-    let files: usize = found.parts.iter().map(|p| p.names.len()).sum();
-    let span = if found.parts.iter().all(DamagedParts::pinned) {
-        ""
-    } else {
-        " Where the damaged data reaches across several parts, get each of them."
-    };
-    let (what, it, copy) = match files {
-        1 => ("that part", "it", "copy"),
-        _ => ("those parts", "them", "copies"),
-    };
-    eprintln!(
-        "Download {what} again, put {it} in place of the damaged {copy}, and run this again; the \
-         other parts can stay.{span} Nothing was modified."
-    );
 }
 
 /// After an extraction stopped at damage in a split set: where the damage
@@ -3404,15 +3408,22 @@ fn parts_to_get_again(e: &anyhow::Error) {
 /// resume only goes on with the parts the extraction began with, so a new
 /// copy can't be put in its place once the archive is being cut.
 fn damaged_part_kept(parts: &DamagedParts, keep: bool) {
-    let (where_, it) = match parts.pinned() {
-        true => (
+    let (where_, it) = if parts.whole_set() {
+        (
+            "The damaged data could be in any part of the set. None of them was removed."
+                .to_string(),
+            "them",
+        )
+    } else if parts.pinned() {
+        (
             format!(
                 "The damaged data is in part {} of {}, {}, which was not removed.",
                 parts.first, parts.of, parts.names[0]
             ),
             "it",
-        ),
-        false => (
+        )
+    } else {
+        (
             format!(
                 "The damaged data is in parts {} to {} of {}, {} to {}, and which of them holds \
                  it cannot be told. None of them was removed.",
@@ -3423,7 +3434,7 @@ fn damaged_part_kept(parts: &DamagedParts, keep: bool) {
                 parts.names[parts.names.len() - 1]
             ),
             "them",
-        ),
+        )
     };
     let swap = match keep {
         true => String::new(),
