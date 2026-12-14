@@ -335,6 +335,26 @@ pub(crate) fn check_recorded_case(journal: &Journal) -> Result<()> {
     )
 }
 
+/// Once a run has committed anything, its output folder holds entries the
+/// archive no longer has. If the folder is gone from its path it was moved,
+/// renamed or deleted, and making a new one there would split the
+/// extraction between two folders without a word.
+pub(crate) fn check_output_still_there(journal: &Journal) -> Result<()> {
+    let original: u64 = journal.parts.iter().map(|p| p.1).sum();
+    let started = journal.done || journal.resume.is_some() || journal.committed_len < original;
+    if started
+        && fs::symlink_metadata(&journal.output)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        bail!(
+            "{} is missing, and it holds the entries already extracted. If it was moved or \
+             renamed, put it back to resume. Nothing was modified",
+            journal.output.display()
+        );
+    }
+    Ok(())
+}
+
 /// Whether names that differ only in case can both exist in `dir`, as far as
 /// HatchZip knows.
 pub fn case_sensitive(dir: &Path) -> bool {
@@ -604,6 +624,7 @@ fn open_held_progress(
     }
     if writable {
         check_recorded_case(&journal)?;
+        check_output_still_there(&journal)?;
     }
     if journal.restoring.is_some() {
         if !writable {
@@ -861,6 +882,7 @@ fn open_any(
         }
         if writable {
             check_recorded_case(&journal)?;
+            check_output_still_there(&journal)?;
         }
         if journal.restoring.is_some() {
             if !writable {
