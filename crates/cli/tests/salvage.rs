@@ -919,6 +919,7 @@ fn signatureless_descriptors_and_cut_empty_zip64_descriptors() {
 
     let mut raw = Vec::new();
     push_unsigned_descriptor_entry(&mut raw, "dir/", 0, &[], 0, 0);
+    push_unsigned_descriptor_entry(&mut raw, "empty.txt", 0, &[], 0, 0);
     push_unsigned_descriptor_entry(
         &mut raw,
         "stored.bin",
@@ -939,6 +940,7 @@ fn signatureless_descriptors_and_cut_empty_zip64_descriptors() {
     let (o, out) = run(tmp.path(), "unsigned.zip", &raw);
     assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
     assert!(out.join("dir").is_dir());
+    assert_eq!(fs::read(out.join("empty.txt")).unwrap(), b"");
     assert_eq!(fs::read(out.join("stored.bin")).unwrap(), stored_payload);
     assert_eq!(fs::read(out.join("after.txt")).unwrap(), plain_after);
 
@@ -959,4 +961,149 @@ fn signatureless_descriptors_and_cut_empty_zip64_descriptors() {
     assert!(list.contains("the archive ends inside it"), "{list}");
     assert!(!list.contains("CRC-32"), "{list}");
     assert!(!list.contains("(damaged bytes)"), "{list}");
+}
+
+#[test]
+fn offset_zero_padding_with_embedded_zip_is_not_split() {
+    let tmp = TempDir::new().unwrap();
+    let embedded = zip_bytes(
+        &[entry("evil.txt", b"not an archive entry".to_vec(), STORED)],
+        false,
+    );
+
+    for (tag, zeros, zip64) in [("32bit", 12, false), ("zip64", 20, true)] {
+        let mut payload = vec![0u8; zeros];
+        payload.extend_from_slice(&embedded);
+        payload.extend_from_slice(b"trailing payload bytes after embedded zip");
+        let entries = vec![
+            Entry {
+                zip64,
+                ..entry("a.bin", payload.clone(), STORED)
+            },
+            entry("b.txt", b"real second entry payload".to_vec(), STORED),
+        ];
+        let full = zip_bytes(&entries, true);
+
+        // Intact archive with central directory.
+        let (o, out) = run(tmp.path(), &format!("embed-{tag}.zip"), &full);
+        assert_eq!(o.status.code(), Some(0), "{tag}\n{}", text(&o));
+        assert_eq!(fs::read(out.join("a.bin")).unwrap(), payload);
+        assert_eq!(
+            fs::read(out.join("b.txt")).unwrap(),
+            b"real second entry payload"
+        );
+        assert!(!out.join("evil.txt").exists());
+
+        // Truncated inside b.txt (no central directory): a.bin must still be salvaged whole.
+        let cut = data_start(&full, "b.txt") as usize + 5;
+        let (o, out) = run(tmp.path(), &format!("embed-{tag}-cut.zip"), &full[..cut]);
+        assert_eq!(o.status.code(), Some(INCOMPLETE), "{tag}\n{}", text(&o));
+        assert_eq!(fs::read(out.join("a.bin")).unwrap(), payload);
+        assert!(!out.join("evil.txt").exists());
+        let list = fs::read_to_string(out.join(LIST)).unwrap();
+        assert!(list.contains("b.txt"), "{list}");
+        assert!(list.contains("the archive ends inside it"), "{list}");
+    }
+
+    // Cut entry starting with 12 zeros and an implausible PK\x03\x04 must report Cut.
+    let mut cut_raw = Vec::new();
+    cut_raw.extend_from_slice(b"PK\x03\x04");
+    cut_raw.extend_from_slice(&20u16.to_le_bytes());
+    cut_raw.extend_from_slice(&0x0008u16.to_le_bytes());
+    cut_raw.extend_from_slice(&0u16.to_le_bytes());
+    cut_raw.extend_from_slice(&[0u8; 16]);
+    cut_raw.extend_from_slice(&5u16.to_le_bytes());
+    cut_raw.extend_from_slice(&0u16.to_le_bytes());
+    cut_raw.extend_from_slice(b"a.bin");
+    cut_raw.extend_from_slice(&[0u8; 12]);
+    cut_raw.extend_from_slice(b"PK\x03\x04");
+    cut_raw.extend_from_slice(&[0xFF; 40]);
+
+    let (o, out) = run(tmp.path(), "zeros-garbage-cut.zip", &cut_raw);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert!(!out.join("a.bin").exists());
+    let list = fs::read_to_string(out.join(LIST)).unwrap();
+    assert!(list.contains("a.bin"), "{list}");
+    assert!(list.contains("the archive ends inside it"), "{list}");
+}
+
+#[test]
+fn unsigned_descriptor_whose_crc_equals_signature() {
+    use flate2::Compression;
+    use flate2::write::DeflateEncoder;
+
+    let tmp = TempDir::new().unwrap();
+    let payload = [0xac, 0x0a, 0x7a, 0xd5];
+    let sig_crc = crc32fast::hash(&payload);
+    assert_eq!(sig_crc, 0x0807_4b50);
+
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&payload).unwrap();
+    let deflated = enc.finish().unwrap();
+    let tail_data = b"after signature-crc entries";
+    let tail_crc = crc32fast::hash(tail_data);
+
+    let mut raw = Vec::new();
+    let off0 = raw.len() as u32;
+    push_unsigned_descriptor_entry(&mut raw, "stored.bin", 0, &payload, sig_crc, 4);
+    let off1 = raw.len() as u32;
+    push_unsigned_descriptor_entry(&mut raw, "deflated.bin", 8, &deflated, sig_crc, 4);
+    let off2 = raw.len() as u32;
+    push_unsigned_descriptor_entry(
+        &mut raw,
+        "tail.txt",
+        0,
+        tail_data,
+        tail_crc,
+        tail_data.len() as u32,
+    );
+
+    let cd_start = raw.len() as u32;
+    for (name, method, crc, csize, usize_val, off) in [
+        ("stored.bin", 0u16, sig_crc, 4u32, 4u32, off0),
+        (
+            "deflated.bin",
+            8u16,
+            sig_crc,
+            deflated.len() as u32,
+            4u32,
+            off1,
+        ),
+        (
+            "tail.txt",
+            0u16,
+            tail_crc,
+            tail_data.len() as u32,
+            tail_data.len() as u32,
+            off2,
+        ),
+    ] {
+        raw.extend_from_slice(b"PK\x01\x02");
+        raw.extend_from_slice(&20u16.to_le_bytes());
+        raw.extend_from_slice(&20u16.to_le_bytes());
+        raw.extend_from_slice(&0x0008u16.to_le_bytes());
+        raw.extend_from_slice(&method.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 4]);
+        raw.extend_from_slice(&crc.to_le_bytes());
+        raw.extend_from_slice(&csize.to_le_bytes());
+        raw.extend_from_slice(&usize_val.to_le_bytes());
+        raw.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        raw.extend_from_slice(&[0u8; 12]);
+        raw.extend_from_slice(&off.to_le_bytes());
+        raw.extend_from_slice(name.as_bytes());
+    }
+    let cd_size = raw.len() as u32 - cd_start;
+    raw.extend_from_slice(b"PK\x05\x06");
+    raw.extend_from_slice(&[0u8; 4]);
+    raw.extend_from_slice(&3u16.to_le_bytes());
+    raw.extend_from_slice(&3u16.to_le_bytes());
+    raw.extend_from_slice(&cd_size.to_le_bytes());
+    raw.extend_from_slice(&cd_start.to_le_bytes());
+    raw.extend_from_slice(&0u16.to_le_bytes());
+
+    let (o, out) = run(tmp.path(), "sig-crc.zip", &raw);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(fs::read(out.join("stored.bin")).unwrap(), payload);
+    assert_eq!(fs::read(out.join("deflated.bin")).unwrap(), payload);
+    assert_eq!(fs::read(out.join("tail.txt")).unwrap(), tail_data);
 }
