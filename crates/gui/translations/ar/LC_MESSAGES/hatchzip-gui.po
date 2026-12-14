@@ -1034,3 +1034,18 @@ msgstr "هذا الأرشيف ملف واحد بحجم {0}. لا تُحرَّر 
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "أحد الملفات في هذا الأرشيف حجمه {0}. لا تُحرَّر مساحته في الأرشيف إلا بعد استخراجه كاملًا، لذا يلزم مكان للملف كله. حرّر {1} إضافية، أو استخرجه إلى محرك أقراص آخر."
+
+msgid "Protect with a password"
+msgstr "حماية بكلمة مرور"
+
+msgid "Confirm password"
+msgstr "تأكيد كلمة المرور"
+
+msgid "Show password"
+msgstr "إظهار كلمة المرور"
+
+msgid "The passwords do not match."
+msgstr "كلمتا المرور غير متطابقتين."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "يُشفَّر كل ملف بـ AES-256، الذي يفتحه 7-Zip وWinZip. تبقى أسماء الملفات والمجلدات مقروءة. لا تُحفظ كلمة المرور في أي مكان، ومن دونها لا يمكن فتح الملفات."

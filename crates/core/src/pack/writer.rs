@@ -10,11 +10,17 @@
 //! no entry has a data descriptor: a reader that walks local headers, and
 //! in-place extraction, which frees the archive from its end, both find
 //! every size where they look first.
+//!
+//! With a password, every file's data is encrypted as WinZip AES-256 (AE-2,
+//! see `aes.rs`). Folders and links are not: like every name in a ZIP,
+//! their names and a link's target stay readable.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use super::aes::{self, Encrypt, Password};
 
 const LOCAL: u32 = 0x0403_4b50;
 const CENTRAL: u32 = 0x0201_4b50;
@@ -82,6 +88,9 @@ pub(super) struct Record {
     external: u32,
     /// The local header carries a ZIP64 extra field with both sizes.
     pub(super) zip64_sizes: bool,
+    /// The data is encrypted (AE-2): the headers name method 99 and carry
+    /// `method` in the AES extra field, and the CRC is zero.
+    pub(super) aes: bool,
 }
 
 /// What a journal keeps of an entry a run before this one wrote: enough to
@@ -94,6 +103,7 @@ pub(super) struct Known<'a> {
     pub size: u64,
     pub offset: u64,
     pub zip64_sizes: bool,
+    pub aes: bool,
 }
 
 impl Record {
@@ -112,6 +122,7 @@ impl Record {
             offset: k.offset,
             external: k.meta.mode << 16,
             zip64_sizes: k.zip64_sizes,
+            aes: k.aes,
         }
     }
 }
@@ -133,12 +144,14 @@ pub fn deflate_bound(size: u64, level: u32) -> u64 {
 }
 
 /// Whether an entry of `size` bytes needs ZIP64 sizes in its local header.
-/// That is decided before writing, so deflate's worst case counts.
-fn needs_zip64_sizes(size: u64, method: Method) -> bool {
-    match method {
-        Method::Store => size >= U32_MAX,
-        Method::Deflate(level) => deflate_bound(size, level) >= U32_MAX,
-    }
+/// That is decided before writing, so deflate's worst case counts, and
+/// what encryption adds.
+fn needs_zip64_sizes(size: u64, method: Method, encrypted: bool) -> bool {
+    let data = match method {
+        Method::Store => size,
+        Method::Deflate(level) => deflate_bound(size, level),
+    };
+    data + if encrypted { aes::OVERHEAD } else { 0 } >= U32_MAX
 }
 
 const DOS_EPOCH: (u16, u16) = (0, (1 << 5) | 1);
@@ -183,8 +196,10 @@ fn ntfs_time(t: Option<SystemTime>) -> Option<u64> {
     u64::try_from(secs).ok()?.checked_mul(10_000_000)
 }
 
-fn version_needed(method: u16, zip64: bool, dir: bool) -> u16 {
-    if zip64 {
+fn version_needed(method: u16, zip64: bool, dir: bool, encrypted: bool) -> u16 {
+    if encrypted {
+        aes::VERSION_NEEDED
+    } else if zip64 {
         45
     } else if method == DEFLATED || dir {
         20
@@ -257,6 +272,8 @@ pub struct Writer {
     /// Every ZIP64 field is written whether needed or not, so the tests can
     /// check ZIP64 without writing 4 GiB.
     force_zip64: bool,
+    /// Files are encrypted with it.
+    password: Option<Password>,
 }
 
 impl Writer {
@@ -266,7 +283,13 @@ impl Writer {
             pos: 0,
             records: Vec::new(),
             force_zip64,
+            password: None,
         }
+    }
+
+    /// Encrypts every file written from here on with `password`.
+    pub fn protect(&mut self, password: Option<Password>) {
+        self.password = password;
     }
 
     /// Goes on with an archive that holds `records` in the `pos` bytes it
@@ -283,6 +306,7 @@ impl Writer {
             pos,
             records,
             force_zip64,
+            password: None,
         })
     }
 
@@ -368,6 +392,7 @@ impl Writer {
             offset: self.pos,
             external: (meta.mode << 16) | dos_attr,
             zip64_sizes: self.force_zip64,
+            aes: false,
         };
         let data_start = self.write_local(&record)?;
         self.out.write_all(data)?;
@@ -395,7 +420,8 @@ impl Writer {
     ) -> io::Result<()> {
         let start = self.pos;
         let mut record = self.write_file(meta, src, size, method, stop, read)?;
-        if method != Method::Store && record.compressed > size {
+        let overhead = if record.aes { aes::OVERHEAD } else { 0 };
+        if method != Method::Store && record.compressed > size + overhead {
             // Overwritten in place; `finish` cuts off whatever is left
             // past the end. The bytes were counted once already.
             self.out.seek(SeekFrom::Start(start))?;
@@ -417,6 +443,7 @@ impl Writer {
         read: &mut dyn FnMut(u64),
     ) -> io::Result<Record> {
         let (dos_time, dos_date) = dos_time(meta.mtime);
+        let password = self.password.clone();
         let mut record = Record {
             name: meta.name.as_bytes().to_vec(),
             method: match method {
@@ -432,7 +459,8 @@ impl Writer {
             size: 0,
             offset: self.pos,
             external: meta.mode << 16,
-            zip64_sizes: self.force_zip64 || needs_zip64_sizes(size, method),
+            zip64_sizes: self.force_zip64 || needs_zip64_sizes(size, method, password.is_some()),
+            aes: password.is_some(),
         };
         let data_start = self.write_local(&record)?;
 
@@ -441,17 +469,21 @@ impl Writer {
             inner: &mut self.out,
             count: 0,
         };
+        let out = match &password {
+            None => Out::Plain(counter),
+            Some(p) => Out::Aes(Box::new(Encrypt::new(counter, p)?)),
+        };
         let (total, compressed) = match method {
             Method::Store => {
-                let mut sink = counter;
+                let mut sink = out;
                 let total = copy(src, &mut sink, &mut crc, stop, read)?;
-                (total, sink.count)
+                (total, sink.finish()?)
             }
             Method::Deflate(level) => {
                 let mut enc =
-                    flate2::write::DeflateEncoder::new(counter, flate2::Compression::new(level));
+                    flate2::write::DeflateEncoder::new(out, flate2::Compression::new(level));
                 let total = copy(src, &mut enc, &mut crc, stop, read)?;
-                (total, enc.finish()?.count)
+                (total, enc.finish()?.finish()?)
             }
         };
         if total != size {
@@ -470,7 +502,8 @@ impl Writer {
                 meta.name
             )));
         }
-        record.crc = crc.finalize();
+        // AE-2 leaves the CRC out; see `aes.rs`.
+        record.crc = if record.aes { 0 } else { crc.finalize() };
         record.size = total;
         record.compressed = compressed;
         self.patch_local(&record)?;
@@ -491,6 +524,7 @@ impl Writer {
             put64(&mut extra, r.compressed);
         }
         time_field(&mut extra, r);
+        aes_field(&mut extra, r);
         let (csize, size) = if r.zip64_sizes {
             (U32_MAX, U32_MAX)
         } else {
@@ -498,9 +532,9 @@ impl Writer {
         };
         let mut h = Vec::with_capacity(LOCAL_FIXED as usize + r.name.len() + extra.len());
         put32(&mut h, LOCAL);
-        put16(&mut h, version_needed(r.method, r.zip64_sizes, dir));
-        put16(&mut h, FLAGS);
-        put16(&mut h, r.method);
+        put16(&mut h, version_needed(r.method, r.zip64_sizes, dir, r.aes));
+        put16(&mut h, flags(r));
+        put16(&mut h, header_method(r));
         put16(&mut h, r.dos_time);
         put16(&mut h, r.dos_date);
         put32(&mut h, r.crc);
@@ -575,12 +609,16 @@ impl Writer {
                 extra.extend_from_slice(&fields);
             }
             time_field(&mut extra, r);
+            aes_field(&mut extra, r);
             let sat = |v: u64, wide: bool| if wide { U32_MAX as u32 } else { v as u32 };
             put32(&mut cd, CENTRAL);
             put16(&mut cd, MADE_BY);
-            put16(&mut cd, version_needed(r.method, sizes64 || offset64, dir));
-            put16(&mut cd, FLAGS);
-            put16(&mut cd, r.method);
+            put16(
+                &mut cd,
+                version_needed(r.method, sizes64 || offset64, dir, r.aes),
+            );
+            put16(&mut cd, flags(r));
+            put16(&mut cd, header_method(r));
             put16(&mut cd, r.dos_time);
             put16(&mut cd, r.dos_date);
             put32(&mut cd, r.crc);
@@ -679,6 +717,60 @@ fn time_field(extra: &mut Vec<u8>, r: &Record) {
     }
 }
 
+/// The AES extra field of an encrypted entry: AE-2, AES-256, and the
+/// method the data was compressed with.
+fn aes_field(extra: &mut Vec<u8>, r: &Record) {
+    if r.aes {
+        put16(extra, aes::TAG);
+        put16(extra, (aes::EXTRA - 4) as u16);
+        put16(extra, 2);
+        extra.extend_from_slice(b"AE");
+        extra.push(3);
+        put16(extra, r.method);
+    }
+}
+
+/// Bit 0 marks an encrypted entry.
+fn flags(r: &Record) -> u16 {
+    FLAGS | u16::from(r.aes)
+}
+
+fn header_method(r: &Record) -> u16 {
+    if r.aes { aes::METHOD } else { r.method }
+}
+
+/// Where a file's data goes: straight into the archive, or through AES.
+enum Out<W: Write> {
+    Plain(Counter<W>),
+    Aes(Box<Encrypt<Counter<W>>>),
+}
+
+impl<W: Write> Out<W> {
+    /// Ends the data and returns how many bytes it took in the archive.
+    fn finish(self) -> io::Result<u64> {
+        match self {
+            Self::Plain(c) => Ok(c.count),
+            Self::Aes(e) => Ok(e.finish()?.count),
+        }
+    }
+}
+
+impl<W: Write> Write for Out<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(c) => c.write(buf),
+            Self::Aes(e) => e.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(c) => c.flush(),
+            Self::Aes(e) => e.flush(),
+        }
+    }
+}
+
 fn len16(n: usize) -> io::Result<u16> {
     u16::try_from(n).map_err(|_| io::Error::other("a name is longer than ZIP allows"))
 }
@@ -709,6 +801,17 @@ mod tests {
     }
 
     fn write(dir: &std::path::Path, method: Method, force_zip64: bool) -> std::path::PathBuf {
+        write_with(dir, method, force_zip64, None)
+    }
+
+    /// Writes a folder, three files and a link, and reads them back through
+    /// the zip crate, with `password` when they are encrypted.
+    fn write_with(
+        dir: &std::path::Path,
+        method: Method,
+        force_zip64: bool,
+        password: Option<&str>,
+    ) -> std::path::PathBuf {
         let srcs: [(&str, Vec<u8>); 3] = [
             ("text.txt", b"hello hello hello\n".repeat(5000)),
             ("empty", Vec::new()),
@@ -725,8 +828,12 @@ mod tests {
                     .collect()
             }),
         ];
-        let archive = dir.join(format!("{method:?}-{force_zip64}.zip"));
+        let archive = dir.join(format!(
+            "{method:?}-{force_zip64}-{}.zip",
+            password.is_some()
+        ));
         let mut w = Writer::new(File::create(&archive).unwrap(), force_zip64);
+        w.protect(password.map(|p| Password::new(p).unwrap()));
         let stop = AtomicBool::new(false);
         let t = Some(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
         w.add_dir(&Meta {
@@ -762,7 +869,19 @@ mod tests {
         let mut zip = zip::ZipArchive::new(File::open(&archive).unwrap()).unwrap();
         assert_eq!(zip.len(), 5);
         for (name, data) in &srcs {
-            let mut e = zip.by_name(&format!("d/{name}")).unwrap();
+            let name = format!("d/{name}");
+            let mut e = match password {
+                Some(p) => {
+                    assert!(
+                        zip.by_name(&name).is_err(),
+                        "{name} opens without a password"
+                    );
+                    assert!(zip.by_name_decrypt(&name, b"wrong").is_err(), "{name}");
+                    zip.by_name_decrypt(&name, p.as_bytes()).unwrap()
+                }
+                None => zip.by_name(&name).unwrap(),
+            };
+            assert_eq!(e.encrypted(), password.is_some(), "{name}");
             assert_eq!(e.unix_mode(), Some(0o100640));
             let mut got = Vec::new();
             e.read_to_end(&mut got).unwrap();
@@ -770,8 +889,9 @@ mod tests {
         }
         assert!(zip.by_name("d/").unwrap().is_dir());
         assert!(zip.by_name("d/link").unwrap().is_symlink());
+        let noise = zip.index_for_name("d/noise.bin").unwrap();
         assert_eq!(
-            zip.by_name("d/noise.bin").unwrap().compression(),
+            zip.by_index_raw(noise).unwrap().compression(),
             zip::CompressionMethod::Stored
         );
         archive
@@ -782,7 +902,9 @@ mod tests {
         let dir = temp("kinds");
         for method in [Method::Store, Method::Deflate(6)] {
             for zip64 in [false, true] {
-                write(&dir, method, zip64);
+                for password in [None, Some("caf\u{e9} secret")] {
+                    write_with(&dir, method, zip64, password);
+                }
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1060,8 +1182,8 @@ mod tests {
     /// reaches the limit with a smaller file.
     #[test]
     fn zip64_sizes_are_used_from_the_size_that_needs_them() {
-        assert!(!needs_zip64_sizes(U32_MAX - 1, Method::Store));
-        assert!(needs_zip64_sizes(U32_MAX, Method::Store));
+        assert!(!needs_zip64_sizes(U32_MAX - 1, Method::Store, false));
+        assert!(needs_zip64_sizes(U32_MAX, Method::Store, false));
         for level in 1..=9 {
             // The largest file whose deflate bound stays below the limit.
             let (mut lo, mut hi) = (0, U32_MAX);
@@ -1073,8 +1195,14 @@ mod tests {
                     hi = mid;
                 }
             }
-            assert!(!needs_zip64_sizes(lo, Method::Deflate(level)), "{level}");
-            assert!(needs_zip64_sizes(lo + 1, Method::Deflate(level)), "{level}");
+            assert!(
+                !needs_zip64_sizes(lo, Method::Deflate(level), false),
+                "{level}"
+            );
+            assert!(
+                needs_zip64_sizes(lo + 1, Method::Deflate(level), false),
+                "{level}"
+            );
             assert!(lo < U32_MAX - 1, "{level}");
         }
         // Small files only get them when forced, and the zip crate reads

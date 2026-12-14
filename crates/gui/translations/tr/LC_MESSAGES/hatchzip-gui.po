@@ -938,3 +938,18 @@ msgstr "Bu arşiv {0} boyutunda tek bir dosyadır. Arşivde kapladığı alan an
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Bu arşivdeki bir dosya {0} boyutunda. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "Protect with a password"
+msgstr "Şifreyle koru"
+
+msgid "Confirm password"
+msgstr "Şifreyi onayla"
+
+msgid "Show password"
+msgstr "Şifreyi göster"
+
+msgid "The passwords do not match."
+msgstr "Şifreler eşleşmiyor."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Her dosya AES-256 ile şifrelenir; 7-Zip ve WinZip bunları açabilir. Dosya ve klasör adları okunabilir kalır. Şifre hiçbir yere kaydedilmez ve şifre olmadan dosyalar açılamaz."

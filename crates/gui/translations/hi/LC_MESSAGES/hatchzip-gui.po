@@ -938,3 +938,18 @@ msgstr "यह आर्काइव {0} की एक ही फ़ाइल �
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "इस आर्काइव में एक फ़ाइल {0} की है। पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {1} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "Protect with a password"
+msgstr "पासवर्ड से सुरक्षित करें"
+
+msgid "Confirm password"
+msgstr "पासवर्ड की पुष्टि करें"
+
+msgid "Show password"
+msgstr "पासवर्ड दिखाएँ"
+
+msgid "The passwords do not match."
+msgstr "पासवर्ड मेल नहीं खाते।"
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "हर फ़ाइल AES-256 से एन्क्रिप्ट होती है, जिसे 7-Zip और WinZip खोलते हैं। फ़ाइलों और फ़ोल्डरों के नाम पढ़े जा सकते हैं। पासवर्ड कहीं सहेजा नहीं जाता, और उसके बिना फ़ाइलें नहीं खोली जा सकतीं।"

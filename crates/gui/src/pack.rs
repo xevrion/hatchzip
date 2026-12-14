@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
+use hatchzip_core::archive::WrongPassword;
 use hatchzip_core::human;
 use hatchzip_core::pack::remove::{self, FolderId};
-use hatchzip_core::pack::{self, Method, Stopped};
+use hatchzip_core::pack::{self, Method, Password, Stopped};
 
 use crate::PlanView;
 
@@ -94,9 +95,10 @@ pub fn default_archive(folder: &Path) -> PathBuf {
     folder.with_file_name(name)
 }
 
-fn options(keep_free: u64) -> remove::Options {
+fn options(keep_free: u64, encrypt: bool) -> remove::Options {
     remove::Options {
         method: METHOD,
+        encrypt,
         keep_free,
         keep_hard_links: false,
         drop_metadata: false,
@@ -132,7 +134,9 @@ pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Plan
             folder: id,
         });
     }
-    let removing = remove::plan(folder, &archive, &options(keep_free));
+    // Planned without encryption, which adds 50 bytes or so a file: the
+    // run plans again with it.
+    let removing = remove::plan(folder, &archive, &options(keep_free, false));
     if let Ok(p) = &removing
         && p.resuming()
     {
@@ -149,7 +153,7 @@ pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Plan
             folder: p.source_id,
         });
     }
-    let keeping = pack::plan(folder, &archive, METHOD);
+    let keeping = pack::plan(folder, &archive, METHOD, false);
     let (files, bytes, free, archive) = match (&keeping, &removing) {
         (Ok(p), _) => (p.files, p.bytes, p.available, p.archive.clone()),
         (Err(_), Ok(p)) => (p.files, p.bytes, p.available, p.archive.clone()),
@@ -199,6 +203,9 @@ pub enum Ran {
     /// Putting the files back stopped between two steps; finishing it goes
     /// on from there.
     RestorePaused,
+    /// The password of a pack that encrypts was asked for and not given.
+    /// Nothing was started.
+    NoPassword,
 }
 
 /// What a run was asked to do. Only [`How::Remove`] follows the typed name;
@@ -219,24 +226,54 @@ pub struct Counters {
     pub total: AtomicU64,
 }
 
+/// Asks for the password of the pack into `archive` until `check` takes
+/// one, or the person gives up. Runs on a worker thread.
+fn ask_password(
+    archive: &Path,
+    check: impl Fn(&Password) -> Result<()>,
+) -> Result<Option<Password>> {
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut wrong = false;
+    loop {
+        let Some(typed) = crate::password::ask(&name, wrong) else {
+            return Ok(None);
+        };
+        let Ok(password) = Password::new(&typed) else {
+            wrong = true;
+            continue;
+        };
+        match check(&password) {
+            Ok(()) => return Ok(Some(password)),
+            Err(e) if e.is::<WrongPassword>() => wrong = true,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Packs `folder` into `archive`, removing each file once the engine says
-/// it is safe unless `how` keeps the folder. Planned again first: the folder
-/// may have changed since the person looked. `shown` is the folder that
-/// was planned on screen; the run follows its own plan only when that plan
-/// is of the same folder.
+/// it is safe unless `how` keeps the folder, every file encrypted with
+/// `password` when one is given. Planned again first: the folder may have
+/// changed since the person looked. `shown` is the folder that was planned
+/// on screen; the run follows its own plan only when that plan is of the
+/// same folder. Going on with a pack that encrypts asks for its password.
 pub fn run(
     folder: &Path,
     shown: FolderId,
     archive: &Path,
     how: How,
     keep_free: u64,
+    password: Option<String>,
     counters: &Counters,
 ) -> Result<Ran> {
+    let password = password.as_deref().map(Password::new).transpose()?;
     let read = |n: u64| {
         counters.done.fetch_add(n, Ordering::Relaxed);
     };
     if how != How::Keep {
-        let plan = remove::plan(folder, archive, &options(keep_free))?;
+        let plan = remove::plan(folder, archive, &options(keep_free, password.is_some()))?;
         if plan.source_id != shown {
             return Ok(Ran::FolderChanged);
         }
@@ -253,10 +290,23 @@ pub fn run(
                 keep_free,
             )?)));
         }
+        // Going on asks for the password it began with, checked against
+        // what is packed; a new pack has the one typed on screen.
+        let password = if plan.resuming() && plan.needs_password() {
+            match ask_password(archive, |p| plan.check_password(p))? {
+                Some(p) => Some(p),
+                None => return Ok(Ran::NoPassword),
+            }
+        } else if plan.resuming() {
+            None
+        } else {
+            password
+        };
         counters.total.store(plan.bytes, Ordering::Relaxed);
         let mut read = read;
         let outcome = remove::run(
             plan,
+            password,
             &counters.stop,
             &mut remove::Progress {
                 read: &mut read,
@@ -271,7 +321,7 @@ pub fn run(
             Err(e) => Err(e),
         };
     }
-    let plan = pack::plan(folder, archive, METHOD)?;
+    let plan = pack::plan(folder, archive, METHOD, password.is_some())?;
     if FolderId::of(&plan.source)? != shown {
         return Ok(Ran::FolderChanged);
     }
@@ -284,7 +334,7 @@ pub fn run(
     }
     counters.total.store(plan.bytes, Ordering::Relaxed);
     let mut read = read;
-    match pack::pack(&plan, METHOD, &counters.stop, &mut read) {
+    match pack::pack(&plan, METHOD, password.as_ref(), &counters.stop, &mut read) {
         Ok(_) => Ok(Ran::Kept),
         Err(e) if e.is::<Stopped>() => Ok(Ran::Stopped),
         Err(e) => Err(e),
@@ -305,12 +355,25 @@ pub fn put_back(
     if !remove::packs_from(archive, folder) || FolderId::of(folder).ok() != Some(shown) {
         return Ok(Ran::NothingToPutBack);
     }
-    match remove::restore(archive, None, keep_free, &counters.stop, &mut || {
-        hatchzip_core::engine::Progress {
+    let password = if remove::protected(archive) {
+        match ask_password(archive, |p| remove::check_restore_password(archive, p))? {
+            Some(p) => Some(p),
+            None => return Ok(Ran::NoPassword),
+        }
+    } else {
+        None
+    };
+    match remove::restore(
+        archive,
+        None,
+        password.as_ref(),
+        keep_free,
+        &counters.stop,
+        &mut || hatchzip_core::engine::Progress {
             on_bytes: Box::new(|_| {}),
             on_commit: Box::new(|_| {}),
-        }
-    })? {
+        },
+    )? {
         remove::RestoreOutcome::Finished(r) => Ok(Ran::Restored { both: r.both }),
         remove::RestoreOutcome::Paused => Ok(Ran::RestorePaused),
     }

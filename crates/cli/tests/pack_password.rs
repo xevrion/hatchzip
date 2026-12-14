@@ -1,0 +1,427 @@
+//! `hatchzip pack` with a password: every file a WinZip AES-256 entry that
+//! extract, the zip crate and 7-Zip open with that password only, and a
+//! pack that removes its sources killed and resumed or restored, where a
+//! missing or wrong password is refused before anything changes and the
+//! journal never holds the password.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use tempfile::TempDir;
+
+use common::{assert_ok, hatchzip, hatchzip_input, manifest, sample};
+
+const PW: &str = "caf\u{e9} hunter2";
+const OTHER: &str = "not the one";
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+struct Tree {
+    tmp: TempDir,
+    src: PathBuf,
+    archive: PathBuf,
+    work: PathBuf,
+    journal: PathBuf,
+}
+
+fn tree() -> Tree {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    Tree {
+        archive: tmp.path().join("site.zip"),
+        work: tmp.path().join("site.zip.hatchzip-packing"),
+        journal: tmp.path().join("site.zip.hatchzip-pack"),
+        src,
+        tmp,
+    }
+}
+
+fn pw(password: &str) -> [(&str, &str); 1] {
+    [("HATCHZIP_PASSWORD", password)]
+}
+
+fn keep(t: &Tree, extra: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut args = vec!["pack", s(&t.src), "-o", s(&t.archive), "--keep-source"];
+    args.extend_from_slice(extra);
+    hatchzip(&args, env)
+}
+
+fn remove(t: &Tree, extra: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut args = vec![
+        "pack",
+        s(&t.src),
+        "-o",
+        s(&t.archive),
+        "--remove-sources",
+        "--yes",
+        "--keep-free",
+        "0",
+    ];
+    args.extend_from_slice(extra);
+    hatchzip(&args, env)
+}
+
+fn restore(t: &Tree, env: &[(&str, &str)]) -> Output {
+    hatchzip(
+        &["pack", "--restore", s(&t.archive), "--keep-free", "0"],
+        env,
+    )
+}
+
+/// `extract --yes`, which removes the archive as it goes.
+fn extract(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
+    hatchzip(
+        &[
+            "extract",
+            s(archive),
+            "-o",
+            s(out),
+            "--keep-free",
+            "0",
+            "--yes",
+        ],
+        env,
+    )
+}
+
+fn assert_status(out: &Output, code: i32, when: &str) {
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{when}\nstdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+}
+
+/// Every file of the archive is encrypted and opens with `PW` only, and
+/// no folder or link is.
+fn assert_encrypted(archive: &Path, files: &BTreeMap<String, Vec<u8>>) {
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive).unwrap()).unwrap();
+    let mut seen = 0;
+    for i in 0..zip.len() {
+        let raw = zip.by_index_raw(i).unwrap();
+        let name = raw.name().unwrap().into_owned();
+        let file = !raw.is_dir() && !raw.is_symlink();
+        assert_eq!(raw.encrypted(), file, "{name}");
+        drop(raw);
+        if !file {
+            continue;
+        }
+        assert!(zip.by_index(i).is_err(), "{name} opens without a password");
+        assert!(
+            zip.by_index_decrypt(i, OTHER.as_bytes()).is_err(),
+            "{name} opens with another password"
+        );
+        let mut data = Vec::new();
+        zip.by_index_decrypt(i, PW.as_bytes())
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert!(data == files[&name], "{name} differs");
+        seen += 1;
+    }
+    assert_eq!(seen, files.len());
+}
+
+fn files_of(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let m = fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                walk(root, &p, out);
+            } else if m.is_file() {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy();
+                out.insert(rel.replace('\\', "/"), fs::read(&p).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// 7-Zip's command, where it is installed.
+fn seven_zip() -> Option<&'static str> {
+    ["7zz", "7z"].into_iter().find(|c| {
+        std::process::Command::new(c)
+            .arg("i")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+#[test]
+fn a_packed_folder_opens_with_its_password_only() {
+    let t = tree();
+    let files = files_of(&t.src);
+    let before = manifest(&t.src);
+    let out = keep(&t, &["--encrypt"], &pw(PW));
+    assert_ok(&out);
+    assert!(text(&out.stdout).contains("AES-256"), "{out:?}");
+    assert_eq!(manifest(&t.src), before, "the folder changed");
+    assert_encrypted(&t.archive, &files);
+    let packed = fs::read(&t.archive).unwrap();
+
+    // 7-Zip tests every entry: it decrypts each file and checks its
+    // authentication code. Extracting would stop at the sample's link to
+    // ../index.html, which 7-Zip refuses as a way out of the folder.
+    if let Some(seven) = seven_zip() {
+        let test = |password: &str| {
+            std::process::Command::new(seven)
+                .args(["t", &format!("-p{password}")])
+                .arg(&t.archive)
+                .output()
+                .unwrap()
+        };
+        let o = test(PW);
+        assert!(o.status.success(), "7-Zip failed: {}", text(&o.stdout));
+        assert!(
+            text(&o.stdout).contains("Everything is Ok"),
+            "{}",
+            text(&o.stdout)
+        );
+        assert!(
+            !test(OTHER).status.success(),
+            "7-Zip took the wrong password"
+        );
+    } else {
+        eprintln!("7-Zip is not installed; only HatchZip and the zip crate read the archive");
+    }
+
+    // Extract refuses no password and a wrong one, and removes nothing.
+    let out_dir = t.tmp.path().join("out");
+    assert_status(&extract(&t.archive, &out_dir, &[]), 5, "no password");
+    assert_status(&extract(&t.archive, &out_dir, &pw(OTHER)), 5, "wrong");
+    assert_eq!(fs::read(&t.archive).unwrap(), packed);
+    assert_ok(&extract(&t.archive, &out_dir, &pw(PW)));
+    assert!(!t.archive.exists());
+    assert_eq!(manifest(&out_dir), before);
+}
+
+#[test]
+fn every_way_extract_takes_a_password_packs_with_it() {
+    let t = tree();
+    let files = files_of(&t.src);
+    let file = t.tmp.path().join("pw.txt");
+    fs::write(&file, format!("{PW}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_ok(&keep(&t, &["--password-file", s(&file)], &[]));
+    assert_encrypted(&t.archive, &files);
+    fs::remove_file(&t.archive).unwrap();
+
+    let mut args = vec!["pack", s(&t.src), "-o", s(&t.archive), "--keep-source"];
+    args.push("--password-stdin");
+    assert_ok(&hatchzip_input(&args, &[], &format!("{PW}\n")));
+    assert_encrypted(&t.archive, &files);
+    fs::remove_file(&t.archive).unwrap();
+
+    assert_ok(&keep(&t, &["--password", PW], &[]));
+    assert_encrypted(&t.archive, &files);
+    fs::remove_file(&t.archive).unwrap();
+
+    // Typed twice at the prompt; two that differ write nothing.
+    let ask = [("HATCHZIP_ASK_ANYWAY", "1")];
+    let mut args = vec!["pack", s(&t.src), "-o", s(&t.archive), "--keep-source"];
+    args.push("--encrypt");
+    let out = hatchzip_input(&args, &ask, &format!("{PW}\n{OTHER}\n"));
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("differ"), "{out:?}");
+    assert!(!t.archive.exists());
+    assert_ok(&hatchzip_input(&args, &ask, &format!("{PW}\n{PW}\n")));
+    assert_encrypted(&t.archive, &files);
+    fs::remove_file(&t.archive).unwrap();
+
+    // HATCHZIP_PASSWORD alone does not encrypt: it may be set for extract.
+    assert_ok(&keep(&t, &[], &pw(PW)));
+    let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+    assert!(!zip.by_name("index.html").unwrap().encrypted());
+}
+
+/// Neither the password nor its bytes in any encoding are in the journal,
+/// and no encrypted entry there carries a CRC of its content.
+fn assert_journal_holds_no_secret(t: &Tree) {
+    let bytes = fs::read(&t.journal).unwrap();
+    for needle in [PW.as_bytes(), "hunter2".as_bytes(), b"caf\xe9 hunter2"] {
+        assert!(
+            !bytes.windows(needle.len()).any(|w| w == needle),
+            "the journal holds the password"
+        );
+    }
+    let snapshot = &bytes[..bytes.iter().position(|&b| b == b'\n').unwrap()];
+    let j: serde_json::Value = serde_json::from_slice(snapshot).unwrap();
+    assert_eq!(j["version"], 3, "an encrypted pack's journal is version 3");
+    assert_eq!(j["encrypted"], true);
+    let text = text(&bytes);
+    for key in ["password", "salt", "key", "verif"] {
+        assert!(!text.contains(key), "the journal names a {key}");
+    }
+}
+
+/// What is in the folder, the archive being written and the journal, byte
+/// for byte, to tell that a refused run changed none of them.
+fn state(t: &Tree) -> (BTreeMap<String, Vec<u8>>, Vec<u8>, Vec<u8>) {
+    (
+        files_of(&t.src),
+        fs::read(&t.work).unwrap_or_default(),
+        fs::read(&t.journal).unwrap(),
+    )
+}
+
+/// Killed after the second batch's files were removed, so the archive
+/// holds encrypted entries and the folder holds the rest.
+fn killed_halfway(t: &Tree) {
+    let out = remove(
+        t,
+        &["--encrypt"],
+        &[
+            ("HATCHZIP_PASSWORD", PW),
+            ("HATCHZIP_BATCH_ENTRIES", "3"),
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ("HATCHZIP_CRASH_AFTER", "4"),
+        ],
+    );
+    assert!(!out.status.success(), "should have crashed: {out:?}");
+    assert!(t.journal.exists() && t.work.exists());
+    assert_journal_holds_no_secret(t);
+}
+
+#[test]
+fn a_resume_needs_the_same_password_and_changes_nothing_without_it() {
+    let t = tree();
+    let before = manifest(&t.src);
+    let files = files_of(&t.src);
+    killed_halfway(&t);
+    let halfway = state(&t);
+    assert!(halfway.0.len() < files.len(), "nothing was removed yet");
+
+    // No password where none can be asked for, and a wrong one.
+    assert_status(&remove(&t, &[], &[]), 5, "no password");
+    assert_eq!(
+        state(&t),
+        halfway,
+        "a resume with no password changed something"
+    );
+    let out = remove(&t, &[], &pw(OTHER));
+    assert_status(&out, 5, "wrong password");
+    assert_eq!(
+        state(&t),
+        halfway,
+        "a resume with a wrong password changed something"
+    );
+    // Wrong at the prompt three times.
+    let ask = [("HATCHZIP_ASK_ANYWAY", "1")];
+    let mut args = vec![
+        "pack",
+        s(&t.src),
+        "-o",
+        s(&t.archive),
+        "--remove-sources",
+        "--yes",
+        "--keep-free",
+        "0",
+    ];
+    let three = format!("{OTHER}\n{OTHER}\n{OTHER}\n");
+    assert_status(&hatchzip_input(&args, &ask, &three), 5, "typed wrong");
+    assert_eq!(state(&t), halfway);
+
+    // The same password goes on, typed at the prompt after a wrong one.
+    args.push("--encrypt");
+    let out = hatchzip_input(&args, &ask, &format!("{OTHER}\n{PW}\n"));
+    assert_ok(&out);
+    assert!(text(&out.stderr).contains("Incorrect password"), "{out:?}");
+    assert!(!t.src.exists() && !t.journal.exists() && !t.work.exists());
+    assert_encrypted(&t.archive, &files);
+    assert_ok(&extract(&t.archive, &t.src, &pw(PW)));
+    assert_eq!(manifest(&t.src), before);
+}
+
+#[test]
+fn every_crash_point_resumes_with_the_password() {
+    for (point, after) in [
+        ("pack-after-entry", "1"),
+        ("pack-after-flush", "1"),
+        ("pack-after-verify", "1"),
+        ("pack-after-journal", "1"),
+        ("pack-after-remove", "1"),
+        ("pack-after-index", "0"),
+    ] {
+        let t = tree();
+        let before = manifest(&t.src);
+        let files = files_of(&t.src);
+        let out = remove(
+            &t,
+            &["--encrypt"],
+            &[
+                ("HATCHZIP_PASSWORD", PW),
+                ("HATCHZIP_BATCH_ENTRIES", "3"),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ],
+        );
+        assert!(!out.status.success(), "{point} should have crashed");
+        if t.journal.exists() {
+            assert_journal_holds_no_secret(&t);
+        }
+        assert_ok(&remove(&t, &[], &pw(PW)));
+        assert!(!t.src.exists(), "{point}");
+        assert_encrypted(&t.archive, &files);
+        assert_ok(&extract(&t.archive, &t.src, &pw(PW)));
+        assert_eq!(manifest(&t.src), before, "{point}");
+    }
+}
+
+#[test]
+fn a_restore_needs_the_password() {
+    let t = tree();
+    let before = manifest(&t.src);
+    killed_halfway(&t);
+    let halfway = state(&t);
+    assert_status(&restore(&t, &[]), 5, "no password");
+    assert_eq!(state(&t), halfway);
+    assert_status(&restore(&t, &pw(OTHER)), 5, "wrong password");
+    assert_eq!(state(&t), halfway);
+    assert_ok(&restore(&t, &pw(PW)));
+    assert_eq!(manifest(&t.src), before);
+    assert!(!t.archive.exists() && !t.work.exists() && !t.journal.exists());
+}
+
+#[test]
+fn a_pack_that_began_without_a_password_is_not_resumed_with_one() {
+    let t = tree();
+    let out = remove(
+        &t,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "3"),
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ("HATCHZIP_CRASH_AFTER", "4"),
+        ],
+    );
+    assert!(!out.status.success());
+    let halfway = state(&t);
+    let out = remove(&t, &["--password", PW], &[]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("began without a password"),
+        "{out:?}"
+    );
+    assert_eq!(state(&t), halfway);
+    assert_ok(&remove(&t, &[], &[]));
+}

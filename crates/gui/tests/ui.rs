@@ -2369,7 +2369,7 @@ fn pack_identity_flow(scheme: ColorScheme, tag: &str) {
     // crash leaves it: the folder opens on finishing it, and that brings
     // every file back.
     let stop = std::sync::atomic::AtomicBool::new(true);
-    let stopped = hatchzip_core::pack::remove::restore(&archive, None, 0, &stop, &mut || {
+    let stopped = hatchzip_core::pack::remove::restore(&archive, None, None, 0, &stop, &mut || {
         hatchzip_core::engine::Progress {
             on_bytes: Box::new(|_| {}),
             on_commit: Box::new(|_| {}),
