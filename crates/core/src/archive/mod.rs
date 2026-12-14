@@ -507,6 +507,11 @@ pub const SPLIT_ZIP: &str = zip::SPLIT;
 /// them before anything is touched.
 pub const RAR_SUPPORTED: bool = cfg!(feature = "rar");
 
+/// Whether UnRAR can read an archive handed over open, through its
+/// descriptor. Only the Unix build can; elsewhere such a RAR is refused
+/// before anything is touched.
+pub const RAR_HELD: bool = platform::RAR_HELD;
+
 /// Why a build without UnRAR refuses a RAR archive.
 pub fn no_rar() -> anyhow::Error {
     anyhow::anyhow!(

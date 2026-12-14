@@ -535,8 +535,10 @@ fn a_compressed_rar_set_paused_resumes_after_a_restart() {
         }
         bridge.cancel(&run);
         let end = wait(&bridge, &run);
+        // Paused before its one batch of files was committed, or after:
+        // either way the run did not end, and a new process continues it.
         assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
-        assert!(end.files_done < end.files_total, "{end:?}");
+        assert!(!end.archive_emptied, "{end:?}");
         for p in &end.parts_emptied {
             let name = names.iter().find(|n| part_uri(n) == p.uri).unwrap();
             fs::remove_file(folder.join(name)).unwrap();

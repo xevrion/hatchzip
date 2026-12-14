@@ -23,6 +23,10 @@ rar = ["hatchzip-core/rar"]
 # and cargo-fuzz.
 [workspace]
 
+# The same patched UnRAR the main workspace builds (vendor/unrar-ng-sys).
+[patch.crates-io]
+unrar-ng-sys = { path = "../vendor/unrar-ng-sys" }
+
 # Line tables, so the stack trace of a finding names the line.
 [profile.release]
 debug = 1
