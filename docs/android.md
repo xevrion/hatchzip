@@ -558,7 +558,7 @@ Taken by the maintainer on 2026-12-15:
 
 ## Milestone 2: Android/data and obb
 
-Status: design, nothing built, decisions open (below). The most-voted complaint in a study of ZArchiver's and RAR's Play reviews (34 reviews, 4,959 "helpful" votes) is that they cannot extract into `Android/data` and `Android/obb`, which is where game ports, mods and OBB files go. HatchZip can do it only through [Shizuku](https://shizuku.rikka.app/), which the person installs and starts. Without Shizuku nothing changes.
+Status: design approved on 2026-12-15, nothing built; it comes after Pack. The most-voted complaint in a study of ZArchiver's and RAR's Play reviews (34 reviews, 4,959 "helpful" votes) is that they cannot extract into `Android/data` and `Android/obb`, which is where game ports, mods and OBB files go. HatchZip can do it only through [Shizuku](https://shizuku.rikka.app/), which the person installs and starts. Without Shizuku nothing changes.
 
 ### What Android allows
 
@@ -604,7 +604,7 @@ Yes, on paper: `Android/data`, `Android/obb` and `Download` are all on the prima
 
 - The Check screen offers `Android/data/<package>` or `Android/obb/<package>`, the package picked from the folders that exist and from installed packages, both listed by the service as shell (the app does not need `QUERY_ALL_PACKAGES`).
 - If the archive's top folder is the package name, or `Android/data/<package>` or `Android/obb/<package>`, that prefix is matched to the chosen folder, so both common layouts land in the right place. The plan shows the first few destination paths.
-- Existing files are the norm here (updating a game's data), so the screen asks once: replace, skip, or keep both, the engine's `replace`, `skip_existing` and `keep_both` options. The default is replace, said in one line.
+- Existing files are the norm here (updating a game's data), so the Check screen asks once per run, when the plan finds any: replace all, skip existing, or keep both (the engine's `replace`, `skip_existing` and `keep_both` options). There is no preselected answer, and the run does not ask again per file.
 - Android 13 and later refuse folders in `Android/data` named after no installed package ([ZArchiver](https://zdevs.ru/en/za/android_data_obb.html)); the plan refuses that up front.
 - A single large entry (a 3 GB `.obb` inside a zip) needs its own size free, as on the desktop; the space plan says so.
 
@@ -686,9 +686,9 @@ Each needs a fresh review. 2, 4 and 5 truncate archives from a new process, so t
 
 ### Decisions
 
-Open, for the maintainer:
+Taken by the maintainer on 2026-12-15:
 
-1. Pro: starting an extraction into `Android/data` or `obb` is Pro in the Play build (recommended, since it is the extra people ask for). Continue and Restore never locked.
-2. Ship it in the `play` flavour from the start (recommended), or in GitHub and F-Droid first and Play after.
-3. Default for existing files in the destination: replace (recommended, since updating game data is the usual case), or ask every time.
-4. Order: after Pack, or before it, given the demand.
+1. Starting an extraction into `Android/data` or `Android/obb` is Pro in the Play build. Continue, Pause and Restore are never locked.
+2. It ships in the `play` flavour from the first release that has it. If Play objects, it is removed from that flavour only and stays in the GitHub and F-Droid builds.
+3. Existing files in the destination: asked once per run (replace all, skip existing, keep both).
+4. Built after Pack on Android. The probe does not start before Pack's pull requests are in.
