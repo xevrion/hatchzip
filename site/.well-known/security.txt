@@ -1,0 +1,7 @@
+# Report security issues privately through GitHub. Do not open a public issue.
+Contact: https://github.com/xevrion/hatchzip/security/advisories/new
+Policy: https://github.com/xevrion/hatchzip/blob/main/SECURITY.md
+Acknowledgments: https://github.com/xevrion/hatchzip/security/advisories
+Preferred-Languages: en
+Canonical: https://hatchzip.dev/.well-known/security.txt
+Expires: 2027-12-15T00:00:00.000Z
