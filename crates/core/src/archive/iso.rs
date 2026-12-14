@@ -1,0 +1,1029 @@
+//! An ISO 9660 disc image: 2048-byte sectors, volume descriptors from sector
+//! 16, and directories whose records point at each file's data, its extent.
+//! Every file's data is one or more extents of its own, so a unit is the
+//! data at one place on the disc, from its lowest sector to where the next
+//! unit's starts. The descriptors, path tables and directories sit in front
+//! of the data in the images mkisofs, xorriso, genisoimage and hdiutil
+//! write, so cutting the data from the end leaves them whole: a resumed run
+//! reads them again and skips the files whose data is gone.
+//!
+//! Names come from Rock Ridge where the image has it (Unix names, modes and
+//! links), else from Joliet (UTF-16 names), else from the plain ISO 9660
+//! names with their `;1` version dropped.
+//!
+//! Restore keeps the front and rewrites each directory sector without the
+//! records of files already extracted, in every tree the image has, and
+//! shrinks the volume size in each descriptor to what is left.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use super::storage::{Reader, Storage, Tail};
+use super::{Codec, Damaged, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
+use crate::fsutil;
+
+pub const NAME: &str = "iso";
+pub(crate) const SECTOR: u64 = 2048;
+/// Descriptors are read from here, after the 32 KiB system area.
+const FIRST_DESCRIPTOR: u64 = 16;
+/// More than any image needs; stops a damaged image from reading forever.
+const MOST_DESCRIPTORS: u64 = 64;
+const MOST_DEPTH: usize = 64;
+const MOST_DIRECTORY_BYTES: u64 = 512 << 20;
+const MOST_RECORDS: usize = 4_000_000;
+
+/// Whether the file holds an ISO 9660 volume descriptor where one belongs.
+pub(crate) fn is_iso(at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
+    for offset in [0x8001, 0x8801, 0x9001] {
+        let mut id = [0u8; 5];
+        if at(offset, &mut id)? && (id == *b"CD001" || id == *b"BEA01") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// One directory record, as much of it as is used here.
+#[derive(Clone)]
+struct Record {
+    extent: u64,
+    size: u64,
+    flags: u8,
+    name: Vec<u8>,
+    system_use: Vec<u8>,
+    date: [u8; 7],
+}
+
+const DIR: u8 = 0x02;
+const ASSOCIATED: u8 = 0x04;
+const MULTI_EXTENT: u8 = 0x80;
+
+/// A volume descriptor's root and what kind of names its tree has.
+struct Volume {
+    root: Record,
+    joliet: bool,
+}
+
+/// A file, folder or link found in the tree that gives the names.
+pub(super) struct Found {
+    pub(super) path: PathBuf,
+    pub(super) kind: Kind,
+    /// The extents holding its data, in order: byte offset and length. An
+    /// offset of [`ZEROS`] is a stretch the image does not record, read as
+    /// zeros.
+    pub(super) extents: Vec<(u64, u64)>,
+    pub(super) size: u64,
+    pub(super) mode: Option<u32>,
+    pub(super) mtime: Option<SystemTime>,
+    /// A link's target, or a small file's data kept in its UDF entry.
+    pub(super) target: Option<Vec<u8>>,
+    /// The UDF record naming it, which restore marks deleted.
+    pub(super) fid: Option<super::udf::Fid>,
+}
+
+/// An extent offset that stands for zeros the image does not record.
+pub(super) const ZEROS: u64 = u64::MAX;
+
+/// The data of one unit: files whose data starts at the same place, which
+/// an image may share between several names.
+struct Group {
+    /// Index into `found` of each item of the unit, in item order.
+    members: Vec<usize>,
+}
+
+struct Iso {
+    storage: Arc<Storage>,
+    found: Vec<Found>,
+    groups: Vec<Group>,
+    in_place: Option<String>,
+}
+
+pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
+    let resuming = tail.as_ref().map(|t| t.start);
+    let len = storage.original_len();
+    let mut reader = storage.reader(tail);
+    let scan = scan(&mut reader, len)?;
+    let Scan {
+        found,
+        mut metadata_end,
+        unlisted,
+        ..
+    } = scan;
+    metadata_end = metadata_end.next_multiple_of(SECTOR);
+
+    // Group by where the data starts. Folders and files without data go with
+    // the lowest group, which is cut last: until then a restore keeps their
+    // records, so a folder never hides files still in the image.
+    let mut by_start: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    let mut no_data = Vec::new();
+    for (i, f) in found.iter().enumerate() {
+        match f.extents.iter().find(|e| e.1 > 0 && e.0 != ZEROS) {
+            Some(&(start, _)) if has_data(f) => by_start.entry(start).or_default().push(i),
+            _ => no_data.push(i),
+        }
+    }
+    for (&start, members) in &by_start {
+        for &i in members {
+            for &(at, n) in &found[i].extents {
+                if at != ZEROS && at + n > len {
+                    return Err(cut_short(&found[i].path, start, resuming.is_some()));
+                }
+            }
+        }
+    }
+    let mut in_place = unlisted.map(|what| {
+        format!(
+            "the image holds {what}, which is not one of its files, so extracting it in place \
+             would delete it unseen"
+        )
+    });
+    let starts: Vec<u64> = by_start.keys().copied().collect();
+    if let Some(&first) = starts.first()
+        && first < metadata_end
+        && in_place.is_none()
+    {
+        in_place = Some(
+            "the image keeps folder records after the start of file data, so its files can't \
+             be cut from the end one by one"
+                .to_string(),
+        );
+    }
+    for (n, (&start, members)) in by_start.iter().enumerate() {
+        let next = starts.get(n + 1).copied().unwrap_or(len);
+        let reaches = members
+            .iter()
+            .flat_map(|&i| found[i].extents.iter())
+            .filter(|e| e.0 != ZEROS)
+            .map(|&(at, n)| at + n)
+            .max()
+            .unwrap_or(start);
+        let behind = members
+            .iter()
+            .flat_map(|&i| found[i].extents.iter())
+            .any(|&(at, n)| n > 0 && at != ZEROS && at < start);
+        if (reaches > next || behind) && in_place.is_none() {
+            in_place = Some(
+                "files in the image share or interleave their data, so they can't be cut from \
+                 the end one by one"
+                    .to_string(),
+            );
+        }
+    }
+
+    let mut groups: Vec<(u64, Vec<usize>)> = by_start.into_iter().collect();
+    match groups.first_mut() {
+        Some(first) => first.1.extend(no_data),
+        None if !no_data.is_empty() => groups.push((metadata_end.min(len), no_data)),
+        None => {}
+    }
+    // A resumed run's image passed this when it started; by now the blocks
+    // of links already made may be cut and read as zeros.
+    if resuming.is_none()
+        && let Some(f) = found
+            .iter()
+            .find(|f| f.kind == Kind::Symlink && f.target.as_ref().is_none_or(|t| t.is_empty()))
+    {
+        bail!(
+            "'{}' is a link whose target HatchZip can't read. Nothing was modified",
+            f.path.display()
+        );
+    }
+    let mut units = Vec::new();
+    let mut kept = Vec::new();
+    for (start, members) in groups {
+        if resuming.is_some_and(|r| start >= r) {
+            continue;
+        }
+        let items = members
+            .iter()
+            .map(|&i| {
+                let f = &found[i];
+                Item {
+                    path: f.path.clone(),
+                    size: f.size,
+                    kind: f.kind.clone(),
+                    mode: f.mode,
+                    mtime: f.mtime,
+                }
+            })
+            .collect();
+        units.push(Unit {
+            start,
+            key: kept.len(),
+            items,
+            encrypted: false,
+        });
+        kept.push(Group { members });
+    }
+    super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
+    Ok(Opened {
+        name: NAME,
+        format: Box::new(Iso {
+            storage: storage.clone(),
+            found,
+            groups: kept,
+            in_place,
+        }),
+        units,
+        tail_start: resuming.unwrap_or(len),
+    })
+}
+
+fn cut_short(path: &Path, _start: u64, resuming: bool) -> anyhow::Error {
+    let state = if resuming {
+        "This run cut nothing more from it"
+    } else {
+        "Nothing was modified"
+    };
+    Damaged(anyhow::Error::new(super::CutShort(format!(
+        "this disc image ends before the data of '{}', so it is incomplete. {state}; \
+         download or create it again",
+        path.display()
+    ))))
+    .into()
+}
+
+pub(super) fn damaged(why: &str) -> anyhow::Error {
+    Damaged(anyhow!(
+        "this disc image can't be read: {why}. Nothing was modified; download or create it again"
+    ))
+    .into()
+}
+
+/// What a walk of the image found.
+struct Scan {
+    found: Vec<Found>,
+    /// Where the last descriptor, path table, folder or continuation area
+    /// ends.
+    metadata_end: u64,
+    /// Every folder's extent in every tree, for restore.
+    folders: Vec<(u64, u64)>,
+    /// Where each volume descriptor lies.
+    descriptors: Vec<u64>,
+    /// Bytes no file lists, which a cut would free unseen: a boot image,
+    /// a partition table, data past the volume or an associated file.
+    unlisted: Option<&'static str>,
+    udf: bool,
+}
+
+fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
+    let mut primary = None;
+    let mut joliet = None;
+    let mut descriptors = Vec::new();
+    let mut metadata_end = 0;
+    let mut path_tables = Vec::new();
+    let mut found_end = false;
+    let mut udf = false;
+    let mut unlisted = None;
+    let mut volume_end = None;
+    // ISO 9660's descriptors, then UDF's recognition sequence (BEA01,
+    // NSR02 or NSR03, TEA01), either of which may be missing.
+    for n in 0..MOST_DESCRIPTORS {
+        let at = (FIRST_DESCRIPTOR + n) * SECTOR;
+        if at + SECTOR > len {
+            break;
+        }
+        let sector = read_at(reader, at, SECTOR, len)?;
+        match &sector[1..6] {
+            b"CD001" => {}
+            b"NSR02" | b"NSR03" => {
+                udf = true;
+                metadata_end = at + SECTOR;
+                continue;
+            }
+            b"BEA01" | b"BOOT2" | b"CDW02" => {
+                metadata_end = at + SECTOR;
+                continue;
+            }
+            b"TEA01" => {
+                metadata_end = at + SECTOR;
+                break;
+            }
+            _ if found_end => break,
+            _ => return Err(damaged("a volume descriptor is malformed")),
+        }
+        metadata_end = at + SECTOR;
+        match sector[0] {
+            0 => unlisted = Some("a boot image"),
+            255 => found_end = true,
+            1 | 2 => {
+                if u16::from_le_bytes([sector[128], sector[129]]) as u64 != SECTOR {
+                    bail!(damaged("its sectors are not 2048 bytes"));
+                }
+                let root = record(&sector[156..190])
+                    .ok_or_else(|| damaged("a root folder record is malformed"))?;
+                let size = le32(&sector[132..]) as u64;
+                for table in [le32(&sector[140..]), le32(&sector[144..])] {
+                    if table != 0 {
+                        path_tables.push((table as u64 * SECTOR, size));
+                    }
+                }
+                for table in [be32(&sector[148..]), be32(&sector[152..])] {
+                    if table != 0 {
+                        path_tables.push((table as u64 * SECTOR, size));
+                    }
+                }
+                descriptors.push(at);
+                if sector[0] == 1 {
+                    volume_end = Some(le32(&sector[80..]) as u64 * SECTOR);
+                }
+                let escape = &sector[88..120];
+                let is_joliet = sector[0] == 2
+                    && [b"%/@", b"%/C", b"%/E"]
+                        .iter()
+                        .any(|e| escape.windows(3).any(|w| w == *e));
+                let volume = Volume {
+                    root,
+                    joliet: is_joliet,
+                };
+                if sector[0] == 1 && primary.is_none() {
+                    primary = Some(volume);
+                } else if is_joliet && joliet.is_none() {
+                    joliet = Some(volume);
+                }
+            }
+            _ => {}
+        }
+    }
+    if primary.is_some() && !found_end {
+        bail!(damaged("its volume descriptors have no end"));
+    }
+    if primary.is_none() && !udf {
+        bail!(damaged("it has no primary volume descriptor"));
+    }
+    for (at, size) in path_tables {
+        metadata_end = metadata_end.max(at + size);
+    }
+    if volume_end.is_some_and(|end| len > end) {
+        unlisted = Some("data past the end of its volume, such as an added partition");
+    }
+    // Hybrid images keep an MBR or GPT for USB boot here.
+    let system_area = read_at(reader, 0, FIRST_DESCRIPTOR * SECTOR, len)?;
+    if system_area.iter().any(|&b| b != 0) {
+        unlisted = Some("a partition table or boot code in its 32 KiB system area");
+    }
+
+    let mut folders = Vec::new();
+    let mut budget = MOST_DIRECTORY_BYTES;
+    let mut found = Vec::new();
+    let mut names_from = None;
+    let mut associated = false;
+    // UDF gives the names where the image has it: on a Windows image the
+    // ISO 9660 side holds only a note saying so.
+    if udf {
+        found = super::udf::scan(reader, len, &mut metadata_end, &mut budget)?;
+    } else if let Some(primary) = &primary {
+        // Rock Ridge shows in the root's own "." record.
+        let root_entries = read_dir(reader, &primary.root, len, &mut budget)?;
+        let skip = root_entries
+            .first()
+            .and_then(|dot| susp_skip(&dot.system_use));
+        let from = match (skip, &joliet) {
+            (Some(_), _) | (None, None) => primary,
+            (None, Some(j)) => j,
+        };
+        let unnamed = walk(
+            reader,
+            from,
+            skip.is_some(),
+            skip.unwrap_or(0),
+            len,
+            &mut budget,
+            Some(&mut found),
+            &mut folders,
+            &mut metadata_end,
+            &mut associated,
+        )?;
+        let mut from = from;
+        // hdiutil writes Rock Ridge without NM entries, so its plain names
+        // are cut to 8.3 and upper case; Joliet has the real ones then.
+        if unnamed && let Some(j) = &joliet {
+            found.clear();
+            walk(
+                reader,
+                j,
+                false,
+                0,
+                len,
+                &mut budget,
+                Some(&mut found),
+                &mut folders,
+                &mut metadata_end,
+                &mut associated,
+            )?;
+            from = j;
+        }
+        names_from = Some(from as *const Volume);
+    }
+    // The other trees' folders need rewriting on restore too.
+    for other in [primary.as_ref(), joliet.as_ref()].into_iter().flatten() {
+        if names_from != Some(other as *const Volume) {
+            walk(
+                reader,
+                other,
+                false,
+                0,
+                len,
+                &mut budget,
+                None,
+                &mut folders,
+                &mut metadata_end,
+                &mut associated,
+            )?;
+        }
+    }
+    if associated {
+        unlisted = Some("associated files, such as Mac resource forks");
+    }
+    Ok(Scan {
+        found,
+        metadata_end,
+        folders,
+        descriptors,
+        unlisted,
+        udf,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    reader: &mut Reader,
+    volume: &Volume,
+    rock_ridge: bool,
+    skip: usize,
+    len: u64,
+    budget: &mut u64,
+    mut found: Option<&mut Vec<Found>>,
+    folders: &mut Vec<(u64, u64)>,
+    metadata_end: &mut u64,
+    associated: &mut bool,
+) -> Result<bool> {
+    let mut unnamed = false;
+    let mut seen = HashSet::new();
+    let mut stack = vec![(volume.root.clone(), PathBuf::new(), 0usize)];
+    let mut records = 0usize;
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        if depth > MOST_DEPTH {
+            bail!(damaged("its folders nest too deep"));
+        }
+        if !seen.insert(dir.extent) {
+            continue;
+        }
+        folders.push((dir.extent, dir.size));
+        *metadata_end = (*metadata_end).max(dir.extent + dir.size);
+        let entries = read_dir(reader, &dir, len, budget)?;
+        let mut i = 0;
+        while i < entries.len() {
+            let r = &entries[i];
+            i += 1;
+            records += 1;
+            if records > MOST_RECORDS {
+                bail!(damaged("it holds too many folder records"));
+            }
+            if r.flags & ASSOCIATED != 0 {
+                *associated = true;
+                continue;
+            }
+            if r.name == [0] || r.name == [1] {
+                continue;
+            }
+            let rr = if rock_ridge {
+                rock_ridge_fields(reader, r, skip, len, metadata_end)?
+            } else {
+                RockRidge::default()
+            };
+            if rr.relocated {
+                continue;
+            }
+            unnamed |= rock_ridge && rr.name.is_none();
+            let name = match &rr.name {
+                Some(n) => n.clone(),
+                None if volume.joliet => joliet_name(&r.name),
+                None => plain_name(&r.name),
+            };
+            if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+                bail!(damaged("a name in it is invalid"));
+            }
+            let path = prefix.join(&name);
+            let is_dir = r.flags & DIR != 0 || rr.child.is_some();
+            if is_dir {
+                let mut sub = r.clone();
+                if let Some(child) = rr.child {
+                    sub.extent = child;
+                    sub.size = SECTOR;
+                    let dot = read_dir(reader, &sub, len, budget)?;
+                    if let Some(d) = dot.first() {
+                        sub.size = d.size;
+                    }
+                }
+                if let Some(found) = found.as_deref_mut() {
+                    found.push(Found {
+                        path: checked(&path)?,
+                        kind: Kind::Dir,
+                        extents: Vec::new(),
+                        size: 0,
+                        mode: rr.mode,
+                        mtime: time(&r.date),
+                        target: None,
+                        fid: None,
+                    });
+                }
+                stack.push((sub, path, depth + 1));
+                continue;
+            }
+            let mut extents = vec![(r.extent, r.size)];
+            let mut last = r;
+            while last.flags & MULTI_EXTENT != 0 {
+                let Some(next) = entries.get(i) else {
+                    bail!(damaged("a file's last part is missing"));
+                };
+                i += 1;
+                extents.push((next.extent, next.size));
+                last = next;
+            }
+            let Some(found) = found.as_deref_mut() else {
+                continue;
+            };
+            let (kind, size, target) = match rr.link {
+                Some(target) => (Kind::Symlink, target.len() as u64, Some(target)),
+                None => (Kind::File, extents.iter().map(|e| e.1).sum(), None),
+            };
+            found.push(Found {
+                path: checked(&path)?,
+                kind,
+                extents: if target.is_some() {
+                    Vec::new()
+                } else {
+                    extents
+                },
+                size,
+                mode: rr.mode,
+                mtime: time(&r.date),
+                target,
+                fid: None,
+            });
+        }
+    }
+    Ok(unnamed)
+}
+
+fn checked(path: &Path) -> Result<PathBuf> {
+    let text = path.to_string_lossy();
+    safe_path(&text).ok_or_else(|| {
+        anyhow!("'{text}' would be written outside the destination folder; extraction refused")
+    })
+}
+
+pub(super) fn read_at(reader: &mut Reader, at: u64, n: u64, len: u64) -> Result<Vec<u8>> {
+    if at.checked_add(n).is_none_or(|end| end > len) {
+        return Err(Damaged(anyhow::Error::new(super::CutShort(
+            "this disc image ends inside its folder records, so it is incomplete. Nothing was \
+             modified; download or create it again"
+                .into(),
+        )))
+        .into());
+    }
+    reader
+        .seek(SeekFrom::Start(at))
+        .context("reading the disc image")?;
+    let mut buf = vec![0u8; n as usize];
+    reader
+        .read_exact(&mut buf)
+        .context("reading the disc image")?;
+    Ok(buf)
+}
+
+/// The records of folder `dir`. A record never crosses a sector; a zero
+/// length byte ends the records of a sector.
+fn read_dir(reader: &mut Reader, dir: &Record, len: u64, budget: &mut u64) -> Result<Vec<Record>> {
+    let size = dir.size.next_multiple_of(SECTOR);
+    *budget = budget
+        .checked_sub(size)
+        .ok_or_else(|| damaged("its folders are larger than any disc's"))?;
+    let data = read_at(reader, dir.extent, size, len)?;
+    let mut out = Vec::new();
+    for sector in data.chunks(SECTOR as usize) {
+        let mut at = 0;
+        while at < sector.len() && sector[at] != 0 {
+            let n = sector[at] as usize;
+            let raw = sector
+                .get(at..at + n)
+                .ok_or_else(|| damaged("a folder record runs past its sector"))?;
+            out.push(record(raw).ok_or_else(|| damaged("a folder record is malformed"))?);
+            at += n;
+        }
+    }
+    Ok(out)
+}
+
+fn record(raw: &[u8]) -> Option<Record> {
+    if raw.len() < 34 || (raw[0] as usize) < 34 || raw[0] as usize > raw.len() {
+        return None;
+    }
+    let total = raw[0] as usize;
+    let name_len = raw[32] as usize;
+    let name_end = 33 + name_len;
+    if name_end > total {
+        return None;
+    }
+    let su_start = name_end + name_len.is_multiple_of(2) as usize;
+    let mut date = [0u8; 7];
+    date.copy_from_slice(&raw[18..25]);
+    Some(Record {
+        extent: le32(&raw[2..]) as u64 * SECTOR,
+        size: le32(&raw[10..]) as u64,
+        flags: raw[25],
+        name: raw[33..name_end].to_vec(),
+        system_use: raw.get(su_start..total).unwrap_or_default().to_vec(),
+        date,
+    })
+}
+
+pub(super) fn le32(b: &[u8]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn be32(b: &[u8]) -> u32 {
+    u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn plain_name(raw: &[u8]) -> String {
+    let mut name = String::from_utf8_lossy(raw).into_owned();
+    if let Some(at) = name.rfind(';') {
+        name.truncate(at);
+    }
+    while name.ends_with('.') {
+        name.pop();
+    }
+    name
+}
+
+fn joliet_name(raw: &[u8]) -> String {
+    let units: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect();
+    let mut name = String::from_utf16_lossy(&units);
+    if let Some(at) = name.rfind(';') {
+        name.truncate(at);
+    }
+    name
+}
+
+/// The recording date: years since 1900, month, day, hour, minute, second
+/// and the offset from GMT in 15-minute steps.
+fn time(d: &[u8; 7]) -> Option<SystemTime> {
+    if d[1] == 0 || d[2] == 0 {
+        return None;
+    }
+    let days = days_from_civil(1900 + d[0] as i64, d[1] as i64, d[2] as i64);
+    let secs = days * 86_400 + d[3] as i64 * 3600 + d[4] as i64 * 60 + d[5] as i64
+        - (d[6] as i8) as i64 * 15 * 60;
+    fsutil::from_epoch_secs(secs)
+}
+
+pub(super) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The bytes the SUSP entries of every record skip, from the root's "."
+/// record's `SP` entry; `None` when the image has no SUSP and so no Rock
+/// Ridge.
+fn susp_skip(su: &[u8]) -> Option<usize> {
+    (su.len() >= 7 && &su[..2] == b"SP" && su[4] == 0xBE && su[5] == 0xEF).then(|| su[6] as usize)
+}
+
+#[derive(Default)]
+struct RockRidge {
+    name: Option<String>,
+    mode: Option<u32>,
+    link: Option<Vec<u8>>,
+    /// A folder moved elsewhere to keep the tree shallow (`CL`).
+    child: Option<u64>,
+    /// The moved folder itself, listed again where it was moved to (`RE`).
+    relocated: bool,
+}
+
+fn rock_ridge_fields(
+    reader: &mut Reader,
+    r: &Record,
+    skip: usize,
+    len: u64,
+    metadata_end: &mut u64,
+) -> Result<RockRidge> {
+    let mut out = RockRidge::default();
+    let mut name = Vec::new();
+    let mut named = false;
+    let mut link: Vec<u8> = Vec::new();
+    let mut linked = false;
+    let mut link_continues = false;
+    let mut area = r.system_use.get(skip..).unwrap_or_default().to_vec();
+    let mut hops = 0;
+    loop {
+        let mut next = None;
+        let mut at = 0;
+        while at + 4 <= area.len() {
+            let n = area[at + 2] as usize;
+            if n < 4 || at + n > area.len() {
+                break;
+            }
+            let e = &area[at..at + n];
+            match &e[..2] {
+                b"NM" if n >= 5 => {
+                    let flags = e[4];
+                    if flags & 0x06 == 0 {
+                        name.extend_from_slice(&e[5..]);
+                        named = true;
+                    }
+                }
+                b"PX" if n >= 12 => out.mode = Some(le32(&e[4..]) & 0o7777),
+                b"SL" if n >= 5 => {
+                    linked = true;
+                    let mut c = 5;
+                    while c + 2 <= n {
+                        let flags = e[c];
+                        let clen = e[c + 1] as usize;
+                        let text = e.get(c + 2..c + 2 + clen).unwrap_or_default();
+                        if !link.is_empty() && !link_continues {
+                            link.push(b'/');
+                        }
+                        match flags & 0x0E {
+                            0x02 => link.extend_from_slice(b"."),
+                            0x04 => link.extend_from_slice(b".."),
+                            0x08 => link.clear(),
+                            _ => link.extend_from_slice(text),
+                        }
+                        if flags & 0x08 != 0 {
+                            link.push(b'/');
+                            link_continues = true;
+                        } else {
+                            link_continues = flags & 0x01 != 0;
+                        }
+                        c += 2 + clen;
+                    }
+                }
+                b"CL" if n >= 12 => out.child = Some(le32(&e[4..]) as u64 * SECTOR),
+                b"RE" => out.relocated = true,
+                b"CE" if n >= 28 => {
+                    next = Some((
+                        le32(&e[4..]) as u64 * SECTOR + le32(&e[12..]) as u64,
+                        le32(&e[20..]) as u64,
+                    ))
+                }
+                b"ST" => break,
+                _ => {}
+            }
+            at += n;
+        }
+        let Some((ce, ce_len)) = next else { break };
+        hops += 1;
+        if hops > 32 || ce_len > SECTOR {
+            bail!(damaged("a Rock Ridge continuation is malformed"));
+        }
+        *metadata_end = (*metadata_end).max(ce + ce_len);
+        area = read_at(reader, ce, ce_len, len)?;
+    }
+    if named {
+        out.name = Some(String::from_utf8_lossy(&name).into_owned());
+    }
+    if linked {
+        out.link = Some(link);
+    }
+    Ok(out)
+}
+
+impl Format for Iso {
+    fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
+        Ok(Box::new(IsoWorker {
+            fmt: self,
+            reader: self.storage.reader(None),
+        }))
+    }
+
+    fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
+        let group = &self.groups[unit.key];
+        if self.in_place.is_some() || group.members.len() != 1 {
+            return Ok(None);
+        }
+        let f = &self.found[group.members[0]];
+        match f.extents.as_slice() {
+            [(at, n)] if f.kind == Kind::File && *at == unit.start => Ok(Some(Stream {
+                data_start: *at,
+                packed: *n,
+                codec: Codec::Stored,
+                crc: None,
+            })),
+            _ => Ok(None),
+        }
+    }
+
+    fn refuses_in_place(&self) -> Option<String> {
+        self.in_place.clone()
+    }
+}
+
+struct IsoWorker<'a> {
+    fmt: &'a Iso,
+    reader: Reader,
+}
+
+impl Worker for IsoWorker<'_> {
+    fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
+        let group = &self.fmt.groups[unit.key];
+        for (item, &i) in unit.items.iter().zip(&group.members) {
+            let f = &self.fmt.found[i];
+            if let Some(target) = &f.target {
+                sink.item(item, &mut std::io::Cursor::new(target))?;
+                continue;
+            }
+            if f.kind != Kind::File {
+                sink.item(item, &mut std::io::empty())?;
+                continue;
+            }
+            let mut parts = Extents {
+                reader: &mut self.reader,
+                left: f.extents.clone(),
+                current: None,
+                zeros: false,
+            };
+            sink.item(item, &mut parts)?;
+        }
+        Ok(())
+    }
+}
+
+/// A file's extents read one after another.
+struct Extents<'a> {
+    reader: &'a mut Reader,
+    left: Vec<(u64, u64)>,
+    current: Option<u64>,
+    zeros: bool,
+}
+
+impl Read for Extents<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.current {
+                Some(0) | None => {
+                    if self.left.is_empty() {
+                        return Ok(0);
+                    }
+                    let (at, n) = self.left.remove(0);
+                    self.zeros = at == ZEROS;
+                    if !self.zeros {
+                        self.reader.seek(SeekFrom::Start(at))?;
+                    }
+                    self.current = Some(n);
+                }
+                Some(left) => {
+                    let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                    if self.zeros {
+                        buf[..want].fill(0);
+                        self.current = Some(left - want as u64);
+                        return Ok(want);
+                    }
+                    let got = self.reader.read(&mut buf[..want])?;
+                    if got == 0 {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    }
+                    self.current = Some(left - got as u64);
+                    return Ok(got);
+                }
+            }
+        }
+    }
+}
+
+/// Bytes to write over the image, each at its offset.
+type Patches = Vec<(u64, Vec<u8>)>;
+
+/// Whether the item's unit is where its data lies: a file, or a UDF link
+/// whose target is a block of its own.
+fn has_data(f: &Found) -> bool {
+    matches!(f.kind, Kind::File | Kind::Symlink)
+}
+
+/// Where a file's recorded data starts, if it has any.
+fn first_data(f: &Found) -> Option<u64> {
+    f.extents
+        .iter()
+        .find(|e| e.1 > 0 && e.0 != ZEROS)
+        .map(|e| e.0)
+}
+
+/// The patches that make the image at `keep` bytes whole again: every
+/// folder sector rewritten without the records of files whose data lies at
+/// or past `keep`, and each descriptor's volume size cut to `keep`. Folders
+/// and files without data went with the lowest unit, so they stay listed
+/// while anything is left. A UDF image also gets its closing anchor back,
+/// appended past `keep`, since UDF readers look for one in the last sector.
+pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
+    let len = storage.original_len();
+    let mut reader = storage.reader(None);
+    let scan = scan(&mut reader, len)?;
+    let first_start = scan
+        .found
+        .iter()
+        .filter(|f| has_data(f))
+        .filter_map(first_data)
+        .min();
+    let gone = |r: &Record| -> bool {
+        if r.flags & DIR != 0 || r.name == [0] || r.name == [1] {
+            return false;
+        }
+        match (r.size > 0, first_start) {
+            (true, _) => r.extent >= keep,
+            (false, Some(first)) => first >= keep,
+            (false, None) => false,
+        }
+    };
+    let mut patches = Vec::new();
+    let mut done = HashSet::new();
+    for &(extent, size) in &scan.folders {
+        if !done.insert(extent) {
+            continue;
+        }
+        let size = size.next_multiple_of(SECTOR);
+        let data = read_at(&mut reader, extent, size, len)?;
+        for (s, sector) in data.chunks(SECTOR as usize).enumerate() {
+            let mut out = Vec::with_capacity(SECTOR as usize);
+            let mut at = 0;
+            let mut changed = false;
+            // A file in several extents goes as a whole: its records follow
+            // each other and are all at or past `keep` together.
+            while at < sector.len() && sector[at] != 0 {
+                let n = sector[at] as usize;
+                let raw = &sector[at..at + n];
+                let r = record(raw).ok_or_else(|| damaged("a folder record is malformed"))?;
+                if gone(&r) {
+                    changed = true;
+                } else {
+                    out.extend_from_slice(raw);
+                }
+                at += n;
+            }
+            if changed {
+                out.resize(SECTOR as usize, 0);
+                patches.push((extent + s as u64 * SECTOR, out));
+            }
+        }
+    }
+    for f in &scan.found {
+        let start = match first_data(f) {
+            Some(at) if has_data(f) => Some(at),
+            _ => first_start,
+        };
+        if let Some(fid) = &f.fid
+            && start.is_some_and(|s| s >= keep)
+        {
+            patches.extend(fid.deleted());
+        }
+    }
+    let mut append = Vec::new();
+    if scan.udf {
+        append = super::udf::closing_anchor(&mut reader, len, keep / SECTOR)?;
+    }
+    let total = keep + append.len() as u64;
+    let sectors = u32::try_from(total / SECTOR).context("the image is too large")?;
+    for at in scan.descriptors {
+        let mut both = sectors.to_le_bytes().to_vec();
+        both.extend(sectors.to_be_bytes());
+        patches.push((at + 80, both));
+    }
+    Ok((append, patches))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_turn_into_times() {
+        let t = time(&[124, 3, 1, 12, 0, 0, 0]).unwrap();
+        let secs = t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert_eq!(secs, 1_709_294_400);
+        assert!(time(&[0; 7]).is_none());
+    }
+
+    #[test]
+    fn plain_and_joliet_names_drop_their_version() {
+        assert_eq!(plain_name(b"README.TXT;1"), "README.TXT");
+        assert_eq!(plain_name(b"NOEXT.;1"), "NOEXT");
+        let j: Vec<u8> = "caf\u{e9}.txt;1"
+            .encode_utf16()
+            .flat_map(|u| u.to_be_bytes())
+            .collect();
+        assert_eq!(joliet_name(&j), "caf\u{e9}.txt");
+    }
+}
