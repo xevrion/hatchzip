@@ -253,6 +253,7 @@ fn window() -> (MainWindow, Drops) {
     let drops = Drops::default();
     let settings = Settings {
         keep_free: 0,
+        safety_note_shown: true,
         ..Settings::default()
     };
     let ui = main_window::build(None, &drops, settings, None).unwrap();

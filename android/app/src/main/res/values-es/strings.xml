@@ -107,6 +107,7 @@
     <string name="action_open_folder">Abrir carpeta</string>
     <string name="check_archive_removed">El archivo se elimina a medida que se vacía, así que su espacio se recupera.</string>
     <string name="check_archive_kept">El archivo se conserva tal cual.</string>
+    <string name="check_crash_safety">Los datos del archivo se eliminan solo después de guardar lo que sale de ellos. Si el teléfono se apaga, abre HatchZip y toca Continuar para seguir donde se detuvo. Restaurar vuelve a convertir lo que queda en un archivo en la mayoría de los casos; cuando no puede, a mitad de un tar comprimido, de un bloque sólido de 7z o de un fichero grande, o con un archivo dividido, lo indica y la extracción tiene que terminarse.</string>
     <string name="progress_archive_removed">Se eliminó el archivo.</string>
     <string name="progress_archive_kept">Se conservó el archivo.</string>
     <plurals name="progress_files_out">
@@ -147,4 +148,72 @@
     <string name="pro_failed">Google Play no ha respondido. Comprueba que la app Play Store está instalada y con la sesión iniciada, y vuelve a intentarlo.</string>
     <string name="pro_nothing_to_restore">No se ha encontrado ninguna compra de HatchZip Pro en la cuenta de Google con la sesión iniciada en Play.</string>
     <string name="pro_no_network">Google Play gestiona el pago. HatchZip sigue sin tener permiso de internet.</string>
+
+    <!-- Extracting several archives in a queue -->
+    <string name="queue_position">%1$d de %2$d</string>
+    <string name="queue_going_title">Extrayendo %1$d de %2$d</string>
+    <string name="queue_paused_title">Cola en pausa</string>
+    <string name="queue_finished_title">Cola terminada</string>
+    <string name="queue_ready_text">HatchZip los extrae uno tras otro, cada uno en su sitio en Download/HatchZip. Si uno necesita contraseña o más espacio del que hay, o no se puede extraer aquí, se omite y la cola sigue.</string>
+    <string name="queue_paused_text">Los archivos que aún no han empezado no se tocan. Detener cola los suelta; una extracción en pausa sigue en la pantalla de inicio.</string>
+    <string name="queue_waiting">En espera</string>
+    <string name="queue_opening">Comprobando el espacio</string>
+    <string name="queue_extracting">Extrayendo, %1$s</string>
+    <string name="queue_item_paused">En pausa</string>
+    <string name="queue_extracted">Extraído</string>
+    <string name="queue_skip_not_archive">Omitido: no es un archivo zip, 7z ni tar.</string>
+    <string name="queue_skip_split">Omitido: es una parte de un archivo dividido. Elige una parte por separado para extraer todo el conjunto.</string>
+    <string name="queue_skip_unreadable">Omitido: no se ha podido abrir.</string>
+    <string name="queue_skip_password">Omitido: está protegido con contraseña. Elígelo por separado para escribir la contraseña.</string>
+    <string name="queue_skip_no_space">Omitido: se necesitan %1$s más de espacio libre.</string>
+    <string name="queue_skip_names">Omitido: un nombre que contiene no se puede usar aquí. Elígelo por separado para ver cuál.</string>
+    <string name="queue_skip_refused">Omitido.</string>
+    <string name="queue_skip_stopped">Detenido. Continúalo o restáuralo desde la pantalla de inicio.</string>
+    <string name="queue_skip_ended">Continuado o restaurado desde la pantalla de inicio.</string>
+    <string name="queue_stop">Detener cola</string>
+    <string name="queue_open">Abrir cola</string>
+    <string name="queue_pro_title">Varios archivos a la vez</string>
+    <string name="queue_pro_see">Ver Pro</string>
+    <string name="queue_busy">Todavía hay una cola sin terminar. Continúala o detenla antes de elegir varios archivos de nuevo.</string>
+    <string name="action_cancel">Cancelar</string>
+    <plurals name="queue_ready_title">
+        <item quantity="one">%d archivo</item>
+        <item quantity="many">%d archivos</item>
+        <item quantity="other">%d archivos</item>
+    </plurals>
+    <plurals name="queue_extract">
+        <item quantity="one">Extraer %d archivo</item>
+        <item quantity="many">Extraer %d archivos</item>
+        <item quantity="other">Extraer %d archivos</item>
+    </plurals>
+    <plurals name="queue_left_out">
+        <item quantity="one">Se ha dejado fuera %d archivo: Android permite a una app conservar el acceso a 512 ficheros como máximo. Elígelo en otra cola cuando termine esta.</item>
+        <item quantity="many">Se han dejado fuera %d archivos: Android permite a una app conservar el acceso a 512 ficheros como máximo. Elígelos en otra cola cuando termine esta.</item>
+        <item quantity="other">Se han dejado fuera %d archivos: Android permite a una app conservar el acceso a 512 ficheros como máximo. Elígelos en otra cola cuando termine esta.</item>
+    </plurals>
+    <plurals name="queue_count_extracted">
+        <item quantity="one">%d extraído</item>
+        <item quantity="many">%d extraídos</item>
+        <item quantity="other">%d extraídos</item>
+    </plurals>
+    <plurals name="queue_count_skipped">
+        <item quantity="one">%d omitido</item>
+        <item quantity="many">%d omitidos</item>
+        <item quantity="other">%d omitidos</item>
+    </plurals>
+    <plurals name="queue_end_extracted">
+        <item quantity="one">%d archivo extraído.</item>
+        <item quantity="many">%d archivos extraídos.</item>
+        <item quantity="other">%d archivos extraídos.</item>
+    </plurals>
+    <plurals name="queue_end_skipped">
+        <item quantity="one">%d archivo omitido. Abre HatchZip para ver por qué.</item>
+        <item quantity="many">%d archivos omitidos. Abre HatchZip para ver por qué.</item>
+        <item quantity="other">%d archivos omitidos. Abre HatchZip para ver por qué.</item>
+    </plurals>
+    <plurals name="queue_pro_text">
+        <item quantity="one">Has elegido %d archivo. Extraer varios uno tras otro forma parte de HatchZip Pro. Un archivo cada vez sigue siendo gratis.</item>
+        <item quantity="many">Has elegido %d archivos. Extraer varios uno tras otro forma parte de HatchZip Pro. Un archivo cada vez sigue siendo gratis.</item>
+        <item quantity="other">Has elegido %d archivos. Extraer varios uno tras otro forma parte de HatchZip Pro. Un archivo cada vez sigue siendo gratis.</item>
+    </plurals>
 </resources>
