@@ -441,6 +441,78 @@ fn an_uninterrupted_pack_removes_the_folder_and_round_trips() {
     }
 }
 
+/// The summary counts files, folders and links the same way whether the
+/// sources are removed or kept: what the folder held, links included.
+#[test]
+fn the_summary_counts_as_a_pack_that_keeps_its_sources_does() {
+    let t = tree();
+    let tally = |kind: fn(&Node) -> bool| t.before.values().filter(|n| kind(n)).count();
+    let files = tally(|n| matches!(n, Node::File { .. }));
+    let folders = tally(|n| matches!(n, Node::Dir { .. }));
+    let links = tally(|n| matches!(n, Node::Link(_)));
+    // Packing a link where it cannot come back is refused, so the sample
+    // holds links only where it can.
+    if cfg!(unix) {
+        assert!(links > 0, "the sample holds no link");
+    }
+    let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let counts = format!(
+        "{}, {} and {}",
+        plural(files, "file"),
+        plural(folders, "folder"),
+        plural(links, "link")
+    );
+
+    let copy = t.tmp.path().join("copy.zip");
+    let kept = hatchzip(
+        &[
+            "pack",
+            "--keep-source",
+            s(&t.src),
+            "-o",
+            s(&copy),
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    );
+    assert_ok(&kept);
+    let removed = pack(&t, &[], &[]);
+    assert_ok(&removed);
+    let summary = |out: &Output| {
+        text(&out.stdout)
+            .lines()
+            .find(|l| l.starts_with("Packed "))
+            .unwrap_or_else(|| panic!("no summary: {out:?}"))
+            .to_string()
+    };
+    // The path as the run shows it, which can be the canonical one, then
+    // the archive's size and the rest of the line.
+    let parts = |line: &str| -> (String, String) {
+        let rest = line
+            .strip_prefix(&format!("Packed {counts} into "))
+            .unwrap_or_else(|| panic!("{line}\nexpected Packed {counts} into ..."));
+        let (path, tail) = rest.split_once(" (").unwrap();
+        (path.replace('\\', "/"), tail.to_string())
+    };
+    let size = |path: &Path| hatchzip_core::engine::human(fs::metadata(path).unwrap().len());
+
+    let (path, tail) = parts(&summary(&kept));
+    assert!(path.ends_with("/copy.zip"), "{path}");
+    assert!(tail.starts_with(&format!("{}, ", size(&copy))), "{tail}");
+    assert!(
+        tail.ends_with("% of the files' size). The folder was not changed."),
+        "{tail}"
+    );
+
+    let (path, tail) = parts(&summary(&removed));
+    assert!(path.ends_with("/site.zip"), "{path}");
+    let free = format!("{}). Free space went from ", size(&t.archive));
+    assert!(tail.starts_with(&free), "{tail}");
+    let (from, to) = tail[free.len()..].split_once(" to ").unwrap();
+    assert!(!from.is_empty() && to.ends_with('.'), "{tail}");
+}
+
 /// Batches of one, of three and of everything write the same archive.
 #[test]
 fn the_batch_size_does_not_change_the_archive() {

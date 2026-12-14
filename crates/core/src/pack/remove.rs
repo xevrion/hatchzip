@@ -698,8 +698,15 @@ pub struct Report {
     pub archive: PathBuf,
     /// The archive's size.
     pub size: u64,
-    /// Files and links in the archive.
-    pub packed: u64,
+    /// Files, folders and links in the archive, as a pack that keeps its
+    /// sources counts them: each is an entry the archive holds. The folders
+    /// are every folder the journal lists, which a resume brings up to date
+    /// with folders that appeared since the run began, because their
+    /// entries are written too. A pack that keeps its sources scans once,
+    /// so its count is the scan's, which is also what its archive holds.
+    pub files: u64,
+    pub folders: u64,
+    pub links: u64,
     /// In the archive and still in the folder, each with why it was not
     /// removed.
     pub kept: Vec<(String, String)>,
@@ -1892,7 +1899,9 @@ fn complete(
     Ok(Report {
         archive: places.archive.clone(),
         size: len,
-        packed: journal.entries.len() as u64,
+        files: journal.entries.iter().filter(|e| !e.link).count() as u64,
+        folders: journal.folders.len() as u64,
+        links: journal.entries.iter().filter(|e| e.link).count() as u64,
         kept,
         left,
         others,
