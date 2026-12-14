@@ -59,6 +59,8 @@ The contents list shows folders first and sorts names in natural order, so `part
 
 To take only some files or folders out, select them in the app's contents list (Ctrl+click or Cmd+click adds a row, Shift+click a range, Space the row under the cursor), then choose **Extract selected…** and the destination folder. Only those are extracted, and the archive is always kept.
 
+The **Filter by name** box above the contents list (Ctrl+F, or Cmd+F on macOS) shows only the rows whose name or path contains what you type, with the folders that hold them; Escape clears it. While the box has text, the main button reads **Extract selected…** and extracts the chosen rows that are shown, or every shown row if none is chosen, into a folder you pick, keeping the archive. Chosen rows the filter hides are left out until it is cleared.
+
 Double-click a supported document, image, audio or video file in the contents list to open a read-only temporary copy in the system's default app. **Enter** or **Open from archive…** does the same for the row under the cursor. HatchZip extracts only that file and never writes changes back to the archive. This does not restrict what the default app can do. HatchZip reuses the temporary copy when you reopen the same entry. When you open another archive or start an extraction, it keeps the three newest copies, since a viewer may still have them open, and tries to remove the older ones; while the kept copies add up to more than 2 GiB, older ones go too, but the newest always stays. It tries to remove the rest when it quits, and again at startup for copies more than a day old. Use **Extract selected…** to keep a permanent copy.
 
 On Windows and macOS, rows can also be dragged from the contents list into a folder in Explorer or the Finder. Dragging a selected row takes the whole selection; any other row goes alone. The archive is kept, as with **Extract selected…**. On Windows the entries are extracted when they are dropped, into a temporary folder that Explorer copies from and that is removed when HatchZip closes; up to 1 GB can be dragged at once. On macOS the Finder has each entry written straight into the folder it was dropped in. Linux has no drag out yet.
@@ -531,7 +533,7 @@ Press `Ctrl+C` and HatchZip finishes the files it is writing, saves its progress
 hatchzip extract game.zip
 ```
 
-The same applies after a crash, a power cut, or running out of space because something else filled the disk. Progress lives in small files next to the archive: `game.zip.hatchzip` and `game.zip.hatchzip-tail`, and `game.zip.hatchzip-folders` when the archive's folders have permissions or times to set. **Do not delete them while an extraction is unfinished**: they hold the archive's index, which is no longer inside the archive itself.
+The same applies after a crash, a power cut, or running out of space because something else filled the disk. With `--wait-for-space` the command waits for free space and resumes by itself instead, and the desktop app always does; its Pause button stops the wait with the progress saved. Progress lives in small files next to the archive: `game.zip.hatchzip` and `game.zip.hatchzip-tail`, and `game.zip.hatchzip-folders` when the archive's folders have permissions or times to set. **Do not delete them while an extraction is unfinished**: they hold the archive's index, which is no longer inside the archive itself.
 
 Anyone who supplies an archive could also supply progress files next to it, so HatchZip follows them only to the archive's own files, and only for an extraction started on this computer. Every extraction notes its output folder in your user profile, outside the archive's folder, so a resume on the same computer needs no options, and progress files without that note are refused. That includes an extraction HatchZip 0.1.5 or earlier started in the default folder, before the note existed, and one started on another computer: delete its progress files if you did not start it, or finish it with the release or computer that started it. An archive that holds files named like progress files is refused.
 
@@ -543,7 +545,7 @@ To give up on an unfinished extraction instead, restore the archive:
 hatchzip restore game.zip
 ```
 
-What is left of the archive becomes a normal archive again, holding exactly the entries not yet extracted, which 7-Zip, WinRAR, `unzip` or `tar` open as usual. The files already extracted stay in the output folder. Restore only appends a new index, so it needs only the free space that index takes, and if it is interrupted, running it again finishes it.
+What is left of the archive becomes a normal archive again, holding exactly the entries not yet extracted, which 7-Zip, WinRAR, `unzip` or `tar` open as usual. The files already extracted stay in the output folder. A file there that was changed or replaced after the run is left as it is, and restore names it. Restore only appends a new index, so it needs only the free space that index takes, and if it is interrupted, running it again finishes it.
 
 ### List and test
 
@@ -618,7 +620,7 @@ It works in batches sized to the free space:
 
 1. A batch of files is compressed into `old-site.zip.hatchzip-packing` and flushed to disk.
 2. Every entry of the batch is read back from the archive, decoded, and compared byte for byte with its file, read again.
-3. The journal `old-site.zip.hatchzip-pack` records the batch and is flushed.
+3. The journal `old-site.zip.hatchzip-pack` records the batch and is flushed. Each batch is appended to it rather than rewriting it, so its writes stay small however many files the folder holds.
 4. Only then are the batch's files removed, each only if it is still the file that was compared.
 
 When everything is packed, the index is written and read back, the archive gets its name, and the folders left empty are removed. After `Ctrl+C`, a crash or a full disk, run the same command again: it resumes from the journal, and compares every file an interrupted batch had not yet removed with the archive before removing it. Do not delete the two `old-site.zip.hatchzip-pack*` files while a pack is incomplete; the one ending in `-packing` holds the files already removed. `pack --restore old-site.zip` stops instead: the archive is completed with what was packed so far and extracted in place back into the folder. The folder is yours and may be in use meanwhile, so the restore never deletes or writes over a file it finds there unless that file holds exactly the bytes the archive holds for that name. A file that changed after it was packed, or that was put there since, keeps its name, and the archive's copy comes back next to it with a number added, as `report (2).pdf`. This holds when the restore is interrupted and run again, however much later.

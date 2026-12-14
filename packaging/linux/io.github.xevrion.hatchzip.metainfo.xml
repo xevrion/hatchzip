@@ -91,6 +91,7 @@
 
   <!-- Before each tagged release, add its line at the top of <releases>. -->
   <releases>
+    <release version="0.2.0" date="2026-12-14"/>
     <release version="0.1.14" date="2026-12-05"/>
     <release version="0.1.13" date="2026-12-03"/>
     <release version="0.1.12" date="2026-11-29"/>
