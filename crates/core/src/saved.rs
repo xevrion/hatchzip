@@ -333,21 +333,29 @@ impl SavedPasswords {
         }
     }
 
-    /// Deletes a slot's parts from `first` on. Every save writes a slot's
-    /// parts from 0 up without a gap, so what any save left in a slot,
-    /// finished or not, is one run from 0, and the first part missing past
-    /// `first` is the end of it.
+    /// Deletes a slot's parts from `first` on, the last first. Every save
+    /// writes a slot's parts from 0 up without a gap, and this deletes from
+    /// the top down, so a delete that stops part way, as when the program is
+    /// killed or the store fails, still leaves one run from 0: the first
+    /// part missing past `first` is always the end of what is there, and
+    /// the next save or clear finds the rest.
     fn delete_slot(&self, slot: char, first: usize) -> Result<()> {
-        let mut n = first;
-        while self.vault.delete(&part(slot, n))? {
-            n += 1;
+        let mut end = first;
+        while self.vault.get(&part(slot, end))?.is_some() {
+            end += 1;
+        }
+        for n in (first..end).rev() {
+            self.vault.delete(&part(slot, n))?;
         }
         Ok(())
     }
 }
 
 /// Runs a store call on a thread of its own, so one that never answers
-/// ends with an error instead of holding the program.
+/// ends with an error instead of holding the program. The call itself
+/// cannot be stopped: if the store answers later, while the program still
+/// runs, the change can still be made, so the error says to look again.
+/// Each save writes its commit last, so whatever lands is a whole list.
 fn within<T: Send + 'static>(
     call: impl FnOnce() -> keyring_core::Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -360,7 +368,8 @@ fn within<T: Send + 'static>(
         Err(_) => Err(Error::new(
             Problem::Denied,
             "it did not answer within 2 minutes; a locked store may be waiting for an unlock \
-             prompt that is not on screen, as over SSH",
+             prompt that is not on screen, as over SSH. A change asked for may still be made \
+             if it answers later; check with `hatchzip passwords list`",
         )),
     }
 }
@@ -639,6 +648,63 @@ mod tests {
             count,
             1 + serde_json::to_vec(&before).unwrap().len().div_ceil(PART)
         );
+    }
+
+    /// A vault whose deletes fail after the first `deletes`, as a program
+    /// killed while it clears or empties a slot leaves the store.
+    struct StopsDeleting {
+        inner: MemoryVault,
+        deletes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Vault for StopsDeleting {
+        fn get(&self, name: &str) -> Result<Option<Vec<u8>>> {
+            self.inner.get(name)
+        }
+        fn set(&self, name: &str, bytes: &[u8]) -> Result<()> {
+            self.inner.set(name, bytes)
+        }
+        fn delete(&self, name: &str) -> Result<bool> {
+            let left = self.deletes.load(std::sync::atomic::Ordering::SeqCst);
+            if left == 0 {
+                return Err(Error::new(Problem::Unavailable, "stopped"));
+            }
+            self.deletes
+                .store(left - 1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.delete(name)
+        }
+    }
+
+    /// A clear or a save that stops after any number of deletes leaves
+    /// nothing the next clear misses: no password stays in the store after
+    /// a clear that succeeds.
+    #[test]
+    fn a_delete_cut_short_is_finished_by_the_next_clear() {
+        for deletes in 0..12 {
+            let vault = MemoryVault::default();
+            let saved = SavedPasswords::with_vault(Box::new(vault.clone()));
+            for i in 0..12 {
+                saved.add(&long(i)).unwrap();
+            }
+            let cut = |deletes: usize| {
+                SavedPasswords::with_vault(Box::new(StopsDeleting {
+                    inner: vault.clone(),
+                    deletes: deletes.into(),
+                }))
+            };
+            let _ = cut(deletes).clear();
+            assert_eq!(saved.clear().map(|_| ()).ok(), Some(()), "{deletes}");
+            assert!(vault.names().is_empty(), "{deletes}: {:?}", vault.names());
+
+            // The same for a save, which empties the old slot after its
+            // commit.
+            for i in 0..12 {
+                saved.add(&long(i)).unwrap();
+            }
+            let _ = cut(deletes).remove(&long(5));
+            saved.clear().unwrap();
+            assert!(vault.names().is_empty(), "{deletes}: {:?}", vault.names());
+        }
     }
 
     /// Parts of two lists mixed in one slot, as two programs saving at the
