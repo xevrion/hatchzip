@@ -24,7 +24,10 @@ export global Messages {
     public function restore-detail() -> string { return @tr("Converting it back to a standard archive. Extracted files are kept."); }
     public function test-detail() -> string { return @tr("Verifying every entry. No files are written."); }
     public function pausing-message() -> string { return @tr("Pausing after the current batch…"); }
-    public function verifying-message() -> string { return @tr("Verifying archive before extracting…"); }
+    // The two passes of a run that checks the archive first, so the bar
+    // starting again reads as the second pass, not a restart (issue #154).
+    public function verifying-message() -> string { return @tr("Step 1 of 2: checking the archive. Nothing is changed yet."); }
+    public function extracting-after-check() -> string { return @tr("Step 2 of 2: extracting. The archive passed the check."); }
     public function paused-message() -> string { return @tr("Progress is saved. The extraction can be resumed now or later."); }
     public function extracted-kept() -> string { return @tr("All entries were extracted. The archive was kept."); }
     public function extracted-selected() -> string { return @tr("The selected entries were extracted. The archive was kept."); }

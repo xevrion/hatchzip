@@ -11,6 +11,7 @@ import dev.hatchzip.app.ui.OpenFailed
 object Incoming {
     const val VIEW = "android.intent.action.VIEW"
     const val SEND = "android.intent.action.SEND"
+    const val SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE"
 
     /**
      * Android's own providers, whose documents the picker hands out too: a
@@ -75,6 +76,17 @@ object Incoming {
         }
         // A file:// URI would need a storage permission the app doesn't ask for.
         return uri?.takeIf { it.startsWith("content://") }
+    }
+
+    /** The documents a SEND_MULTIPLE hands over that can be taken, each once, in order. */
+    fun uris(streams: List<String>): List<String> = streams.filter { it.startsWith("content://") }.distinct()
+
+    /** Why a SEND_MULTIPLE can't be taken at all; null when [uris] takes one, or it hands over nothing. */
+    @StringRes
+    fun refusal(streams: List<String>): Int? = when {
+        streams.isEmpty() || uris(streams).isNotEmpty() -> null
+        streams.any { it.startsWith("file://") } -> R.string.share_file_path
+        else -> R.string.share_unreadable
     }
 
     /**
