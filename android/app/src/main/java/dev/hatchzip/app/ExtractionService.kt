@@ -203,7 +203,7 @@ class ExtractionService : Service() {
          */
         internal const val CHANNEL = "progress"
         private const val OLD_CHANNEL = "run"
-        private const val NOTIFICATION_ID = 1
+        internal const val NOTIFICATION_ID = 1
         private const val END_NOTIFICATION_ID = 2
         private const val WAKE_LOCK_MILLIS = 7L * 60 * 60 * 1000
 

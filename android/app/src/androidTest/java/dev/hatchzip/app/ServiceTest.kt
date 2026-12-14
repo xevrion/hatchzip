@@ -1,6 +1,5 @@
 package dev.hatchzip.app
 
-import android.app.Notification
 import android.app.NotificationManager
 import android.os.Build
 import android.os.Process
@@ -49,7 +48,7 @@ class ServiceTest {
         // #117: on a LOW channel OxygenOS files the notification in its
         // silent section, collapsed, with Pause hidden. Shown, but quiet.
         val manager = Device.app.getSystemService(NotificationManager::class.java)
-        val posted = manager.activeNotifications.single { it.notification.flags and Notification.FLAG_ONGOING_EVENT != 0 }
+        val posted = manager.activeNotifications.first { it.id == ExtractionService.NOTIFICATION_ID }
         val channel = manager.getNotificationChannel(posted.notification.channelId)
         result["channel"] = channel.id
         result["channel_importance"] = channel.importance
