@@ -244,7 +244,7 @@ F-Droid treats UnRAR as non-free, so an F-Droid build would leave RAR out in any
 ### While running
 
 - The run lives in `ExtractionService`, a foreground service of type `dataSync`, never in an Activity or ViewModel. It holds a partial wake lock while the engine runs, so the screen turning off does not stall it.
-- The notification shows progress and a "Pause" action. Pause sets the engine's cancel flag; the engine stops at the next batch boundary, after the journal commit, as on the desktop.
+- The notification shows progress and a "Pause" action. Its channel ("progress") is at default importance with no sound or vibration: OxygenOS collapses low-importance channels into a silent section where the action is hidden, and default importance never pops up over the screen. Pause sets the engine's cancel flag; the engine stops at the next batch boundary, after the journal commit, as on the desktop.
 - Android 15 and later allow `dataSync` services 6 hours in 24, then call `Service.onTimeout`. The service treats that exactly like Pause and calls `stopSelf` within the few seconds allowed. The run continues the next time the person opens the app, which resets the timer.
 
 ### After the app is killed or the phone restarts
@@ -279,7 +279,7 @@ The probe showed about 3 ms per small file on shared storage on the S25 with or 
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
 - Batches keep the engine's limits (512 units or 2 GiB).
 
-The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see.
+The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see. The bridge counts a file as out once the bytes written reach its end, in the order the run writes them, so a compressed tar, one unit from front to back, counts as it goes. The Unfinished card on the Start screen reads how far a run got from its journal: the units past `committed_len`, and of a unit being streamed, its bytes up to the last resume point.
 
 ## Build and CI
 

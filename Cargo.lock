@@ -2025,6 +2025,7 @@ name = "hatchzip-android"
 version = "0.1.14"
 dependencies = [
  "anyhow",
+ "flate2",
  "hatchzip-core",
  "jni",
  "libc",

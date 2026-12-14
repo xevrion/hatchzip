@@ -548,6 +548,22 @@ impl Archive {
     }
 }
 
+/// How far `journal` says a run got through its archive of `total` bytes:
+/// every unit past `committed_len`, and of the unit being streamed, its
+/// bytes up to the last resume point. A compressed tar is one unit that
+/// commits only at its end, so the resume point is all there is to say how
+/// much of it is out.
+fn journal_done(journal: &Journal, total: u64) -> u64 {
+    let streamed = journal
+        .resume
+        .as_ref()
+        .map_or(0, |r| (r.bit / 8).saturating_sub(r.unit));
+    total
+        .saturating_sub(journal.committed_len)
+        .saturating_add(streamed)
+        .min(total)
+}
+
 /// How many files `units` hold, links and folders aside.
 fn files_of<'a>(units: impl IntoIterator<Item = &'a hatchzip_core::archive::Unit>) -> u64 {
     units
@@ -565,8 +581,15 @@ struct Slot {
     archive_len: AtomicU64,
     original_len: u64,
     keep: bool,
-    /// Each unit's size and file count, in the order they are extracted.
-    units: Vec<(u64, u64)>,
+    /// What `done` passes as the run goes, in the order it is written: the
+    /// units earlier runs extracted as one entry with their file count,
+    /// then each file left, one by one. Links and folders count no bytes
+    /// as they are written, so they are left out.
+    written: Vec<(u64, u64)>,
+    files_total: u64,
+    /// How far [`Slot::snapshot`] has walked `written`, since `done` only
+    /// grows: the next entry, the bytes and the files before it.
+    counted: Mutex<(usize, u64, u64)>,
     /// The archive the run was started with. Held until the run is
     /// forgotten, so the file number the app compares the document with
     /// can't be given to another file meanwhile.
@@ -581,14 +604,31 @@ impl Slot {
     /// when the record predates it, and then only the files left count.
     fn new(job: &Job, journal: &Journal, held: Arc<Archive>, files_total: u64) -> Self {
         let done_before = journal.total_size.saturating_sub(job.remaining_size());
-        // A run that goes on: what earlier runs extracted counts as one unit
-        // already out, so the files are counted from the archive's start.
+        // A run that goes on: what earlier runs extracted counts as one entry
+        // already out, so the files are counted from the archive's start. A
+        // half-written file is not in it: its unit is still to do, and the
+        // bytes of it already out are counted against it as they were.
         let files_left = files_of(&job.units);
-        let before = (files_total > files_left).then(|| (done_before, files_total - files_left));
-        // Units are extracted from the last to the first.
-        let units = before
-            .into_iter()
-            .chain(job.units.iter().rev().map(|u| (u.size(), files_of([u]))))
+        let units_left = job
+            .units
+            .iter()
+            .fold(0u64, |sum, u| sum.saturating_add(u.size()));
+        let before = (
+            journal.total_size.saturating_sub(units_left),
+            files_total.saturating_sub(files_left),
+        );
+        // `job.units` is already in the order they are extracted, highest
+        // offset first, and a unit's files are written in its own order. A
+        // compressed tar is one unit, so counting whole units would say 0
+        // files until its very end.
+        let written = std::iter::once(before)
+            .chain(
+                job.units
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| i.kind == Kind::File)
+                    .map(|i| (i.size, 1)),
+            )
             .collect();
         Slot {
             stop: AtomicBool::new(false),
@@ -597,7 +637,9 @@ impl Slot {
             archive_len: AtomicU64::new(journal.committed_len),
             original_len: job.storage.original_len(),
             keep: journal.keep,
-            units,
+            written,
+            files_total: files_total.max(files_left),
+            counted: Mutex::new((0, 0, 0)),
             held,
             emptied: job.storage.emptied_volumes(),
             end: Mutex::new((RunState::Running, None, Ended::default())),
@@ -618,7 +660,9 @@ impl Slot {
             archive_len: AtomicU64::new(0),
             original_len: journal.parts.first().map_or(0, |p| p.1),
             keep: journal.keep,
-            units: Vec::new(),
+            written: Vec::new(),
+            files_total: 0,
+            counted: Mutex::new((0, 0, 0)),
             held,
             emptied,
             end: Mutex::new((RunState::Finished, None, ended)),
@@ -629,22 +673,30 @@ impl Slot {
         lock(&self.end).0
     }
 
+    /// The files `done` bytes have passed in [`Slot::written`]. A batch of
+    /// several units is written on several threads at once, so this can be
+    /// a few files ahead of or behind the disk until the batch ends.
+    fn files_passed(&self, done: u64) -> u64 {
+        let mut counted = lock(&self.counted);
+        let (next, bytes, files) = &mut *counted;
+        while let Some(&(size, n)) = self.written.get(*next) {
+            let end = bytes.saturating_add(size);
+            if end > done {
+                break;
+            }
+            *bytes = end;
+            *files += n;
+            *next += 1;
+        }
+        *files
+    }
+
     fn snapshot(&self) -> Snapshot {
         let (state, error, ended) = lock(&self.end).clone();
         let done = self.done.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
-        let files_total = self.units.iter().map(|u| u.1).sum();
-        // Units are written whole before the next starts, so the files of
-        // every unit the byte count has passed are out.
-        let mut left = done;
-        let mut files_done = 0;
-        for &(size, files) in &self.units {
-            if left < size {
-                break;
-            }
-            left -= size;
-            files_done += files;
-        }
+        let files_total = self.files_total;
+        let files_done = self.files_passed(done);
         let freed = if self.keep {
             0
         } else {
@@ -1096,8 +1148,8 @@ impl Bridge {
                     run: key,
                     display_name: record.name,
                     document_uri: record.uri,
+                    bytes_done: journal_done(&journal, total),
                     output_dir: journal.output,
-                    bytes_done: total.saturating_sub(journal.committed_len),
                     bytes_total: total,
                     finished: false,
                     started: true,
