@@ -131,7 +131,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // android.jar's org.json is only stubs on the JVM; NativeEngine's tests
     // read real JSON.
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260814")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 
     // Instrumented tests, run on an emulator by .github/workflows/android.yml.
