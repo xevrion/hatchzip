@@ -17,12 +17,27 @@ fn udzo_decodes_to_the_same_disk_as_hdiutil() {
     use std::path::Path;
     use std::process::Command;
 
+    // hdiutil on the CI runners now and then fails a create that works a
+    // moment later, so a failure is tried again a few times, and `-ov` lets
+    // a retry replace whatever a failed attempt left at the target. No
+    // `-quiet`: it hides the error message along with the progress.
     fn hdiutil(args: &[&str]) {
-        let status = Command::new("hdiutil")
-            .args(args)
-            .status()
-            .expect("run hdiutil");
-        assert!(status.success(), "hdiutil {args:?}");
+        let mut stderr = String::new();
+        for attempt in 1..=4 {
+            let out = Command::new("hdiutil")
+                .args(args)
+                .output()
+                .expect("run hdiutil");
+            if out.status.success() {
+                return;
+            }
+            stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            eprintln!("hdiutil {args:?} failed (attempt {attempt}): {stderr}");
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_secs(2 * attempt));
+            }
+        }
+        panic!("hdiutil {args:?} failed 4 times; last stderr: {stderr}");
     }
 
     let dir = tempfile::tempdir().unwrap();
@@ -55,13 +70,13 @@ fn udzo_decodes_to_the_same_disk_as_hdiutil() {
         let _ = fs::remove_file(&udrw);
         hdiutil(
             &[
-                "create", "-quiet", "-fs", fs_name, "-volname", "Spike", "-format", "UDZO",
+                "create", "-ov", "-fs", fs_name, "-volname", "Spike", "-format", "UDZO",
             ]
             .into_iter()
             .chain(["-srcfolder", src.to_str().unwrap(), &udzo])
             .collect::<Vec<_>>(),
         );
-        hdiutil(&["convert", "-quiet", &udzo, "-format", "UDRW", "-o", &udrw]);
+        hdiutil(&["convert", "-ov", &udzo, "-format", "UDRW", "-o", &udrw]);
         assert!(fs::metadata(&udzo).unwrap().len() < 8 << 20);
 
         let mut disk = dmg::Disk::open(File::open(&udzo).unwrap()).unwrap();
@@ -114,7 +129,7 @@ fn udzo_decodes_to_the_same_disk_as_hdiutil() {
     let udbz = path("image-bz.dmg");
     hdiutil(&[
         "convert",
-        "-quiet",
+        "-ov",
         &path("image.dmg"),
         "-format",
         "UDBZ",
