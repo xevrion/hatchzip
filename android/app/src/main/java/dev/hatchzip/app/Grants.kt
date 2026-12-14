@@ -24,6 +24,9 @@ interface Grants {
 
     /** Whether the app still holds a persisted grant on [uri]; the person can revoke one in Settings. */
     fun holds(uri: String): Boolean = true
+
+    /** How many persisted grants the app holds, against Android's cap of 512. */
+    fun count(): Int = 0
 }
 
 /**
@@ -235,6 +238,13 @@ interface DocumentOpener {
     fun takeFolder(treeUri: String): ChosenFolder? = null
 
     /**
+     * For a queue: takes a persisted grant on [uri] when the provider gives
+     * one, without opening it, and reads its name. Throws with a message the
+     * person can act on when the document can't be read at all.
+     */
+    fun hold(uri: String): Held = error("queues are not supported here")
+
+    /**
      * Opens the volumes of a split set "rw", first to last: [parts] maps each
      * name to its document URI, null for one not in the folder, which gets
      * fd -1 (the engine accepts that only for a volume the run emptied). The
@@ -248,6 +258,9 @@ interface DocumentOpener {
         continuing: Boolean,
     ): PickedArchive = error("split archives are not supported here")
 }
+
+/** A document a queue holds: [persisted] when a persisted grant is held, [grantModesTaken] the modes [DocumentOpener.hold] took. */
+data class Held(val uri: String, val displayName: String, val persisted: Boolean, val grantModesTaken: Int)
 
 /** A folder's files by display name, with their document URIs, and the grant modes listing it took. */
 data class Folder(val files: Map<String, String>, val grantModesTaken: Int)
