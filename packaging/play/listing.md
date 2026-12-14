@@ -28,19 +28,18 @@ English (United States), `en-US`. Milestone 1 is English only.
 The text itself is in [listing/en-US/](listing/en-US/), one file per Play
 field, in the layout fastlane's `supply` and F-Droid read
 (`title.txt`, `short_description.txt`, `full_description.txt`). Paste each
-file's contents as is. Lengths on 2026-12-12, counted without the final
-newline:
+file's contents as is. Lengths on 2026-12-14, counted with newlines, without the final one:
 
 | Field | File | Characters | Limit |
 |---|---|---|---|
 | App name | `title.txt` | 26 | 30 |
 | Short description | `short_description.txt` | 74 | 80 |
-| Full description | `full_description.txt` | 2,047 | 4,000 |
+| Full description | `full_description.txt` | 2,424 | 4,000 |
 
 Count again after any change:
 
 ```sh
-for f in packaging/play/listing/en-US/*.txt; do printf '%s %s\n' "$(tr -d '\n' < "$f" | wc -m)" "$f"; done
+python3 -c "import glob; [print(len(open(f, encoding='utf-8').read().rstrip(chr(10))), f) for f in sorted(glob.glob('packaging/play/listing/en-US/*.txt'))]"
 ```
 
 Changes from the first draft of this file:
@@ -51,25 +50,40 @@ Changes from the first draft of this file:
 - "The same app is free to download from GitHub, and will be on F-Droid" is
   gone: neither exists yet. Add each back, with its link, once it does.
 
-Before pasting, check against the build being uploaded:
+Checked against `main` on 2026-12-14 (after #654), from the code and the
+release build on an Android 16 emulator:
 
-- [ ] In-place extraction is on in that build (`IN_PLACE` in
-  `crates/android/src/bridge.rs`). On 2026-12-12 it is `false`, and the
-  build extracts with the archive kept. The whole description is about
-  extracting in place, so it is wrong for any build with it off.
-- [ ] The formats line. The picker (`MainActivity.kt`) asks for
-  `application/zip`, `application/x-7z-compressed`, `application/x-tar` and
-  `application/octet-stream`; pick a `.tar.gz`, `.tar.bz2`, `.tar.xz` and
-  `.tar.zst` in the test build, and drop any it greys out or refuses.
-- [ ] Continue, Restore and Pause each work in that build.
-- [ ] The notification line: Android 13 and later ask for
-  `POST_NOTIFICATIONS`, which the manifest has on 2026-12-12. If the app
-  stops asking, cut the line.
+- [x] In-place extraction is on: `IN_PLACE` in `crates/android/src/bridge.rs`
+  is `true`.
+- [x] Open with and Share: the manifest's `VIEW` and `SEND` filters and
+  `Incoming.kt` (#405). Moved from "Not in this version" to "How it works".
+- [x] Languages: `res/values-es`, `-hi`, `-ru`, `-sv`, `-tr` and `-zh-rCN`
+  hold every translatable string (#395). "Languages other than English" was
+  removed from "Not in this version" and a Languages section added.
+- [x] Split archives (`.7z.001`, `.zip.001`, `.z01`): `Native.openSet` and the
+  split folder screen ([docs/android.md](../../docs/android.md#split-archives)).
+  Added to Formats.
+- [x] An archive on an SD card is extracted with the archive kept
+  ([docs/android.md](../../docs/android.md), `kept_for_other_volume` and
+  primary storage only). Added to "Not in this version".
+- [x] One run at a time: kept under "Not in this version".
+- [x] The formats line: the picker and the `VIEW` filter take zip, 7z, tar
+  and the gzip, bzip2, xz and zstd tar types (`Incoming.SUFFIXES`).
+- [x] Notification line: the merged manifest has `POST_NOTIFICATIONS`.
+- [x] Permissions line: the release APK's `aapt2 dump permissions` lists no
+  storage and no network permission ([data-safety.md](data-safety.md) has the output).
+- [x] Words Play forbids ("Best", "#1", "Top", "New", "Discount", "Sale"): none.
+  No emoji, ASCII only.
+
+Before each later upload, check the same lines against that build.
 
 ## Milestone 2: what changes when Pro is added
 
 Pro (a one-time purchase, about ₹149 / $2.99, decided 2026-12-11) unlocks
-batch extraction, Open with and the share sheet, and themes. When it ships:
+batch extraction, Open with and the share sheet, and themes. Open with and
+Share are in the free build since #405, and this listing says so; moving
+them behind Pro later would take a feature away from people who have it, so
+decide that before M2. When it ships:
 
 - Remove the matching lines from "What this version does not do yet", and add:
 
@@ -92,7 +106,8 @@ batch extraction, Open with and the share sheet, and themes. When it ships:
 
 - App or game: App.
 - Category: Tools.
-- Email: a public support address (decide which; it is shown on the listing).
+- Email: `hello@hatchzip.dev` (routed by Cloudflare Email Routing, checked
+  2026-12-14). It is shown on the listing.
 - Website: https://hatchzip.dev
-- Privacy policy: https://hatchzip.dev/privacy.html (to publish, from
-  [privacy-policy.md](privacy-policy.md)).
+- Privacy policy: https://hatchzip.dev/privacy.html (`site/privacy.html`,
+  from [privacy-policy.md](privacy-policy.md)).

@@ -14,8 +14,28 @@ manifest has no `INTERNET` permission (the planned `android.yml` fails the
 build if it ever appears). Check the merged manifest of the release build
 before answering: `aapt2 dump permissions` on the APK, or the
 `processReleaseMainManifest` output. If anything beyond
-`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS` and
-`WAKE_LOCK` shows up, these answers are wrong and must be redone.
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`,
+`WAKE_LOCK`, `RECEIVE_BOOT_COMPLETED` (the notification after a restart,
+`BootReceiver.kt`) and the app's own
+`dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` shows up, these
+answers are wrong and must be redone.
+
+`aapt2 dump permissions` on the release APK built from `main` (848f1761 plus
+the `restoreWith` check fix, android release run 49264473377), 2026-12-14:
+
+```
+package: dev.hatchzip.app
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_DATA_SYNC'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+permission: dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+uses-permission: name='dev.hatchzip.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+```
+
+The AAB's manifest (`bundletool dump manifest`) lists the same six. No
+`INTERNET`, `ACCESS_NETWORK_STATE` or storage permission.
 
 ## Data safety
 
@@ -175,9 +195,14 @@ Draft answers:
    The extraction stops part way. Because the archive is shrunk as files come out, a stopped run leaves a half-extracted archive until the user opens the app and continues or restores it. Long extractions (several GB) take minutes, so the user would have to keep the app open with the screen on the whole time.
    ```
 
-3. Video: a short screen recording of the test build (unlisted YouTube link):
-   pick an archive, tap Extract, turn the screen off and on, the
-   notification shows progress, Pause, Continue. Google's rule for the local
+3. Video: [graphics/fgs-demo.mp4](graphics/fgs-demo.mp4), 46 s, 540 x 960,
+   1.9 MB, recorded with `adb shell screenrecord` on an Android 16 emulator
+   from the release build (real engine) on 2026-12-14: the Check screen,
+   the tap on Extract, the progress screen, the notification shade with the
+   run's progress notification, and the run finishing. Upload it to YouTube
+   as unlisted and paste the link. It does not show Pause (the 12 MB test
+   archive finishes in about 10 seconds); record a longer run on a phone if
+   review asks for it. Google's rule for the local
    processing cases: "The video must show direct user initiated action, not
    automatic background tasks."
 4. Use case: **Local processing: import or export** if the console's wording
