@@ -413,6 +413,9 @@ msgid "the 1 entry"
 msgid_plural "the {} entries"
 msgstr[0] "{} 个条目"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "已放弃解压进度。压缩包未被修改，因为尚未从中解压任何内容。"
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "已放弃解压进度。压缩包未被修改。已解压的文件仍保留在 {} 中。"
 

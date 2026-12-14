@@ -236,10 +236,13 @@ pub enum Update {
     /// differ from what the extraction wrote, and `unchecked` ones could not
     /// be compared with the archive; restore left both as they are.
     /// Relative to `output`.
+    /// `nothing_extracted`: the run had not extracted anything yet, so no
+    /// file of it stays in `output`.
     Restored {
         entries: usize,
         output: PathBuf,
         kept: bool,
+        nothing_extracted: bool,
         set_aside: usize,
         changed: Vec<PathBuf>,
         unchecked: Vec<PathBuf>,
@@ -933,6 +936,7 @@ fn restore(
         entries: r.entries,
         output: r.output,
         kept: r.kept,
+        nothing_extracted: r.nothing_extracted,
         set_aside: r.set_aside,
         changed: r.changed,
         unchecked: r.unchecked,
