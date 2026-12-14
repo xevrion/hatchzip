@@ -151,7 +151,7 @@ def samples(length, seed):
     return bytes(out[:length])
 
 
-def make(name, files, *switches):
+def make(name, files, *switches, links=None):
     target = HERE / name
     target.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
@@ -161,6 +161,11 @@ def make(name, files, *switches):
             file.write_bytes(data)
             # A fixed time, so a rebuilt fixture has the same header.
             os.utime(file, (1_700_000_000, 1_700_000_000))
+        for path, link_target in (links or {}).items():
+            link = Path(tmp) / path
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(link_target)
+            os.utime(link, (1_700_000_000, 1_700_000_000), follow_symlinks=False)
         for folder in sorted(Path(tmp).rglob("*")):
             if folder.is_dir():
                 os.utime(folder, (1_700_000_000, 1_700_000_000))
@@ -204,6 +209,11 @@ make("bcj2-ultra.7z", {"game/tool.exe": x86_jcc_code(150_000, 31)}, "-mx9", "-mf
 make("bcj2-resets.7z", {"game/tool.exe": x86_jcc_code(200_000, 32), "game/notes.txt": text(30_000, 33)},
      "-m0=BCJ2", "-m1=LZMA2:d=64k:c=64k", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
      "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4")
+# The same with a symbolic link in the block, whose target the walk reads
+# through BCJ2 like any other data (-snl stores the link, not its target).
+make("bcj2-link.7z", {"game/tool.exe": x86_jcc_code(200_000, 34)},
+     "-snl", "-m0=BCJ2", "-m1=LZMA2:d=64k:c=64k", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
+     "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4", links={"game/link": "tool.exe"})
 # 256 MiB of zeros, more than a block may hold in memory while it is decoded
 # on several threads (crates/core/tests/sevenz_memory.rs).
 ZEROS = {"game/zeros.bin": bytes(256 << 20)}

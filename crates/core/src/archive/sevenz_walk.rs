@@ -481,6 +481,12 @@ fn open_sides<R: Read + Seek>(
     rc.seek(SeekFrom::Start(layout.rc.start))
         .context("reading the 7z block")?;
     let mut rc = Counted::new(rc.take(layout.rc.len));
+    // A resumed walk reads these streams a second time: one that no longer
+    // decodes as far as the point says has changed since.
+    let changed = |e: anyhow::Error| match point {
+        Some(_) => anyhow::Error::new(ReadChanged),
+        None => e,
+    };
     let lzma = |mut r: R, side: &LzmaSide| -> Result<Counted<LzmaReader<io::Take<R>>>> {
         r.seek(SeekFrom::Start(side.span.start))
             .context("reading the 7z block")?;
@@ -493,16 +499,14 @@ fn open_sides<R: Read + Seek>(
                 .context("decoding a 7z block")?;
         Ok(Counted::new(reader))
     };
-    let mut call = lzma(call, &layout.call)?;
-    let mut jump = lzma(jump, &layout.jump)?;
+    let mut call = lzma(call, &layout.call).map_err(changed)?;
+    let mut jump = lzma(jump, &layout.jump).map_err(changed)?;
     if let Some(p) = point {
         let skip = |r: &mut dyn Read, n: u64| -> Result<()> {
-            let copied =
-                io::copy(&mut r.take(n), &mut io::sink()).context("decoding a 7z block")?;
-            if copied != n {
-                return Err(mismatch());
+            match io::copy(&mut r.take(n), &mut io::sink()) {
+                Ok(copied) if copied == n => Ok(()),
+                _ => Err(anyhow::Error::new(ReadChanged)),
             }
-            Ok(())
         };
         skip(&mut rc, p.sides[0].0)?;
         skip(&mut call, p.sides[1].0)?;
@@ -911,6 +915,8 @@ impl<R: Read + Seek> Walker<R> {
                     return Err(WrongLength("the 7z block ends before its files do").into());
                 }
                 if !b.decoder.ended_cleanly()
+                    || b.fed != b.layout.main_output
+                    || b.rc.pos != b.layout.rc.len
                     || b.call.pos != b.layout.call.unpack
                     || b.jump.pos != b.layout.jump.unpack
                 {
@@ -965,7 +971,7 @@ impl<R: Read + Seek> Walker<R> {
 
     /// Exactly `buf.len()` bytes of the block's output.
     fn read_exact_out(&mut self, buf: &mut [u8]) -> Result<()> {
-        if self.filter.is_none() {
+        if self.filter.is_none() && self.bcj2.is_none() {
             return self.decoder.read_exact(buf).context("decoding a 7z block");
         }
         let mut got = 0;

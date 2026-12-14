@@ -924,8 +924,19 @@ fn bcj2_stream(archive: &Archive, block: usize) -> Result<Bcj2Stream, Unmapped> 
         .ok_or_else(not)?;
     let packed =
         debug_numbers(debug_list(&debug, "packed_streams").ok_or_else(not)?).ok_or_else(not)?;
+    // Each coder's own count of inputs, in coder order, as the header
+    // declares them: BCJ2's four and one for each of the others.
+    let declared: Vec<&str> = debug
+        .split("num_in_streams: ")
+        .skip(1)
+        .map(|rest| rest.split(',').next().unwrap_or(""))
+        .collect();
+    let expected: Vec<String> = ids
+        .iter()
+        .map(|id| if *id == BCJ2 { "4" } else { "1" }.to_string())
+        .collect();
     let total_in = format!("total_input_streams: {inputs},");
-    if pairs.len() != 3 || packed.len() != 4 || !debug.contains(&total_in) {
+    if pairs.len() != 3 || packed.len() != 4 || !debug.contains(&total_in) || declared != expected {
         return Err(not());
     }
     let stream_at = |pack: usize| -> Option<(u64, u64)> {
@@ -1792,6 +1803,7 @@ mod tests {
             "delta-resets" => include_bytes!("fixtures/7z/delta-resets.7z"),
             "bcj2-ultra" => include_bytes!("fixtures/7z/bcj2-ultra.7z"),
             "bcj2-resets" => include_bytes!("fixtures/7z/bcj2-resets.7z"),
+            "bcj2-link" => include_bytes!("fixtures/7z/bcj2-link.7z"),
             _ => unreachable!(),
         }
     }
@@ -2066,6 +2078,7 @@ mod tests {
     fn a_bcj2_block_walks_from_every_main_point() {
         for (name, resets) in [
             ("bcj2-resets", true),
+            ("bcj2-link", true),
             ("bcj2-ultra", false),
             ("bcj2", false),
         ] {
@@ -2153,16 +2166,29 @@ mod tests {
                 let (rest, _) = walked(&mut w);
                 assert!(rest == whole[tar_pos as usize..], "{name}: at {tar_pos}");
 
-                // CALL read differently before the point than it did.
-                let mut changed = bytes.to_vec();
-                changed[l.call.span.start as usize + 1] ^= 0x01;
-                let resumed = sevenz_walk::Walker::with_sides(
-                    open(bytes, 0),
-                    Some(sides(&changed)),
-                    block(),
-                    Some(point),
-                );
-                assert!(resumed.is_err(), "{name}: at {tar_pos}, a changed CALL");
+                // RC, CALL or JUMP reading other bytes up to the point than
+                // the run that saved it read: the CRC-32 the point keeps of
+                // each (the last 4 of each 12 bytes at the window's end) no
+                // longer matches, and the resume is refused as such.
+                for side in 0..3 {
+                    let mut wrong = point.clone();
+                    let window = &mut wrong.stream.as_mut().unwrap().window;
+                    let at = window.len() - 36 + 12 * side + 8;
+                    window[at] ^= 0x01;
+                    let resumed = sevenz_walk::Walker::with_sides(
+                        open(bytes, 0),
+                        Some(sides(bytes)),
+                        block(),
+                        Some(&wrong),
+                    );
+                    match resumed {
+                        Err(e) => assert!(
+                            e.is::<sevenz_walk::ReadChanged>(),
+                            "{name}: at {tar_pos}, side {side}: {e:#}"
+                        ),
+                        Ok(_) => panic!("{name}: at {tar_pos}, side {side} was taken"),
+                    }
+                }
             }
         }
     }
