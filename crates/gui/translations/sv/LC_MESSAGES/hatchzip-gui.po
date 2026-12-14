@@ -922,3 +922,19 @@ msgstr "Förbereder en tillfällig kopia…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Det gick inte att öppna en tillfällig kopia. Arkivet ändrades inte."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Arkivet är en enda fil på {0} uppdelad på {1} volym. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+msgstr[1] "Arkivet är en enda fil på {0} uppdelad på {1} volymer. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "En fil på {0} i arkivet är uppdelad på {1} volym. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+msgstr[1] "En fil på {0} i arkivet är uppdelad på {1} volymer. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Arkivet är en enda fil på {0}. Dess utrymme i arkivet frigörs först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {1} eller packa upp till en annan enhet."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "En fil i arkivet är på {0}. Dess utrymme i arkivet frigörs först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {1} eller packa upp till en annan enhet."

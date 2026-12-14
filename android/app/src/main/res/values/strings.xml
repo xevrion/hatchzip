@@ -42,6 +42,13 @@
     <!-- A name as the archive has it, and the name it is extracted under. -->
     <string name="check_renamed_name">%1$s to %2$s</string>
     <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
+    <!-- One file across several parts of a split archive holds the space: its size, the parts, and how much more is needed. -->
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">One %1$s file in this archive is split across %2$d part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free %3$s more, or choose a folder on other storage.</item>
+        <item quantity="other">One %1$s file in this archive is split across %2$d parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free %3$s more, or choose a folder on other storage.</item>
+    </plurals>
+    <!-- The same for a file in an archive that is not split: its size and how much more is needed. -->
+    <string name="check_file_bound">One file in this archive is %1$s, and its space in the archive is only freed once all of it is out, so it needs room for all of it. Free %2$s more, or choose a folder on other storage.</string>
     <string name="check_kept_whole">This archive stays whole until the end.</string>
     <string name="check_kept_shared">The app that shared this archive doesn\'t let HatchZip keep access to it, so a stopped extraction couldn\'t go on. The archive is kept.</string>
     <string name="check_choose_folder">Choose another folder</string>

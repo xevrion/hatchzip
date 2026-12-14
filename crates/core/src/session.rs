@@ -1863,6 +1863,22 @@ pub struct SpacePlan {
     /// stays whole until the extraction completes: `needed` is room for
     /// every extracted file next to it.
     pub archive_kept_whole: bool,
+    /// The shortfall comes from one file that gives none of its archive
+    /// space back until all of it is out, such as a RAR file running across
+    /// every volume. Only when the plan does not fit and nothing else
+    /// explains it.
+    pub file_bound: Option<FileBound>,
+}
+
+/// One file that has to be extracted whole before any of the archive space
+/// it occupies is released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileBound {
+    pub size: u64,
+    /// The parts of a split archive it runs across, 1 when unsplit.
+    pub parts: usize,
+    /// It is everything the archive holds.
+    pub whole: bool,
 }
 
 impl SpacePlan {
@@ -2076,6 +2092,24 @@ pub fn plan(
     // Saturating: a reserve of u64::MAX, which a library caller could
     // still pass, means nothing fits rather than everything.
     let fits = free >= needed.saturating_add(keep_free);
+    let solid_block_bound = !fits
+        && !keep_archive
+        && !job.is_stream()
+        // A block that frees its space while it is extracted is not
+        // what holds the space.
+        && job.units.iter().enumerate().any(|(i, u)| {
+            u.items.len() > 1 && u.size() > free && job.streams_solid(i, reclaims).is_none()
+        });
+    // Only on the disk the archive frees space on: elsewhere nothing is
+    // given back, whatever the file.
+    let file_bound = (!fits
+        && !keep_archive
+        && reclaims
+        && !selected_volumes
+        && !job.is_stream()
+        && !solid_block_bound)
+        .then(|| job.file_bound(free, reclaims))
+        .flatten();
     Ok(SpacePlan {
         free,
         needed,
@@ -2087,15 +2121,9 @@ pub fn plan(
         in_place_needs,
         either: !resuming && !must_keep_selected,
         reclaims,
-        solid_block_bound: !fits
-            && !keep_archive
-            && !job.is_stream()
-            // A block that frees its space while it is extracted is not
-            // what holds the space.
-            && job.units.iter().enumerate().any(|(i, u)| {
-                u.items.len() > 1 && u.size() > free && job.streams_solid(i, reclaims).is_none()
-            }),
+        solid_block_bound,
         archive_kept_whole: !keep_archive && job.kept_whole(reclaims),
+        file_bound,
     })
 }
 

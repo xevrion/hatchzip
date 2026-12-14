@@ -922,3 +922,19 @@ msgstr "अस्थायी प्रति तैयार हो रही �
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "अस्थायी प्रति नहीं खोली जा सकी। आर्काइव में कोई बदलाव नहीं हुआ।"
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "यह आर्काइव {0} की एक ही फ़ाइल है, जो {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+msgstr[1] "यह आर्काइव {0} की एक ही फ़ाइल है, जो {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "इस आर्काइव में {0} की एक फ़ाइल {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+msgstr[1] "इस आर्काइव में {0} की एक फ़ाइल {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "यह आर्काइव {0} की एक ही फ़ाइल है। पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {1} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "इस आर्काइव में एक फ़ाइल {0} की है। पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {1} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"

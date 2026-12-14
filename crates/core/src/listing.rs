@@ -224,6 +224,7 @@ impl Listing {
                     .iter()
                     .any(|u| u.items.len() > 1 && u.size() > free),
             archive_kept_whole: false,
+            file_bound: None,
         })
     }
 }

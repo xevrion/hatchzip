@@ -589,6 +589,7 @@ mod tests {
             reclaims: true,
             solid_block_bound: false,
             archive_kept_whole: false,
+            file_bound: None,
         }
     }
 

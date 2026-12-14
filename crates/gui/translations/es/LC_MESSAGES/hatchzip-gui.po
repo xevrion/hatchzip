@@ -922,3 +922,19 @@ msgstr "Preparando una copia temporal…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "No se pudo abrir una copia temporal. El archivo no se modificó."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Este archivo es un único fichero de {0} repartido en {1} volumen. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera {2} más o extráelo en otra unidad."
+msgstr[1] "Este archivo es un único fichero de {0} repartido en {1} volúmenes. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera {2} más o extráelo en otra unidad."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Un fichero de {0} de este archivo está repartido en {1} volumen. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera {2} más o extráelo en otra unidad."
+msgstr[1] "Un fichero de {0} de este archivo está repartido en {1} volúmenes. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera {2} más o extráelo en otra unidad."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Este archivo es un único fichero de {0}. Su espacio en el archivo solo se libera cuando ha salido entero, así que necesita espacio para todo él. Libera {1} más o extráelo en otra unidad."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Un fichero de este archivo ocupa {0}. Su espacio en el archivo solo se libera cuando ha salido entero, así que necesita espacio para todo él. Libera {1} más o extráelo en otra unidad."

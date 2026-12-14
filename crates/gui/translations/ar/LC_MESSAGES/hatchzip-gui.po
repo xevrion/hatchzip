@@ -1010,3 +1010,27 @@ msgstr "جارٍ إعداد نسخة مؤقتة…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "تعذر فتح نسخة مؤقتة. لم يتغير الأرشيف."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "هذا الأرشيف ملف واحد بحجم {0} مقسّم على {1} جزء. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[1] "هذا الأرشيف ملف واحد بحجم {0} مقسّم على جزء واحد. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[2] "هذا الأرشيف ملف واحد بحجم {0} مقسّم على جزأين. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[3] "هذا الأرشيف ملف واحد بحجم {0} مقسّم على {1} أجزاء. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[4] "هذا الأرشيف ملف واحد بحجم {0} مقسّم على {1} جزءًا. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[5] "هذا الأرشيف ملف واحد بحجم {0} مقسّم على {1} جزء. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "ملف بحجم {0} في هذا الأرشيف مقسّم على {1} جزء. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[1] "ملف بحجم {0} في هذا الأرشيف مقسّم على جزء واحد. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[2] "ملف بحجم {0} في هذا الأرشيف مقسّم على جزأين. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[3] "ملف بحجم {0} في هذا الأرشيف مقسّم على {1} أجزاء. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[4] "ملف بحجم {0} في هذا الأرشيف مقسّم على {1} جزءًا. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+msgstr[5] "ملف بحجم {0} في هذا الأرشيف مقسّم على {1} جزء. لا يمكن حذف الأجزاء إلا بعد استخراج الملف كاملًا، لذا يلزم مكان للملف كله. حرّر {2} إضافية، أو استخرجه إلى محرك أقراص آخر."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "هذا الأرشيف ملف واحد بحجم {0}. لا تُحرَّر مساحته في الأرشيف إلا بعد استخراجه كاملًا، لذا يلزم مكان للملف كله. حرّر {1} إضافية، أو استخرجه إلى محرك أقراص آخر."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "أحد الملفات في هذا الأرشيف حجمه {0}. لا تُحرَّر مساحته في الأرشيف إلا بعد استخراجه كاملًا، لذا يلزم مكان للملف كله. حرّر {1} إضافية، أو استخرجه إلى محرك أقراص آخر."
