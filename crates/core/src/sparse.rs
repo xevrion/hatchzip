@@ -44,9 +44,10 @@ impl Image {
     /// run punched. The first append here backs all of that hole with
     /// blocks again, so it is reclaimed then like a run punched on this
     /// handle. At any other point the partial unit before it was written
-    /// as data, so the filesystem reports no hole and nothing is taken. Only whole units inside what the
-    /// filesystem reports as unallocated before the journaled point are
-    /// taken: they read as zeros and nothing writes there again.
+    /// as data, so the filesystem reports no hole and nothing is taken.
+    /// Only whole units inside what the filesystem reports as unallocated
+    /// before the journaled point are taken: they read as zeros and
+    /// nothing writes there again.
     fn resumed(&mut self, hole: u64, done: u64) {
         let unit = self.unit as u64;
         let run = hole.next_multiple_of(unit)..done / unit * unit;

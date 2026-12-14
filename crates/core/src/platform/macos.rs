@@ -490,7 +490,13 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
                 }
                 return Ok(false);
             }
-            _ => return Err(e),
+            _ => {
+                // The sparse writer turns punching off on this too, silently.
+                if cfg!(debug_assertions) {
+                    eprintln!("hatchzip: F_PUNCHHOLE failed for {len} bytes at {off}: {e}");
+                }
+                return Err(e);
+            }
         }
     }
 }
@@ -502,6 +508,11 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
 /// filesystem can't say. The file's position is put back where it was, as
 /// the caller writes from there next, and only failing that is an error.
 pub(super) fn hole_before(file: &File, end: u64) -> io::Result<Option<u64>> {
+    // Only APFS was measured to back an old hole again, and only its answers
+    // are trusted with a punch.
+    if !on_apfs(file) {
+        return Ok(None);
+    }
     let fd = file.as_raw_fd();
     let was = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
     if was == -1 {
@@ -536,7 +547,27 @@ fn first_hole_byte(file: &File, end: u64) -> io::Result<u64> {
             lo = mid + 1;
         }
     }
+    // A second opinion from the other direction: a hole really starts at
+    // `lo`. Anything else and nothing is punched.
+    if lo < end {
+        let at = i64::try_from(lo).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let hole = unsafe { libc::lseek(file.as_raw_fd(), at, libc::SEEK_HOLE) };
+        if hole != at {
+            return Err(io::Error::other("SEEK_HOLE disagrees with SEEK_DATA"));
+        }
+    }
     Ok(lo)
+}
+
+fn on_apfs(file: &File) -> bool {
+    // SAFETY: all zeros is a valid `statfs`, which the call fills.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return false;
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    kind.to_bytes() == b"apfs"
 }
 
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
