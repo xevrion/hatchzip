@@ -1597,7 +1597,12 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         }
         fs::remove_file(&part)?;
     }
-    let mut file = create_new_no_follow(&part).map_err(|e| match e.kind() {
+    stage_text_link(&part, text.as_bytes())?;
+    fs::rename(&part, link)
+}
+
+fn stage_text_link(part: &Path, text: &[u8]) -> io::Result<()> {
+    let mut file = create_new_no_follow(part).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => io::Error::new(
             e.kind(),
             format!(
@@ -1610,14 +1615,14 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     // Flushed before the rename, as an extracted file is, so a power cut
     // can't leave the link's name on text that never reached the disk. The
     // name itself is flushed by the caller.
-    let written = io::Write::write_all(&mut file, text.as_bytes())
-        .and_then(|()| super::flush_link_copy(&file));
+    let written =
+        io::Write::write_all(&mut file, text).and_then(|()| super::flush_link_copy(&file));
     drop(file);
     if let Err(e) = written {
-        let _ = fs::remove_file(&part);
+        let _ = fs::remove_file(part);
         return Err(e);
     }
-    fs::rename(&part, link)
+    Ok(())
 }
 
 /// Whether the file at `path` is the link this run made: the text
@@ -1656,12 +1661,15 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// [`create_symlink`] where nothing is, failing with `AlreadyExists` where
 /// something is.
 pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
-    use std::io::Write;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(link)?
-        .write_all(target.to_string_lossy().as_bytes())
+    // In a shared folder neither an existing part nor a file that appears
+    // at the final name while the text is being flushed belongs to us.
+    let part = crate::engine::part_path(link);
+    stage_text_link(&part, target.to_string_lossy().as_bytes())?;
+    if let Err(e) = rename_no_replace(&part, link) {
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Makes a real link at `link` to the folder `target`, for tests, which
@@ -2288,6 +2296,29 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_new_text_link_replaces_neither_a_part_nor_a_final_file() {
+        use std::{fs, io, path::Path};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = Path::new("target");
+        for name in ["part", "final"] {
+            let link = dir.path().join(name);
+            let part = crate::engine::part_path(&link);
+            let (there, absent) = if name == "part" {
+                (&part, &link)
+            } else {
+                (&link, &part)
+            };
+            // Even a prefix of the same target is not ours in a shared folder.
+            fs::write(there, b"tar").unwrap();
+            let err = super::create_symlink_new(&link, target).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(there).unwrap(), b"tar");
+            assert!(!absent.exists());
+        }
+    }
 
     /// A name's length as the 255 a name may have counts it: UTF-16 units.
     #[test]
