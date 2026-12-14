@@ -12,9 +12,12 @@ on:
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
-  # Not on pull requests: it takes a quarter of an hour, isn't a required
-  # check, and its findings land in code scanning either way. A pull request
-  # gets analysed once it's on main.
+  # Every pull request, with no path filter: a finding shows on the pull
+  # request before it merges, and OpenSSF Scorecard's SAST check counts only
+  # merged pull requests that ran it. It takes about a quarter of an hour and
+  # isn't a required check, so nothing waits on it.
+  pull_request:
+    branches: [main]
   # Nightly, so new queries run against code that hasn't changed.
   schedule:
     - cron: '41 5 * * *'
