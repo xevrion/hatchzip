@@ -226,8 +226,8 @@ fn open(
             // Small files decode in a moment; say nothing then.
             if size >= 64 << 20 && !QUIET.load(Ordering::Relaxed) {
                 eprintln!(
-                    "Checking the password by decoding '{}' ({}). This archive has no password \
-                     check value, so this may take a while.",
+                    "Checking the password by decoding '{}' ({}). Nothing in this archive \
+                     proves it sooner, so this may take a while.",
                     shown_path(file),
                     human(size)
                 );
