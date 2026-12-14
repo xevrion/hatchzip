@@ -4,11 +4,13 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use hatchzip_core::archive::storage::Reads;
+use hatchzip_core::archive::names::NameEncoding;
+use hatchzip_core::archive::storage::{self, Reads};
 use hatchzip_core::engine::Job;
 use hatchzip_core::human;
 use hatchzip_core::session::{self, Output, State, display_name};
@@ -19,6 +21,8 @@ use slint::{CloseRequestResponse, ComponentHandle, LogicalPosition, ModelRc, Tim
 use crate::backend::Drops;
 use crate::drag::{self, Drag, Dragged};
 use crate::entries::{self, Entries, EntriesModel};
+use crate::open_entry;
+use crate::progress::{self, Progress};
 use crate::runner::Runner;
 use crate::settings::{self, AfterExtracting, Appearance, Destination, Settings};
 use crate::settings_window as sw;
@@ -70,17 +74,20 @@ struct Loaded {
     output: PathBuf,
     job: Option<Job>,
     password: Option<String>,
+    /// What a ZIP's names without the UTF-8 flag were read as, if it has
+    /// any.
+    names: Option<NameEncoding>,
 }
 
-#[cfg(feature = "rar")]
-struct RarSelection {
+struct PartSelection {
     archive: PathBuf,
     selected: Vec<PathBuf>,
     password: Option<String>,
+    /// The encoding picked for a ZIP's names, detected when `None`.
+    names: Option<NameEncoding>,
 }
 
-#[cfg(feature = "rar")]
-impl RarSelection {
+impl PartSelection {
     fn load(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
         let (primary, paths) = session::locate(&self.archive)?;
         let name = primary
@@ -98,7 +105,7 @@ impl RarSelection {
             )? {
                 return Ok(loaded_state(state, name, self.password.clone()));
             }
-            return load(&self.archive, &mut self.password, reads);
+            return load(&self.archive, &mut self.password, None, reads);
         }
         let state = session::open_selected_volumes_encrypted(
             &paths,
@@ -107,35 +114,97 @@ impl RarSelection {
             None,
             session::VolumeOpenMode::Preview,
             &mut self.password,
+            self.names,
             reads,
             |wrong| crate::password::ask(&name, wrong),
         )?;
         Ok(loaded_state(state, name, self.password.clone()))
     }
+
+    /// Opens the archive with the parts picked so far, if any.
+    fn open(&mut self, reads: &Arc<Reads>) -> Result<Loaded> {
+        let result = if self.selected.is_empty() {
+            load(&self.archive, &mut self.password, self.names, reads)
+        } else {
+            self.load(reads)
+        };
+        result.map_err(|error| self.ends_early(error))
+    }
+
+    /// A set whose names don't say how many parts it has, found next to its
+    /// first part and not reading whole, may go on in a part kept somewhere
+    /// else, which is then worth asking for. With parts picked, the engine
+    /// says so itself.
+    fn ends_early(&self, error: anyhow::Error) -> anyhow::Error {
+        use hatchzip_core::archive::{
+            MissingVolume, MovedVolume, PartsEndEarly, named_format, parts_in_one_folder,
+            parts_in_one_folder_only, reads_cut_short,
+        };
+
+        // Only data that ends early points at a part kept elsewhere. Damage,
+        // a method or layout HatchZip refuses, a password, or a file the
+        // system would not let it read say what they are, unchanged.
+        if !self.selected.is_empty()
+            || !reads_cut_short(&error)
+            || error.is::<MissingVolume>()
+            || error.is::<MovedVolume>()
+            || error.is::<PartsEndEarly>()
+        {
+            return error;
+        }
+        // Only for a set whose name claims an archive format: anything else
+        // named `.001` is no archive to ask more parts of.
+        let Some((primary, format, next)) = session::locate(&self.archive)
+            .ok()
+            .filter(|(_, paths)| !paths.exists())
+            .and_then(|(primary, _)| {
+                let format = named_format(&primary)?;
+                let next = storage::part_after_found(&primary)?;
+                Some((primary, format, next))
+            })
+        else {
+            return error;
+        };
+        // Its parts can't be picked from other folders, so asking for one
+        // would only end in this.
+        if parts_in_one_folder_only(format) {
+            return error.context(parts_in_one_folder(&primary, format));
+        }
+        error.context(PartsEndEarly { next })
+    }
 }
 
 /// Runs on a worker thread; an encrypted archive asks for its password
-/// through the window.
-fn load(archive: &Path, password: &mut Option<String>, reads: &Arc<Reads>) -> Result<Loaded> {
+/// through the window. `names` is the encoding picked for a ZIP's names,
+/// detected when `None`.
+fn load(
+    archive: &Path,
+    password: &mut Option<String>,
+    names: Option<NameEncoding>,
+    reads: &Arc<Reads>,
+) -> Result<Loaded> {
     let (primary, paths) = session::locate(archive)?;
     let file_name = primary
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let (state, used_password) = session::open_encrypted(
+    let (state, used_password) = session::open_encrypted_noting(
         &primary,
         &paths,
         Output::Default,
         None,
         false,
         password.clone(),
+        names,
+        session::Volumes::default(),
         reads,
         |wrong| {
             let entered = crate::password::ask(&file_name, wrong);
             *password = entered.clone();
             entered
         },
+        |_, _| {},
     )?;
     Ok(loaded_state(state, file_name, used_password))
 }
@@ -175,9 +244,28 @@ fn loaded_state(state: State, file_name: String, password: Option<String>) -> Lo
         kept,
         selected,
         output,
+        names: job.as_ref().and_then(Job::name_encoding),
         job,
         password,
     }
+}
+
+/// The rows chosen for "Extract selected…", kept while its folder picker is
+/// open.
+struct Only {
+    paths: Vec<PathBuf>,
+    /// The encoding picked when they were chosen; `None` detects it.
+    names: Option<NameEncoding>,
+    /// What the tree's names were read as then, which the paths are in.
+    shown: Option<NameEncoding>,
+}
+
+/// The place of `names` in the encoding list, which follows
+/// [`NameEncoding::ALL`]; -1 hides the list.
+fn names_index(names: Option<NameEncoding>) -> i32 {
+    names
+        .and_then(|n| NameEncoding::ALL.iter().position(|&e| e == n))
+        .map_or(-1, |i| i as i32)
 }
 
 /// Plan threads lock it while they work; the UI thread only swaps in a new
@@ -202,6 +290,12 @@ struct Summary {
 struct App {
     ui: slint::Weak<MainWindow>,
     entries: RefCell<Option<Rc<EntriesModel>>>,
+    /// The copies that can be reused while the current archive is open,
+    /// least recently opened first.
+    open_copies: RefCell<Vec<(open_entry::Plan, open_entry::Opened)>>,
+    /// Copies no longer in the cache can still be in use by a viewer.
+    retained_copies: RefCell<Vec<open_entry::Opened>>,
+    stop_preview: Arc<AtomicBool>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
     name: RefCell<String>,
@@ -214,6 +308,9 @@ struct App {
     /// Where a fresh archive goes next to itself, before the default
     /// destination in Settings applies.
     next_to: RefCell<PathBuf>,
+    /// The archive opened extracts to one file, which `next_to` is the
+    /// folder of, not a folder named after the archive.
+    one_file: Cell<bool>,
     /// The person picked this archive's folder with Browse, so a change of
     /// the default destination leaves it alone.
     output_chosen: Cell<bool>,
@@ -231,8 +328,16 @@ struct App {
     settings_window: RefCell<Option<SettingsWindow>>,
     /// The password that opened the current archive, for this process only.
     password: RefCell<Option<String>>,
-    #[cfg(feature = "rar")]
-    rar_volumes: RefCell<Vec<PathBuf>>,
+    /// The encoding the person picked for the current archive's names, which
+    /// a fresh extraction and a drag read them as; `None` while detected.
+    names: Cell<Option<NameEncoding>>,
+    /// What the tree's names were read as, which the list shows.
+    shown_names: Cell<Option<NameEncoding>>,
+    /// The pick the tree was read with, `None` when detected.
+    shown_pick: Cell<Option<NameEncoding>>,
+    /// A pick's reading of the names is under way.
+    reading_names: Cell<bool>,
+    picked_parts: RefCell<Vec<PathBuf>>,
     settings: RefCell<Settings>,
     /// Where settings are saved; `None` keeps them in memory, for tests.
     settings_file: Option<PathBuf>,
@@ -292,19 +397,20 @@ impl Packing {
 
 /// Answers the folder picker of "Extract selected…" in tests.
 type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
-#[cfg(feature = "rar")]
-type RarAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
+type PartAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
+type TestOpener = Box<dyn FnOnce(&Path) -> Result<()> + Send>;
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
     /// Answers the folder picker of "Extract selected…" instead of a dialog.
     static PICKED: RefCell<Option<FolderAnswer>> = const { RefCell::new(None) };
-    #[cfg(feature = "rar")]
-    static PICKED_RAR: RefCell<Option<RarAnswer>> = const { RefCell::new(None) };
+    /// Answers the prompt for a missing part instead of a dialog.
+    static PICKED_PART: RefCell<Option<PartAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
+    static TEST_OPENER: RefCell<Option<TestOpener>> = const { RefCell::new(None) };
 }
 
 /// Makes "Extract selected…" take its folder from `answer` instead of
@@ -313,16 +419,21 @@ pub fn answer_folder_picker(answer: impl Fn() -> Option<PathBuf> + 'static) {
     PICKED.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 
-/// Answers the missing RAR volume picker in a test without a native dialog.
-#[cfg(feature = "rar")]
-pub fn answer_rar_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
-    PICKED_RAR.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
+/// Answers the prompt for a missing part in a test without a native dialog.
+pub fn answer_part_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
+    PICKED_PART.with(|p| *p.borrow_mut() = Some(Box::new(answer)));
 }
 /// Hands the paths of every drag out of the tree to `watch` instead of
 /// starting one with the system, which a test without a display can't
 /// drop anywhere.
 pub fn watch_drags(watch: impl Fn(Vec<String>) + 'static) {
     DRAGGED.with(|d| *d.borrow_mut() = Some(Box::new(watch)));
+}
+
+/// Substitutes the system launcher for the next preview in a window test.
+#[doc(hidden)]
+pub fn watch_opened_entry(open: impl FnOnce(&Path) -> Result<()> + Send + 'static) {
+    TEST_OPENER.with(|test| *test.borrow_mut() = Some(Box::new(open)));
 }
 
 /// The system's drag of entries out of the tree is over. It kept the
@@ -344,14 +455,15 @@ pub(crate) fn drag_ended() {
 pub(crate) fn drag_failed(error: anyhow::Error) {
     post(move |app| {
         let ui = app.ui();
-        let text = if error.is::<drag::NoSpace>() {
-            ui.global::<Messages>()
-                .invoke_task_heading(Phase::NoSpace, false, false, "".into())
-                .to_string()
+        if let Some(space) = error.downcast_ref::<drag::NoSpace>() {
+            let messages = ui.global::<Messages>();
+            let text = messages.invoke_task_no_space(human(space.short()).into());
+            let detail =
+                messages.invoke_drag_no_space_where(space.folder.display().to_string().into());
+            app.notify_with_detail(&text, &detail, true);
         } else {
-            sentence(&format!("{error:#}"))
-        };
-        app.notify(&text, true);
+            app.notify(&sentence(&format!("{error:#}")), true);
+        }
     });
 }
 
@@ -366,16 +478,24 @@ fn post(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     });
 }
 
-pub fn run(archive: Option<PathBuf>, drops: Rc<Drops>) -> Result<()> {
+/// With `pick_pack`, the window opens asking for a folder to pack.
+pub fn run(archive: Option<PathBuf>, pick_pack: bool, drops: Rc<Drops>) -> Result<()> {
     let file = settings::file();
     let saved = file.as_deref().map(Settings::load_from).unwrap_or_default();
     let ui = build(archive, &drops, saved, file)?;
+    if pick_pack {
+        Timer::single_shot(Duration::ZERO, || {
+            with_app(|app| app.pick_pack_folder());
+        });
+    }
     // Opening only reads, so it needn't wait for the first frame like a
     // task does; this only arms the switch to software drawing.
     crate::backend::when_drawn(ui.window(), || {});
     std::thread::spawn(drag::clean_stale);
     let ran = ui.run();
-    APP.with(|a| a.borrow_mut().take());
+    if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
+        app.close_previews();
+    }
     // The file manager copies dropped entries from there; it is done by now.
     drag::cleanup();
     ran?;
@@ -409,8 +529,10 @@ pub fn build(
     }
 
     let weak = ui.as_weak();
+    let icon = Progress::install(ui.window());
     let runner = Runner::install(move |task: &Task| {
         if let Some(ui) = weak.upgrade() {
+            icon.show(ui.window(), task);
             // Through `show_task`: it also keeps File > Open in step with
             // whether the run is writing.
             show_task(&ui, text::localize(task, &ui.global::<Messages>()));
@@ -422,9 +544,18 @@ pub fn build(
             }
         }
     });
+    let weak = ui.as_weak();
+    runner.when_ended(move || {
+        if let Some(ui) = weak.upgrade() {
+            progress::ask_attention(ui.window());
+        }
+    });
     let app = Rc::new(App {
         ui: ui.as_weak(),
         entries: RefCell::new(None),
+        open_copies: RefCell::default(),
+        retained_copies: RefCell::default(),
+        stop_preview: Arc::new(AtomicBool::new(false)),
         runner,
         archive: RefCell::new(None),
         name: RefCell::new(String::new()),
@@ -433,6 +564,7 @@ pub fn build(
         selected_run: Cell::new(false),
         output: RefCell::new(PathBuf::new()),
         next_to: RefCell::new(PathBuf::new()),
+        one_file: Cell::new(false),
         output_chosen: Cell::new(false),
         keep_free: Cell::new(settings.keep_free),
         job: RefCell::default(),
@@ -441,8 +573,11 @@ pub fn build(
         about: RefCell::new(None),
         settings_window: RefCell::new(None),
         password: RefCell::new(None),
-        #[cfg(feature = "rar")]
-        rar_volumes: RefCell::default(),
+        names: Cell::new(None),
+        shown_names: Cell::new(None),
+        shown_pick: Cell::new(None),
+        reading_names: Cell::new(false),
+        picked_parts: RefCell::default(),
         settings: RefCell::new(settings),
         settings_file,
         notice_timer: Timer::default(),
@@ -483,8 +618,16 @@ pub fn build(
         // Reading the registry or the menu folders is disk work; the box
         // fills in a moment later.
         std::thread::spawn(|| {
-            let on =
-                hatchzip_shell::Dirs::current().is_ok_and(|d| hatchzip_shell::is_registered(&d));
+            let dirs = hatchzip_shell::Dirs::current();
+            let mut on = dirs.as_ref().is_ok_and(hatchzip_shell::is_registered);
+            // Entries from before an update that added more: installers
+            // re-register on Windows, but nothing does on macOS and Linux.
+            if platform::REPAIRS_SHELL_MENU
+                && !on
+                && dirs.as_ref().is_ok_and(hatchzip_shell::is_outdated)
+            {
+                on = shell::register().is_ok();
+            }
             post(move |app| {
                 if !app.shell_touched.get() {
                     app.ui().set_shell_menu_on(on);
@@ -543,6 +686,15 @@ fn with_app(f: impl FnOnce(&Rc<App>)) {
     }
 }
 
+/// How many rows "Extract selected…" takes, under the tree.
+fn show_chosen(ui: &MainWindow, count: usize) {
+    ui.set_selection_count(plural_count(count));
+    ui.set_selection_text(
+        ui.global::<Messages>()
+            .invoke_selection_count(text::count(count).into(), plural_count(count)),
+    );
+}
+
 fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_navigate_entry(move |row, right| {
@@ -571,17 +723,30 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
             (Some(tree), Ok(index)) => tree.choose(index, mode),
             _ => return,
         };
+        show_chosen(&a.ui(), count);
+    });
+    let a = app.clone();
+    ui.on_filter_entries(move |query| {
+        let Some((count, filtering)) = a
+            .entries
+            .borrow()
+            .as_ref()
+            .map(|tree| (tree.filter(&query), tree.filtering()))
+        else {
+            return;
+        };
         let ui = a.ui();
-        ui.set_selection_count(plural_count(count));
-        ui.set_selection_text(
-            ui.global::<Messages>()
-                .invoke_selection_count(text::count(count).into(), plural_count(count)),
-        );
+        ui.set_filtering(filtering);
+        show_chosen(&ui, count);
     });
     let a = app.clone();
     ui.on_drag_entries(move |row| a.drag_out(row));
     let a = app.clone();
     ui.on_extract_selected(move || a.extract_selected());
+    let a = app.clone();
+    ui.on_open_entry(move |row| a.open_entry(row));
+    let a = app.clone();
+    ui.on_names_chosen(move |index| a.choose_names(index));
     let a = app.clone();
     ui.on_open_archive(move || a.pick_archive());
     let a = app.clone();
@@ -658,12 +823,14 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_quit(move || {
         if a.runner.may_close() && a.pack_may_close() {
+            a.close_previews();
             let _ = slint::quit_event_loop();
         }
     });
     let a = app.clone();
     ui.window().on_close_requested(move || {
         if a.runner.may_close() && a.pack_may_close() {
+            a.close_previews();
             let _ = slint::quit_event_loop();
             CloseRequestResponse::HideWindow
         } else {
@@ -688,14 +855,25 @@ impl App {
     }
 
     fn open(&self, path: PathBuf) {
-        if self.runner.running() || self.packing.running() {
+        self.open_with(path, None);
+    }
+
+    /// Opens `path`, reading a ZIP's names that are not UTF-8 as `names`,
+    /// or as detected when `None`. A pick is a second look at the archive
+    /// already open, so the folder chosen for it stays.
+    fn open_with(&self, path: PathBuf, names: Option<NameEncoding>) {
+        if self.runner.running() || self.packing.running() || self.ui().get_open_entry_preparing() {
             return;
         }
+        // Whatever opens next, a folder to pack or another look at an
+        // archive, overtakes a reading of the names under way.
+        self.reading_names.set(false);
         // A folder dropped on the window is one to pack.
         if path.is_dir() {
             self.open_pack(path);
             return;
         }
+        self.invalidate_preview_cache();
         self.runner.clear_queue();
         self.runner.forget_request();
         let ui = self.ui();
@@ -707,6 +885,7 @@ impl App {
         ui.set_plan(PlanView::default());
         ui.set_entries(ModelRc::default());
         ui.set_selection_count(0);
+        ui.set_filtering(false);
         *self.entries.borrow_mut() = None;
         ui.set_archive_name(
             path.file_name()
@@ -737,6 +916,9 @@ impl App {
             });
         // Opening the same archive again, after a run, needn't ask again.
         let same = self.archive.borrow().as_ref() == Some(&path);
+        if !same {
+            ui.set_filter_text("".into());
+        }
         let password = if same {
             self.password
                 .borrow()
@@ -747,82 +929,92 @@ impl App {
         };
         *self.archive.borrow_mut() = Some(path.clone());
         *self.job.borrow_mut() = SharedJob::default();
-        self.output_chosen.set(false);
+        if names.is_none() {
+            self.output_chosen.set(false);
+        }
+        self.names.set(names);
+        self.shown_names.set(None);
+        ui.set_names_index(-1);
 
-        #[cfg(feature = "rar")]
         let selected = {
-            let previous = self.rar_volumes.take();
+            let previous = self.picked_parts.take();
             if same { previous } else { Vec::new() }
         };
         std::thread::spawn(move || {
-            #[cfg(not(feature = "rar"))]
-            let mut password = password;
-            #[cfg(not(feature = "rar"))]
-            let result = load(&path, &mut password, &reads);
-            #[cfg(feature = "rar")]
-            let mut selection = RarSelection {
+            let mut selection = PartSelection {
                 archive: path,
                 selected,
                 password,
+                names,
             };
-            #[cfg(feature = "rar")]
-            let result = if selection.selected.is_empty() {
-                load(&selection.archive, &mut selection.password, &reads)
-            } else {
-                selection.load(&reads)
-            };
-            post(move |app| {
-                #[cfg(feature = "rar")]
-                app.rar_loaded(generation, selection, result);
-                #[cfg(not(feature = "rar"))]
-                app.loaded(generation, result);
-            });
+            let result = selection.open(&reads);
+            post(move |app| app.parts_loaded(generation, selection, result));
         });
     }
 
-    #[cfg(feature = "rar")]
-    fn rar_loaded(&self, generation: u64, selection: RarSelection, result: Result<Loaded>) {
+    fn parts_loaded(&self, generation: u64, selection: PartSelection, result: Result<Loaded>) {
         if generation != self.generation.get() {
             return;
         }
         match result {
             Err(error) => {
-                use hatchzip_core::archive::{MissingVolume, MovedVolume};
+                use hatchzip_core::archive::{
+                    MissingVolume, MovedVolume, PartsEndEarly, RAR, named_format,
+                };
 
-                let expected = error
+                // RAR volumes say themselves whether more follow; the engine's
+                // advice about a next part is for the command line there.
+                let rar = named_format(&storage::first_volume(&selection.archive)) == Some(RAR);
+                // A part the engine knows is missing, or the one a set that
+                // ends early would read next, which may not exist: the
+                // archive may be damaged instead.
+                let wanted = error
                     .downcast_ref::<MissingVolume>()
-                    .map(|missing| &missing.expected)
+                    .map(|missing| (missing.expected.clone(), false))
                     .or_else(|| {
                         error
                             .downcast_ref::<MovedVolume>()
-                            .map(|moved| &moved.expected)
+                            .map(|moved| (moved.expected.clone(), false))
+                    })
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<PartsEndEarly>()
+                            .filter(|_| !rar)
+                            .map(|early| (early.next.clone(), true))
                     });
-                if let Some(expected) = expected {
+                if let Some((expected, guessed)) = wanted {
                     self.loading_timer.stop();
-                    self.pick_rar_volume(generation, selection, expected.clone());
+                    self.pick_part(generation, selection, expected, guessed.then_some(error));
                 } else {
                     self.loaded(generation, Err(error));
                 }
             }
             Ok(loaded) => {
-                *self.rar_volumes.borrow_mut() = selection.selected;
+                *self.picked_parts.borrow_mut() = selection.selected;
                 self.loaded(generation, Ok(loaded));
             }
         }
     }
 
-    #[cfg(feature = "rar")]
-    fn pick_rar_volume(&self, generation: u64, selection: RarSelection, expected: PathBuf) {
-        let answer = PICKED_RAR.with(|p| p.borrow().as_ref().map(|answer| answer(&expected)));
+    /// `guessed` is why the archive did not open when the part asked for
+    /// is only the one it would read next, shown if none is picked.
+    fn pick_part(
+        &self,
+        generation: u64,
+        selection: PartSelection,
+        expected: PathBuf,
+        guessed: Option<anyhow::Error>,
+    ) {
+        let answer = PICKED_PART.with(|p| p.borrow().as_ref().map(|answer| answer(&expected)));
         if let Some(answer) = answer {
-            self.rar_picked(generation, selection, expected, answer);
+            self.part_picked(generation, selection, expected, guessed, answer);
             return;
         }
         let ui = self.ui();
         let name = expected.file_name().unwrap_or_default().to_string_lossy();
         let title = ui
             .global::<Messages>()
-            .invoke_select_rar_volume(name.as_ref().into());
+            .invoke_select_part(name.as_ref().into());
         ui.set_loading_detail(title.clone());
         let mut dialog = rfd::AsyncFileDialog::new()
             .set_title(title.as_str())
@@ -842,47 +1034,75 @@ impl App {
                 .await
                 .map(|file| file.path().to_path_buf());
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
-                app.rar_picked(generation, selection, expected, answer);
+                app.part_picked(generation, selection, expected, guessed, answer);
             }
         });
     }
 
-    #[cfg(feature = "rar")]
-    fn rar_picked(
+    fn part_picked(
         &self,
         generation: u64,
-        mut selection: RarSelection,
+        mut selection: PartSelection,
         expected: PathBuf,
+        guessed: Option<anyhow::Error>,
         answer: Option<PathBuf>,
     ) {
         if generation != self.generation.get() {
             return;
         }
-        // Keep the earlier picks if the next choice is cancelled or fails to open.
-        self.rar_volumes
-            .borrow_mut()
-            .clone_from(&selection.selected);
-        let Some(path) =
-            answer.filter(|path| path.is_file() && path.file_name() == expected.file_name())
+        // Picks are kept only for an open that succeeds: one that did not
+        // may be a part of another archive with the same name, and keeping it
+        // would blame every later attempt on the part asked for after it.
+        let same_name = |path: &Path| {
+            expected
+                .file_name()
+                .is_some_and(|wanted| storage::same_part_name(path, wanted))
+        };
+        let Some(path) = answer
+            .clone()
+            .filter(|path| path.is_file() && same_name(path))
         else {
             let ui = self.ui();
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
-            ui.set_error_text(
-                ui.global::<Messages>()
-                    .invoke_rar_volume_needed(name.as_ref().into()),
-            );
+            let messages = ui.global::<Messages>();
+            match (answer, guessed) {
+                // A file was picked, but not the part asked for: say so,
+                // rather than that the part is still missing.
+                (Some(wrong), _) => {
+                    // A dialog hands back a file, which has a name; the
+                    // whole path says as much should it not.
+                    let picked = match wrong.file_name() {
+                        Some(name) => name.to_string_lossy(),
+                        None => wrong.to_string_lossy(),
+                    };
+                    ui.set_error_text(
+                        messages
+                            .invoke_part_wrong_file(picked.as_ref().into(), name.as_ref().into()),
+                    );
+                    ui.set_error_detail("".into());
+                }
+                // The set may have no such part: say why it did not open,
+                // in the engine's words, under the advice.
+                (None, Some(error)) => {
+                    ui.set_error_text(messages.invoke_part_not_found(name.as_ref().into()));
+                    let why: Vec<String> = error.chain().skip(1).map(|e| e.to_string()).collect();
+                    ui.set_error_detail(sentence(&why.join(": ")).into());
+                }
+                (None, None) => {
+                    ui.set_error_text(messages.invoke_part_needed(name.as_ref().into()));
+                    ui.set_error_detail("".into());
+                }
+            }
             ui.set_screen(Screen::Error);
             return;
         };
-        selection
-            .selected
-            .retain(|p| p.file_name() != path.file_name());
+        selection.selected.retain(|p| !same_name(p));
         selection.selected.push(path);
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
-            let result = selection.load(&Default::default());
-            post(move |app| app.rar_loaded(generation, selection, result));
+            let result = selection.open(&Default::default());
+            post(move |app| app.parts_loaded(generation, selection, result));
         });
     }
 
@@ -897,6 +1117,18 @@ impl App {
             Ok(l) => l,
             Err(e) => {
                 ui.set_error_text(sentence(&format!("{e:#}")).into());
+                ui.set_error_detail("".into());
+                // Names refused as a ZIP's were read: the list goes under
+                // the error, so another reading can be tried. So it does
+                // after a pick that failed for another reason, such as a
+                // password prompt cancelled, to try again.
+                let refused = e
+                    .chain()
+                    .find_map(|c| c.downcast_ref::<hatchzip_core::archive::NameRefused>())
+                    .and_then(|r| r.1)
+                    .or(self.names.get());
+                ui.set_names_index(names_index(refused));
+                ui.set_names_locked(false);
                 ui.set_screen(Screen::Error);
                 return;
             }
@@ -916,10 +1148,13 @@ impl App {
         });
         self.show_summary();
         let tree = Rc::new(EntriesModel::new(loaded.entries));
+        // The same archive read again keeps what the filter box says.
+        let chosen = tree.filter(&ui.get_filter_text());
+        ui.set_filtering(tree.filtering());
         ui.set_entries(ModelRc::from(tree.clone()));
         *self.entries.borrow_mut() = Some(tree);
         ui.set_mode(loaded.mode);
-        ui.set_relocated_rar(loaded.mode == Mode::Fresh && !self.selected_rar().is_empty());
+        ui.set_relocated_parts(loaded.mode == Mode::Fresh && !self.selected_parts().is_empty());
         ui.set_kept_only(
             loaded.mode == Mode::Fresh
                 && loaded
@@ -928,11 +1163,25 @@ impl App {
                     .is_some_and(Job::selected_volumes_require_keep),
         );
         ui.set_kept_run(loaded.kept);
-        ui.set_selection_count(0);
+        show_chosen(&ui, chosen);
+        self.shown_names.set(loaded.names);
+        self.shown_pick.set(self.names.get());
+        ui.set_names_index(names_index(loaded.names));
+        ui.set_names_locked(loaded.mode != Mode::Fresh);
         self.selected_run.set(loaded.selected);
-        // A half-extracted archive goes on where it started.
+        // A half-extracted archive goes on where it started, and a fresh
+        // one where the person sent it before its names were read again.
+        let one_file = loaded
+            .job
+            .as_ref()
+            .is_some_and(|j| hatchzip_core::archive::extracts_one_file(j.format_name));
+        self.one_file.set(one_file);
         let output = match loaded.mode {
-            Mode::Fresh => self.settings.borrow().output_for(&loaded.output),
+            Mode::Fresh if self.output_chosen.get() => self.output.borrow().clone(),
+            Mode::Fresh => self
+                .settings
+                .borrow()
+                .output_for_archive(&loaded.output, one_file),
             _ => loaded.output.clone(),
         };
         ui.set_output(output.display().to_string().into());
@@ -944,6 +1193,109 @@ impl App {
         *self.next_to.borrow_mut() = loaded.output;
         *self.output.borrow_mut() = output;
         *self.job.borrow_mut() = Arc::new(Mutex::new(loaded.job));
+        self.refresh_plan();
+    }
+
+    /// The encoding picked in the list, by its place in
+    /// [`NameEncoding::ALL`]: the archive is read again with it, so the
+    /// tree shows the names as they will be extracted. The view stays up
+    /// meanwhile, so the list keeps its focus for the arrow keys, and only
+    /// Extract waits for the new plan.
+    fn choose_names(&self, index: i32) {
+        let ui = self.ui();
+        let picked = usize::try_from(index)
+            .ok()
+            .and_then(|i| NameEncoding::ALL.get(i))
+            .copied();
+        let path = self.archive.borrow().clone();
+        let (Some(names), Some(path)) = (picked, path) else {
+            return;
+        };
+        // Retry under the list on the error screen: open the archive again
+        // with the pick, the same one too, as after a cancelled prompt.
+        if ui.get_screen() == Screen::Error {
+            self.open_with(path, Some(names));
+            return;
+        }
+        if self.mode.get() != Mode::Fresh
+            || self.runner.running()
+            || self.runner.task.borrow().is_some()
+            || self.packing.running()
+            || ui.get_screen() != Screen::Opened
+            || ui.get_open_entry_preparing()
+        {
+            // The list moved before this was asked; it goes back to what
+            // the tree shows.
+            ui.set_names_index(names_index(self.shown_names.get()));
+            return;
+        }
+        // One reading at a time: a second would race the first for the
+        // archive and for a password prompt. The list goes back to the
+        // pick being read, which can be changed once it is shown.
+        if self.rereading() {
+            ui.set_names_index(names_index(self.names.get()));
+            return;
+        }
+        if self.names.get().or(self.shown_names.get()) == Some(names) {
+            return;
+        }
+        self.names.set(Some(names));
+        self.reading_names.set(true);
+        let generation = self.next_generation();
+        self.next_plan_generation();
+        ui.set_plan(PlanView::default());
+        let mut password = self.password.borrow().clone();
+        std::thread::spawn(move || {
+            let result = load(&path, &mut password, Some(names), &Arc::default());
+            post(move |app| app.names_read(generation, result));
+        });
+    }
+
+    /// The archive is being read again with the encoding just picked, so the
+    /// tree's names are still the earlier reading. Kept as its own flag: a
+    /// pick back to the encoding shown starts a reading too, and a reading
+    /// that finds no names to decode shows none at all.
+    fn rereading(&self) -> bool {
+        self.reading_names.get()
+    }
+
+    /// The archive read again with another encoding: shown, or, when its
+    /// names can't be files in it, left as it was with a notice saying so.
+    fn names_read(&self, generation: u64, result: Result<Loaded>) {
+        if generation != self.generation.get() {
+            return;
+        }
+        self.reading_names.set(false);
+        let error = match result {
+            Ok(loaded) => {
+                // A path can now refer to a different member of the ZIP.
+                self.invalidate_preview_cache();
+                self.loaded(generation, Ok(loaded));
+                return;
+            }
+            Err(e) => e,
+        };
+        // Back to the pick the tree was read with, `None` if it was
+        // detected, not to an earlier pick whose own reading this one
+        // overtook before it was shown.
+        self.names.set(self.shown_pick.get());
+        let ui = self.ui();
+        ui.set_names_index(names_index(self.shown_names.get()));
+        // Only names the pick made impossible are the encoding's fault. A
+        // password asked for again and cancelled, or an archive changed or
+        // gone since it was opened, says what it is.
+        // The engine's reason goes under the encoding's, so it shows which
+        // name could not be read.
+        let reason = sentence(&format!("{error:#}"));
+        if error
+            .chain()
+            .any(|c| c.is::<hatchzip_core::archive::NameRefused>())
+        {
+            let text = ui.global::<Messages>().invoke_names_unreadable();
+            self.notify_with_detail(&text, &reason, true);
+        } else {
+            self.notify(&reason, true);
+        }
         self.refresh_plan();
     }
 
@@ -1023,6 +1375,14 @@ impl App {
                 refusal: ui.global::<Messages>().invoke_no_entries(),
                 ..Default::default()
             });
+            return;
+        }
+        // The job is still the earlier reading, and a plan of it would let
+        // Extract go with names the tree doesn't show yet. The new reading
+        // asks for its own plan.
+        if self.rereading() {
+            self.next_plan_generation();
+            ui.set_plan(PlanView::default());
             return;
         }
         let generation = self.next_plan_generation();
@@ -1181,17 +1541,24 @@ impl App {
         if self.picking.get() {
             return;
         }
-        let Some(w) = self
+        // Extract asks from the main window when the saved folder is gone;
+        // the Settings window's Browse button asks from that window.
+        let settings_window = self
             .settings_window
             .borrow()
             .as_ref()
-            .map(|w| w.clone_strong())
-        else {
-            return;
+            .map(|w| w.clone_strong());
+        let mut dialog = match settings_window {
+            Some(w) => rfd::AsyncFileDialog::new()
+                .set_title(w.invoke_destination_title().as_str())
+                .set_parent(&w.window().window_handle()),
+            None => {
+                let ui = self.ui();
+                rfd::AsyncFileDialog::new()
+                    .set_title(ui.global::<Messages>().invoke_destination_title().as_str())
+                    .set_parent(&ui.window().window_handle())
+            }
         };
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title(w.invoke_destination_title().as_str())
-            .set_parent(&w.window().window_handle());
         if let Some(dir) = self.settings.borrow().destination_folder.as_ref() {
             dialog = dialog.set_directory(dir);
         }
@@ -1234,7 +1601,10 @@ impl App {
         {
             return;
         }
-        let output = self.settings.borrow().output_for(&self.next_to.borrow());
+        let output = self
+            .settings
+            .borrow()
+            .output_for_archive(&self.next_to.borrow(), self.one_file.get());
         ui.set_output(output.display().to_string().into());
         *self.output.borrow_mut() = output;
         self.refresh_plan();
@@ -1275,7 +1645,7 @@ impl App {
         };
         std::thread::spawn(move || {
             if std::fs::create_dir_all(&dir).is_ok() {
-                let _ = open::that_detached(&dir);
+                open_folder_or_parent(&dir);
             }
         });
     }
@@ -1437,7 +1807,7 @@ impl App {
             if let Some(file) = dialog.save_file().await {
                 with_app(|app| {
                     if app.packing.phase.get() == PackPhase::Idle {
-                        *app.packing.chosen.borrow_mut() = Some(file.path().to_path_buf());
+                        *app.packing.chosen.borrow_mut() = Some(zip_named(file.path()));
                         app.plan_pack();
                     }
                 });
@@ -1448,6 +1818,9 @@ impl App {
     /// Shows `folder` on the pack screen and works out its plan. The folder
     /// is kept unless the person asks otherwise, every time.
     fn open_pack(&self, folder: PathBuf) {
+        if self.ui().get_open_entry_preparing() {
+            return;
+        }
         let ui = self.ui();
         self.runner.clear_queue();
         self.runner.forget_request();
@@ -1783,7 +2156,7 @@ impl App {
                 .and_then(|p| p.archive.parent().map(Path::to_path_buf)),
         };
         if let Some(folder) = folder {
-            let _ = open::that_detached(folder);
+            open_folder_or_parent(&folder);
         }
     }
 
@@ -1832,14 +2205,21 @@ impl App {
 
     /// A short message at the bottom of the window that goes away by itself.
     fn notify(&self, text: &str, bad: bool) {
+        self.notify_with_detail(text, "", bad);
+    }
+
+    /// [`Self::notify`], with `detail` in a smaller line under `text`.
+    fn notify_with_detail(&self, text: &str, detail: &str, bad: bool) {
         let ui = self.ui();
         ui.set_notice(text.into());
+        ui.set_notice_detail(detail.into());
         ui.set_notice_bad(bad);
         let weak = ui.as_weak();
         self.notice_timer
             .start(TimerMode::SingleShot, Duration::from_secs(6), move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_notice("".into());
+                    ui.set_notice_detail("".into());
                 }
             });
     }
@@ -1901,14 +2281,36 @@ impl App {
     }
 
     fn extract(&self) {
-        // One run at a time in a window: a pack is one.
-        if self.packing.running() {
+        // One run at a time in a window: a pack is one. Nor while the names
+        // are being read again: the tree doesn't show the pick yet.
+        if self.packing.running() || self.rereading() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
         if self.wait_for_drop() {
+            return;
+        }
+        if asks_for_destination(
+            self.mode.get(),
+            self.output_chosen.get(),
+            &self.settings.borrow(),
+        ) {
+            let gone = self
+                .settings
+                .borrow()
+                .missing_folder()
+                .map(Path::to_path_buf);
+            if let Some(gone) = gone {
+                let text = self
+                    .ui()
+                    .global::<Messages>()
+                    .invoke_destination_missing(gone.display().to_string().into());
+                self.notify(&text, true);
+            }
+            // The output follows the folder picked; Extract then runs there.
+            self.pick_default_folder();
             return;
         }
         self.runner.clear_queue();
@@ -1932,8 +2334,13 @@ impl App {
             existing: self.settings.borrow().existing_files,
             only: None,
             nested: None,
-            selected_rar: self.selected_rar(),
+            selected_parts: self.selected_parts(),
             skip_damaged: false,
+            // A resume reads the names as its journal says.
+            names: match self.mode.get() {
+                Mode::Fresh => self.names.get(),
+                _ => None,
+            },
         };
         let mut task = Task::extract(&self.name.borrow(), Some(&output), keep);
         if self.mode.get() == Mode::Resume && self.selected_run.get() {
@@ -1943,6 +2350,7 @@ impl App {
     }
 
     fn start_extraction(&self, task: Task, request: Request) {
+        self.invalidate_preview_cache();
         self.runner.clear_queue();
         // A new run may open the folder once more.
         self.folder_opened.set(false);
@@ -1983,7 +2391,15 @@ impl App {
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
-        let only: Vec<PathBuf> = chosen.into_iter().map(PathBuf::from).collect();
+        // Mid re-read, the pick is not yet what the chosen rows are in.
+        if self.rereading() {
+            return;
+        }
+        let only = Only {
+            paths: chosen.into_iter().map(PathBuf::from).collect(),
+            names: self.names.get(),
+            shown: self.shown_names.get(),
+        };
         if let Some(answer) = PICKED.with(|p| p.borrow().as_ref().map(|f| f())) {
             if let Some(dir) = answer {
                 self.extract_only(&archive, only, dir);
@@ -2007,11 +2423,14 @@ impl App {
     }
 
     /// `archive` is the one open when the folder was asked for: the picker
-    /// may not block the window, and the paths belong to that archive.
-    fn extract_only(&self, archive: &Path, only: Vec<PathBuf>, output: PathBuf) {
+    /// may not block the window, and the paths belong to that archive, read
+    /// in the encoding the tree showed then.
+    fn extract_only(&self, archive: &Path, only: Only, output: PathBuf) {
         if self.runner.running()
             || self.mode.get() != Mode::Fresh
             || self.archive.borrow().as_deref() != Some(archive)
+            || self.shown_names.get() != only.shown
+            || self.rereading()
             || self.wait_for_drop()
         {
             return;
@@ -2025,18 +2444,147 @@ impl App {
             password: self.password.borrow().clone(),
             here: false,
             existing: self.settings.borrow().existing_files,
-            only: Some(only),
+            only: Some(only.paths),
             nested: None,
-            selected_rar: self.selected_rar(),
+            selected_parts: self.selected_parts(),
             skip_damaged: false,
+            names: only.names,
         };
         let task = Task::extract(&self.name.borrow(), Some(&output), true).selecting();
         self.start_extraction(task, request);
     }
 
+    fn can_open_entry(&self) -> bool {
+        let ui = self.ui();
+        ui.get_screen() == Screen::Opened
+            && self.mode.get() == Mode::Fresh
+            && ui.get_task().phase == Phase::Idle
+            && !ui.get_relocated_parts()
+            && !self.rereading()
+            && !ui.get_open_entry_preparing()
+            && !self.runner.running()
+            && !self.packing.running()
+    }
+
+    fn open_entry(&self, row: i32) {
+        if !self.can_open_entry() || self.wait_for_drop() {
+            return;
+        }
+        let Some(plan) = usize::try_from(row)
+            .ok()
+            .and_then(|row| self.entries.borrow().as_ref()?.open_plan(row))
+        else {
+            return;
+        };
+        let Some(archive) = self.archive.borrow().clone() else {
+            return;
+        };
+        let source = drag::Source {
+            archive,
+            password: self.password.borrow().clone(),
+            keep_free: self.keep_free.get(),
+            names: self.shown_names.get(),
+        };
+        let cached = self
+            .open_copies
+            .borrow()
+            .iter()
+            .find(|(open, _)| *open == plan)
+            .map(|(_, open)| open.copy.clone());
+        let stop = self.stop_preview.clone();
+        let launcher = TEST_OPENER.with(|test| test.borrow_mut().take());
+        self.ui().set_open_entry_preparing(true);
+        std::thread::spawn(move || {
+            let staged: Result<Arc<open_entry::Staged>> = (|| {
+                let staged = match cached {
+                    Some(copy) if copy.can_reuse() => copy,
+                    _ => Arc::new(open_entry::stage(&source, &plan, &stop)?),
+                };
+                if stop.load(Ordering::Acquire) {
+                    anyhow::bail!("the temporary extraction stopped");
+                }
+                match launcher {
+                    Some(open) => open(staged.path())?,
+                    None => platform::open_preview(staged.path())?,
+                }
+                Ok(staged)
+            })();
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            post(move |app| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                let ui = app.ui();
+                ui.set_open_entry_preparing(false);
+                match staged {
+                    Ok(staged) => app.keep_open_copy(plan, staged),
+                    Err(error)
+                        if error.is::<hatchzip_core::archive::PasswordNeeded>()
+                            || error.is::<hatchzip_core::archive::WrongPassword>() => {}
+                    Err(error) => {
+                        let text = ui.global::<Messages>().invoke_open_entry_failed();
+                        eprintln!("could not open an archive entry: {error:#}");
+                        app.notify(&text, true);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Notes `copy` as the newest for `plan`, and moves the copies that
+    /// leave the cache to the retained ones.
+    fn keep_open_copy(&self, plan: open_entry::Plan, copy: Arc<open_entry::Staged>) {
+        let out = open_entry::keep_open(
+            &mut self.open_copies.borrow_mut(),
+            plan,
+            copy,
+            Instant::now(),
+        );
+        self.retained_copies.borrow_mut().extend(out);
+        self.prune_retained_copies();
+    }
+
+    fn invalidate_preview_cache(&self) {
+        self.retained_copies.borrow_mut().extend(
+            self.open_copies
+                .borrow_mut()
+                .drain(..)
+                .map(|(_, open)| open),
+        );
+        self.prune_retained_copies();
+    }
+
+    fn prune_retained_copies(&self) {
+        let mut retained = self.retained_copies.borrow_mut();
+        // Oldest first, whichever list a copy came from.
+        retained.sort_by_key(|open| open.at);
+        let now = Instant::now();
+        open_entry::prune_retained(
+            &mut retained,
+            |open| open.copy.len(),
+            |open| open.try_remove(now),
+        );
+    }
+
+    fn close_previews(&self) {
+        self.stop_preview.store(true, Ordering::Release);
+        if self.ui().get_password_shown() {
+            self.ui().invoke_password_cancel();
+        }
+        self.open_copies.borrow_mut().clear();
+        self.retained_copies.borrow_mut().clear();
+    }
+
     /// Entries dragged out are still being extracted from the archive, which
     /// a run must not change or journal under them: says so and returns true.
     fn wait_for_drop(&self) -> bool {
+        if self.ui().get_open_entry_preparing() {
+            let text = self.ui().global::<Messages>().invoke_open_entry_preparing();
+            self.notify(&text, false);
+            return true;
+        }
         if !drag::busy() {
             return false;
         }
@@ -2052,10 +2600,13 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
+        // Mid re-read, the row's path is still the old reading.
         if self.runner.running()
             || self.packing.running()
             || self.mode.get() != Mode::Fresh
-            || self.ui().get_relocated_rar()
+            || self.ui().get_relocated_parts()
+            || self.rereading()
+            || self.ui().get_open_entry_preparing()
         {
             return;
         }
@@ -2097,6 +2648,7 @@ impl App {
                 archive,
                 password: self.password.borrow().clone(),
                 keep_free: self.keep_free.get(),
+                names: self.names.get(),
             },
             entries: paths
                 .into_iter()
@@ -2194,19 +2746,22 @@ impl App {
     }
 
     fn test(&self) {
-        if self.packing.running() {
+        // Nor while the names are being read again: a test reads them as
+        // the tree shows them, and the tree doesn't show the pick yet.
+        if self.packing.running() || self.rereading() || self.ui().get_open_entry_preparing() {
             return;
         }
         let Some(archive) = self.archive.borrow().clone() else {
             return;
         };
         self.runner.clear_queue();
-        #[cfg(feature = "rar")]
-        if !self.rar_volumes.borrow().is_empty() {
-            let request = Request::TestRar {
+        if !self.picked_parts.borrow().is_empty() {
+            let request = Request::TestParts {
                 archive,
-                selected: self.rar_volumes.borrow().clone(),
+                selected: self.picked_parts.borrow().clone(),
                 password: self.password.borrow().clone(),
+                // Picked parts are tested only on a fresh set.
+                names: self.names.get(),
             };
             self.runner.start(Task::test(&self.name.borrow()), request);
             return;
@@ -2214,15 +2769,18 @@ impl App {
         let request = Request::Test {
             archive,
             password: self.password.borrow().clone(),
+            // A half-extracted archive is refused for testing, and says so,
+            // whatever was picked.
+            names: match self.mode.get() {
+                Mode::Fresh => self.names.get(),
+                _ => None,
+            },
         };
         self.runner.start(Task::test(&self.name.borrow()), request);
     }
 
-    fn selected_rar(&self) -> Vec<PathBuf> {
-        #[cfg(feature = "rar")]
-        return self.rar_volumes.borrow().clone();
-        #[cfg(not(feature = "rar"))]
-        Vec::new()
+    fn selected_parts(&self) -> Vec<PathBuf> {
+        self.picked_parts.borrow().clone()
     }
 
     fn back(&self) {
@@ -2248,7 +2806,16 @@ impl App {
             .archive()
             .or_else(|| self.archive.borrow().clone());
         if let Some(path) = path {
-            self.open(path);
+            // The archive still there after a run of its own, such as one
+            // that kept it or found no room, keeps the encoding picked for
+            // it. One with a journal reads the names as the journal says,
+            // and a pick that differs would only be refused.
+            let journaled = session::locate(&path).is_ok_and(|(_, paths)| paths.exists());
+            // The pick the tree shows, not one still being read.
+            let names = self.shown_pick.get().filter(|_| {
+                self.archive.borrow().as_ref() == Some(&path) && path.is_file() && !journaled
+            });
+            self.open_with(path, names);
         }
     }
 
@@ -2257,7 +2824,7 @@ impl App {
     fn open_folder(&self) {
         let task = self.runner.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {
-            let _ = open::that_detached(out);
+            open_folder_or_parent(&out);
         }
     }
 
@@ -2365,6 +2932,28 @@ pub fn open_sponsor_page() {
     let _ = open::that_detached(page);
 }
 
+/// Opens `folder` in the file manager. Once the person has moved or deleted
+/// it, the nearest folder above it that still exists opens instead, so the
+/// click still lands somewhere. A failure is logged rather than dropped.
+pub(crate) fn open_folder_or_parent(folder: &Path) {
+    let Some(target) = nearest_existing(folder) else {
+        eprintln!(
+            "hatchzip-gui: could not open {}: neither it nor any folder above it exists",
+            folder.display()
+        );
+        return;
+    };
+    if let Err(e) = open::that_detached(target) {
+        eprintln!("hatchzip-gui: could not open {}: {e}", target.display());
+    }
+}
+
+/// `path` itself, or the closest ancestor of it that is a folder on disk.
+fn nearest_existing(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
 /// Shows `view` in the main window. File > Open has a property of its own:
 /// bound to `task.phase`, Windows' native menu bar was rebuilt on every
 /// progress tick, which made the whole window flash during a run (#123).
@@ -2374,4 +2963,101 @@ fn show_task(ui: &MainWindow, view: TaskView) {
         crate::Phase::Idle | crate::Phase::Done
     ));
     ui.set_task(view);
+}
+
+#[cfg(test)]
+mod open_folder_tests {
+    use super::nearest_existing;
+
+    #[test]
+    fn an_existing_folder_opens_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(nearest_existing(dir.path()), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_removed_folder_falls_back_to_the_nearest_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("out").join("nested");
+        assert_eq!(nearest_existing(&gone), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_file_in_the_way_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(nearest_existing(&file.join("out")), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_relative_path_with_nothing_on_disk_finds_nothing() {
+        let missing = std::path::Path::new("no-such-folder-hatchzip/out");
+        assert_eq!(nearest_existing(missing), None);
+    }
+}
+
+/// Whether Extract asks for the default folder again instead of starting:
+/// a fresh archive the person did not send elsewhere, whose saved folder is
+/// gone. Going next to the archive instead is not what they set up.
+fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) -> bool {
+    mode == Mode::Fresh && !output_chosen && settings.missing_folder().is_some()
+}
+
+/// Some save dialogs (GTK, the portal) do not add the filter's extension to
+/// a typed name, and pack only writes names ending in `.zip`.
+fn zip_named(path: &Path) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
+        return path.to_path_buf();
+    }
+    let mut named = path.as_os_str().to_owned();
+    named.push(".zip");
+    PathBuf::from(named)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_typed_without_zip_gets_it() {
+        assert_eq!(zip_named(Path::new("/a/site")), Path::new("/a/site.zip"));
+        assert_eq!(
+            zip_named(Path::new("/a/site.7z")),
+            Path::new("/a/site.7z.zip")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.ZIP")),
+            Path::new("/a/site.ZIP")
+        );
+        assert_eq!(
+            zip_named(Path::new("/a/site.zip")),
+            Path::new("/a/site.zip")
+        );
+    }
+
+    #[test]
+    fn a_removed_default_folder_asks_before_extracting() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            destination: Destination::Folder,
+            destination_folder: Some(dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        assert!(!asks_for_destination(Mode::Fresh, false, &s));
+        drop(dir);
+        assert!(asks_for_destination(Mode::Fresh, false, &s));
+        // A folder picked for this archive, or a resume, goes where it says.
+        assert!(!asks_for_destination(Mode::Fresh, true, &s));
+        assert!(!asks_for_destination(Mode::Resume, false, &s));
+        // Nothing saved: next to the archive, as before.
+        assert!(!asks_for_destination(
+            Mode::Fresh,
+            false,
+            &Settings::default()
+        ));
+    }
 }

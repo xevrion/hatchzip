@@ -31,6 +31,16 @@ const INPUT_BUF: usize = 1024 * 1024;
 /// The longest file name or comment a gzip header may hold.
 const MAX_GZIP_NAME: usize = 64 * 1024;
 
+/// A gzip stream that ends early, with the next step. gzip writes what it
+/// decodes as it goes and tar extracts each entry as it arrives, so from an
+/// untouched copy that pipe keeps the entries before the cut. Like bzip2's,
+/// this doesn't say whether the archive was changed: the same decoder runs
+/// while it is extracted.
+const GZIP_ENDS_EARLY: &str = "the compressed data ends early. To get the files, copy or \
+                               download the archive again. From a copy HatchZip has not \
+                               extracted from, `gzip -dc ARCHIVE | tar -x` recovers the files \
+                               before the damage";
+
 pub struct Decoder {
     inner: Inner,
 }
@@ -123,6 +133,8 @@ struct Inflate {
     /// right after a block and how many bits it holds unread.
     data_type: i32,
     done: bool,
+    /// What a stream that stops before its end says.
+    ends_early: &'static str,
 }
 
 impl Inflate {
@@ -167,6 +179,7 @@ impl Inflate {
             taken: 0,
             data_type: 0,
             done: false,
+            ends_early: "its compressed data ends early",
         };
         if let Some(bits) = partial {
             let ret = unsafe { z::inflatePrime(&mut *me.strm, (8 - skip) as i32, i32::from(bits)) };
@@ -297,7 +310,10 @@ impl Inflate {
                 }
                 z::Z_OK => {}
                 z::Z_BUF_ERROR if self.strm.avail_in == 0 && self.next_read >= self.end => {
-                    return Err(DamagedData::because("its compressed data ends early"));
+                    return Err(DamagedData::of(
+                        anyhow::Error::new(super::CutShort(self.ends_early.into())),
+                        super::Fault::Decode,
+                    ));
                 }
                 z::Z_BUF_ERROR => {}
                 _ => return Err(self.failure(ret)),
@@ -425,8 +441,10 @@ impl Gzip {
             bail!("the journal's resume point lies outside the compressed data");
         }
         let window: &[u8] = if at.member_start { &[] } else { &at.window };
+        let mut z = Inflate::new(reader, at.bit, end, window, input)?;
+        z.ends_early = GZIP_ENDS_EARLY;
         Ok(Self {
-            z: Inflate::new(reader, at.bit, end, window, input)?,
+            z,
             in_member: !at.member_start,
             crc: crc32fast::Hasher::new_with_initial(at.crc),
             len: at.len,
@@ -502,7 +520,7 @@ impl Gzip {
     fn byte(&mut self) -> Result<u8> {
         self.z
             .raw_byte()?
-            .ok_or_else(|| anyhow!("the compressed data ends early"))
+            .ok_or_else(|| anyhow::Error::new(super::CutShort(GZIP_ENDS_EARLY.into())))
     }
 
     /// Parses a member header. Returns false at the end of the stream: the
@@ -763,7 +781,35 @@ mod tests {
                 Err(e) => break e,
             }
         };
-        assert!(format!("{err:#}").contains("ends early"), "{err:#}");
+        let err = format!("{err:#}");
+        assert!(err.contains("ends early"), "{err}");
+        // A ZIP entry's data is no gzip stream, so the gzip pipe is no help.
+        assert!(!err.contains("gzip -dc"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cut_gzip_stream_names_the_gzip_pipe_as_the_next_step() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-gznext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = gzip_member(&text(200_000), 6, 0);
+        let path = dir.join("cut.gz");
+        // In the deflate data, and in the trailer after it.
+        for len in [one.len() / 2, one.len() - 3] {
+            std::fs::write(&path, &one[..len]).unwrap();
+            let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
+            let err = gzip_decode_all(&mut g).unwrap_err();
+            assert!(super::super::reads_cut_short(&err), "{err:#}");
+            let err = format!("{err:#}");
+            assert!(
+                err.contains(
+                    "the compressed data ends early. To get the files, copy or download the \
+                     archive again. From a copy HatchZip has not extracted from, `gzip -dc \
+                     ARCHIVE | tar -x` recovers the files before the damage"
+                ),
+                "{len}: {err}"
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -971,6 +1017,210 @@ mod tests {
                     got.extend_from_slice(&buf[..n]);
                 }
                 assert!(got == data, "buffers {input}/{output}: wrong output");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Decodes from `at`, checking the output against `want` as it comes,
+    /// and returns every point reported with the output before it.
+    fn gzip_points(
+        path: &std::path::Path,
+        at: &GzPoint,
+        want: &[u8],
+        buf: usize,
+    ) -> Vec<(GzPoint, usize)> {
+        let (_storage, mut g) = open_gzip(path, at);
+        let mut points = Vec::new();
+        let mut written = 0;
+        let mut buf = vec![0; buf];
+        loop {
+            let n = g.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            assert!(
+                buf[..n] == want[written..written + n],
+                "output {written} differs"
+            );
+            written += n;
+            if let Some(p) = g.restart_point().unwrap() {
+                points.push((p, written));
+            }
+        }
+        assert_eq!(written, want.len());
+        points
+    }
+
+    /// Every member start is reported as a point of its own, at the byte
+    /// its header begins and after exactly the output of the members
+    /// before, and nowhere else but the end of the stream.
+    #[test]
+    fn gzip_reports_a_point_at_every_member_start() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-gzstarts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = text(900_000);
+        let cuts = [0, 1, 4_000, 4_001, 70_000, 300_000, 300_100, 900_000];
+        let mut file = Vec::new();
+        let mut starts = Vec::new();
+        for (i, w) in cuts.windows(2).enumerate() {
+            starts.push(((file.len() * 8) as u64, w[0]));
+            file.extend(gzip_member(
+                &data[w[0]..w[1]],
+                [6, 9, 1][i % 3],
+                [0, 8, 28][i % 3],
+            ));
+        }
+        starts.push(((file.len() * 8) as u64, data.len()));
+        let path = dir.join("starts.gz");
+        std::fs::write(&path, &file).unwrap();
+
+        for buf in [1, 1000, 1 << 20] {
+            let points = gzip_points(&path, &GzPoint::start(), &data, buf);
+            let got: Vec<(u64, usize)> = points
+                .iter()
+                .filter(|(p, _)| p.member_start)
+                .map(|(p, at)| (p.bit, *at))
+                .collect();
+            let mut got = got;
+            got.dedup();
+            // The first start is where decoding began, not a point reported.
+            assert_eq!(got, starts[1..], "output buffer {buf}");
+            for (p, _) in points.iter().filter(|(p, _)| p.member_start) {
+                assert_eq!((p.crc, p.len, p.window.len()), (0, 0, 0));
+            }
+        }
+        // Resuming from each start gives the rest.
+        for (bit, at) in &starts {
+            let p = GzPoint {
+                bit: *bit,
+                ..GzPoint::start()
+            };
+            let (_storage, mut g) = open_gzip(&path, &p);
+            assert!(
+                gzip_decode_all(&mut g).unwrap() == data[*at..],
+                "start {bit}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FTEXT, FHCRC, FEXTRA, FNAME and FCOMMENT in every combination, on a
+    /// member that is decoded from the front, resumed from its start, and
+    /// cut anywhere inside its header.
+    #[test]
+    fn gzip_reads_every_combination_of_header_fields() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-gzflags-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = text(50_000);
+        let path = dir.join("flags.gz");
+        for flags in 0..32u8 {
+            let first = gzip_member(&data[..20_000], 6, flags);
+            let second = gzip_member(&data[20_000..], 6, flags);
+            let mut file = first.clone();
+            file.extend(&second);
+            std::fs::write(&path, &file).unwrap();
+            let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
+            assert!(gzip_decode_all(&mut g).unwrap() == data, "flags {flags}");
+            let p = GzPoint {
+                bit: first.len() as u64 * 8,
+                ..GzPoint::start()
+            };
+            let (_storage, mut g) = open_gzip(&path, &p);
+            assert!(
+                gzip_decode_all(&mut g).unwrap() == data[20_000..],
+                "flags {flags}: resumed"
+            );
+
+            // Past the magic bytes and the method, any cut in the header
+            // reads as data that ends early.
+            let head = second.len() - deflate_raw(&data[20_000..], 6).len() - 8;
+            for cut in 3..head {
+                std::fs::write(&path, &file[..first.len() + cut]).unwrap();
+                let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
+                let err = gzip_decode_all(&mut g).unwrap_err();
+                assert!(
+                    super::super::reads_cut_short(&err),
+                    "flags {flags}, cut {cut}: {err:#}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A stream cut anywhere in a trailer, or with no trailer at all, ends
+    /// early, in the last member or one before it, decoded from the front
+    /// or resumed from a point inside the member.
+    #[test]
+    fn gzip_cut_trailer_ends_early() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-gzcut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = text(600_000);
+        let mut file = gzip_member(&data[..300_000], 6, 8);
+        let first_end = file.len();
+        file.extend(gzip_member(&data[300_000..], 6, 0));
+        let path = dir.join("cut.gz");
+        std::fs::write(&path, &file).unwrap();
+        let points = gzip_points(&path, &GzPoint::start(), &data, 4096);
+
+        for (start, end) in [(0, first_end), (first_end, file.len())] {
+            for missing in 1..=8 {
+                let len = end - missing;
+                std::fs::write(&path, &file[..len]).unwrap();
+                // A point inside the member the cut is in.
+                let inside = points.iter().rev().find(|(p, _)| {
+                    !p.member_start && p.bit / 8 >= start as u64 && p.bit / 8 < len as u64
+                });
+                assert!(inside.is_some(), "no point in the member ending at {end}");
+                for at in [Some(GzPoint::start()), inside.map(|(p, _)| p.clone())]
+                    .into_iter()
+                    .flatten()
+                {
+                    let (_storage, mut g) = open_gzip(&path, &at);
+                    let err = gzip_decode_all(&mut g).unwrap_err();
+                    assert!(
+                        super::super::reads_cut_short(&err),
+                        "end {end}, {missing} missing, from {}: {err:#}",
+                        at.bit
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A run resumed from a recorded point reports points of its own, as a
+    /// run that is interrupted again would record them; resuming from
+    /// those gives the same bytes as decoding straight through.
+    #[test]
+    fn gzip_resumed_twice_matches_a_straight_decode() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-gztwice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data = text(2_000_000);
+        let mut file = gzip_member(&data[..1_200_000], 6, 0);
+        file.extend(gzip_member(&data[1_200_000..], 9, 8));
+        let path = dir.join("twice.gz");
+        std::fs::write(&path, &file).unwrap();
+
+        let (_storage, mut g) = open_gzip(&path, &GzPoint::start());
+        let straight = gzip_decode_all(&mut g).unwrap();
+        assert!(straight == data);
+
+        let first = gzip_points(&path, &GzPoint::start(), &data, 65_536);
+        let inside: Vec<_> = first.iter().filter(|(p, _)| !p.member_start).collect();
+        assert!(inside.len() >= 4, "only {} points", inside.len());
+        for (p, at) in [inside[1], inside[inside.len() / 2]] {
+            let again = gzip_points(&path, p, &straight[*at..], 30_000);
+            assert!(!again.is_empty());
+            for (q, more) in again.iter().step_by(3) {
+                assert!(q.bit > p.bit);
+                let (_storage, mut g) = open_gzip(&path, q);
+                assert!(
+                    gzip_decode_all(&mut g).unwrap() == straight[at + more..],
+                    "from {} then {}",
+                    p.bit,
+                    q.bit
+                );
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();

@@ -20,6 +20,68 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 
 use crate::drag::{Drag, Source};
 
+/// The preview directory belongs to this user and the file is read-only.
+pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .prefix(crate::open_entry::PREVIEW_PREFIX)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+pub(crate) fn mark_preview_readonly(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
+}
+
+pub(crate) fn remove_preview_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+pub(crate) fn remove_preview_dir(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
+}
+
+pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    open::that_detached(path).context("opening the preview in its default app")
+}
+
+pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
+/// Renames `from` to `to`, failing with `AlreadyExists` if anything is at
+/// `to` when the rename happens, where a plain rename would replace it.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let c = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    };
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: both strings are NUL-terminated and outlive the call, which
+    // keeps neither.
+    if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        // A volume with no exclusive rename, such as some network and FAT
+        // volumes.
+        Some(libc::ENOTSUP | libc::EINVAL) => super::rename_checked(from, to),
+        _ => Err(e),
+    }
+}
+
+/// Characters an entry name can't hold here. Only `/` and NUL are special,
+/// and the path is already split on `/`, so `notes: 2024.txt` is a plain name.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &[];
+
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Finder;
 
@@ -27,6 +89,13 @@ pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Finder;
 pub fn shell_menu() -> bool {
     true
 }
+
+/// Nothing registers the Quick Actions again when the app is updated, so
+/// the app adds the ones a newer version has when it starts.
+pub const REPAIRS_SHELL_MENU: bool = true;
+
+/// Whether stderr reaches the user, or at least a terminal or log.
+pub const HAS_CONSOLE: bool = true;
 
 /// The menu bar is the system's, at the top of the screen.
 pub const IN_WINDOW_MENU: bool = false;
@@ -75,6 +144,16 @@ pub fn font_family(language: &str) -> &'static str {
 /// itself.
 pub fn shown_path(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// The Quick Actions hand over the whole selection at once (`"$@"`), so the
+/// queue only has to take right-clicks made while a window is running.
+pub const ONE_PROCESS_PER_FILE: bool = false;
+
+/// The right-click queue's lock and job files, next to the settings, which
+/// only this user can write.
+pub fn queue_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("queue"))
 }
 
 /// `~/Library/Application Support/HatchZip`.
@@ -356,6 +435,25 @@ fn start_drag(window: &slint::winit_030::winit::window::Window, drag: &Drag) -> 
     );
     SOURCE.with(|s| *s.borrow_mut() = Some(source));
     true
+}
+
+/// "45%" on the Dock icon while a run works, nothing otherwise. The Dock
+/// tile belongs to the app, not the window, and the app runs one task at a
+/// time.
+pub fn show_progress(_window: &slint::Window, shown: crate::progress::Indicator) {
+    use crate::progress::Indicator;
+
+    // Off the main thread there is no app to badge, as in the tests.
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let label = match shown {
+        Indicator::Normal(p) | Indicator::Paused(p) => Some(NSString::from_str(&format!("{p}%"))),
+        Indicator::None | Indicator::Busy | Indicator::Failed => None,
+    };
+    NSApplication::sharedApplication(mtm)
+        .dockTile()
+        .setBadgeLabel(label.as_deref());
 }
 
 #[cfg(test)]

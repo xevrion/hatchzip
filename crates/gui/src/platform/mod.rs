@@ -12,6 +12,17 @@ pub fn download_url(asset: &str) -> String {
     format!("{RELEASES}/download/{asset}")
 }
 
+/// Moves `from` to `to` unless something is already at `to`, checked just
+/// before the move: what a system or volume without a rename that refuses
+/// an existing name can do.
+fn rename_checked(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    // A dangling link counts as something there.
+    if to.symlink_metadata().is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 // Each variant is used by a different platform module.
 #[allow(dead_code)]
 pub enum ShellMenuName {

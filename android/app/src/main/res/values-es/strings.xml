@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="locale_tag">es</string>
+    <string name="home_intro">Extrae un archivo en su sitio: se reduce a medida que salen los ficheros, así que solo se necesita espacio para los ficheros.</string>
+    <string name="home_pick">Elegir un archivo</string>
+    <string name="home_about">Acerca de</string>
+    <string name="home_unfinished">Sin terminar</string>
+    <string name="run_out">%1$s de %2$s extraídos (%3$s)</string>
+    <string name="action_continue">Continuar</string>
+    <string name="action_restore">Restaurar</string>
+    <string name="run_continue">Continuar %1$s</string>
+    <string name="run_restore">Restaurar %1$s</string>
+    <string name="check_title">Comprobar</string>
+    <string name="check_nothing_changed">No se ha cambiado nada.</string>
+    <string name="action_back">Atrás</string>
+    <string name="check_size">Tamaño</string>
+    <string name="check_output">Destino</string>
+    <string name="check_needed">Espacio necesario</string>
+    <string name="check_free">Disponible</string>
+    <string name="check_refused_names">Android rechaza estos nombres, así que no se ha cambiado nada:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">Se cambiará %d nombre</item>
+        <item quantity="many">Se cambiarán %d nombres</item>
+        <item quantity="other">Se cambiarán %d nombres</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s pasa a %2$s</string>
+    <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
+    <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
+    <string name="check_kept_shared">La app que compartió este archivo no permite a HatchZip conservar el acceso, así que una extracción detenida no podría continuar. El archivo se conserva.</string>
+    <string name="check_choose_folder">Elegir otra carpeta</string>
+    <string name="check_default_folder">Usar Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip no puede crear archivos en esa carpeta, así que el destino no cambia. Elige una carpeta de este teléfono o de su tarjeta SD, por ejemplo una dentro de Download o Documents.</string>
+    <string name="check_kept_other_volume">La carpeta de destino está en otro almacenamiento que el archivo, donde recortar el archivo no liberaría nada. Por eso el archivo se conserva y el espacio necesario es el de todos los archivos extraídos.</string>
+    <string name="check_kept_not_in_place">Este archivo no se puede extraer en su sitio, así que se conserva y el espacio necesario es el de todos los ficheros.</string>
+    <string name="check_output_grant_lost">HatchZip ya no tiene acceso a la carpeta en la que escribe esta extracción. Vuelve a elegir esa carpeta para continuar, o vuelve atrás y restaura el archivo.</string>
+    <string name="check_choose_that_folder">Esta extracción escribe en %1$s. Elige esa carpeta para continuar.</string>
+    <string name="action_extract">Extraer</string>
+    <string name="check_fits">Cabe</string>
+    <string name="check_needs_more">Faltan %1$s</string>
+    <string name="check_cannot">No se puede extraer</string>
+    <string name="check_password">Contraseña</string>
+    <string name="check_password_needed">Se necesita contraseña</string>
+    <string name="check_password_wrong">Contraseña incorrecta.</string>
+    <string name="progress_title">Extrayendo</string>
+    <string name="progress_bytes">%1$s, %2$s de %3$s</string>
+    <string name="progress_amount">%1$s de %2$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d de %2$d fichero</item>
+        <item quantity="many">%1$d de %2$d ficheros</item>
+        <item quantity="other">%1$d de %2$d ficheros</item>
+    </plurals>
+    <string name="progress_freed">%1$s liberados</string>
+    <string name="progress_into">En %1$s</string>
+    <string name="action_pausing">Pausando</string>
+    <string name="action_pause">Pausar</string>
+    <string name="progress_paused">En pausa. Continúa desde la pantalla de inicio. Si desinstalas la aplicación ahora, se perderá el registro de esta extracción.</string>
+    <string name="action_done">Hecho</string>
+    <string name="progress_finished">Terminado</string>
+    <string name="progress_stopped">Detenido</string>
+    <string name="progress_failed_hint">Lo que ya se ha extraído se conserva. Continúa o restaura el archivo desde la pantalla de inicio.</string>
+    <string name="notification_paused">En pausa. Abre HatchZip para continuar.</string>
+    <string name="notification_channel">Extracción</string>
+    <string name="boot_paused">Hay una extracción en pausa. Toca para continuar</string>
+    <string name="channel_paused">Extracciones en pausa</string>
+    <string name="about_title">Acerca de</string>
+    <string name="about_version">Versión %1$s</string>
+    <string name="about_summary">Extrae archivos en su sitio.</string>
+    <string name="about_permissions">Sin permiso de internet ni permiso de almacenamiento.</string>
+    <string name="about_license">Con licencia MIT o Apache-2.0.</string>
+    <string name="about_thanks">Agradecimientos</string>
+    <string name="about_credits">Hatch, una adaptación no oficial de HatchZip para Android creada por %1$s, demostró pronto que el motor funciona en Android. %1$s también hizo en dos teléfonos las pruebas de almacenamiento en las que se basa esta aplicación.</string>
+    <string name="about_licenses">Licencias de código abierto</string>
+    <string name="about_licenses_intro">La aplicación incluye estas bibliotecas, cada una con la licencia indicada.</string>
+    <string name="about_rust">Crates de Rust</string>
+    <string name="about_android_libs">Bibliotecas de Android y Kotlin</string>
+    <string name="about_license_texts">Textos de las licencias</string>
+
+    <string name="split_folder_title">%1$s es un volumen de un archivo</string>
+    <string name="split_folder_text">Elige la carpeta que contiene todos sus volúmenes. HatchZip los abre todos a través de esa carpeta, los extrae en su sitio y borra cada volumen en cuanto queda vacío. El acceso a la carpeta se devuelve cuando termina la extracción.</string>
+    <string name="split_folder_choose">Elegir carpeta</string>
+    <string name="split_folder_cancel">Cancelar</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Extrae sin espacio de más</string>
+    <string name="home_hero_description">Los ficheros pasan del archivo a una carpeta mientras el archivo se reduce, así que el espacio ocupado se mantiene casi igual.</string>
+    <string name="home_how">Cómo funciona</string>
+    <string name="home_step_pick">Elige un archivo zip, 7z o tar.</string>
+    <string name="home_step_check">Mira cuánto espacio necesita antes de que cambie nada.</string>
+    <string name="home_step_extract">Los ficheros salen uno a uno mientras el archivo se reduce, hasta que no queda nada de él.</string>
+    <string name="check_compare_hatchzip">HatchZip necesita</string>
+    <string name="check_compare_other">Otra aplicación necesitaría</string>
+    <string name="check_free_up">Liberar espacio</string>
+    <string name="details">Detalles</string>
+    <string name="progress_paused_title">En pausa</string>
+    <string name="label_archive">Queda del archivo</string>
+    <string name="label_files">Ficheros extraídos</string>
+    <string name="progress_got_back">Espacio recuperado</string>
+    <string name="action_open_folder">Abrir carpeta</string>
+    <string name="check_archive_removed">El archivo se elimina a medida que se vacía, así que su espacio se recupera.</string>
+    <string name="check_archive_kept">El archivo se conserva tal cual.</string>
+    <string name="progress_archive_removed">Se eliminó el archivo.</string>
+    <string name="progress_archive_kept">Se conservó el archivo.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d fichero</item>
+        <item quantity="many">%d ficheros</item>
+        <item quantity="other">%d ficheros</item>
+    </plurals>
+</resources>

@@ -441,6 +441,41 @@ fn zip_folders_keep_their_permissions_and_times() {
     assert_mode(&out.join("docs"), 0o750);
 }
 
+/// A file system that refuses every folder's mode and time, as Android's
+/// shared storage does, stops nothing: the run finishes, the archive is
+/// gone, every file is out, and the warning names the folders.
+#[test]
+fn folders_whose_permissions_are_refused_end_the_run_with_a_warning() {
+    use std::io::Write;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    let tmp = TempDir::new().unwrap();
+    let opts = SimpleFileOptions::default();
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.add_directory("docs/", opts.unix_permissions(0o750))
+        .unwrap();
+    w.add_directory("docs/old/", opts.unix_permissions(0o700))
+        .unwrap();
+    let data = noise(20_000, 1);
+    w.start_file("docs/old/a.txt", opts).unwrap();
+    w.write_all(&data).unwrap();
+    let archive = tmp.path().join("docs.zip");
+    fs::write(&archive, w.finish().unwrap().into_inner()).unwrap();
+    let out = tmp.path().join("out");
+
+    let run = extract(&archive, &out, &[("HATCHZIP_FOLDERS_REFUSED", "1")]);
+    assert_ok(&run);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    let named = format!("('docs', '{}')", Path::new("docs").join("old").display());
+    assert!(
+        stderr.contains("refused the archive's permissions or modified times for 2 folders")
+            && stderr.contains(&named),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(out.join("docs/old/a.txt")).unwrap(), data);
+    assert_consumed(&archive);
+}
+
 #[test]
 fn sevenz_folders_keep_their_permissions_and_times() {
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, NtTime};

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>在 Steam Deck 上用 HatchZip 解压压缩包</title>
+<meta name="description" content="在 Steam Deck 桌面模式下运行 HatchZip AppImage，在内置存储或 microSD 卡上就地解压大型 ZIP、RAR 或 7z，以及在 ext4、exFAT 和 FAT32 上哪些功能可用。">
+<link rel="canonical" href="https://hatchzip.dev/zh-steam-deck.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/steam-deck.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-steam-deck.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/steam-deck.html">
+<meta property="og:url" content="https://hatchzip.dev/zh-steam-deck.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="在 Steam Deck 上用 HatchZip 解压压缩包">
+<meta property="og:description" content="在桌面模式下运行 HatchZip AppImage，在内置存储或 microSD 卡上就地解压，以及各种文件系统支持哪些功能。">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip：解压超大压缩包，无需双倍磁盘空间。">
+<meta property="article:published_time" content="2026-12-08">
+<meta property="article:modified_time" content="2026-12-08">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"在 Steam Deck 上用 HatchZip 解压压缩包","description":"在桌面模式下运行 HatchZip AppImage，在内置存储或 microSD 卡上就地解压，以及各种文件系统支持哪些功能。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-08","dateModified":"2026-12-08","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-steam-deck.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"在 Steam Deck 上使用 HatchZip","item":"https://hatchzip.dev/zh-steam-deck.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<a class="skip-link" href="#main">跳至主要内容</a>
+<div class="page">
+<aside class="side">
+<a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="网站">
+<ul>
+<li><a href="zh.html">首页</a></li>
+<li><a href="zh.html#download">下载</a></li>
+</ul>
+<p class="label">指南</p>
+<ul>
+<li><a href="zh-space.html">解压需要多少空间</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">空间不足无法解压</a></li>
+<li><a href="zh-winrar-not-enough-space.html">WinRAR 空间不足</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 空间不足</a></li>
+<li><a href="zh-extract-large-game-archive.html">解压大型游戏压缩包</a></li>
+<li><a href="zh-steam-deck.html" aria-current="page">在 Steam Deck 上使用 HatchZip</a></li>
+</ul>
+<p class="label">项目</p>
+<ul>
+<li><a href="verify.html">校验下载文件（英文）</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">源代码</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">报告问题</a></li>
+</ul>
+<p class="label">语言</p>
+<ul>
+<li><a href="steam-deck.html" lang="en" hreflang="en">English</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="面包屑导航">
+<ol>
+<li><a href="zh.html">HatchZip</a></li>
+<li aria-current="page">在 Steam Deck 上使用 HatchZip</li>
+</ol>
+</nav>
+<h1>在 Steam Deck 上用 HatchZip 解压压缩包</h1>
+</header>
+<main id="main" tabindex="-1">
+<p class="answer">在桌面模式下，Steam Deck 可以运行 Linux 程序，而 HatchZip 的 Linux AppImage 只是一个文件，无需安装。它能在内置存储或 microSD 卡上就地解压 ZIP、RAR 或 7z，所以驱动器只需容纳解压出的文件，而不必同时容纳文件和压缩包。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-12-08">2026-12-08</time>。</p>
+
+<section aria-labelledby="tested">
+<h2 id="tested">尚未在 Steam Deck 上测试</h2>
+<p>HatchZip 的测试在桌面 Linux 上运行，AppImage 在 Ubuntu 22.04 上构建，以便能在与之同样老旧的 Linux 系统上运行。还没有人报告过在 Steam Deck 上运行它，维护者也没有在 Steam Deck 上试过。下面介绍的是 Linux 版在 Deck 所用文件系统上的表现。如果有功能不正常，请<a href="https://github.com/xevrion/hatchzip/issues">提交问题</a>并附上你的 SteamOS 版本；如果一切正常，也欢迎提交问题说明。</p>
+</section>
+
+<section aria-labelledby="run">
+<h2 id="run">在桌面模式下运行 AppImage</h2>
+<ol>
+<li>切换到桌面模式：按 Steam 按钮，选择“电源”（Power），再选择<strong>切换至桌面</strong>（Switch to Desktop）。</li>
+<li>从 <a href="https://github.com/xevrion/hatchzip/releases/latest">GitHub 上的最新版本</a>下载 <a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage"><code>HatchZip-x86_64.AppImage</code></a>。把它放在可以长期存放的位置，例如主文件夹中的某个文件夹。</li>
+<li>赋予它可执行权限：在 Dolphin 中右键单击该文件，选择<strong>属性</strong>（Properties），再选择<strong>权限</strong>（Permissions），勾选<strong>可执行</strong>（Is executable）。或者在 Konsole 中运行：<code>chmod +x HatchZip-x86_64.AppImage</code>。</li>
+<li>打开它，选择<strong>打开压缩包…</strong>（或<strong>文件 &gt; 打开…</strong>），选中压缩包，然后选择<strong>解压</strong>。HatchZip 会在改动任何内容之前显示文件是否放得下。</li>
+</ol>
+<p>它不会向系统中安装任何东西，这在 SteamOS 上很重要，因为系统更新会替换只读的系统文件。AppImage 放在你的主文件夹中，系统更新不会动它。</p>
+<p>要从 Dolphin 的右键菜单解压，请打开<strong>文件 &gt; 设置…</strong>，选择<strong>系统集成</strong>，开启<strong>在文件管理器右键菜单中显示</strong>。HatchZip 会添加一个 Dolphin 服务菜单，从 AppImage 当前所在的位置运行它，所以在移动或删除 AppImage 之前请先关闭这个设置，之后再重新开启。要更新，用新的 AppImage 替换旧的即可；<strong>帮助 &gt; 检查更新</strong>会打开它的下载页面。</p>
+<p>AppImage 中只有桌面应用。如需 <code>hatchzip</code> 命令，安装脚本会把它安装到你的主文件夹中，只供当前用户使用，不需要 root 密码：</p>
+<pre><code>curl -fsSL https://raw.githubusercontent.com/xevrion/hatchzip/main/install.sh | sh</code></pre>
+</section>
+
+<section aria-labelledby="drives">
+<h2 id="drives">内置存储还是 microSD 卡</h2>
+<p>请解压到压缩包所在的驱动器上。删除压缩包只会释放它所在驱动器的空间，所以把卡上的压缩包解压到内置存储，需要内置存储有完整的空间，HatchZip 会在空间计划中说明这一点。</p>
+<p>HatchZip 能释放什么，取决于卡或驱动器的文件系统。要查看文件系统，在 Konsole 中运行 <code>df -T</code> 并在后面加上文件夹路径，然后看 Type 列。</p>
+<table class="stack">
+<thead>
+<tr><th scope="col">文件系统</th><th scope="col">可用的功能</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row">ext4（内置存储，以及用 Deck 自带的“格式化 SD 卡”（Format SD Card）设置格式化的卡）</th><td data-label="可用的功能">全部可用：每一批解压后都会缩短压缩包，并且可以释放文件部分空间（hole punching），所以压缩的 tar 包和大的单个文件也会在解压过程中被释放。</td></tr>
+<tr><th scope="row">exFAT（在电脑或相机上格式化的卡）</th><td data-label="可用的功能">缩短压缩包可用，所以 ZIP、7z、非固实 RAR 和普通 tar 能像在 ext4 上一样就地释放。释放文件部分空间不可用，所以 <code>.tar.gz</code>、<code>.tar.bz2</code> 或 <code>.tar.zst</code> 仍然可以解压和继续解压，但需要同时容纳压缩包和所有文件的空间；大的单个文件在写入过程中也不会被释放。空间计划会考虑这两点。</td></tr>
+<tr><th scope="row">FAT32</th><td data-label="可用的功能">与 exFAT 相同，而且 FAT32 无法存放任何 4 GiB 及以上的单个文件，而大型游戏往往有这样的文件。</td></tr>
+</tbody>
+</table>
+<p>除了文件本身，HatchZip 额外需要的空间大约是它一次释放的最大部分：ZIP 和 RAR 是一个文件，7z 是一个固实块。它默认还会在驱动器上保留 2 GB 可用空间，可在设置中的<strong>预留空间</strong>中修改。</p>
+</section>
+
+<section aria-labelledby="formats">
+<h2 id="formats">无法边解压边释放的压缩包</h2>
+<ul>
+<li>用 7-Zip 默认设置创建的 7z 可能只有一个固实块，要全部解压后才会被释放。这时它需要的空间与普通解压差不多。如果所需空间的大部分是一个固实块，空间计划会说明。</li>
+<li>固实 RAR 只能在保留压缩包的情况下解压，因此需要完整的空间。</li>
+</ul>
+<p><a href="zh-extract-large-game-archive.html">大型游戏压缩包指南</a>更详细地介绍了格式、分卷 RAR 和崩溃后继续解压；除了 Windows 的安装步骤，其余内容在 Deck 上都同样适用。</p>
+</section>
+
+<section aria-labelledby="resume">
+<h2 id="resume">如果解压过程中电池耗尽</h2>
+<p>每个文件都会先刷新到磁盘并读回校验，然后才截掉压缩包中存放它的那一部分，所以断电后，要么文件已经在磁盘上，要么它的字节还在压缩包中。在 HatchZip 中再次打开压缩包，选择<strong>继续解压</strong>。解压尚未完成时，不要删除压缩包旁边的 <code>.hatchzip</code> 文件：它们保存着压缩包的索引。长时间解压时给 Deck 接上电源，就不必担心这个问题。</p>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">相关指南</h2>
+<ul>
+<li><a href="zh-extract-large-game-archive.html">在几乎已满的磁盘上解压 100 GB 的游戏压缩包</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决方法</a></li>
+<li><a href="verify.html">校验你下载的文件（英文）</a></li>
+</ul>
+</section>
+<p class="note support">HatchZip 是免费的。如果这篇指南对你有帮助，欢迎<a href="zh-sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">支持它</a>。</p>
+</main>
+
+<footer>
+<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>。<a href="verify.html">校验你下载的文件（英文）</a>。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>。</p>
+<p>由 <a href="https://xevrion.dev">Yash Bavadiya</a>（<a href="https://x.com/xevrion_the1">@xevrion_the1</a>）开发。</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>

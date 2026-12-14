@@ -741,6 +741,62 @@ fn restore_after_a_kill_returns_the_folder() {
     }
 }
 
+/// On FAT and exFAT a file gets its name by first taking it with an empty
+/// file, then renaming its finished part file over that. A run stopped in
+/// between leaves both. The restore takes them as its own, so the
+/// archive's file ends up under its name with nothing kept beside it. An
+/// empty file with no part file beside it may be another program's, and is
+/// kept.
+#[test]
+fn an_empty_file_left_at_a_name_is_taken_back_by_the_restore() {
+    for with_part in [true, false] {
+        // A restore stopped after it wrote a file in a batch it never
+        // committed: the first stop that leaves one of the files the pack
+        // removed back in the folder.
+        let (t, gone) = (0..)
+            .find_map(|after: u32| {
+                let t = tree();
+                crashed(&t, "pack-after-remove", 3);
+                let missing: Vec<String> = t
+                    .before
+                    .iter()
+                    .filter(|(rel, n)| matches!(n, Node::File { .. }) && !t.src.join(rel).exists())
+                    .map(|(rel, _)| rel.clone())
+                    .collect();
+                let killed = restore(
+                    &t,
+                    &[
+                        ("HATCHZIP_BATCH_ENTRIES", "1"),
+                        ("HATCHZIP_CRASH_AT", "after-extract"),
+                        ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+                    ],
+                );
+                assert!(!killed.status.success(), "no stop left a file to take");
+                let gone = missing
+                    .into_iter()
+                    .find(|r| fs::metadata(t.src.join(r)).is_ok_and(|m| m.len() > 0))?;
+                Some((t, gone))
+            })
+            .unwrap();
+        let gone = &gone;
+        // What a stop between taking the name and the rename leaves.
+        let mut part = t.src.join(gone).into_os_string();
+        part.push(".hatchzip-part");
+        if with_part {
+            fs::rename(t.src.join(gone), &part).unwrap();
+        } else {
+            fs::remove_file(t.src.join(gone)).unwrap();
+        }
+        fs::File::create(t.src.join(gone)).unwrap();
+        assert_ok(&restore(&t, &[]));
+        if with_part {
+            assert_restored(&t, &format!("an empty file left at {gone}"));
+        } else {
+            assert_eq!(fs::read(t.src.join(gone)).unwrap(), b"", "{gone}");
+        }
+    }
+}
+
 /// `--restore` itself killed at each of its steps, and at both commit
 /// points of the extraction it runs, then run again.
 #[test]
@@ -779,6 +835,24 @@ fn restore_killed_at_every_step_completes_on_the_next_run() {
         assert_ok(&restore(&t, &[]));
         assert_restored(&t, &format!("restore killed at {point}#{after}"));
     }
+}
+
+/// A batch of a restore that fills the disk is not taken back, since the
+/// folder may hold other files: the restore stops for want of space, as
+/// it did, rather than meeting its own files in the way, and the next run
+/// finishes (#424).
+#[test]
+fn a_restore_batch_that_fills_the_disk_stops_for_space() {
+    let t = tree();
+    // Two batches committed, the second one's sources not yet removed.
+    crashed(&t, "pack-after-journal", 1);
+    let stopped = restore(&t, &[("HATCHZIP_FULL_ABOVE", "1")]);
+    let said = format!("{}{}", text(&stopped.stdout), text(&stopped.stderr));
+    assert!(!stopped.status.success(), "{said}");
+    assert!(said.contains("not enough disk space to continue"), "{said}");
+    assert!(!said.contains("in the way"), "{said}");
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "after a full disk");
 }
 
 /// The file that is there while a pack runs is named after the archive, so

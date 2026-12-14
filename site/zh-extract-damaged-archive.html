@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>如何解压损坏或未下载完整的压缩包</title>
+<meta name="description" content="ZIP 中有一个文件损坏，或者下载中途停止了？unzip 和 7-Zip 会留下什么，以及 HatchZip 如何救出其余文件：--skip-damaged、--salvage 和 restore，附真实输出。">
+<link rel="canonical" href="https://hatchzip.dev/zh-extract-damaged-archive.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/extract-damaged-archive.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-extract-damaged-archive.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/extract-damaged-archive.html">
+<meta property="og:url" content="https://hatchzip.dev/zh-extract-damaged-archive.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="如何解压损坏或未下载完整的压缩包">
+<meta property="og:description" content="对于含有一个损坏文件的 ZIP 和中途截断的 ZIP，unzip、7-Zip 和 HatchZip 分别会提示什么、留下什么，以及如何取出其余文件。">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip：解压超大压缩包，无需双倍磁盘空间。">
+<meta property="article:published_time" content="2026-12-12">
+<meta property="article:modified_time" content="2026-12-12">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"如何解压损坏或未下载完整的压缩包","description":"对于含有一个损坏文件的 ZIP 和中途截断的 ZIP，unzip、7-Zip 和 HatchZip 分别会提示什么、留下什么，以及如何取出其余文件。","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-12","dateModified":"2026-12-12","inLanguage":"zh-Hans","mainEntityOfPage":"https://hatchzip.dev/zh-extract-damaged-archive.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/zh.html"},{"@type":"ListItem","position":2,"name":"损坏或未下载完整的压缩包","item":"https://hatchzip.dev/zh-extract-damaged-archive.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<a class="skip-link" href="#main">跳至主要内容</a>
+<div class="page">
+<aside class="side">
+<a class="brand" href="zh.html"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="网站">
+<ul>
+<li><a href="zh.html">首页</a></li>
+<li><a href="zh.html#download">下载</a></li>
+</ul>
+<p class="label">指南</p>
+<ul>
+<li><a href="zh-space.html">解压需要多少空间</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">空间不足无法解压</a></li>
+<li><a href="zh-winrar-not-enough-space.html">WinRAR 空间不足</a></li>
+<li><a href="zh-7zip-not-enough-space.html">7-Zip 空间不足</a></li>
+<li><a href="zh-unzip-disk-full.html">unzip 和 tar 空间不足</a></li>
+<li><a href="zh-extract-damaged-archive.html" aria-current="page">损坏的压缩包</a></li>
+</ul>
+<p class="label">项目</p>
+<ul>
+<li><a href="verify.html">校验下载文件（英文）</a></li>
+<li><a href="android.html">Android 版进展（英文）</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">源代码</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">报告问题</a></li>
+</ul>
+<p class="label">语言</p>
+<ul>
+<li><a href="extract-damaged-archive.html" lang="en" hreflang="en">English</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="面包屑导航">
+<ol>
+<li><a href="zh.html">HatchZip</a></li>
+<li aria-current="page">损坏或未下载完整的压缩包</li>
+</ol>
+</nav>
+<h1>如何解压损坏或未下载完整的压缩包</h1>
+</header>
+<main id="main" tabindex="-1">
+<p class="answer">如果能重新下载压缩包，请先重新下载：没有任何办法能把损坏的文件完整地找回来。如果不能，大多数文件通常都还在。unzip 和 7-Zip 会解压出完好的文件，但会把损坏的文件也以原名留下，要么被截断，要么末尾的字节有误，看起来就像一个完好的文件。HatchZip 则会在损坏的文件处停下。之后，<code>--skip-damaged</code> 会解压其余所有文件，并把损坏文件中能解码的部分保存为 <code>NAME.damaged</code>；<code>restore</code> 会把剩下的部分重新变回普通压缩包。对于中途结束的 ZIP，比如提前中断的下载，<code>--salvage</code> 能救出其中每一个完整的文件。</p>
+<p class="note">作者：<a href="https://xevrion.dev">Yash Bavadiya</a>，<a href="https://github.com/xevrion/hatchzip">HatchZip</a> 开发者。更新于 <time class="nw" datetime="2026-12-12">2026-12-12</time>。</p>
+
+<section aria-labelledby="others">
+<h2 id="others">unzip 和 7-Zip 会怎样处理损坏的文件？</h2>
+<p>它们照样以原名解压这个文件，能解多少算多少。测试压缩包 <code>backup.zip</code> 内含 12 个文本文件，每个 1,013,158 字节。第四个文件数据中间的 2,048 字节被随机字节覆盖。macOS 上 unzip 6.00 的输出如下：</p>
+<pre><code>$ unzip backup.zip
+Archive:  backup.zip
+   creating: docs
+  inflating: docs/part01.txt
+  inflating: docs/part02.txt
+  inflating: docs/part03.txt
+  inflating: docs/part04.txt
+  error:  invalid compressed data to inflate
+ bad CRC 02b338a9  (should be f1a1bcff)
+  inflating: docs/part05.txt
+  ...
+  inflating: docs/part12.txt</code></pre>
+<p>7-Zip 26.05 的输出如下：</p>
+<pre><code>$ 7zz x backup.zip
+...
+ERROR: Data Error : docs/part04.txt
+
+Sub items Errors: 1
+
+Archives with Errors: 1
+
+Sub items Errors: 1</code></pre>
+<ul>
+<li>两者的退出状态都是 2，其余 11 个文件都完整解压了出来。</li>
+<li>两者都在输出文件夹中留下了 <code>docs/part04.txt</code>，文件名上看不出它已损坏。unzip 留下的是 1,013,158 字节中的 524,288 字节，被截断了。7-Zip 留下的是 527,003 字节：前 526,284 字节与原文件一致，之后的字节是错的。</li>
+<li>压缩包保持原样，所以可以换个工具再试一次这个损坏的文件。</li>
+</ul>
+<p>如果要保留它们解压出的内容，请重命名或删除那个损坏的文件，以免之后被当作完好的文件打开。</p>
+</section>
+
+<section aria-labelledby="stop">
+<h2 id="stop">HatchZip 会怎样处理损坏的文件？</h2>
+<p>默认情况下，它会在损坏的文件处停下。HatchZip 就地解压：它从最后一个文件开始往前解压，每当压缩包中某一部分的文件安全写入后，就把这一部分删除。在一块 50 MB 的测试磁盘上，把预留空间提高到 36 MB，让它分成小批解压，输出如下：</p>
+<pre><code>$ hatchzip extract backup.zip --keep-free 36M -y
+backup.zip  9.2 MB zip, 12.2 MB uncompressed in 13 entries
+  available                    42.5 MB
+  standard extraction needs    12.2 MB
+  required                     3.7 MB (+36.0 MB reserved)
+  available after              39.5 MB
+error: extracting 'docs/part04.txt': corrupt deflate stream
+The data of this entry did not decode. Progress is saved. Run the same command again: if it stops at this entry again, the entry is damaged in the archive, and these are the ways on.
+  To go on without it, run the command again with --skip-damaged: what decodes of a damaged entry is saved as NAME.damaged, and its data is then removed from the archive like every other entry's, so no other program can try to read it again.
+  To stop instead, run `hatchzip restore backup.zip`: the entries not yet extracted, this one included, become a standard archive again that other programs can open.
+  With --keep-archive from the start, an extraction never removes anything from the archive.</code></pre>
+<ul>
+<li>它的退出状态为 1。第 5 到第 12 个文件已解压出来，每个都与原文件逐字节一致；压缩包从 9,240,519 字节缩小到 3,079,981 字节：第 1 到第 4 个文件，包括损坏的那个，仍在压缩包中。</li>
+<li>没有写入任何 <code>part04.txt</code>，无论完整的还是部分的。</li>
+<li>再次运行同一命令，它在同一个文件处以同样的消息停下。一次读取失败不能证明压缩包已损坏；在同一个文件处失败两次才能。</li>
+</ul>
+<p>接下来由你选择：放弃，把剩下的部分保留为压缩包；或者跳过损坏的文件继续。</p>
+</section>
+
+<section aria-labelledby="restore">
+<h2 id="restore">怎样把剩下的部分变回普通压缩包？</h2>
+<p>对它运行 <code>hatchzip restore</code>。它会给压缩包剩下的部分加上新的索引，让 unzip、7-Zip 等工具能再次打开它：</p>
+<pre><code>$ hatchzip restore backup.zip
+Archive restored. backup.zip is a standard zip archive again and contains the 5 entries not yet extracted.
+Extracted files remain in /Volumes/hzdamage/backup.
+
+$ unzip -l backup.zip
+Archive:  backup.zip
+  Length      Date    Time    Name
+---------  ---------- -----   ----
+        0  12-12-2026 15:22   docs/
+  1013158  12-12-2026 15:22   docs/part01.txt
+  1013158  12-12-2026 15:22   docs/part02.txt
+  1013158  12-12-2026 15:22   docs/part03.txt
+  1013158  12-12-2026 15:22   docs/part04.txt
+---------                     -------
+  4052632                     5 files</code></pre>
+<ul>
+<li>它的退出状态为 0。这 5 个条目是 <code>docs</code> 文件夹和第 1 到第 4 个文件。压缩包增大了 317 字节，即新索引的大小。</li>
+<li>损坏的文件原封不动地留在压缩包中，所以 <code>7zz t backup.zip</code> 报告的“Data Error : docs/part04.txt”和之前一样。其他工具或以后的修复手段仍然可以尝试它。</li>
+<li>第 5 到第 12 个文件留在输出文件夹中。</li>
+</ul>
+<p>恢复只需要新索引那么大的空间。只有一种情况它会拒绝：一个大文件在解压时，它在压缩包中的那部分已经在身后被删除。这个文件的部分数据已经不在压缩包中，所以接下来只能用 <code>--skip-damaged</code>，或者一切保持原样。</p>
+</section>
+
+<section aria-labelledby="skip">
+<h2 id="skip">怎样解压除损坏文件之外的所有内容？</h2>
+<p>解压时加上 <code>--skip-damaged</code>。对同一个损坏压缩包的新副本，预留空间设为 5 MB：</p>
+<pre><code>$ hatchzip extract backup.zip --skip-damaged --keep-free 5M -y
+backup.zip  9.2 MB zip, 12.2 MB uncompressed in 13 entries
+  available                    42.5 MB
+  standard extraction needs    12.2 MB
+  required                     3.7 MB (+5.0 MB reserved)
+  available after              39.5 MB
+  note: there is also enough space to keep the archive (--keep-archive)
+1 entry is damaged in the archive and was not extracted whole:
+  docs/part04.txt: 526618 of 1013158 bytes saved as docs/part04.txt.damaged (its data could not be decoded past that point)
+Their data was removed from the archive with the rest, so the .damaged files are all that is left of them.
+This list is saved in /Volumes/hzdamage/backup/hatchzip-damaged-entries.txt.
+Extraction complete except for the damaged entries: the others are in /Volumes/hzdamage/backup. The archive was removed.</code></pre>
+<ul>
+<li>它的退出状态为 6，表示解压已完成，但跳过了损坏的文件。脚本可以把它与正常完成（0）和失败（1）区分开。</li>
+<li>其余 11 个文件解压出来后与原文件逐字节一致。</li>
+<li>损坏文件中能解码的部分保存为 <code>docs/part04.txt.damaged</code>，共 526,618 字节，绝不会使用原名。它的前 526,284 字节与原文件一致。之后的字节来自损坏的数据，是错的，和 7-Zip 留下的副本一样。</li>
+<li>同样的列表保存在输出文件夹中的 <code>hatchzip-damaged-entries.txt</code> 里。</li>
+</ul>
+<p>这一步无法撤销。就地解压会像对待其他文件一样，把损坏文件的数据从压缩包中删除，所以之后其他工具都无法再尝试它，<code>restore</code> 也无法把它找回来。正因如此，这个选项从不会在你没要求时自动使用。要保留压缩包原样，请加上 <code>--keep-archive</code>，这需要同时容纳压缩包和文件的空间。</p>
+<p><code>--skip-damaged</code> 也适用于 7z 和 RAR 压缩包，但有限制。在 7z 固实块中，如果损坏导致解码器停止，该块中之后的文件都会丢失。固实 RAR 和大多数加密压缩包会被拒绝；<code>.tar.gz</code> 等压缩的 tar 包会在解压任何内容之前先整体检查，所以其中的损坏会在压缩包未被改动时就停止运行。<a href="https://github.com/xevrion/hatchzip#damaged-entries">README 中关于损坏条目的章节（英文）</a>列出了支持的范围。</p>
+</section>
+
+<section aria-labelledby="salvage">
+<h2 id="salvage">如果下载中途停止了怎么办？</h2>
+<p>ZIP 把它的索引，即中央目录，放在文件的最末尾，所以提前停止的下载最先丢失的就是索引，尽管大多数文件都还在。测试用的是同一个 12 个文件的压缩包，只保留 9,240,519 字节中的前 6,500,000 字节，在第九个文件中间结束。unzip 找不到任何可以解压的内容：</p>
+<pre><code>$ unzip download.zip
+Archive:  download.zip
+  End-of-central-directory signature not found.  Either this file is not
+  a zipfile, or it constitutes one disk of a multi-part archive.  In the
+  latter case the central directory and zipfile comment will be found on
+  the last disk(s) of this archive.
+unzip:  cannot find zipfile directory in one of download.zip or
+        download.zip.zip, and cannot find download.zip.ZIP, period.</code></pre>
+<p>它的退出状态为 9。7-Zip 从文件开头读起，解压出了找到的内容，退出状态为 2：</p>
+<pre><code>$ 7zz x download.zip
+...
+Extracting archive: download.zip
+
+ERRORS:
+Unexpected end of archive
+
+--
+Path = download.zip
+Type = zip
+ERRORS:
+Unexpected end of archive
+Physical Size = 6500000
+Characteristics = Local
+
+ERROR: Data Error : docs/part09.txt
+
+Sub items Errors: 1
+
+Archives with Errors: 1
+
+Open Errors: 1
+
+Sub items Errors: 1</code></pre>
+<p>它完整写出了第 1 到第 8 个文件，而 <code>docs/part09.txt</code> 只有 1,013,158 字节中的 447,558 字节，同样使用原名。HatchZip 会拒绝这个文件，并提示使用 <code>--salvage</code>：</p>
+<pre><code>$ hatchzip extract download.zip -y
+error: this ZIP archive has no index HatchZip can read: it may be cut short, like a download that stopped early. `hatchzip extract --salvage` recovers the entries that are complete without modifying it: invalid Zip archive: Could not find EOCD
+
+$ hatchzip extract download.zip --salvage --keep-free 5M
+Salvaged 8 files (8.1 MB) and 1 folder into /Volumes/hzdamage/download.
+1 entry could not be salvaged:
+  docs/part09.txt (at byte 6159847): the archive ends inside it
+The archive ends at byte 6500000 without its index (central directory), so entries stored after that point are not in the file.
+This list is also in /Volumes/hzdamage/download/hatchzip-damaged-entries.txt.
+The archive was not modified.</code></pre>
+<ul>
+<li>它的退出状态为 6。第 1 到第 8 个文件解压出来后与原文件逐字节一致，压缩包与运行前逐字节相同。</li>
+<li>没有写入任何 <code>part09.txt</code> 的内容。只有当一个文件的头部、名称和全部数据都在压缩包中，并且 CRC-32 校验和匹配时，<code>--salvage</code> 才会写出它。</li>
+<li>存放在截断位置之后的文件，这里是第 10 到第 12 个，根本不在下载的文件中，任何工具都无法找回。消息中会说明这一点，因为丢失的索引是它们名称的唯一记录。</li>
+</ul>
+<p><code>--salvage</code> 只适用于 ZIP 文件，包括存储和 deflate 压缩的条目，并且只读取一个文件：不会合并分卷压缩包的各个部分。索引存在但已损坏时，它也能派上用场。</p>
+</section>
+
+<section aria-labelledby="before">
+<h2 id="before">解压之前怎样发现问题？</h2>
+<ul>
+<li><code>hatchzip test archive.zip</code> 会读取并检查每个文件，不做任何改动。<code>unzip -t</code> 和 <code>7zz t</code> 的作用相同。</li>
+<li><code>--verify-first</code> 会在就地解压删除任何内容之前，读取整个压缩包并检查每个文件的校验和。配合 <code>--skip-damaged</code> 使用时，它会在确认提示之前列出损坏的文件。</li>
+<li>如果下载页面提供了 SHA-256，<code>--sha256 &lt;hex&gt;</code> 会在压缩包与之不符时，在改动任何内容之前停下。</li>
+</ul>
+</section>
+
+<section aria-labelledby="measured">
+<h2 id="measured">实测：unzip、7-Zip 和 HatchZip 处理损坏的 ZIP 和截断的 ZIP</h2>
+<p>测试日期 2026-12-12。方法：12 个文件，每个 1,013,158 字节，内容为随机字节的 base64 文本，用 Info-ZIP Zip 3.0 打包成一个 9,240,519 字节的 ZIP。损坏的压缩包：第四个文件压缩数据中间的 2,048 字节被随机字节覆盖。截断的压缩包：只保留前 6,500,000 字节。HatchZip 在用 <code>hdiutil create -size 50m</code> 创建的 50 MB APFS 磁盘映像上运行。每个解压出的文件都用 <code>cmp</code> 与原文件比较。</p>
+<table class="stack">
+<thead>
+<tr><th scope="col">工具</th><th scope="col">压缩包</th><th scope="col">结果</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><code>unzip</code> 6.00</th><td data-label="压缩包">含损坏文件</td><td data-label="结果">12 个文件中 11 个完整，损坏的那个以原名留下并被截断，退出状态 2</td></tr>
+<tr><th scope="row">7-Zip 26.05</th><td data-label="压缩包">含损坏文件</td><td data-label="结果">12 个文件中 11 个完整，损坏的那个以原名留下，末尾字节有误，退出状态 2</td></tr>
+<tr><th scope="row">HatchZip</th><td data-label="压缩包">含损坏文件</td><td data-label="结果">在损坏的文件处停止，退出状态 1；<code>restore</code> 还原出一个含 4 个文件的压缩包</td></tr>
+<tr><th scope="row">HatchZip <code>--skip-damaged</code></th><td data-label="压缩包">含损坏文件</td><td data-label="结果">12 个文件中 11 个完整，损坏的那个保存为 <code>part04.txt.damaged</code>，压缩包已删除，退出状态 6</td></tr>
+<tr><th scope="row"><code>unzip</code> 6.00</th><td data-label="压缩包">被截断</td><td data-label="结果">什么都没有解压出来，退出状态 9</td></tr>
+<tr><th scope="row">7-Zip 26.05</th><td data-label="压缩包">被截断</td><td data-label="结果">8 个文件完整，第九个以原名留下并被截断，退出状态 2</td></tr>
+<tr><th scope="row">HatchZip <code>--salvage</code></th><td data-label="压缩包">被截断</td><td data-label="结果">8 个文件完整，第九个列为未能救出，压缩包未改动，退出状态 6</td></tr>
+</tbody>
+</table>
+<p>7-Zip 的版本信息和扫描行显示为 <code>...</code>，unzip 中第 6 到第 11 个文件的行也是如此。unzip 把错误行写到标准错误输出，所以在保存的日志中，它们的位置可能与终端上不同。</p>
+<p class="note">macOS 27.0，Apple M6。unzip 6.00 和 Zip 3.0 是 macOS 自带的版本；7-Zip 26.05（<code>7zz</code>）来自 Homebrew。HatchZip 于 2026-12-12 从 main 分支构建，版本号显示为 0.1.14。测试压缩包和磁盘映像在测试后已删除。</p>
+</section>
+
+<section aria-labelledby="sources">
+<h2 id="sources">资料来源</h2>
+<p class="note">核实于 2026-12-12。</p>
+<ul>
+<li>macOS 27.0 上的 <code>unzip</code> 手册页（UnZip 6.00）：退出状态 2 和 9。</li>
+<li>HatchZip 的 README（英文）：<a href="https://github.com/xevrion/hatchzip#damaged-entries">Damaged entries</a>、<a href="https://github.com/xevrion/hatchzip#salvage-a-cut-off-zip">Salvage a cut-off ZIP</a>、<a href="https://github.com/xevrion/hatchzip#stop-for-good">Stop for good</a> 和 <a href="https://github.com/xevrion/hatchzip#exit-status">Exit status</a>。</li>
+<li>上文中的提示信息，来自在测试压缩包上运行 unzip 6.00、7-Zip 26.05 和 HatchZip，测试方法如上所述。</li>
+</ul>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">相关指南</h2>
+<ul>
+<li><a href="zh-space.html">解压需要多少空间？</a></li>
+<li><a href="zh-unzip-disk-full.html">Linux 和 macOS 上 unzip 提示“write error (disk full?)”：原因与解决方法</a></li>
+<li><a href="zh-not-enough-space-to-extract.html">磁盘空间不足，无法解压 ZIP、RAR 或 7z：解决方法</a></li>
+<li><a href="zh.html#download">下载 HatchZip</a>，支持 Windows、macOS 和 Linux</li>
+</ul>
+</section>
+<p class="note support">HatchZip 是免费的。如果这篇指南对你有帮助，欢迎<a href="zh-sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">支持它</a>。</p>
+</main>
+
+<footer>
+<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>。<a href="verify.html">校验你下载的文件（英文）</a>。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>。</p>
+<p>由 <a href="https://xevrion.dev">Yash Bavadiya</a>（<a href="https://x.com/xevrion_the1">@xevrion_the1</a>）开发。</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>

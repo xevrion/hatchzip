@@ -11,7 +11,8 @@
 //! once every rename is flushed. Until then nothing is extracted, so a
 //! resume deletes nothing at those paths and finishes the moves first.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -93,7 +94,7 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
             "{} already exists, so existing files cannot be moved there. It may hold files \
              replaced by an earlier extraction; move its contents elsewhere, delete it, then try \
              again. Nothing was modified",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     for rel in found {
@@ -101,8 +102,8 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
             bail!(
                 "{} cannot be replaced: moving it into {} would make its path longer than this \
                  system allows. Nothing was modified. Extract to a folder with a shorter path",
-                out.join(rel).display(),
-                aside.display()
+                platform::shown_path(&out.join(rel)),
+                platform::shown_path(&aside)
             );
         }
     }
@@ -118,7 +119,7 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
              folder or move them first",
             a.display(),
             b.display(),
-            out.display()
+            platform::shown_path(out)
         );
     }
     Ok(())
@@ -150,39 +151,55 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
-        return Err(e).with_context(|| format!("creating {}", aside.display()));
+        return Err(e).with_context(|| format!("creating {}", platform::shown_path(&aside)));
     }
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         bail!(
             "{} is not a folder, so existing files cannot be moved there. Nothing was extracted",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
+    // On a volume that ignores case, the file at an entry's path may be
+    // spelt otherwise: the archive's `b.txt` finds the person's `B.TXT`. It
+    // waits under its own name, which the folder still finds by the entry's,
+    // so that [`settle`] can give that name back. A folder that keeps case
+    // apart would not find it, so there it waits under the entry's name.
+    let own_names = platform::ignores_case(&aside);
+    let mut names = Names::default();
     for rel in found(job, out) {
         let from = out.join(&rel);
-        let to = aside.join(&rel);
+        let to = match own_names {
+            true => aside.join(&rel).with_file_name(names.on_disk(&from)),
+            false => aside.join(&rel),
+        };
         // The open checked the way to every entry; this is the way into
         // the folder, which a crashed run left for anyone to change.
         if let Some(via) = engine::link_on_the_way(&aside, &rel) {
             bail!(
                 "{} is a link, and {} would be moved through it. Nothing was extracted",
-                aside.join(via).display(),
-                from.display()
+                platform::shown_path(&aside.join(via)),
+                platform::shown_path(&from)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if fs::symlink_metadata(&to).is_ok() {
             bail!(
                 "{} cannot be moved aside: {} already exists. Nothing was extracted",
-                from.display(),
-                to.display()
+                platform::shown_path(&from),
+                platform::shown_path(&to)
             );
         }
         // A rename moves a link itself, never what it points to.
-        platform::rename_flushed(&from, &to, flush_names)
-            .with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+        platform::rename_flushed(&from, &to, flush_names).with_context(|| {
+            format!(
+                "moving {} to {}",
+                platform::shown_path(&from),
+                platform::shown_path(&to)
+            )
+        })?;
         engine::crash_point("set-aside");
     }
     let rels: Vec<&Path> = job
@@ -205,13 +222,13 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
-        return Err(e).with_context(|| format!("creating {}", aside.display()));
+        return Err(e).with_context(|| format!("creating {}", platform::shown_path(&aside)));
     }
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         bail!(
             "{} is not a folder, so the files in the way cannot be moved there. Nothing was \
              extracted",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     for rel in rels {
@@ -223,12 +240,13 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
         if let Some(via) = engine::link_on_the_way(&aside, rel) {
             bail!(
                 "{} is a link, and {} would be moved through it. Nothing was extracted",
-                aside.join(via).display(),
-                from.display()
+                platform::shown_path(&aside.join(via)),
+                platform::shown_path(&from)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         match platform::rename_no_replace(&from, &to) {
             Ok(()) => {}
@@ -236,12 +254,17 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
                 "{} appeared again while the file that was there before waits in {} to be put \
                  back. Neither was changed. Move one of them somewhere else, then run the same \
                  command again",
-                from.display(),
-                aside.display()
+                platform::shown_path(&from),
+                platform::shown_path(&aside)
             ),
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("moving {} to {}", from.display(), to.display()));
+                return Err(e).with_context(|| {
+                    format!(
+                        "moving {} to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
+                });
             }
         }
         engine::crash_point("set-aside");
@@ -271,29 +294,44 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-/// Moves `from` to a name next to `to` that nothing has, replacing nothing.
-fn move_beside(from: &Path, to: &Path) -> Result<()> {
+/// Moves `from` to a name next to `to` that nothing has, replacing nothing,
+/// and returns that name.
+fn move_beside(from: &Path, to: &Path) -> Result<PathBuf> {
+    move_beside_avoiding(from, to, |_| false)
+}
+
+/// [`move_beside`] to no name `avoid` holds.
+fn move_beside_avoiding(from: &Path, to: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
     for _ in 0..16 {
-        let beside = free_name(to);
+        let beside = free_name_avoiding(to, &avoid);
         match platform::rename_no_replace(from, &beside) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(beside),
             // Taken since it was looked for.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("moving {} to {}", from.display(), beside.display()));
+                return Err(e).with_context(|| {
+                    format!(
+                        "moving {} to {}",
+                        platform::shown_path(from),
+                        platform::shown_path(&beside)
+                    )
+                });
             }
         }
     }
-    bail!("no free name was found next to {}", to.display())
+    bail!(
+        "no free name was found next to {}",
+        platform::shown_path(to)
+    )
 }
 
 /// [`settle`] in a folder the run shares with its person, where what is at
 /// a path now may be a file of theirs: nothing is replaced unless it holds
 /// the same bytes as what replaces it, and nothing is deleted.
-fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
+fn settle_shared(out: &Path, r: &Replace) -> Result<Vec<Beside>> {
     let aside = folder(out);
     let mut done: Vec<&Path> = Vec::new();
+    let mut moved = Vec::new();
     for rel in r.keep.iter().chain(&r.both) {
         let from = aside.join(rel);
         if fs::symlink_metadata(&from).is_err() {
@@ -304,13 +342,14 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
             bail!(
                 "{} could not be put back: {} is a link. It is kept in {}. Remove the link, then \
                  run the same command again",
-                to.display(),
-                out.join(via).display(),
-                aside.display()
+                platform::shown_path(&to),
+                platform::shown_path(&out.join(via)),
+                platform::shown_path(&aside)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if fs::symlink_metadata(&to).is_ok() {
             // The file that waited is the one the folder had under this
@@ -319,32 +358,59 @@ fn settle_shared(out: &Path, r: &Replace) -> Result<()> {
             // new: it goes only when it is the same bytes.
             if same_bytes(&from, &to).unwrap_or(false) {
                 platform::rename_flushed(&from, &to, true).with_context(|| {
-                    format!("moving {} back to {}", from.display(), to.display())
+                    format!(
+                        "moving {} back to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
                 })?;
                 engine::crash_point("settle");
                 done.push(rel);
                 continue;
             }
-            move_beside(&to, &to)?;
+            let beside = move_beside(&to, &to)?;
+            moved.push(beside_of(out, rel, &beside));
         }
         match platform::rename_no_replace(&from, &to) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => bail!(
                 "{} could not be put back: something else took its name meanwhile. It is kept \
                  in {}. Run the same command again",
-                to.display(),
-                aside.display()
+                platform::shown_path(&to),
+                platform::shown_path(&aside)
             ),
             Err(e) => {
                 return Err(e).with_context(|| {
-                    format!("moving {} back to {}", from.display(), to.display())
+                    format!(
+                        "moving {} back to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
                 });
             }
         }
         engine::crash_point("settle");
         done.push(rel);
     }
-    flush(out, &done)
+    flush(out, &done)?;
+    Ok(moved)
+}
+
+/// An archive's copy that [`settle`] renamed to make room for a file of the
+/// person's, both relative to the output folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Beside {
+    /// The entry's path, where the person's file is now.
+    pub entry: PathBuf,
+    /// Where the archive's copy went, such as `report (2).pdf`.
+    pub beside: PathBuf,
+}
+
+fn beside_of(out: &Path, rel: &Path, beside: &Path) -> Beside {
+    Beside {
+        entry: rel.to_path_buf(),
+        beside: beside.strip_prefix(out).unwrap_or(beside).to_path_buf(),
+    }
 }
 
 /// Removes the folder once nothing is left in it, for a run in a shared
@@ -370,11 +436,11 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
         Ok(m) if !m.is_dir() => return Ok(()),
         _ => {}
     }
-    if !prune(&aside).with_context(|| format!("removing {}", aside.display()))? {
+    if !prune(&aside).with_context(|| format!("removing {}", platform::shown_path(&aside)))? {
         bail!(
             "{} still holds files that were in the folder and could not be put back. Move them \
              where they belong, then run the same command again",
-            aside.display()
+            platform::shown_path(&aside)
         );
     }
     Ok(())
@@ -391,6 +457,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
     }
     let mut files = Vec::new();
     walk(&aside, &aside, &mut files)?;
+    let mut names = Names::default();
     let mut stay = 0;
     for rel in &files {
         let from = aside.join(rel);
@@ -403,17 +470,36 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if let Some(parent) = to.parent() {
                     fs::create_dir_all(parent)
-                        .with_context(|| format!("creating {}", parent.display()))?;
+                        .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
                 }
             }
-            Ok(m) if over && !m.is_dir() => {}
+            Ok(m) if over && !m.is_dir() => {
+                // The file waits under its own name, and what was extracted
+                // at its path may be spelt otherwise: `B.TXT` over the
+                // archive's `b.txt`. A rename over it would keep `b.txt` on
+                // APFS, so the extracted copy, which the archive still
+                // holds, goes first. The person's file is still in the
+                // folder until the rename below, so a crash between loses
+                // nothing.
+                if Some(names.on_disk(&to).as_os_str()) != to.file_name() {
+                    fs::remove_file(&to)
+                        .with_context(|| format!("removing {}", platform::shown_path(&to)))?;
+                    engine::crash_point("put-back");
+                }
+            }
             _ => {
                 stay += 1;
                 continue;
             }
         }
-        platform::rename_flushed(&from, &to, true)
-            .with_context(|| format!("moving {} back to {}", from.display(), to.display()))?;
+        platform::rename_flushed(&from, &to, true).with_context(|| {
+            format!(
+                "moving {} back to {}",
+                platform::shown_path(&from),
+                platform::shown_path(&to)
+            )
+        })?;
+        engine::crash_point("put-back");
     }
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     flush(out, &rels)?;
@@ -423,67 +509,264 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
     Ok(stay)
 }
 
+/// For a restore that leaves what was extracted where it is: puts back each
+/// file the person chose to keep ("Skip" or "Keep both") whose path a file
+/// extracted holds, after moving that file beside it under a free name, as
+/// a completed "Keep both" does. What was extracted may be the only copy of
+/// its entry, so nothing is removed. `left` says whether a path, relative to
+/// `out`, is an entry still in the archive: a later run extracts it there,
+/// so no copy is moved to it. Each step is a rename a rerun finds done or
+/// not. A file that can't go back this way is left for [`put_back`].
+///
+/// Returns where each copy went.
+pub(crate) fn put_back_chosen(
+    out: &Path,
+    r: &Replace,
+    left: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<Beside>> {
+    let aside = folder(out);
+    let mut names = Names::default();
+    let mut done: Vec<&Path> = Vec::new();
+    let mut moved = Vec::new();
+    for rel in r.keep.iter().chain(&r.both) {
+        let from = aside.join(rel);
+        let entry = out.join(rel);
+        if fs::symlink_metadata(&from).is_err()
+            || engine::link_on_the_way(out, rel).is_some()
+            || !fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir())
+        {
+            continue;
+        }
+        // Under the name it had, which may differ in case from the entry's.
+        let to = entry.with_file_name(names.on_disk(&from));
+        let beside = move_beside_avoiding(&entry, &entry, |p| p.strip_prefix(out).is_ok_and(left))?;
+        moved.push(beside_of(out, rel, &beside));
+        engine::crash_point("put-back");
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => done.push(rel),
+            // Taken since: it stays in the folder, and [`put_back`] counts it.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "moving {} back to {}",
+                        platform::shown_path(&from),
+                        platform::shown_path(&to)
+                    )
+                });
+            }
+        }
+        engine::crash_point("put-back");
+    }
+    flush(out, &done)?;
+    Ok(moved)
+}
+
 /// Once every entry is extracted, puts back the existing files the person
 /// chose to keep: over what was extracted at their paths, or beside it with
 /// the extracted copy renamed. Each step is a rename a rerun finds done or
-/// not, so after a crash this runs again until it completes. Nothing is
-/// deleted here; whatever can't go back stays in the folder with an error,
-/// before [`remove`] could take it.
-pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<()> {
+/// not, so after a crash this runs again until it completes. The only file
+/// deleted here is an extracted copy that "Skip" drops, when the kept file's
+/// name differs from the entry's only in case; no file of the person's is,
+/// and whatever can't go back stays in the folder with an error, before
+/// [`remove`] could take it.
+///
+/// Returns the archive's copies it renamed. One renamed by an earlier run
+/// that stopped before finishing is not among them.
+pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside>> {
     if shared {
         return settle_shared(out, r);
     }
     let aside = folder(out);
+    let mut names = Names::default();
     let chosen = r.keep.iter().map(|p| (p, false));
     let mut done: Vec<&Path> = Vec::new();
+    let mut moved = Vec::new();
     for (rel, both) in chosen.chain(r.both.iter().map(|p| (p, true))) {
         let from = aside.join(rel);
         if fs::symlink_metadata(&from).is_err() {
             // Put back by an earlier run that stopped before finishing.
             continue;
         }
-        let to = out.join(rel);
+        // The file goes back under the name it had, which [`set_aside`]
+        // kept and which may differ in case from the entry's. A journal
+        // from before that has it under the entry's name.
+        let entry = out.join(rel);
+        let to = entry.with_file_name(names.on_disk(&from));
         if let Some(via) = engine::link_on_the_way(out, rel) {
             bail!(
                 "{} could not be put back: {} is a link. It is kept in {}. Remove the link, then \
                  resume the extraction to finish",
-                to.display(),
-                out.join(via).display(),
-                aside.display()
+                platform::shown_path(&to),
+                platform::shown_path(&out.join(via)),
+                platform::shown_path(&aside)
             );
         }
         if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
-        if both && fs::symlink_metadata(&to).is_ok() {
-            let beside = free_name(&to);
-            platform::rename_flushed(&to, &beside, true)
-                .with_context(|| format!("moving {} to {}", to.display(), beside.display()))?;
+        if both && fs::symlink_metadata(&entry).is_ok() {
+            let beside = free_name(&entry);
+            platform::rename_flushed(&entry, &beside, true).with_context(|| {
+                format!(
+                    "moving {} to {}",
+                    platform::shown_path(&entry),
+                    platform::shown_path(&beside)
+                )
+            })?;
+            moved.push(beside_of(out, rel, &beside));
+        } else if to != entry && fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()) {
+            // A rename over a name that differs only in case keeps the name
+            // that was there on APFS, so the extracted copy, which is being
+            // dropped, goes first. The person's file is still in the folder
+            // until the rename below, so a crash between loses nothing.
+            fs::remove_file(&entry)
+                .with_context(|| format!("removing {}", platform::shown_path(&entry)))?;
         }
         // A rename over the extracted file replaces it in one step.
-        platform::rename_flushed(&from, &to, true)
-            .with_context(|| format!("moving {} back to {}", from.display(), to.display()))?;
+        platform::rename_flushed(&from, &to, true).with_context(|| {
+            format!(
+                "moving {} back to {}",
+                platform::shown_path(&from),
+                platform::shown_path(&to)
+            )
+        })?;
         engine::crash_point("settle");
         done.push(rel);
     }
-    flush(out, &done)
+    flush(out, &done)?;
+    Ok(moved)
 }
 
-/// `report (2).pdf`, or the first such name not taken, beside `path`.
-fn free_name(path: &Path) -> PathBuf {
-    let stem = path.file_stem().unwrap_or_default();
-    (2u32..)
-        .map(|n| {
-            let mut name = stem.to_os_string();
-            name.push(format!(" ({n})"));
-            if let Some(ext) = path.extension() {
-                name.push(".");
-                name.push(ext);
+/// `out.join(rel)` with the name the file there has on disk, for messages:
+/// on a volume that ignores case, the file found at the path of the
+/// archive's `b.txt` may be the person's `B.TXT`.
+pub fn on_disk(out: &Path, rel: &Path) -> PathBuf {
+    let path = out.join(rel);
+    match path.file_name() {
+        Some(_) => path.with_file_name(Names::default().on_disk(&path)),
+        None => path,
+    }
+}
+
+/// The names in folders, each folder read once.
+#[derive(Default)]
+struct Names(HashMap<PathBuf, Listing>);
+
+#[derive(Default)]
+struct Listing {
+    exact: HashSet<OsString>,
+    /// By [`fsutil::fold_name`]; `None` where two names fold alike.
+    folded: HashMap<String, Option<OsString>>,
+}
+
+impl Names {
+    /// The name the file at `path` has in its folder. A folder that ignores
+    /// case finds a file by a name spelt otherwise than its own. Falls back
+    /// to `path`'s name when the folder can't be read, or no one name in it
+    /// matches and is the very file `path` opens.
+    fn on_disk(&mut self, path: &Path) -> OsString {
+        let name = path.file_name().unwrap_or_default();
+        let dir = path.parent().unwrap_or(Path::new(""));
+        let listing = self.0.entry(dir.to_path_buf()).or_insert_with(|| {
+            let mut l = Listing::default();
+            let read = if dir.as_os_str().is_empty() {
+                fs::read_dir(".")
+            } else {
+                fs::read_dir(dir)
+            };
+            for n in read.into_iter().flatten().flatten().map(|e| e.file_name()) {
+                if let Some(s) = n.to_str() {
+                    l.folded
+                        .entry(fsutil::fold_name(s))
+                        .and_modify(|v| *v = None)
+                        .or_insert_with(|| Some(n.clone()));
+                }
+                l.exact.insert(n);
             }
-            path.with_file_name(name)
-        })
-        .find(|p| fs::symlink_metadata(p).is_err())
-        .unwrap_or_else(|| path.to_path_buf())
+            l
+        });
+        if listing.exact.contains(name) {
+            return name.to_os_string();
+        }
+        // `fold_name` is not how every volume compares names. A name it
+        // matches that is another file would have the file set aside take
+        // that file's name, and be put back over it.
+        let id = |p: &Path| platform::path_identity(p).ok().map(|i| (i.volume, i.file));
+        name.to_str()
+            .and_then(|s| listing.folded.get(&fsutil::fold_name(s)).cloned().flatten())
+            .filter(|real| id(path).is_some_and(|x| Some(x) == id(&dir.join(real))))
+            .unwrap_or_else(|| name.to_os_string())
+    }
+}
+
+/// `report (2).pdf`, or the first such name not taken, beside `path`. The
+/// number goes before the whole extension of a compressed tar or a numbered
+/// part, `backup (2).tar.gz` and `game (2).7z.001`, since `backup.tar (2).gz`
+/// would be read as a plain gzip file.
+fn free_name(path: &Path) -> PathBuf {
+    free_name_avoiding(path, |_| false)
+}
+
+/// [`free_name`], also passing over the names `avoid` holds.
+fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> PathBuf {
+    let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
+    let mut n = 2u64;
+    loop {
+        let mut name = stem.to_os_string();
+        name.push(format!(" ({n})"));
+        name.push(&ext);
+        let candidate = path.with_file_name(name);
+        if fs::symlink_metadata(&candidate).is_err() && !avoid(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// `name` split before its extension, which keeps `.tar.gz` and the like, and
+/// a part number with the extension before it (`.7z.001`), whole. The
+/// extension comes back with its leading dot, or empty.
+fn split_extension(name: &OsStr) -> (&OsStr, OsString) {
+    const COMPRESSED: [&str; 5] = ["gz", "bz2", "xz", "zst", "lz4"];
+    let mut parts = Vec::new();
+    let Some((mut rest, mut last)) = peel(name) else {
+        return (name, OsString::new());
+    };
+    if last
+        .to_str()
+        .is_some_and(|e| e.bytes().all(|b| b.is_ascii_digit()))
+        && let Some((inner, format)) = peel(rest)
+    {
+        parts.push(last);
+        (rest, last) = (inner, format);
+    }
+    parts.push(last);
+    let mut stem = rest;
+    let compressed = last
+        .to_str()
+        .is_some_and(|e| COMPRESSED.iter().any(|c| e.eq_ignore_ascii_case(c)));
+    if compressed
+        && let Some((inner, tar)) = peel(stem)
+        && tar.eq_ignore_ascii_case("tar")
+    {
+        parts.push(tar);
+        stem = inner;
+    }
+    let mut ext = OsString::new();
+    for part in parts.iter().rev() {
+        ext.push(".");
+        ext.push(part);
+    }
+    (stem, ext)
+}
+
+/// `name`'s stem and last extension. Like [`Path::extension`], a dotfile's
+/// leading dot is part of the stem, not an extension.
+fn peel(name: &OsStr) -> Option<(&OsStr, &OsStr)> {
+    let p = Path::new(name);
+    Some((p.file_stem()?, p.extension()?))
 }
 
 /// Whether the file at `rel` is still in the folder, waiting to go back.
@@ -497,7 +780,7 @@ pub(crate) fn remove(out: &Path) -> Result<()> {
     // Never follows a link: one in the folder is removed, not its target.
     match fs::remove_dir_all(&aside) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", aside.display()))
+            Err(e).with_context(|| format!("removing {}", platform::shown_path(&aside)))
         }
         _ => Ok(()),
     }
@@ -505,7 +788,9 @@ pub(crate) fn remove(out: &Path) -> Result<()> {
 
 /// The files and links under `dir`, relative to `root`.
 fn walk(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+    for entry in
+        fs::read_dir(dir).with_context(|| format!("reading {}", platform::shown_path(dir)))?
+    {
         let path = entry?.path();
         if fs::symlink_metadata(&path)?.is_dir() {
             walk(root, &path, files)?;
@@ -538,4 +823,346 @@ fn flush(out: &Path, rels: &[&Path]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::{Duration, SystemTime};
+
+    use ::zip::write::{SimpleFileOptions, ZipWriter};
+
+    use super::*;
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    fn pair(names: &[&str]) -> Option<(String, String)> {
+        let p = paths(names);
+        case_pair(&p).map(|(a, b)| {
+            let mut v = [a, b].map(|p| p.to_string_lossy().replace('\\', "/"));
+            v.sort();
+            (v[0].clone(), v[1].clone())
+        })
+    }
+
+    #[test]
+    fn case_pair_finds_files_and_folders() {
+        assert_eq!(pair(&["a.txt", "b.txt", "dir/c"]), None);
+        assert_eq!(
+            pair(&["Report.PDF", "x", "report.pdf"]),
+            Some(("Report.PDF".into(), "report.pdf".into()))
+        );
+        assert_eq!(
+            pair(&["Docs/a.txt", "docs/b.txt"]),
+            Some(("Docs".into(), "docs".into()))
+        );
+    }
+
+    #[test]
+    fn case_pair_ignores_one_path_listed_twice_and_shared_folders() {
+        assert_eq!(pair(&["x", "x"]), None);
+        assert_eq!(pair(&["dir/a", "dir/b", "dir/sub/c"]), None);
+        assert_eq!(pair(&[]), None);
+    }
+
+    #[test]
+    fn free_name_skips_taken_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        assert_eq!(free_name(&path), dir.path().join("report (2).pdf"));
+        fs::write(dir.path().join("report (2).pdf"), b"").unwrap();
+        fs::create_dir(dir.path().join("report (3).pdf")).unwrap();
+        assert_eq!(free_name(&path), dir.path().join("report (4).pdf"));
+    }
+
+    #[test]
+    fn free_name_without_an_extension_and_for_dotfiles() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            free_name(&dir.path().join("notes")),
+            dir.path().join("notes (2)")
+        );
+        assert_eq!(
+            free_name(&dir.path().join(".bashrc")),
+            dir.path().join(".bashrc (2)")
+        );
+        assert_eq!(
+            free_name(&dir.path().join("sub").join("a.b.c")),
+            dir.path().join("sub").join("a.b (2).c")
+        );
+    }
+
+    #[test]
+    fn free_name_keeps_compound_extensions_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, free) in [
+            ("backup.tar.gz", "backup (2).tar.gz"),
+            ("backup.tar.xz", "backup (2).tar.xz"),
+            ("backup.tar.zst", "backup (2).tar.zst"),
+            ("backup.tar.bz2", "backup (2).tar.bz2"),
+            ("backup.tar.lz4", "backup (2).tar.lz4"),
+            ("Backup.TAR.GZ", "Backup (2).TAR.GZ"),
+            ("game.7z.001", "game (2).7z.001"),
+            ("game.zip.001", "game (2).zip.001"),
+            ("game.tar.gz.001", "game (2).tar.gz.001"),
+            ("v1.2.tar.gz", "v1.2 (2).tar.gz"),
+            ("notes.gz", "notes (2).gz"),
+            ("plain.tar", "plain (2).tar"),
+            ("photo.001", "photo (2).001"),
+            ("data.old.xz", "data.old (2).xz"),
+            (".config.tar.gz", ".config (2).tar.gz"),
+            (".tar.gz", ".tar (2).gz"),
+            ("noext", "noext (2)"),
+        ] {
+            assert_eq!(
+                free_name(&dir.path().join(name)),
+                dir.path().join(free),
+                "{name}"
+            );
+        }
+        fs::write(dir.path().join("backup (2).tar.gz"), b"").unwrap();
+        assert_eq!(
+            free_name(&dir.path().join("backup.tar.gz")),
+            dir.path().join("backup (3).tar.gz")
+        );
+    }
+
+    #[test]
+    fn on_disk_gives_the_name_the_folder_has() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("B.TXT"), b"").unwrap();
+        let exact = on_disk(dir.path(), Path::new("B.TXT"));
+        assert_eq!(exact, dir.path().join("B.TXT"));
+        // Where case is kept apart, `b.txt` is not there and keeps its name.
+        let other = on_disk(dir.path(), Path::new("b.txt"));
+        match dir.path().join("b.txt").exists() {
+            true => assert_eq!(other, dir.path().join("B.TXT")),
+            false => assert_eq!(other, dir.path().join("b.txt")),
+        }
+        assert_eq!(
+            on_disk(dir.path(), Path::new("missing")),
+            dir.path().join("missing")
+        );
+    }
+
+    /// A name that folds like the entry's but is another file is not taken:
+    /// the file set aside would be put back over it. Where case is kept
+    /// apart `b.txt` is not `B.TXT`, and NTFS does not take `STRASSE` for
+    /// `straße`; APFS folds both, so there every name is the one file.
+    #[test]
+    fn on_disk_takes_no_other_file_that_folds_alike() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("B.TXT"), b"").unwrap();
+        fs::write(dir.path().join("stra\u{df}e"), b"").unwrap();
+        for (asked, folds_to) in [("b.txt", "B.TXT"), ("STRASSE", "stra\u{df}e")] {
+            let got = on_disk(dir.path(), Path::new(asked));
+            let same = platform::path_identity(&dir.path().join(asked)).is_ok();
+            let want = if same { folds_to } else { asked };
+            assert_eq!(got, dir.path().join(want), "{asked}");
+        }
+    }
+
+    /// A journal from before the names were kept left the file in the
+    /// folder under the entry's name, and it goes back under that name.
+    #[test]
+    fn settle_puts_back_a_file_set_aside_under_the_entrys_name() {
+        let out = tempfile::tempdir().unwrap();
+        let out = out.path();
+        fs::create_dir_all(folder(out).join("d")).unwrap();
+        fs::create_dir_all(out.join("d")).unwrap();
+        fs::write(folder(out).join("d/b.txt"), b"mine").unwrap();
+        fs::write(out.join("d/b.txt"), b"extracted").unwrap();
+        let r = Replace {
+            moved: true,
+            keep: vec![],
+            both: vec![PathBuf::from("d/b.txt")],
+        };
+        settle(out, &r, false).unwrap();
+        assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
+    }
+
+    /// The name the archive's copy got is the one reported, past a
+    /// `(2)` that is taken.
+    #[test]
+    fn settle_reports_where_each_copy_went() {
+        let out = tempfile::tempdir().unwrap();
+        let out = out.path();
+        fs::create_dir_all(folder(out)).unwrap();
+        fs::write(folder(out).join("b.txt"), b"mine").unwrap();
+        fs::write(out.join("b.txt"), b"extracted").unwrap();
+        fs::write(out.join("b (2).txt"), b"older").unwrap();
+        let r = Replace {
+            moved: true,
+            keep: vec![],
+            both: vec![PathBuf::from("b.txt")],
+        };
+        let moved = settle(out, &r, false).unwrap();
+        assert_eq!(
+            moved,
+            vec![Beside {
+                entry: PathBuf::from("b.txt"),
+                beside: PathBuf::from("b (3).txt"),
+            }]
+        );
+        assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
+        // Run again after it finished, nothing is left to rename.
+        assert_eq!(settle(out, &r, false).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn same_bytes_compares_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = |name: &str, bytes: &[u8]| {
+            let p = dir.path().join(name);
+            fs::write(&p, bytes).unwrap();
+            p
+        };
+        // Longer than one read, differing only in the last byte.
+        let mut long = vec![7u8; (1 << 16) + 10];
+        let a = f("a", &long);
+        let b = f("b", &long);
+        *long.last_mut().unwrap() = 8;
+        let c = f("c", &long);
+        let short = f("short", &long[..100]);
+        let empty = f("empty", b"");
+        let empty2 = f("empty2", b"");
+        assert!(same_bytes(&a, &b).unwrap());
+        assert!(!same_bytes(&a, &c).unwrap());
+        assert!(!same_bytes(&a, &short).unwrap());
+        assert!(same_bytes(&empty, &empty2).unwrap());
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        assert!(!same_bytes(&a, &sub).unwrap());
+        assert!(same_bytes(&a, &dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn remove_emptied_with_no_folder_is_fine() {
+        let out = tempfile::tempdir().unwrap();
+        remove_emptied(out.path()).unwrap();
+    }
+
+    #[test]
+    fn remove_emptied_removes_nested_empty_folders() {
+        let out = tempfile::tempdir().unwrap();
+        let aside = folder(out.path());
+        fs::create_dir_all(aside.join("a/b/c")).unwrap();
+        fs::create_dir_all(aside.join("d")).unwrap();
+        remove_emptied(out.path()).unwrap();
+        assert!(fs::symlink_metadata(&aside).is_err());
+    }
+
+    #[test]
+    fn remove_emptied_never_removes_a_file() {
+        let out = tempfile::tempdir().unwrap();
+        let aside = folder(out.path());
+        fs::create_dir_all(aside.join("a/b")).unwrap();
+        fs::create_dir_all(aside.join("empty/inner")).unwrap();
+        fs::write(aside.join("a/b/kept.txt"), b"mine").unwrap();
+        assert!(remove_emptied(out.path()).is_err());
+        assert_eq!(fs::read(aside.join("a/b/kept.txt")).unwrap(), b"mine");
+        // Only the folders with nothing in them went.
+        assert!(fs::symlink_metadata(aside.join("empty")).is_err());
+    }
+
+    fn sample_zip(dir: &Path) -> PathBuf {
+        let path = dir.join("in.zip");
+        let mut w = ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts =
+            SimpleFileOptions::default().compression_method(::zip::CompressionMethod::Stored);
+        for name in ["top.txt", "sub/deep.bin", "new.txt"] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(b"from the archive").unwrap();
+        }
+        w.add_directory("sub/", opts).unwrap();
+        w.finish().unwrap();
+        path
+    }
+
+    fn existing(out: &Path, rel: &str, bytes: &[u8], mtime: SystemTime) {
+        let p = out.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    fn mtime(p: &Path) -> SystemTime {
+        fs::symlink_metadata(p).unwrap().modified().unwrap()
+    }
+
+    #[test]
+    fn set_aside_then_put_back_restores_contents_and_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = sample_zip(tmp.path());
+        let out = tmp.path().join("out");
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        existing(&out, "top.txt", b"mine, top", when);
+        existing(
+            &out,
+            "sub/deep.bin",
+            b"mine, deep",
+            when + Duration::from_secs(60),
+        );
+        existing(&out, "unrelated.txt", b"not in the archive", when);
+
+        let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
+        let mut found = found(&job, &out);
+        found.sort();
+        assert_eq!(found, paths(&["sub/deep.bin", "top.txt"]));
+        check(&job, &out, &found).unwrap();
+
+        set_aside(&job, &out, true).unwrap();
+        let aside = folder(&out);
+        assert!(fs::symlink_metadata(out.join("top.txt")).is_err());
+        assert!(fs::symlink_metadata(out.join("sub/deep.bin")).is_err());
+        assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
+        assert_eq!(fs::read(aside.join("sub/deep.bin")).unwrap(), b"mine, deep");
+        assert!(set_aside_holds(&out, Path::new("top.txt")));
+        assert!(!set_aside_holds(&out, Path::new("new.txt")));
+        assert_eq!(
+            fs::read(out.join("unrelated.txt")).unwrap(),
+            b"not in the archive"
+        );
+        // A second run, as a resume does, finds nothing left to move.
+        set_aside(&job, &out, true).unwrap();
+        assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
+
+        assert_eq!(put_back(&out, false).unwrap(), 0);
+        assert!(fs::symlink_metadata(&aside).is_err());
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine, top");
+        assert_eq!(fs::read(out.join("sub/deep.bin")).unwrap(), b"mine, deep");
+        assert_eq!(mtime(&out.join("top.txt")), when);
+        assert_eq!(
+            mtime(&out.join("sub/deep.bin")),
+            when + Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn put_back_leaves_a_file_whose_path_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = sample_zip(tmp.path());
+        let out = tmp.path().join("out");
+        let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+        existing(&out, "top.txt", b"mine", when);
+        let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
+        set_aside(&job, &out, true).unwrap();
+        fs::write(out.join("top.txt"), b"extracted").unwrap();
+
+        assert_eq!(put_back(&out, false).unwrap(), 1);
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"extracted");
+        assert_eq!(fs::read(folder(&out).join("top.txt")).unwrap(), b"mine");
+
+        assert_eq!(put_back(&out, true).unwrap(), 0);
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine");
+        assert!(fs::symlink_metadata(folder(&out)).is_err());
+    }
 }

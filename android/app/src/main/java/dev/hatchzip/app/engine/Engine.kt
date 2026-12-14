@@ -15,21 +15,51 @@ interface Engine {
      * document, and checks it can be extracted in place. The descriptor is the
      * engine's from here on, whether this succeeds or not. [documentUri] goes
      * into the run's record, so the run can be reopened after a restart.
+     * [onPrimaryStorage]: the document is on the phone's own shared storage
+     * (StorageVolume.isPrimary), the only place a new run extracts in place;
+     * anywhere else it keeps the archive.
      */
-    fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive>
+    fun open(
+        fd: Int,
+        documentUri: String,
+        displayName: String,
+        onPrimaryStorage: Boolean = false,
+    ): EngineResult<OpenedArchive>
 
     /**
      * The space plan for extracting [archive] into [outputDir]. The app
      * chooses the folder (OutputFolder); the engine checks it, as session
      * checks a folder the desktop was given.
+     *
+     * An encrypted archive answers [ErrorKind.PasswordNeeded] without a
+     * [password] and [ErrorKind.WrongPassword] with one that doesn't open it;
+     * the plan proves the password, so a wrong one is caught here.
+     * [otherVolume]: the person chose a folder on another storage volume
+     * than the archive's (StorageVolume), where the archive is kept.
      */
-    fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan>
+    fun plan(
+        archive: ArchiveHandle,
+        outputDir: String,
+        password: String? = null,
+        otherVolume: Boolean = false,
+    ): EngineResult<SpacePlan>
 
     /**
      * Starts extracting in place into [outputDir] on the engine's own thread,
      * or continues an unfinished run, which keeps the folder it started in.
+     * [password] is proved again before anything is written. The engine
+     * never writes it down, so continuing a run after the app was killed
+     * needs it again. [outputTreeUri] is the grant on a folder the person
+     * chose for the output, recorded with the run until it ends; null for
+     * the default folder in Download. [otherVolume] as for [plan].
      */
-    fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId>
+    fun start(
+        archive: ArchiveHandle,
+        outputDir: String,
+        password: String? = null,
+        outputTreeUri: String? = null,
+        otherVolume: Boolean = false,
+    ): EngineResult<RunId>
 
     /** A snapshot of the run. Cheap; never blocks on the extraction. */
     fun progress(run: RunId): Progress
@@ -44,11 +74,40 @@ interface Engine {
     fun listRuns(): List<UnfinishedRun>
 
     /** Turns an unfinished run's archive back into a normal one with what is left in it. */
-    fun restore(run: RunId): EngineResult<Unit>
+    fun restore(run: RunId): EngineResult<Restored>
+
+    /**
+     * Drops a run's progress without its archive. Only for an archive the
+     * person confirmed is gone: what was left of an archive extracted in
+     * place can't be given back after this.
+     */
+    fun forget(run: RunId): EngineResult<Unit>
 
     /** Closes the archive's descriptor and frees what the engine holds for it. */
     fun release(archive: ArchiveHandle)
+
+    /**
+     * The volumes of the split set [picked] belongs to, first to last, among
+     * [names], the files in its folder; null for a whole archive. A missing
+     * volume is refused with a message naming it.
+     */
+    fun volumeNames(picked: String, names: List<String>): EngineResult<List<String>?> = EngineResult.Ok(null)
+
+    /**
+     * [open] for a split set found through the folder grant [treeUri]: every
+     * volume, first to last, each descriptor owned by the engine from here on.
+     * A volume found gone has fd -1, which only a run that already emptied it
+     * accepts.
+     */
+    fun openSet(parts: List<SetPart>, treeUri: String, onPrimaryStorage: Boolean = false): EngineResult<OpenedArchive> =
+        EngineResult.Err(EngineError(ErrorKind.Internal, "split archives are not supported by this engine"))
 }
+
+/** A volume of a split set: its descriptor (-1 when gone), document and name. */
+data class SetPart(val fd: Int, val uri: String, val name: String)
+
+/** A volume after the first that a run emptied, deleted by the app while it is still that file. */
+data class EmptiedPart(val uri: String, val inode: Long)
 
 @JvmInline
 value class ArchiveHandle(val id: Long)
@@ -62,8 +121,29 @@ sealed interface EngineResult<out T> {
     data class Err(val error: EngineError) : EngineResult<Nothing>
 }
 
-/** The core's English message, with a kind the app can act on without reading it. */
-data class EngineError(val kind: ErrorKind, val message: String)
+/**
+ * The core's English message, with a kind the app can act on without reading
+ * it, and for some errors a [detail] the app says in its own language.
+ */
+data class EngineError(val kind: ErrorKind, val message: String, val detail: ErrorDetail? = null)
+
+/** The bridge's typed detail codes (`Detail` in crates/android). */
+sealed interface ErrorDetail {
+    /** [more]: the bytes missing, when known. */
+    data class NoSpace(val more: Long?) : ErrorDetail
+    data object PasswordNeeded : ErrorDetail
+    data object WrongPassword : ErrorDetail
+    /** [name]: the file name of the part that is not there. */
+    data class MissingPart(val name: String) : ErrorDetail
+    /** Damaged, or not an archive at all. */
+    data object Damaged : ErrorDetail
+    data object RefusedName : ErrorDetail
+    data object Unsupported : ErrorDetail
+    /** Restore refused: every entry is already out, and Continue finishes the run. */
+    data object AllExtracted : ErrorDetail
+    /** The bridge sent a kind this app doesn't know: its English is shown alone. */
+    data object UnknownKind : ErrorDetail
+}
 
 enum class ErrorKind {
     /** A pipe, a cached copy or a read-only document: "Copy the archive to this phone first". */
@@ -75,6 +155,10 @@ enum class ErrorKind {
     Mismatch,
     Io,
     Internal,
+    /** The archive is encrypted and no password was given. */
+    PasswordNeeded,
+    /** The password given doesn't open the archive. */
+    WrongPassword,
 }
 
 data class OpenedArchive(
@@ -95,11 +179,34 @@ data class SpacePlan(
     val archiveKeptWhole: Boolean = false,
     /** The first names Android refuses; when not empty, nothing can be extracted. */
     val refusedNames: List<String> = emptyList(),
+    /**
+     * The output folder is on another volume than the archive (an SD card),
+     * where cutting the archive frees nothing: it is kept, and the space
+     * needed is for every file.
+     */
+    val keptForOtherVolume: Boolean = false,
+    /**
+     * The archive can't be extracted in place, as a .tar.xz in one xz block
+     * can't: it is kept, and the space needed is for every file.
+     */
+    val keptNotInPlace: Boolean = false,
+    /** How many names shared storage refuses and the run changes to ones it takes. */
+    val renamedCount: Int = 0,
+    /** The first of those, as the archive names them and as they come out. */
+    val renamedNames: List<RenamedName> = emptyList(),
+    /**
+     * What another extractor would need free: room for every file, with the
+     * archive kept. 0 when the engine doesn't say (a run only finishing).
+     */
+    val normalNeedsBytes: Long = 0,
 ) {
     val fits: Boolean get() = refusedNames.isEmpty() && neededBytes <= freeBytes
 
     val shortBy: Long get() = (neededBytes - freeBytes).coerceAtLeast(0)
 }
+
+/** A path as the archive names it, and the path it is extracted at. */
+data class RenamedName(val from: String, val to: String)
 
 enum class RunState { Running, Paused, Finished, Failed }
 
@@ -111,6 +218,21 @@ data class Progress(
     val filesTotal: Long,
     val bytesFreed: Long,
     val error: EngineError? = null,
+    /**
+     * The run finished in place and the archive is empty. The app deletes
+     * the document, then calls [Engine.finish].
+     */
+    val archiveEmptied: Boolean = false,
+    /** The emptied archive's file number, which the document must still have to be deleted. */
+    val archiveInode: Long = 0,
+    /**
+     * The run finished in place past its last commit, and the document still
+     * holds bytes it did not cut. It is not an archive any more, but nothing
+     * tells it from another file closely enough to delete it.
+     */
+    val archiveLeft: Boolean = false,
+    /** For a split set extracted in place, the volumes after the first the run has emptied so far. */
+    val partsEmptied: List<EmptiedPart> = emptyList(),
 ) {
     val fraction: Float
         get() = if (bytesTotal <= 0) 0f else (bytesDone.toDouble() / bytesTotal).toFloat().coerceIn(0f, 1f)
@@ -124,4 +246,37 @@ data class UnfinishedRun(
     val outputDir: String,
     val bytesDone: Long,
     val bytesTotal: Long,
-)
+    /**
+     * The run finished, or never began, and the app stopped before it forgot
+     * it: all that is left is [Engine.finish]. Not offered to continue or
+     * restore.
+     */
+    val finished: Boolean = false,
+    /** False for a [finished] run that never began: the app was stopped before anything was changed. */
+    val started: Boolean = true,
+    /** The run was to cut its archive, so it can't be given up without asking, and a finished one may have left an empty document. */
+    val inPlace: Boolean = false,
+    /** For a split set, the folder grant its volumes are found through again, and every volume's name. */
+    val treeUri: String? = null,
+    val partNames: List<String> = emptyList(),
+    /** The grant on the output folder the person chose; null for the default one. */
+    val outputTreeUri: String? = null,
+) {
+    /** The persisted grant this run holds: the folder's for a split set. */
+    val grantUri: String get() = treeUri ?: documentUri
+
+    /** Every persisted grant this run holds: the archive's, and the output folder's if one was chosen. */
+    val grantUris: List<String> get() = listOfNotNull(grantUri, outputTreeUri)
+}
+
+/** How [Engine.restore] ended. */
+enum class Restored {
+    /** The archive is a normal one again, with what is left in it. */
+    Rebuilt,
+    /**
+     * Only the progress was dropped: the archive could not be handed over
+     * (gone, or no longer the file the run began on). The files already
+     * extracted stay in the output folder.
+     */
+    Forgotten,
+}

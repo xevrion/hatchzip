@@ -23,6 +23,15 @@
 //! `README` in the small tree is the archive comment, not part of it. The
 //! `-hp-long` fixtures hold one file, `hello.txt` ("hello\n"), made with
 //! `rar a -idq -ma4 -m3 "-hp$LONG_PW"` and the same with `-ma5`.
+//!
+//! The link fixtures were made with RAR 6.24 for macOS from trees made with
+//! `ln`: `links` is `link_files()` plus the links in `LINKS`, archived with
+//! `rar a -r -idq -ma5 -m3 -ol` into `rar5-links` and with `-ma4` into
+//! `rar4-links`. `through` is `a`, a link to `/tmp`, added with
+//! `rar a -idq -ol`, then `a/b`, a link to `x` inside a real folder `a`,
+//! appended the same way, into `rar5-through` (`-ma5`) and `rar4-through`
+//! (`-ma4`). `rar5-hardlink` is `game/hard.txt` ("hello\n") and its hard
+//! link `game/a.txt`, made with `rar a -r -idq -ma5 -m3 -oh`.
 
 #![cfg(feature = "rar")]
 
@@ -202,6 +211,10 @@ struct Entry {
     dir: bool,
     /// RAR 5 compression information: 0 is RAR 5's algorithm, stored.
     info: u64,
+    /// A symbolic link: its redirection type and target. RAR 4 writes a
+    /// Unix link with the target as its data, which `data` must hold; RAR 5
+    /// a redirection record, with no data.
+    link: Option<(u64, Vec<u8>)>,
 }
 
 fn entry(name: &str, data: Vec<u8>) -> Entry {
@@ -210,6 +223,7 @@ fn entry(name: &str, data: Vec<u8>) -> Entry {
         data,
         dir: false,
         info: 0,
+        link: None,
     }
 }
 
@@ -220,6 +234,7 @@ fn entries_of(files: &Files) -> Vec<Entry> {
         data: Vec::new(),
         dir: true,
         info: 0,
+        link: None,
     });
     entries
 }
@@ -337,34 +352,61 @@ fn file_piece(v: Version, e: &Entry, chunk: &[u8], before: bool, after: bool) ->
             let mut body = Vec::new();
             body.extend((chunk.len() as u32).to_le_bytes());
             body.extend((e.data.len() as u32).to_le_bytes());
-            body.push(2); // Windows
+            body.push(if e.link.is_some() { 3 } else { 2 }); // Unix, Windows
             body.extend(crc32fast::hash(&e.data).to_le_bytes());
             body.extend(0x5821_0000u32.to_le_bytes()); // 2024-01-01, DOS time
             body.push(29);
             body.push(0x30); // stored
             body.extend((name.len() as u16).to_le_bytes());
-            body.extend(if e.dir { 0x10u32 } else { 0x20 }.to_le_bytes());
+            let attr = match (e.dir, &e.link) {
+                (_, Some(_)) => 0o120_777u32,
+                (true, None) => 0x10,
+                (false, None) => 0x20,
+            };
+            body.extend(attr.to_le_bytes());
             body.extend(&name);
             let mut out = block4(0x74, flags, &body);
             out.extend(chunk);
             out
         }
         Version::Five => {
+            let mut extra = Vec::new();
+            if let Some((kind, target)) = &e.link {
+                let mut record = Vec::new();
+                vint(5, &mut record); // redirection
+                vint(*kind, &mut record);
+                vint(0, &mut record);
+                vint(target.len() as u64, &mut record);
+                record.extend(target);
+                vint(record.len() as u64, &mut extra);
+                extra.extend(record);
+            }
             let mut body = Vec::new();
             vint(2, &mut body); // file header
             vint(
-                0x02 | u64::from(before) << 3 | u64::from(after) << 4,
+                0x02 | u64::from(!extra.is_empty())
+                    | u64::from(before) << 3
+                    | u64::from(after) << 4,
                 &mut body,
             );
+            if !extra.is_empty() {
+                vint(extra.len() as u64, &mut body);
+            }
             vint(chunk.len() as u64, &mut body);
             vint(u64::from(e.dir) | 0x04, &mut body); // CRC-32 present
             vint(e.data.len() as u64, &mut body);
-            vint(if e.dir { 0x10 } else { 0x20 }, &mut body);
+            let (attr, host) = match (e.dir, &e.link) {
+                (_, Some(_)) => (0o120_777, 1), // Unix
+                (true, None) => (0x10, 0),      // Windows
+                (false, None) => (0x20, 0),
+            };
+            vint(attr, &mut body);
             body.extend(crc32fast::hash(&e.data).to_le_bytes());
             vint(e.info, &mut body);
-            vint(0, &mut body); // Windows
+            vint(host, &mut body);
             vint(e.name.len() as u64, &mut body);
             body.extend(&e.name);
+            body.extend(&extra);
             let mut out = block5(&body);
             out.extend(chunk);
             out
@@ -1426,6 +1468,39 @@ fn a_changed_continuation_header_is_never_damage() {
     assert_ne!(fs::read(&second).unwrap(), vol, "the knob changed nothing");
 }
 
+/// A damaged file whose volume's end of archive header still reads once the
+/// run is under way but says something else, its checksum written anew:
+/// the volume no longer holds the headers it held when the archive was
+/// checked, so the failure is never taken for damage, and nothing is cut.
+#[test]
+fn a_changed_end_header_is_never_damage() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(tmp.path(), Version::Five, &entries, None, Naming::Old);
+    // `b.bin` is the last file, so it is decoded first, with the end header
+    // still behind it.
+    damage_stored(tmp.path(), &files["b.bin"], 10_000);
+    let vol = fs::read(&archive).unwrap();
+    let end = vol.len() - 8;
+    assert_eq!(vol[end..], block5(&[5, 0, 0])[..], "the end header");
+    let out = tmp.path().join("out");
+    // Its end flags.
+    let knob = format!("set.rar:{}:{end}", vol.len() - 1);
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert!(text(&run).contains("b.bin"), "{}", text(&run));
+    let now = fs::read(&archive).unwrap();
+    assert_ne!(now, vol, "the knob changed nothing");
+    assert_eq!(now.len(), vol.len(), "the archive was cut");
+}
+
 /// A continuation header that no longer reads once the run is under way:
 /// UnRAR goes on without it, and the file that spans into that volume fails
 /// its checksum with every byte of its data still readable. That is never
@@ -2106,21 +2181,235 @@ fn volumes_that_disagree_on_encrypted_names_are_refused_untouched() {
     let before = snapshot_dir(tmp.path());
     let out = extract_with(&archive, &tmp.path().join("out"), Some(PW));
     assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
-    assert!(
-        stderr(&out).contains("encrypted file names"),
-        "{}",
-        stderr(&out)
+    let want = format!(
+        "{} belongs to another set (volume 2 does not have encrypted file names, and the \
+         first volume does); put the right volume in its place. Nothing was modified",
+        tmp.path().join("set.part2.rar").display()
     );
+    assert!(stderr(&out).contains(&want), "{}", stderr(&out));
     assert_unchanged(&before);
     refused_untouched(tmp.path(), &out);
 }
 
-/// Restore takes no password, which an archive with encrypted file names
-/// needs to be listed and closed again, so it is refused and the
-/// extraction can still be completed.
+type MakeSet = fn(&Path) -> PathBuf;
+type Keep = fn(u64) -> u64;
+
+/// A volume that ends early, as a download that stopped does, is damage
+/// (exit 4) that names the volume and says to download it again, before
+/// anything is touched: cut inside a header, inside a file's data, and
+/// right after a file with no end of archive header.
 #[test]
-fn restore_refuses_encrypted_file_names_and_extract_completes() {
-    for set in ["rar5-hp-set", "rar4-hp-set"] {
+fn a_cut_off_volume_says_to_download_it_again_untouched() {
+    let cases: [(&str, MakeSet, &str, Keep); 6] = [
+        (
+            "rar5 single, in the data",
+            |d| write_rar(d, Version::Five, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len / 2,
+        ),
+        (
+            "rar4 single, in the data",
+            |d| write_rar(d, Version::Four, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len / 2,
+        ),
+        (
+            "rar5 single, in the end header",
+            |d| write_rar(d, Version::Five, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len - 3,
+        ),
+        (
+            "rar4 single, before the end header",
+            |d| write_rar(d, Version::Four, &two_files().1, None, Naming::Old),
+            "set.rar",
+            |len| len - 7,
+        ),
+        (
+            "rar5 part7",
+            |d| copy_set("rar5", d),
+            "set.part7.rar",
+            |len| len / 2,
+        ),
+        (
+            "rar4 set.r03",
+            |d| copy_set("rar4", d),
+            "set.r03",
+            |len| len / 2,
+        ),
+    ];
+    for (what, build, volume, keep) in cases {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let path = tmp.path().join(volume);
+        let len = fs::metadata(&path).unwrap().len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(keep(len))
+            .unwrap();
+        let before = snapshot_dir(tmp.path());
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert_eq!(out.status.code(), Some(4), "{what}: {}", stderr(&out));
+        let want = format!(
+            "{} is cut short, like a download that stopped early. Download it again. Nothing \
+             was modified",
+            path.display()
+        );
+        assert!(stderr(&out).contains(&want), "{what}: {}", stderr(&out));
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
+}
+
+/// A volume of another set in this set's place names the volume and says
+/// to put the right one there, before anything is touched (exit 4): one
+/// numbered for another position, and one whose files don't carry on from
+/// the volume before it.
+#[test]
+fn a_volume_of_another_set_is_named_untouched() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar");
+    for (from, to, why) in [
+        (
+            "rar5-solid/set.part2.rar",
+            "set.part3.rar",
+            "this is volume 2 of its set, found in position 3",
+        ),
+        ("rar5-pw/set.part2.rar", "set.part2.rar", "do not line up"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set("rar5", tmp.path());
+        let path = tmp.path().join(to);
+        fs::copy(fixtures.join(from), &path).unwrap();
+        let before = snapshot_dir(tmp.path());
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert_eq!(out.status.code(), Some(4), "{from}: {}", stderr(&out));
+        let err = stderr(&out);
+        let start = format!("{} belongs to another set (", path.display());
+        assert!(err.contains(&start), "{from}: {err}");
+        assert!(err.contains(why), "{from}: {err}");
+        assert!(
+            err.contains("); put the right volume in its place. Nothing was modified"),
+            "{from}: {err}"
+        );
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
+}
+
+/// An archive with encrypted file names can only be listed, and closed
+/// again, with the password. Without one restore is refused with a hint,
+/// a wrong one changes nothing, and with the right one the set is closed
+/// by an encrypted end header: what is left reads back, with UnRAR's
+/// `unrar t` where it is installed and with HatchZip itself, and the
+/// password is written nowhere. A restore stopped after its append is
+/// undone and run again.
+#[test]
+fn restore_with_the_password_closes_encrypted_file_names() {
+    for set in HP_SETS {
+        for stop in [None, Some("restore-appended")] {
+            let tmp = TempDir::new().unwrap();
+            let archive = copy_set(set, tmp.path());
+            let out = tmp.path().join("out");
+            let crashed = extract(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_PASSWORD", PW),
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", "after-extract"),
+                    ("HATCHZIP_CRASH_AFTER", "3"),
+                ],
+            );
+            assert!(aborted(&crashed), "{set}: {}", stderr(&crashed));
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let args = ["restore", a, "-o", o];
+
+            let before = snapshot_dir(tmp.path());
+            let none = hatchzip(&args, &[]);
+            assert_eq!(none.status.code(), Some(5), "{set}: {}", stderr(&none));
+            assert!(
+                stderr(&none).contains("encrypted file names"),
+                "{}",
+                stderr(&none)
+            );
+            assert!(stderr(&none).contains("--password"), "{}", stderr(&none));
+            for wrong in ["wrong", "Secret"] {
+                let r = hatchzip(&[&args[..], &["--password", wrong]].concat(), &[]);
+                assert_eq!(r.status.code(), Some(5), "{set}: {}", stderr(&r));
+                assert!(stderr(&r).contains("incorrect password"), "{}", stderr(&r));
+            }
+            assert_unchanged(&before);
+            assert!(side_files(&archive)[0].exists(), "the progress was lost");
+
+            if let Some(point) = stop {
+                let r = hatchzip_input(
+                    &[&args[..], &["--password-stdin"]].concat(),
+                    &[("HATCHZIP_CRASH_AT", point)],
+                    &format!("{PW}\n"),
+                );
+                assert!(aborted(&r), "{set}: {}", stderr(&r));
+                // The journal, the tail, the appended volume and the files
+                // extracted so far: none of them may hold the password.
+                let left = files_under(tmp.path(), tmp.path());
+                let journal = side_files(&archive)[0].clone();
+                let journal = journal.file_name().unwrap().to_string_lossy();
+                assert!(left.iter().any(|p| *p == journal), "{left:?}");
+                for rel in left {
+                    assert_no_password(&tmp.path().join(rel));
+                }
+            }
+            let pw_file = tmp.path().join("pw.txt");
+            fs::write(&pw_file, format!("{PW}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&pw_file, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let restored = hatchzip(
+                &[&args[..], &["--password-file", pw_file.to_str().unwrap()]].concat(),
+                &[],
+            );
+            assert_ok(&restored);
+            assert!(
+                !stderr(&restored).contains("not used"),
+                "{}",
+                stderr(&restored)
+            );
+            assert_no_side_files(&archive);
+            for (path, _) in snapshot_dir(tmp.path()) {
+                assert_no_password(&path);
+            }
+            // The last volume left ends with an end header encrypted like
+            // the others, so nothing can be read without the password.
+            let listed = hatchzip(&["list", a], &[]);
+            assert_eq!(listed.status.code(), Some(5), "{set}: {}", stderr(&listed));
+            match std::process::Command::new("unrar")
+                .args(["t", "-idq", &format!("-p{PW}"), a])
+                .output()
+            {
+                Ok(unrar) => {
+                    assert!(unrar.status.success(), "unrar t {set}: {}", stderr(&unrar))
+                }
+                // Not a pass: say so, so a run without UnRAR is not read as
+                // one that checked the end header with it.
+                Err(e) => eprintln!("SKIPPED: unrar t {set}: UnRAR not run ({e})"),
+            }
+            assert_ok(&extract_with(&archive, &out, Some(PW)));
+            assert_tree(&out, &small());
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// Restore only needs the password of a RAR whose file names are encrypted.
+/// One given for any other archive, here a plain one and one with only its
+/// file data encrypted, is not used: restore completes, as extract does
+/// with a password it does not need, and says the password went unused.
+#[test]
+fn restore_warns_when_the_password_is_not_used() {
+    for (set, env) in [("rar5", &[][..]), ("rar5-pw", &WITH_PW[..])] {
         let tmp = TempDir::new().unwrap();
         let archive = copy_set(set, tmp.path());
         let out = tmp.path().join("out");
@@ -2128,36 +2417,38 @@ fn restore_refuses_encrypted_file_names_and_extract_completes() {
             &archive,
             &out,
             &[
-                ("HATCHZIP_PASSWORD", PW),
-                ("HATCHZIP_BATCH_ENTRIES", "1"),
-                ("HATCHZIP_CRASH_AT", "after-extract"),
-                ("HATCHZIP_CRASH_AFTER", "3"),
-            ],
+                env,
+                &[
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", "after-extract"),
+                    ("HATCHZIP_CRASH_AFTER", "3"),
+                ],
+            ]
+            .concat(),
         );
-        assert!(!crashed.status.success());
-        let before = snapshot_dir(tmp.path());
-        let r = hatchzip(
-            &[
-                "restore",
-                archive.to_str().unwrap(),
-                "-o",
-                out.to_str().unwrap(),
-            ],
-            &WITH_PW,
-        );
-        assert_eq!(r.status.code(), Some(1), "{set}: {}", stderr(&r));
+        assert!(aborted(&crashed), "{set}: {}", stderr(&crashed));
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let r = hatchzip(&["restore", a, "-o", o, "--password", PW], &[]);
+        assert_ok(&r);
         assert!(
-            stderr(&r).contains("encrypted file names"),
-            "{}",
+            stderr(&r).contains("warning: the password was not used"),
+            "{set}: {}",
             stderr(&r)
         );
-        assert_unchanged(&before);
-        assert!(side_files(&archive)[0].exists(), "the progress was lost");
-
+        assert_eq!(stderr(&r).matches("not used").count(), 1, "{}", stderr(&r));
+        assert_no_side_files(&archive);
         assert_ok(&extract_with(&archive, &out, Some(PW)));
-        assert_tree(&out, &small());
         assert_consumed(&archive);
     }
+}
+
+fn assert_no_password(path: &Path) {
+    let bytes = fs::read(path).unwrap();
+    assert!(
+        !bytes.windows(PW.len()).any(|w| w == PW.as_bytes()),
+        "{} holds the password",
+        path.display()
+    );
 }
 
 // -- Refused before anything is touched -------------------------------------------
@@ -2343,7 +2634,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let other = TempDir::new().unwrap();
         let primary = copy_set(set, source.path());
         let reads = Default::default();
-        let normal = session::inspect_volumes(&primary, &[], None, &reads).unwrap();
+        let normal = session::inspect_volumes(&primary, &[], None, None, &reads).unwrap();
         let inventory = |report: &session::VolumeInspection| {
             report
                 .entries()
@@ -2359,7 +2650,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let selected_after = other_folder.join(third);
         fs::rename(source.path().join(second), &selected).unwrap();
         fs::rename(source.path().join(third), &selected_after).unwrap();
-        let Err(error) = session::inspect_volumes(&primary, &[], None, &reads) else {
+        let Err(error) = session::inspect_volumes(&primary, &[], None, None, &reads) else {
             panic!("opened {set} without {second}");
         };
         assert_eq!(
@@ -2371,7 +2662,7 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         let before_alternate = snapshot_dir(alternate.path());
         let before_other = snapshot_dir(&other_folder);
         let choices = [selected, selected_after];
-        let opened = session::inspect_volumes(&primary, &choices, None, &reads).unwrap();
+        let opened = session::inspect_volumes(&primary, &choices, None, None, &reads).unwrap();
         assert_eq!(inventory(&opened), expected);
         let verified = AtomicU64::new(0);
         opened
@@ -2390,10 +2681,11 @@ fn selected_rar_volumes_can_be_listed_and_verified() {
         // After switching directories UnRAR may try a sibling there first.
         // Even an identical copy must not replace the path the parser used.
         fs::copy(&choices[1], alternate.path().join(third)).unwrap();
-        let grouped = session::inspect_volumes(&primary, &choices[..1], None, &reads).unwrap();
+        let grouped =
+            session::inspect_volumes(&primary, &choices[..1], None, None, &reads).unwrap();
         assert_eq!(inventory(&grouped), expected);
         grouped.verify(&|_| {}).unwrap();
-        assert!(session::inspect_volumes(&primary, &choices, None, &reads).is_err());
+        assert!(session::inspect_volumes(&primary, &choices, None, None, &reads).is_err());
     }
 }
 
@@ -2415,6 +2707,7 @@ fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
         &primary,
         std::slice::from_ref(&selected),
         None,
+        None,
         &Default::default(),
     ) else {
         panic!("the first volume was accepted in position two");
@@ -2423,7 +2716,7 @@ fn a_first_rar5_volume_cannot_stand_in_for_a_continuation() {
     assert_unchanged(&before);
 
     fs::write(&selected, genuine).unwrap();
-    session::inspect_volumes(&primary, &[selected], None, &Default::default())
+    session::inspect_volumes(&primary, &[selected], None, None, &Default::default())
         .unwrap()
         .verify(&|_| {})
         .unwrap();
@@ -2550,6 +2843,7 @@ fn a_name_without_its_unicode_form() {
         data: b"oem\n".to_vec(),
         dir: false,
         info: 0,
+        link: None,
     });
 }
 
@@ -2577,6 +2871,15 @@ fn a_dictionary_over_4_gb_is_refused_untouched() {
     });
     let archive = write_rar(tmp.path(), Version::Five, &entries, None, Naming::Old);
     refused_as_unsupported(&archive, tmp.path(), "8 GB dictionary");
+    let out = extract(&archive, &tmp.path().join("out"), &[]);
+    assert!(
+        stderr(&out).contains(
+            "The archive was not modified; WinRAR 7 or unrar 7, on a computer with that much \
+             memory, can extract it"
+        ),
+        "{}",
+        stderr(&out)
+    );
 }
 
 /// Longer than the 1023 characters of UnRAR's `FileNameW`; read in full
@@ -2838,4 +3141,291 @@ fn writers_go_past_a_damaged_file() {
             assert_skipped(&run, &archive, &out, &files, name, Some(&saved));
         }
     }
+}
+
+// -- Symbolic links ------------------------------------------------------------
+
+/// The files of the `links` fixtures.
+fn link_files() -> Files {
+    let mut files = Files::new();
+    files.insert("game/a.txt".into(), b"hello\n".to_vec());
+    files.insert("game/sub/b.txt".into(), b"inside sub\n".to_vec());
+    files
+}
+
+/// The links of the `links` fixtures and their targets: to a file, to a
+/// folder, up a level, and out of the output folder, to `outside.txt` next
+/// to it.
+const LINKS: [(&str, &str); 4] = [
+    ("game/to-file", "a.txt"),
+    ("game/to-dir", "sub"),
+    ("game/sub/up", "../a.txt"),
+    ("game/outside", "../../outside.txt"),
+];
+
+/// What `game/outside` points at, put there before the run.
+const OUTSIDE: &[u8] = b"not the archive's\n";
+
+fn put_outside(tmp: &Path) {
+    fs::write(tmp.join("outside.txt"), OUTSIDE).unwrap();
+}
+
+/// The files byte for byte, every link with its target, and nothing else.
+/// A link is a symbolic link, or on Windows the text file holding its
+/// target that HatchZip writes there. The link out of the output folder is
+/// made as it is, as tar's are, and the file it points at is left as it
+/// was: read through the link, it is that file.
+fn assert_links(out: &Path) {
+    let files = link_files();
+    for (name, data) in &files {
+        let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(got == *data, "{name} differs from the archive");
+    }
+    let mut real = 0;
+    for (link, target) in LINKS {
+        let path = out.join(link);
+        let meta = fs::symlink_metadata(&path).unwrap_or_else(|e| panic!("{link}: {e}"));
+        if meta.file_type().is_symlink() {
+            assert_eq!(fs::read_link(&path).unwrap(), Path::new(target), "{link}");
+            real += 1;
+        } else {
+            assert!(meta.is_file(), "{link} is neither a link nor a text link");
+            assert_eq!(fs::read(&path).unwrap(), target.as_bytes(), "{link}");
+        }
+    }
+    let outside = out.parent().unwrap().join("outside.txt");
+    assert_eq!(fs::read(&outside).unwrap(), OUTSIDE, "outside.txt changed");
+    if real == LINKS.len() {
+        assert_eq!(fs::read(out.join("game/to-file")).unwrap(), b"hello\n");
+        assert_eq!(fs::read(out.join("game/sub/up")).unwrap(), b"hello\n");
+        assert!(out.join("game/to-dir/b.txt").is_file());
+        assert_eq!(fs::read(out.join("game/outside")).unwrap(), OUTSIDE);
+    } else {
+        assert_eq!(real, 0, "some links are links and some are text");
+    }
+    let mut all = Vec::new();
+    let mut dirs = vec![out.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            if fs::symlink_metadata(&p).unwrap().is_dir() {
+                dirs.push(p);
+            } else {
+                let rel = p.strip_prefix(out).unwrap().to_string_lossy();
+                all.push(rel.replace('\\', "/"));
+            }
+        }
+    }
+    all.sort();
+    let mut want: Vec<String> = files
+        .keys()
+        .cloned()
+        .chain(LINKS.iter().map(|(l, _)| l.to_string()))
+        .collect();
+    want.sort();
+    assert_eq!(all, want);
+}
+
+#[test]
+fn symbolic_links_in_rar5_and_rar4_come_out_as_links() {
+    for set in ["rar5-links", "rar4-links"] {
+        let tmp = TempDir::new().unwrap();
+        put_outside(tmp.path());
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_links(&out);
+        assert_consumed(&archive);
+        assert!(volumes(tmp.path()).is_empty(), "{set}: a volume was left");
+    }
+}
+
+/// Killed around the commit of every file, the last one before the links
+/// are made included, then run again: the same files and links each time.
+#[test]
+fn a_crash_around_every_commit_resumes_past_the_links() {
+    for set in ["rar5-links", "rar4-links"] {
+        for point in ["after-extract", "after-journal"] {
+            for after in 0u32.. {
+                let tmp = TempDir::new().unwrap();
+                put_outside(tmp.path());
+                let archive = copy_set(set, tmp.path());
+                let out = tmp.path().join("out");
+                let n = after.to_string();
+                let crash = [
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", n.as_str()),
+                ];
+                let crashed = extract(&archive, &out, &crash);
+                if crashed.status.success() {
+                    assert!(after > 1, "{set} {point} never crashed");
+                    assert_links(&out);
+                    break;
+                }
+                assert!(
+                    aborted(&crashed),
+                    "{set} {point}#{after}: {}",
+                    text(&crashed)
+                );
+                assert_ok(&extract(&archive, &out, &[]));
+                assert_links(&out);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// A link with an entry inside it is refused as tar's is, before anything
+/// is touched: made in order, `a/b` would be written through `a`.
+#[test]
+fn a_rar_entry_inside_a_link_is_refused_untouched() {
+    for set in ["rar5-through", "rar4-through"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let before = snapshot_dir(tmp.path());
+        let out = extract(&archive, &tmp.path().join("out"), &[]);
+        assert!(!out.status.success(), "{set}");
+        assert!(
+            text(&out).contains("'a' is a symbolic link, but 'a/b' requires a folder"),
+            "{set}: {}",
+            text(&out)
+        );
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &out);
+    }
+}
+
+/// Hard links and file copies are still refused when the archive is
+/// opened, before anything is touched.
+#[test]
+fn a_rar_hard_link_is_still_refused_untouched() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-hardlink", tmp.path());
+    let before = snapshot_dir(tmp.path());
+    let out = extract(&archive, &tmp.path().join("out"), &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("'game/a.txt' is a hard link"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("The archive was not modified; WinRAR or unrar can extract it"),
+        "{}",
+        stderr(&out)
+    );
+    assert_unchanged(&before);
+    refused_untouched(tmp.path(), &out);
+}
+
+/// A link written here: in RAR 4 a Unix file holding its target, in RAR 5
+/// a redirection record of `kind`.
+fn link_entry(v: Version, name: &str, kind: u64, target: &[u8]) -> Entry {
+    let data = match v {
+        Version::Four => target.to_vec(),
+        Version::Five => Vec::new(),
+    };
+    Entry {
+        link: Some((kind, target.to_vec())),
+        ..entry(name, data)
+    }
+}
+
+fn with_link(dir: &Path, v: Version, kind: u64, target: &[u8]) -> PathBuf {
+    let entries = [
+        entry("game/a.txt", b"hello\n".to_vec()),
+        link_entry(v, "game/link", kind, target),
+    ];
+    write_rar(dir, v, &entries, None, Naming::Old)
+}
+
+/// A target the link could not be made with at the end is refused when
+/// the archive is opened, as tar's are, not once the archive bytes it came
+/// from are gone. So is a Windows link to an absolute path.
+#[test]
+fn a_rar_link_that_cannot_be_made_is_refused_untouched() {
+    let long = vec![b'a'; 70_000];
+    let cases: [(Version, u64, &[u8], &str); 6] = [
+        (Version::Four, 1, b"abc\0def", "NUL byte"),
+        (Version::Four, 1, b"ab\xffc", "not valid UTF-8"),
+        (Version::Five, 1, b"abc\0def", "NUL byte"),
+        (Version::Five, 1, b"ab\xffc", "not valid UTF-8"),
+        (Version::Five, 1, &long, "70000 bytes long"),
+        (
+            Version::Five,
+            2,
+            b"\\??\\C:\\x",
+            "a Windows link to an absolute path",
+        ),
+    ];
+    for (v, kind, target, says) in cases {
+        let tmp = TempDir::new().unwrap();
+        let archive = with_link(tmp.path(), v, kind, target);
+        refused_as_unsupported(&archive, tmp.path(), says);
+        if !says.starts_with("a Windows") {
+            let out = extract(&archive, &tmp.path().join("out"), &[]);
+            assert!(
+                stderr(&out).contains("link' is a symbolic link that cannot be made"),
+                "{}",
+                stderr(&out)
+            );
+        }
+    }
+}
+
+/// A Windows link (type 2) comes out with `/` for its `\`, and a RAR 4
+/// link written here the same as one RAR made.
+#[test]
+fn a_windows_rar5_link_and_a_written_rar4_link_come_out() {
+    for (v, kind, target) in [
+        (Version::Five, 2, &b"..\\game\\a.txt"[..]),
+        (Version::Four, 1, &b"../game/a.txt"[..]),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = with_link(tmp.path(), v, kind, target);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        let link = out.join("game/link");
+        let meta = fs::symlink_metadata(&link).unwrap();
+        if meta.file_type().is_symlink() {
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("../game/a.txt"));
+            assert_eq!(fs::read(&link).unwrap(), b"hello\n");
+        } else {
+            assert_eq!(fs::read(&link).unwrap(), b"../game/a.txt");
+        }
+        assert_consumed(&archive);
+    }
+}
+
+/// A RAR 4 link whose target fails its CRC-32 is damage: the run stops on
+/// it, and with --skip-damaged goes past it, leaving no link, as a damaged
+/// tar link leaves none.
+#[test]
+fn a_rar4_link_that_fails_its_checksum_is_damage() {
+    let build = |dir: &Path| {
+        let archive = with_link(dir, Version::Four, 1, b"a.txt");
+        let mut bytes = fs::read(&archive).unwrap();
+        let at = bytes.windows(5).rposition(|w| w == b"a.txt").unwrap();
+        bytes[at] = b'b';
+        fs::write(&archive, bytes).unwrap();
+        archive
+    };
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert!(text(&run).contains("game/link"), "{}", text(&run));
+
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path());
+    let out = tmp.path().join("out");
+    let run = skip_with(&archive, &out, &[], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{said}");
+    assert!(said.contains("game/link"), "{said}");
+    assert!(fs::symlink_metadata(out.join("game/link")).is_err());
+    assert_eq!(fs::read(out.join("game/a.txt")).unwrap(), b"hello\n");
+    assert_consumed(&archive);
 }

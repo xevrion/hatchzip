@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Errors and messages, kept typed in the app until shown (ui/Messages.kt).
+  The engine's English goes on a line under them. StringsTest reads this
+  file with strings.xml.
+-->
+<resources>
+    <string name="error_not_in_place">HatchZip can\'t change this file where it is. Copy the archive to this phone first.</string>
+    <string name="error_refused">HatchZip can\'t do this with this archive.</string>
+    <string name="error_no_space">There isn\'t enough free space.</string>
+    <string name="error_no_space_more">There isn\'t enough free space: %1$s more is needed.</string>
+    <string name="error_mismatch">This file is no longer the archive the extraction started on.</string>
+    <string name="error_io">Reading or writing a file failed.</string>
+    <string name="error_internal">Something went wrong inside HatchZip.</string>
+    <string name="error_password_needed">This archive is password protected.</string>
+    <string name="error_wrong_password">Incorrect password.</string>
+    <string name="error_missing_part">%1$s is missing. Put every part of the archive in one folder and try again.</string>
+    <string name="error_damaged">This file is damaged, or it is not an archive.</string>
+    <string name="error_refused_name">A name in this archive can\'t be used here.</string>
+    <string name="error_unsupported">This archive uses something HatchZip can\'t extract.</string>
+    <string name="error_all_extracted">Everything is already extracted. Tap Continue to finish.</string>
+    <string name="open_failed">The archive could not be opened.</string>
+    <string name="open_not_archive">HatchZip can\'t open %1$s. It extracts zip, 7z and tar archives, including .tar.gz, .tar.bz2, .tar.xz and .tar.zst.</string>
+    <string name="share_file_path">That app handed over a file path, which HatchZip can\'t open without a storage permission. Use Pick an archive instead.</string>
+    <string name="share_unreadable">HatchZip can\'t open what that app handed over.</string>
+    <string name="open_read_only">This app can\'t change that file. Copy the archive to this phone first.</string>
+    <string name="home_restored">%1$s is a normal archive again</string>
+    <string name="home_only_progress_dropped">Only the progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_progress_dropped">The progress of %1$s was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip can no longer read %1$s, so its progress was dropped; the extracted folder is left in %2$s</string>
+    <string name="home_unreachable_kept">HatchZip can\'t reach %1$s. If it is on an SD card or USB drive, put it back and try again. The extraction is kept.</string>
+    <string name="home_pick_again">HatchZip no longer has access to %1$s, which happens when the phone restarts right after it was picked. Pick it again with Pick an archive to continue the extraction.</string>
+    <string name="home_closed_before_start">HatchZip was closed before extracting %1$s began. Nothing was changed.</string>
+    <string name="home_finished_while_closed">%1$s finished before HatchZip was closed. If an empty %1$s is still in its folder, delete it yourself.</string>
+    <string name="home_try_again_kept">Try again; the extraction is kept.</string>
+    <string name="run_emptied_not_deleted">%1$s is empty now but could not be deleted. Delete it yourself.</string>
+    <string name="run_emptied_left">The emptied %1$s was left where it was. Delete it yourself.</string>
+    <string name="run_archive_left">%1$s was extracted, but it still holds bytes HatchZip could not tell apart from another file, so it was left. Delete it yourself.</string>
+    <string name="forget_title">%1$s can\'t be restored</string>
+    <string name="forget_text">It was being extracted in place, so part of it is already gone, and it can\'t be found as it was left. Forgetting the extraction can\'t be undone: what is left of the archive can no longer be recovered. The files already extracted stay where they are. If you moved the archive, put it back instead, and then restore it.</string>
+    <string name="action_forget">Forget</string>
+    <string name="action_keep">Keep</string>
+    <string name="run_part_not_deleted">A part of %1$s is empty now but could not be deleted. Delete it yourself.</string>
+    <string name="split_bad_zip_name">That file is not named like a part of a split ZIP, whose parts are .z01, .z02 and so on, ending with a .zip. Rename the parts that way and pick one again. Nothing was modified.</string>
+    <string name="split_move_parts">Android doesn\'t let apps open the folder %1$s is in. Move every part of the archive into a folder of its own inside Download, such as Download/%2$s, and pick a part from there. Nothing was modified.</string>
+</resources>

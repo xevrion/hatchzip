@@ -16,6 +16,7 @@
 
 pub mod archive;
 mod chosen;
+mod download_mark;
 pub mod engine;
 mod folders;
 mod fsutil;
@@ -23,6 +24,7 @@ pub mod journal;
 pub mod listing;
 pub mod pack;
 mod platform;
+pub mod renames;
 pub mod replace;
 pub mod restore;
 pub mod salvage;
@@ -34,3 +36,9 @@ pub mod support;
 pub mod writers;
 
 pub use engine::human;
+/// The unit the disk holding a path allocates files in, which the space
+/// plan rounds every file up to.
+pub use fsutil::allocation_unit;
+/// A path as people should read it: without the `\\?\` prefix Windows paths
+/// carry inside the engine.
+pub use platform::shown_path;

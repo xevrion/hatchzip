@@ -23,11 +23,12 @@ Google Play, GitHub or F-Droid.
 file picker. It has no storage permission and no access to your other files.
 
 **What the app writes.** It writes the extracted files to the
-`Download/HatchZip` folder on your phone, and keeps a small record of each
+`Download/HatchZip` folder on your phone, or to a folder you choose in
+Android's folder picker, and keeps a small record of each
 extraction in its own private storage so it can continue after a restart. As
 it extracts, it shrinks the archive you picked and deletes it once it is
 empty, which is what the app is for. Uninstalling the app removes its private
-storage; the extracted files stay in `Download/HatchZip`.
+storage; the extracted files stay where they were written.
 
 **Network.** The app has no internet permission and makes no network
 connections. Nothing you extract, and nothing about how you use the app,

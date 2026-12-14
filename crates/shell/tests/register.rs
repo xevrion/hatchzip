@@ -76,7 +76,7 @@ fn linux_menus_point_at_the_gui_and_go_away_cleanly() {
     assert!(text.contains("--keep-archive --extract-here %F\nSelection=notnone\n"));
 
     let thunar = std::fs::read_to_string(dirs.config.join("Thunar/uca.xml")).unwrap();
-    assert_eq!(thunar.matches("<action>").count(), ACTIONS.len());
+    assert_eq!(thunar.matches("<action>").count(), 1 + ACTIONS.len());
     assert!(thunar.contains(
         "<name>Extract here (keep archive)</name>\n    <submenu>HatchZip</submenu>\n    \
          <unique-id>hatchzip-extract-here-keep</unique-id>\n    \
@@ -90,8 +90,44 @@ fn linux_menus_point_at_the_gui_and_go_away_cleanly() {
         "no upper-case 001"
     );
 
+    // The folder entry, at the top level of each menu and on folders only.
+    let kde =
+        std::fs::read_to_string(dirs.data.join("kio/servicemenus/hatchzip-pack.desktop")).unwrap();
+    assert!(kde.contains("MimeType=inode/directory;\n"));
+    assert!(!kde.contains("X-KDE-Submenu"));
+    assert!(kde.contains(
+        "Name=Pack with HatchZip\nIcon=package-x-generic\n\
+         Exec=\"/opt/Hatch Zip/it's/hatchzip-gui\" --pack %F\n"
+    ));
+    let script = dirs.data.join("nautilus/scripts/Pack with HatchZip");
+    assert!(
+        std::fs::read_to_string(&script)
+            .unwrap()
+            .contains("'/opt/Hatch Zip/it'\\''s/hatchzip-gui' --pack $NAUTILUS")
+    );
+    assert!(std::fs::metadata(&script).unwrap().permissions().mode() & 0o100 != 0);
+    let nemo =
+        std::fs::read_to_string(dirs.data.join("nemo/actions/hatchzip-pack.nemo_action")).unwrap();
+    assert!(nemo.contains("Name=Pack with HatchZip\n"));
+    assert!(nemo.contains("--pack %F\nSelection=notnone\nExtensions=dir;\n"));
+    assert!(thunar.contains(
+        "<name>Pack with HatchZip</name>\n    <submenu></submenu>\n    \
+         <unique-id>hatchzip-pack</unique-id>\n    \
+         <command>'/opt/Hatch Zip/it'\\''s/hatchzip-gui' --pack %F</command>"
+    ));
+    assert!(thunar.contains("<patterns>*</patterns>\n    <directories/>\n  </action>"));
+
+    // An older version's entries, without the folder one, count as
+    // outdated, so the app registers again when it starts.
+    assert!(!hatchzip_shell::is_outdated(&dirs));
+    std::fs::remove_file(dirs.data.join("kio/servicemenus/hatchzip-pack.desktop")).unwrap();
+    std::fs::remove_file(dirs.config.join("Thunar/uca.xml")).unwrap();
+    assert!(!is_registered(&dirs));
+    assert!(hatchzip_shell::is_outdated(&dirs));
+
     // Running it twice is harmless, and so is unregistering twice.
     register(&dirs, gui).unwrap();
+    assert!(!hatchzip_shell::is_outdated(&dirs));
     let again = std::fs::read_to_string(dirs.config.join("Thunar/uca.xml")).unwrap();
     assert_eq!(again, thunar, "a second register adds nothing");
     unregister(&dirs).unwrap();
@@ -180,7 +216,7 @@ fn thunar_keeps_every_action_that_is_not_hatchzips() {
     register(&dirs, gui).unwrap();
     let text = std::fs::read_to_string(&uca).unwrap();
     assert!(text.contains("<name>Open Terminal Here</name>"));
-    assert_eq!(text.matches("<action>").count(), 1 + ACTIONS.len());
+    assert_eq!(text.matches("<action>").count(), 2 + ACTIONS.len());
     unregister(&dirs).unwrap();
     assert!(
         !uca.exists(),
@@ -243,7 +279,7 @@ fn thunar_keeps_every_action_that_is_not_hatchzips() {
     assert!(!text.contains("/old/hatchzip-gui"));
     assert!(text.contains("<name>Mine</name>") && text.contains("<name>Also mine</name>"));
     assert!(!text.contains("Open Terminal Here"), "the user's file wins");
-    assert_eq!(text.matches("<action>").count(), 2 + ACTIONS.len());
+    assert_eq!(text.matches("<action>").count(), 3 + ACTIONS.len());
     unregister(&dirs).unwrap();
     let left = std::fs::read_to_string(&uca).unwrap();
     assert_eq!(
@@ -426,7 +462,7 @@ fn thunar_skips_what_it_cannot_edit() {
             .is_symlink()
     );
     let text = std::fs::read_to_string(&target).unwrap();
-    assert_eq!(text.matches("<action>").count(), ACTIONS.len());
+    assert_eq!(text.matches("<action>").count(), 1 + ACTIONS.len());
     assert_eq!(
         std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
         0o600
@@ -479,7 +515,7 @@ fn thunar_reads_the_file_as_xml_not_text() {
     register(&dirs, gui).unwrap();
     let text = std::fs::read_to_string(&uca).unwrap();
     assert!(text.ends_with("</actions><!-- Mentions </actions> here. -->\n"));
-    assert_eq!(text.matches("<action>").count(), ACTIONS.len());
+    assert_eq!(text.matches("<action>").count(), 1 + ACTIONS.len());
     unregister(&dirs).unwrap();
     let left = std::fs::read_to_string(&uca).unwrap();
     assert!(!left.contains("hatchzip-"));
@@ -497,7 +533,11 @@ fn thunar_reads_the_file_as_xml_not_text() {
         std::fs::write(&uca, empty).unwrap();
         register(&dirs, gui).unwrap();
         let text = std::fs::read_to_string(&uca).unwrap();
-        assert_eq!(text.matches("<action>").count(), ACTIONS.len(), "{empty}");
+        assert_eq!(
+            text.matches("<action>").count(),
+            1 + ACTIONS.len(),
+            "{empty}"
+        );
         unregister(&dirs).unwrap();
         assert!(uca.exists(), "{empty}");
     }
@@ -515,7 +555,7 @@ fn thunar_reads_the_file_as_xml_not_text() {
     register(&dirs, gui).unwrap();
     let text = std::fs::read_to_string(&uca).unwrap();
     assert!(text.starts_with('\u{feff}'));
-    assert_eq!(text.matches("<action>").count(), ACTIONS.len());
+    assert_eq!(text.matches("<action>").count(), 1 + ACTIONS.len());
     unregister(&dirs).unwrap();
     assert_eq!(std::fs::read_to_string(&uca).unwrap(), bom);
 
@@ -610,15 +650,36 @@ fn explorer_menu_points_at_the_gui_and_goes_away_cleanly() {
             assert_eq!(line, format!("\"{}\" {} \"%1\"", gui.display(), a.flag));
         }
     }
+    let folder_keys = [
+        (r"Software\Classes\Directory\shell\HatchZipPack", "%1"),
+        (
+            r"Software\Classes\Directory\Background\shell\HatchZipPack",
+            "%V",
+        ),
+    ];
+    for (key, arg) in folder_keys {
+        let verb = hkcu.open_subkey(key).unwrap();
+        assert_eq!(
+            verb.get_value::<String, _>("MUIVerb").unwrap(),
+            "Pack with HatchZip"
+        );
+        let line: String = verb.open_subkey("command").unwrap().get_value("").unwrap();
+        assert_eq!(line, format!("\"{}\" --pack \"{arg}\"", gui.display()));
+    }
 
+    assert!(!hatchzip_shell::is_outdated(&dirs));
     unregister(&dirs).unwrap();
     unregister(&dirs).unwrap();
     assert!(!is_registered(&dirs));
+    assert!(!hatchzip_shell::is_outdated(&dirs));
     for ext in hatchzip_shell::EXTENSIONS {
         assert!(
             hkcu.open_subkey(format!(r"{base}\.{ext}\shell\HatchZip"))
                 .is_err()
         );
+    }
+    for (key, _) in folder_keys {
+        assert!(hkcu.open_subkey(key).is_err(), "{key}");
     }
 }
 
@@ -731,6 +792,43 @@ fn finder_quick_actions_point_at_the_app_and_go_away_cleanly() {
             "{script}"
         );
     }
+
+    // The folder entry: its own title, on folders only, opening the pack
+    // screen.
+    let contents = dirs.data.join("hatchzip-pack.workflow/Contents");
+    let info = contents.join("Info.plist");
+    let wflow = contents.join("document.wflow");
+    let lint = std::process::Command::new("/usr/bin/plutil")
+        .arg("-lint")
+        .args([&info, &wflow])
+        .status()
+        .unwrap();
+    assert!(lint.success());
+    assert_eq!(
+        plist_value(&info, "NSServices.0.NSMenuItem.default"),
+        "Pack with HatchZip"
+    );
+    assert_eq!(
+        plist_value(&info, "NSServices.0.NSSendFileTypes.0"),
+        "public.folder"
+    );
+    assert!(!std::fs::read_to_string(&info).unwrap().contains("archive"));
+    let script = plist_value(&wflow, "actions.0.action.ActionParameters.COMMAND_STRING");
+    assert!(
+        script.ends_with(
+            "\nexec /usr/bin/open -n -b io.github.xevrion.hatchzip --args --pack \"$@\""
+        ),
+        "{script}"
+    );
+
+    // An older version's entries, without the folder one, count as
+    // outdated, so the app registers again when it starts.
+    assert!(!hatchzip_shell::is_outdated(&dirs));
+    std::fs::remove_dir_all(dirs.data.join("hatchzip-pack.workflow")).unwrap();
+    assert!(!is_registered(&dirs));
+    assert!(hatchzip_shell::is_outdated(&dirs));
+    register(&dirs, gui).unwrap();
+    assert!(is_registered(&dirs) && !hatchzip_shell::is_outdated(&dirs));
 
     // A bundle half written by an interrupted run is cleaned up.
     std::fs::create_dir_all(dirs.data.join(".hatchzip-test.tmp/Contents")).unwrap();

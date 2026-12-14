@@ -179,6 +179,68 @@ fn damage_exits_with_4() {
 }
 
 #[test]
+fn a_tar_cut_inside_a_header_exits_with_4() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("a.txt".to_string(), vec![b'a'; 100])]);
+    // The folder's header, then 100 bytes into the file's.
+    let bytes = tar_bytes_of(&files)[..512 + 100].to_vec();
+    let archive = tmp.path().join("cut.tar");
+    fs::write(&archive, &bytes).unwrap();
+    let a = archive.to_str().unwrap();
+
+    let test = hatchzip(&["test", a], &[]);
+    let said = String::from_utf8_lossy(&test.stderr);
+    assert_eq!(test.status.code(), Some(4), "{said}");
+    assert!(said.contains("ends inside an entry's header"), "{said}");
+    let run = hatchzip(&["x", a, "--keep-free", "0", "-y"], &[]);
+    assert_eq!(
+        run.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}
+
+#[test]
+fn a_folder_is_refused_and_pointed_to_pack() {
+    let tmp = TempDir::new().unwrap();
+    let folder = tmp.path().join("src");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("a.txt"), b"keep me").unwrap();
+    let f = folder.to_str().unwrap();
+
+    for args in [
+        &["list", f][..],
+        &["check", f],
+        &["test", f],
+        &["extract", f, "--keep-free", "0", "-y"],
+    ] {
+        let run = hatchzip(args, &[]);
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{args:?}: {said}");
+        assert!(said.contains(f), "{args:?}: {said}");
+        assert!(
+            said.contains("is a folder, not an archive"),
+            "{args:?}: {said}"
+        );
+        assert!(said.contains("hatchzip pack"), "{args:?}: {said}");
+        // Nothing was added, removed or changed, and no output folder made.
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["src"], "{args:?}");
+        let inside: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(inside, ["a.txt"], "{args:?}");
+        assert_eq!(fs::read(folder.join("a.txt")).unwrap(), b"keep me");
+    }
+}
+
+#[test]
 fn quiet_prints_nothing_on_success() {
     let tmp = TempDir::new().unwrap();
     let (archive, files) = small_zip(tmp.path());
@@ -232,6 +294,42 @@ fn list_shows_every_entry_without_touching_anything() {
         );
     }
     assert!(text.contains(&format!("{EMPTY_DIR}/")));
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}
+
+/// A ZIP with one entry whose name holds a newline and a tab.
+fn zip_with_a_newline_in_a_name(dir: &Path) -> PathBuf {
+    let mut files = Files::new();
+    files.insert("a\nfake.txt\tend".into(), b"x".to_vec());
+    zip_of(dir, "nl.zip", &files)
+}
+
+/// A newline in an entry name is shown escaped, so the entry stays on one
+/// line and can't pass for a second entry.
+#[cfg(unix)]
+#[test]
+fn list_keeps_each_entry_on_one_line() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_with_a_newline_in_a_name(tmp.path());
+    let run = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+    assert_ok(&run);
+    let text = stdout(&run);
+    assert!(text.contains("a\\nfake.txt\\tend"), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("fake.txt")), "{text}");
+}
+
+/// Windows allows neither character in a name, so the archive is refused
+/// before anything is listed, and left as it was.
+#[cfg(windows)]
+#[test]
+fn list_refuses_a_name_windows_does_not_allow() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_with_a_newline_in_a_name(tmp.path());
+    let before = fs::read(&archive).unwrap();
+    let run = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+    assert!(!run.status.success(), "{}", stdout(&run));
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(err.contains("Windows does not allow"), "{err}");
     assert_eq!(fs::read(&archive).unwrap(), before);
 }
 
@@ -509,6 +607,158 @@ fn list_json_reports_only_remaining_entries_when_resuming() {
     );
     assert_eq!(result["entry_count"].as_u64(), Some(entries.len() as u64));
     assert!(result["error"].is_null());
+}
+
+/// Six files of incompressible data, so each format's cut lands between them.
+fn six_files() -> Files {
+    (1..=6u64)
+        .map(|i| (format!("f{i}.bin"), noise(400_000, i)))
+        .collect()
+}
+
+/// Kills an extraction of `archive` part way, then returns what `list` and
+/// `check` print about what is left of it.
+fn after_crash(archive: &Path, env: &[(&str, &str)]) -> (String, String) {
+    let out = archive.parent().unwrap().join("out");
+    let crashed = extract(archive, &out, env);
+    assert!(
+        !crashed.status.success(),
+        "expected the extraction to crash"
+    );
+    let list = hatchzip(&["list", archive.to_str().unwrap()], &[]);
+    assert_ok(&list);
+    let check = hatchzip(
+        &["check", archive.to_str().unwrap(), "--keep-free", "0"],
+        &[],
+    );
+    assert_ok(&check);
+    let text = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+    (text(&list), text(&check))
+}
+
+/// The header of `check` and the footer of `list` count the same remaining
+/// entries and size, and `list` says the rest is in the output. Both offer
+/// `restore` only when it really works, which `restore` itself then shows.
+fn assert_partly_extracted(archive: &Path, list: &str, check: &str, restorable: bool) {
+    for text in [list, check] {
+        assert!(text.contains("Run `hatchzip extract` to finish"), "{text}");
+        assert_eq!(
+            text.contains("or `hatchzip restore` to stop."),
+            restorable,
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("It can no longer be restored"),
+            !restorable,
+            "{text}"
+        );
+    }
+    let restore = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+    assert_eq!(
+        restore.status.success(),
+        restorable,
+        "{}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+
+    let rows: Vec<&str> = list
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .collect();
+    let footer = list.lines().nth(rows.len() + 1).unwrap();
+    let remaining = format!("{} entries remaining, ", rows.len());
+    assert!(footer.starts_with(&remaining), "footer: {footer}\n{list}");
+    assert!(
+        list.contains("partly extracted: the other entries are already in"),
+        "{list}"
+    );
+
+    let resuming = check
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("resuming: "))
+        .unwrap();
+    let left = resuming.split(" of ").next().unwrap();
+    let header = check.lines().next().unwrap();
+    assert!(
+        header.ends_with(&format!(
+            ", {left} uncompressed in {} entries remaining",
+            rows.len()
+        )),
+        "header: {header}\n{check}"
+    );
+    assert!(
+        footer.contains(&format!(", {left} uncompressed, ")),
+        "footer: {footer}\n{check}"
+    );
+}
+
+#[test]
+fn list_and_check_say_a_zip_is_partly_extracted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of_stored(tmp.path(), "p.zip", &six_files());
+    let (list, check) = after_crash(
+        &archive,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    assert_partly_extracted(&archive, &list, &check, true);
+    // Three 400 KB files were extracted and cut off the end of the archive.
+    assert!(
+        list.contains("1.2 MB uncompressed, 1.6 MB zip archive (2.4 MB originally)"),
+        "{list}"
+    );
+    assert!(
+        check.contains("1.6 MB zip (2.4 MB originally), 1.2 MB uncompressed in "),
+        "{check}"
+    );
+}
+
+#[test]
+fn list_and_check_say_a_tar_gz_is_partly_extracted() {
+    let tmp = TempDir::new().unwrap();
+    let archive = targz_of(tmp.path(), "p.tar.gz", &six_files());
+    let (list, check) = after_crash(
+        &archive,
+        &[
+            ("HATCHZIP_STREAM_STEP", "524288"),
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    // Part of the compressed stream is released, so it can only be finished.
+    assert_partly_extracted(&archive, &list, &check, false);
+}
+
+/// The engine works on `\\?\` paths on Windows; what is printed names the
+/// archive and the output folder the way people write them.
+#[cfg(windows)]
+#[test]
+fn paths_are_printed_without_the_verbatim_prefix() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of_stored(tmp.path(), "p.zip", &six_files());
+    let (list, check) = after_crash(
+        &archive,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    let resumed = extract(&archive, &archive.parent().unwrap().join("out"), &[]);
+    assert_ok(&resumed);
+    let resumed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(list.contains("partly extracted"), "{list}");
+    for text in [&list, &check, &resumed] {
+        assert!(!text.contains(r"\\?\"), "{text}");
+    }
 }
 
 #[test]

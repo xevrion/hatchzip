@@ -11,11 +11,12 @@ import org.junit.Test
 class NativeEngineTest {
     private open class Canned : NativeEngine.Calls {
         override fun init(stateDir: String) = """{"ok":null}"""
-        override fun open(fd: Int, documentUri: String, displayName: String) = """{"ok":{"handle":3,"size":9}}"""
-        override fun plan(handle: Long, outputParent: String) =
-            """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"free":50,"solidBlockBound":true,""" +
-                """"archiveKeptWhole":false,"refusedNames":["CON"]}}"""
-        override fun start(handle: Long, outputParent: String) = """{"ok":"00ff00ff00ff00ff"}"""
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) = """{"ok":{"handle":3,"size":9}}"""
+        override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean) =
+            """{"ok":{"outputDir":"/d/HatchZip/a","needed":100,"normalNeeds":180,"free":50,"solidBlockBound":true,""" +
+                """"archiveKeptWhole":false,"refusedNames":["CON"],"keptNotInPlace":true,"renamedCount":4,""" +
+                """"renamedNames":[{"from":"a:b","to":"a\uff1ab"}]}}"""
+        override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean) = """{"ok":"00ff00ff00ff00ff"}"""
         override fun progress(run: String) =
             """{"ok":{"state":"Paused","bytesDone":1,"bytesTotal":2,"filesDone":3,"filesTotal":4,""" +
                 """"bytesFreed":5,"error":null}}"""
@@ -25,6 +26,7 @@ class NativeEngineTest {
             """{"ok":[{"run":"ab","displayName":"a.zip","documentUri":"content://x/1","outputDir":"/o",""" +
                 """"bytesDone":7,"bytesTotal":8}]}"""
         override fun restore(run: String) = """{"err":{"kind":"Refused","message":"no"}}"""
+        override fun forget(run: String) = """{"ok":null}"""
         override fun release(handle: Long) = """{"ok":null}"""
         val closed = mutableListOf<Int>()
         override fun closeUnopened(fd: Int) {
@@ -41,7 +43,14 @@ class NativeEngineTest {
             engine.open(5, "content://x/1", "a.zip"),
         )
         val plan = (engine.plan(ArchiveHandle(3), "/d/HatchZip") as EngineResult.Ok).value
-        assertEquals(SpacePlan("/d/HatchZip/a", 100, 50, true, false, listOf("CON")), plan)
+        assertEquals(
+            SpacePlan(
+                "/d/HatchZip/a", 100, 50, true, false, listOf("CON"),
+                keptNotInPlace = true, renamedCount = 4, renamedNames = listOf(RenamedName("a:b", "a\uff1ab")),
+                normalNeedsBytes = 180,
+            ),
+            plan,
+        )
         assertEquals(EngineResult.Ok(RunId("00ff00ff00ff00ff")), engine.start(ArchiveHandle(3), "/d"))
         assertEquals(Progress(RunState.Paused, 1, 2, 3, 4, 5, null), engine.progress(RunId("r")))
         assertEquals(
@@ -53,6 +62,57 @@ class NativeEngineTest {
             engine.finish(RunId("r")),
         )
         assertEquals(EngineResult.Err(EngineError(ErrorKind.Refused, "no")), engine.restore(RunId("r")))
+    }
+
+    @Test
+    fun passesThePasswordAndReadsWhatItSaysAboutIt() {
+        val seen = mutableListOf<String>()
+        val engine = NativeEngine(object : Canned() {
+            override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean): String {
+                seen += password
+                return """{"err":{"kind":"PasswordNeeded","message":"this archive is password protected"}}"""
+            }
+
+            override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean): String {
+                seen += password
+                return """{"err":{"kind":"WrongPassword","message":"incorrect password"}}"""
+            }
+        })
+        assertEquals(ErrorKind.PasswordNeeded, (engine.plan(ArchiveHandle(1), "/d") as EngineResult.Err).error.kind)
+        assertEquals(ErrorKind.WrongPassword, (engine.start(ArchiveHandle(1), "/d", "pw") as EngineResult.Err).error.kind)
+        // No password goes over as "", which the bridge reads as none.
+        assertEquals(listOf("", "pw"), seen)
+    }
+
+    @Test
+    fun aRunThatEmptiedItsArchiveSaysSo() {
+        val engine = NativeEngine(object : Canned() {
+            override fun progress(run: String) =
+                """{"ok":{"state":"Finished","bytesDone":2,"bytesTotal":2,"filesDone":4,"filesTotal":4,""" +
+                    """"bytesFreed":9,"archiveEmptied":true,"error":null}}"""
+        })
+        assertEquals(Progress(RunState.Finished, 2, 2, 4, 4, 9, null, archiveEmptied = true), engine.progress(RunId("r")))
+    }
+
+    @Test
+    fun readsTheEndsOfRunsInPlace() {
+        val engine = NativeEngine(object : Canned() {
+            override fun progress(run: String) =
+                """{"ok":{"state":"Finished","bytesDone":2,"bytesTotal":2,"filesDone":4,"filesTotal":4,""" +
+                    """"bytesFreed":9,"archiveEmptied":true,"archiveInode":77,"archiveLeft":false,"error":null}}"""
+            override fun restore(run: String) = """{"ok":"Forgotten"}"""
+            override fun listRuns() =
+                """{"ok":[{"run":"ab","displayName":"a.zip","documentUri":"content://x/1","outputDir":"/o",""" +
+                    """"bytesDone":0,"bytesTotal":0,"finished":true,"inPlace":true}]}"""
+        })
+        val p = engine.progress(RunId("r"))
+        assertEquals(77L, p.archiveInode)
+        assertEquals(false, p.archiveLeft)
+        assertEquals(EngineResult.Ok(Restored.Forgotten), engine.restore(RunId("r")))
+        val run = engine.listRuns().single()
+        assertEquals(true, run.finished)
+        assertEquals(true, run.inPlace)
+        assertEquals(EngineResult.Ok(Unit), engine.forget(RunId("r")))
     }
 
     @Test
@@ -70,9 +130,9 @@ class NativeEngineTest {
     @Test
     fun aThrowOrAGarbledAnswerIsAnInternalError() {
         val engine = NativeEngine(object : Canned() {
-            override fun open(fd: Int, documentUri: String, displayName: String): String =
+            override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String =
                 throw RuntimeException("panicked")
-            override fun plan(handle: Long, outputParent: String) = "not json"
+            override fun plan(handle: Long, outputParent: String, password: String, otherVolume: Boolean) = "not json"
             override fun restore(run: String) = """{"err":{"kind":"SomethingNew","message":"m"}}"""
         })
         assertEquals(
@@ -81,7 +141,7 @@ class NativeEngineTest {
         )
         val plan = engine.plan(ArchiveHandle(1), "/d") as EngineResult.Err
         assertEquals(ErrorKind.Internal, plan.error.kind)
-        assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m")), engine.restore(RunId("r")))
+        assertEquals(EngineResult.Err(EngineError(ErrorKind.Internal, "m", ErrorDetail.UnknownKind)), engine.restore(RunId("r")))
         val p = engine.progress(RunId("r"))
         assertTrue(p.error == null)
     }
@@ -105,7 +165,7 @@ class NativeEngineTest {
     @Test
     fun anUnexpectedShapeOrStateIsNotACrash() {
         val engine = NativeEngine(object : Canned() {
-            override fun start(handle: Long, outputParent: String) = """{"ok":{"not":"a string"}}"""
+            override fun start(handle: Long, outputParent: String, password: String, outputTree: String, otherVolume: Boolean) = """{"ok":{"not":"a string"}}"""
             override fun progress(run: String) =
                 """{"ok":{"state":"Exploded","bytesDone":1,"bytesTotal":2,"filesDone":0,"filesTotal":4,""" +
                     """"bytesFreed":0,"error":null}}"""
@@ -117,7 +177,7 @@ class NativeEngineTest {
     @Test
     fun aLibraryThatFailedToLoadClosesTheDescriptor() {
         val calls = object : Canned() {
-            override fun open(fd: Int, documentUri: String, displayName: String): String =
+            override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String =
                 throw UnsatisfiedLinkError("no libhatchzip_android.so")
         }
         val r = NativeEngine(calls).open(42, "u", "n") as EngineResult.Err

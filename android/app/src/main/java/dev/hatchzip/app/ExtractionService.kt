@@ -11,10 +11,14 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import dev.hatchzip.app.engine.RunState
+import dev.hatchzip.app.ui.Message
+import dev.hatchzip.app.ui.appLocale
 import dev.hatchzip.app.ui.formatBytes
 import dev.hatchzip.app.ui.formatPercent
+import dev.hatchzip.app.ui.text
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +42,11 @@ class ExtractionService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var shownPercent = -1
     private var shownState: RunState? = null
+    private var shownPausing = false
+    private val countdown = Countdown()
+
+    /** The wall clock time the notification counts down to, null for no countdown. */
+    private var shownEnd: Long? = null
 
     private val runs get() = (application as HatchZipApp).runs
 
@@ -125,13 +134,22 @@ class ExtractionService : Service() {
         wakeLock = null
     }
 
-    /** Posts the notification again only when what it says changed; Android throttles frequent updates. */
+    /**
+     * Posts the notification again only when what it says changed; Android
+     * throttles frequent updates. The countdown takes every update but only
+     * rides along on those posts, so it never adds one of its own.
+     */
     private fun refreshNotification() {
-        val p = runs.state.value?.progress ?: return
+        val a = runs.state.value ?: return
+        val p = a.progress
+        val end = countdown.update(SystemClock.elapsedRealtime(), System.currentTimeMillis(), p.bytesDone, p.bytesTotal, a.running && !a.pausing)
         val percent = (p.fraction * 100).toInt()
-        if (percent == shownPercent && p.state == shownState) return
+        // Pausing is posted too, once, to take the clock off while the run winds down to its batch boundary.
+        if (percent == shownPercent && p.state == shownState && a.pausing == shownPausing) return
         shownPercent = percent
         shownState = p.state
+        shownPausing = a.pausing
+        shownEnd = Countdown.steady(shownEnd, end)
         manager().notify(NOTIFICATION_ID, notification())
     }
 
@@ -139,7 +157,7 @@ class ExtractionService : Service() {
         ensureChannel(this)
         val a = runs.state.value
         val builder = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_hatchzip)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp())
@@ -147,16 +165,17 @@ class ExtractionService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
-        if (a == null) return builder.setContentTitle("HatchZip").build()
+        if (a == null) return builder.setContentTitle(getString(R.string.app_name)).build()
         val p = a.progress
+        shownEnd?.let { builder.setWhen(it).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true) }
         return builder
             .setContentTitle(a.run.displayName)
-            .setContentText("${formatPercent(p.fraction)}, ${formatBytes(p.bytesDone)} of ${formatBytes(p.bytesTotal)}")
+            .setContentText(resources.appLocale().let { l -> getString(R.string.progress_bytes, formatPercent(p.fraction, l), formatBytes(p.bytesDone, l), formatBytes(p.bytesTotal, l)) })
             .setProgress(1000, (p.fraction * 1000).toInt(), p.bytesTotal <= 0)
             .addAction(
                 Notification.Action.Builder(
                     null,
-                    "Pause",
+                    getString(R.string.action_pause),
                     PendingIntent.getService(
                         this,
                         0,
@@ -199,17 +218,15 @@ class ExtractionService : Service() {
          * onTimeout included, when the service is already gone.
          */
         fun showEnd(context: Context, a: ActiveRun) {
-            val text = when (a.progress.state) {
-                RunState.Finished -> "Finished"
-                RunState.Paused -> "Paused. Open HatchZip to continue."
-                RunState.Failed -> a.progress.error?.message ?: "Stopped"
-                RunState.Running -> return
-            }
+            val text = endMessage(a)?.text(context.resources) ?: return
             ensureChannel(context)
             val n = Notification.Builder(context, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_stat_hatchzip)
                 .setContentTitle(a.run.displayName)
                 .setContentText(text)
+                // The end message can be two sentences, and the engine's
+                // English under it.
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .setContentIntent(openApp(context))
                 .build()
@@ -225,8 +242,21 @@ class ExtractionService : Service() {
 
         private fun ensureChannel(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(CHANNEL) != null) return
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Extraction", NotificationManager.IMPORTANCE_LOW))
+            // Also for an existing channel: it renames it after a language change.
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW))
         }
     }
+}
+
+/**
+ * What the end notification says for [a]: for a finished run, the end
+ * message RunController said, if any (an emptied archive left behind, a
+ * part not deleted), since the person may have left the Progress screen
+ * that shows it. Null while the run is still going.
+ */
+internal fun endMessage(a: ActiveRun): Message? = when (a.progress.state) {
+    RunState.Finished -> a.message ?: Message.Text(R.string.progress_finished)
+    RunState.Paused -> Message.Text(R.string.notification_paused)
+    RunState.Failed -> a.progress.error?.let { Message.Failed(it) } ?: Message.Text(R.string.progress_stopped)
+    RunState.Running -> null
 }

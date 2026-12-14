@@ -21,10 +21,10 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
 <meta property="article:published_time" content="2026-10-25">
-<meta property="article:modified_time" content="2026-12-08">
+<meta property="article:modified_time" content="2026-12-12">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"7-Zip says \"There is not enough space on the disk\": causes and fixes","description":"Drag and drop through the temp folder, FAT32's 4 GiB file limit, or an archive and files that don't fit together: how to tell which, and the fix for each. Also covers \"Cannot set length for output file\".","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-08","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/7zip-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"7-Zip says there is not enough space on the disk","item":"https://hatchzip.dev/7zip-not-enough-space.html"}]}]}
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"7-Zip says \"There is not enough space on the disk\": causes and fixes","description":"Drag and drop through the temp folder, FAT32's 4 GiB file limit, or an archive and files that don't fit together: how to tell which, and the fix for each. Also covers \"Cannot set length for output file\".","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-10-25","dateModified":"2026-12-12","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/7zip-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"7-Zip says there is not enough space on the disk","item":"https://hatchzip.dev/7zip-not-enough-space.html"}]}]}
 </script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v=10">
@@ -72,7 +72,7 @@
 </header>
 <main id="main" tabindex="-1">
 <p class="answer">If 7-Zip says "There is not enough space on the disk", or "Cannot set length for output file" with that reason, while the drive you chose has room, check three things. Dragging files from 7-Zip File Manager into Explorer extracts them to the Windows temporary folder first, usually on C:. A FAT32 drive cannot hold a file of 4 GiB or more. And the archive and its files may not fit together.</p>
-<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-08">2026-12-08</time>.</p>
+<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-12">2026-12-12</time>.</p>
 
 <section aria-labelledby="message">
 <h2 id="message">What does "There is not enough space on the disk" mean in 7-Zip?</h2>
@@ -111,7 +111,7 @@
 <section aria-labelledby="real">
 <h2 id="real">How much space does 7-Zip need when the archive is on the same drive?</h2>
 <p>Room for every extracted file, while the archive stays where it is. Add up the Size column in 7-Zip to see what it will write; Packed Size is what the archive already takes.</p>
-<p>On 2026-10-25, a 180.0 MB 7z holding 200.0 MB of files was copied onto an empty 220 MiB disk, leaving 50.6 MB free. 7-Zip 25.01 stopped while writing file 6 of 21 with "No space left on device". The full method and the results for unzip and HatchZip are in the <a href="not-enough-space-to-extract.html#measured">guide to extracting without enough disk space</a>, along with the usual fixes: another drive, freeing space, and extracting in place.</p>
+<p>On 2026-12-12, a 180.0 MB 7z holding 200.0 MB of files was copied onto an empty 220 MiB APFS disk image on macOS, made with <code>hdiutil create -size 220m</code>, leaving 49.1 MB free. 7-Zip 26.06 (<code>7zz x</code>) stopped while writing file 5 of 21 with "No space left on device". The first run of this test, on Linux on 2026-10-25, and the results for unzip and HatchZip are in the <a href="not-enough-space-to-extract.html#measured">guide to extracting without enough disk space</a>, along with the usual fixes: another drive, freeing space, and extracting in place.</p>
 <p>A split archive (<code>.7z.001</code>, <code>.7z.002</code>, and so on) is no different: 7-Zip reads the parts in order, and all of them stay on the disk until you delete them.</p>
 </section>
 
@@ -143,6 +143,7 @@
 <ul>
 <li><a href="not-enough-space-to-extract.html">How to extract a ZIP, RAR or 7z without enough disk space</a></li>
 <li><a href="winrar-not-enough-space.html">WinRAR says not enough space on disk when there is space: 4 causes</a></li>
+<li><a href="extract-damaged-archive.html">How to extract a damaged or partly downloaded archive</a></li>
 <li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
 </ul>
 </section>

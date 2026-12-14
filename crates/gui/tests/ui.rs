@@ -24,11 +24,16 @@ use hatchzip_gui::{
     main_window, task_window,
 };
 use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ParentItemTraversalMode;
+use i_slint_core::window::WindowInner;
 use slint::language::ColorScheme;
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalSize, Model, Timer, TimerMode};
 
 const PASSWORD: &str = "open sesame";
+/// The password of the archive that replaces one already open.
+const OTHER_PASSWORD: &str = "close sesame";
 
 fn make_zip(dir: &Path) -> PathBuf {
     make_zip_with(dir, None)
@@ -661,6 +666,69 @@ fn keep_setting_flow() {
     ui.hide().unwrap();
 }
 
+/// "Keep both" picked in Settings answers for every file already there
+/// without asking: the person's file stays at its path and the archive's
+/// copy lands beside it with a number, as the prompt's Keep both does.
+fn keep_both_setting_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let drops = Drops::default();
+    let file = dir.path().join("config/settings.json");
+    let ui = main_window::build(None, &drops, Settings::default(), Some(file.clone())).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    settings.window().set_size(LogicalSize::new(720.0, 520.0));
+    settings.set_section(1);
+    settings.set_existing_index(3);
+    settings.invoke_choose_existing(3);
+    wait_until("Keep both to be saved", move || {
+        std::fs::read_to_string(&file).is_ok_and(|s| s.contains(r#""existing_files": "keep_both""#))
+    });
+    shot(settings.window(), "settings-keep-both-en");
+    // Arabic, right to left, from the Language list as a person would.
+    settings.set_section(0);
+    settings.set_language_index(2);
+    settings.invoke_choose_language(2);
+    settings.set_section(1);
+    assert_eq!(settings.get_existing_index(), 3);
+    shot(settings.window(), "settings-keep-both-ar");
+    settings.set_section(0);
+    settings.set_language_index(1);
+    settings.invoke_choose_language(1);
+    settings.hide().unwrap();
+
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    let out = PathBuf::from(ui.get_output().as_str());
+    let readme = out.join("Northwind/README.txt");
+    std::fs::create_dir_all(readme.parent().unwrap()).unwrap();
+    std::fs::write(&readme, "mine").unwrap();
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(ui.get_task().phase, Phase::Done, "{:?}", ui.get_task());
+    assert!(!ui.get_replace_shown(), "Keep both never asks");
+    assert_eq!(std::fs::read(&readme).unwrap(), b"mine");
+    assert_eq!(
+        std::fs::read(out.join("Northwind/README (2).txt")).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    assert_eq!(
+        std::fs::read(out.join("Northwind/bin/northwind")).unwrap(),
+        vec![7u8; 300_000]
+    );
+    assert!(!archive.exists());
+    assert!(!hatchzip_core::replace::folder(&out).exists());
+    ui.hide().unwrap();
+}
+
 /// Unticking "Remove the archive during extraction" plans for every file,
 /// remembers the choice, and extracts without touching the archive.
 fn keep_flow(scheme: ColorScheme, tag: &str) {
@@ -964,6 +1032,136 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+fn type_text(ui: &MainWindow, text: &str) {
+    for c in text.chars() {
+        let text: slint::SharedString = c.to_string().into();
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+/// Ctrl+F, which Slint reads as Cmd+F on macOS.
+fn find_shortcut(ui: &MainWindow) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    type_text(ui, "f");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+/// The filter box over the tree: typed into, cleared with Escape, reached
+/// with Ctrl+F from the footer, and "Extract selected…" taking only the
+/// chosen rows it shows.
+fn filter_flow(scheme: ColorScheme, tag: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let ui = open_in_window(&archive);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    let all = row_names(&ui);
+    assert_eq!(
+        all,
+        [
+            "Northwind",
+            "Northwind/bin",
+            "Northwind/data",
+            "Northwind/README.txt"
+        ]
+    );
+    // README.txt is chosen before filtering.
+    click_control(&ui, "Northwind/README.txt");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+
+    // From a control in the footer, Ctrl+F goes to the box.
+    for _ in 0..2 {
+        click_control(&ui, "Verify archive before extracting");
+    }
+    find_shortcut(&ui);
+    assert_eq!(focused(&ui), "Filter by name");
+    type_text(&ui, "LEVEL0");
+    assert_eq!(ui.get_filter_text(), "LEVEL0");
+    let mut expected = vec!["Northwind".to_string(), "Northwind/data".to_string()];
+    expected.extend((0..10).map(|i| format!("Northwind/data/level{i:02}.pak")));
+    assert_eq!(row_names(&ui), expected, "case is ignored, folders open");
+    // README.txt is hidden, so it is not part of what is extracted; with
+    // nothing else chosen, the main button takes every row shown, the ten
+    // files, and nothing else.
+    assert_eq!(ui.get_selection_count(), 10);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Extract selected…").count(),
+        1,
+        "the main button, not a second one"
+    );
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Extract all")
+            .next()
+            .is_none()
+    );
+    shot(ui.window(), &format!("{tag}-23-filter"));
+
+    // A path matches too.
+    press(&ui, Key::Escape);
+    assert_eq!(row_names(&ui), all, "Escape clears the box");
+    assert_eq!(ui.get_selection_count(), 1, "and the choice is back");
+    inside_window(&ui, "Extract all");
+    type_text(&ui, "data/level29");
+    assert_eq!(
+        row_names(&ui),
+        ["Northwind", "Northwind/data", "Northwind/data/level29.pak"]
+    );
+    type_text(&ui, "x");
+    assert!(row_names(&ui).is_empty());
+    inside_window(&ui, "No entries match the filter.");
+    shot(ui.window(), &format!("{tag}-24-filter-none"));
+    press(&ui, Key::Escape);
+    assert_eq!(row_names(&ui), all);
+    // Escape in the box only cleared it; with the box empty, the next one
+    // goes back to the list, where Escape empties the selection.
+    assert_eq!(ui.get_selection_count(), 1);
+    press(&ui, Key::Escape);
+    assert_eq!(focused(&ui), "entry list");
+    assert_eq!(ui.get_selection_count(), 1);
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_selection_count(), 0, "Escape on the list empties it");
+    // README.txt chosen again, for the extraction below.
+    click_control(&ui, "Northwind/README.txt");
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 1);
+
+    // The main button under a filter extracts only the rows shown, keeping
+    // the archive although "Remove the archive during extraction" is on.
+    assert!(ui.get_remove_archive());
+    let before = std::fs::read(&archive).unwrap();
+    find_shortcut(&ui);
+    type_text(&ui, "level0");
+    let picked = dir.path().join("picked");
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    click_control(&ui, "Extract selected…");
+    let w = ui.as_weak();
+    wait_until("the extraction of the filtered rows", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    for i in 0..10u8 {
+        assert_eq!(
+            std::fs::read(picked.join(format!("Northwind/data/level{i:02}.pak"))).unwrap(),
+            vec![i; 40_000 + usize::from(i) * 1000]
+        );
+    }
+    assert!(
+        !picked.join("Northwind/README.txt").exists(),
+        "a chosen row the filter hid is not extracted"
+    );
+    assert!(!picked.join("Northwind/data/level10.pak").exists());
+    assert!(!picked.join("Northwind/bin").exists());
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    ui.hide().unwrap();
+}
+
 /// "Extract here (keep archive)" from the right-click menu.
 fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
@@ -991,8 +1189,8 @@ fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
-/// Several archives from one right-click run in turn; one that fails stops
-/// the rest and says how many never started.
+/// Several archives from one right-click run in turn; one that fails makes
+/// way for the next, and the end names it.
 fn queue_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let names = ["Northwind-1.zip", "Northwind-2.zip", "Northwind-3.zip"];
@@ -1004,9 +1202,13 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
             p
         })
         .collect();
+    // Named twice, as a selection of every volume of a split set would be:
+    // queued once.
+    let mut twice = archives.clone();
+    twice.push(archives[0].clone());
     let args = TaskArgs {
         kind: TaskKind::ExtractTo,
-        archives: archives.clone(),
+        archives: twice,
         keep_archive: false,
     };
     let (ui, start) = task_window::build(args, stay_open()).unwrap();
@@ -1060,18 +1262,21 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
     wait_until("the second to ask", move || w.unwrap().get_replace_shown());
     ui.invoke_replace_cancel();
     let w = ui.as_weak();
-    wait_until("the second to fail", move || {
-        w.unwrap().get_task().phase == Phase::Failed
+    wait_until("the third to finish", move || {
+        w.unwrap().get_task().step == "2 of 3 archives completed."
     });
+    assert_eq!(ui.get_task().phase, Phase::Done);
     assert_eq!(
-        ui.get_task().step,
-        "Archive 2 of 3. 1 more archive has not started."
+        ui.get_task().rest,
+        "Not completed: Northwind-2.zip. Choosing the same menu entry for one again resumes it or shows why it stopped."
     );
-    assert_eq!(ui.get_task().heading, "Extraction failed");
-    assert!(ui.window().is_visible(), "a failure stays on screen");
-    assert!(!archives[0].exists());
-    assert!(archives[1].exists() && archives[2].exists());
-    assert!(!dir.path().join("Northwind-3").exists());
+    assert!(
+        ui.window().is_visible(),
+        "a summary with a failure stays on screen"
+    );
+    assert!(!archives[0].exists() && !archives[2].exists());
+    assert!(archives[1].exists());
+    assert!(dir.path().join("Northwind-3/Northwind/README.txt").exists());
     assert_eq!(std::fs::read(&blocker).unwrap(), b"mine");
     shot(ui.window(), &format!("{tag}-21-task-queue-stopped"));
     ui.hide().unwrap();
@@ -2523,7 +2728,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             ui.invoke_password_ok("secret".into());
         }
     };
-    main_window::answer_rar_picker(|_| None);
+    main_window::answer_part_picker(|_| None);
     open();
     let weak = ui.as_weak();
     wait_until("the cancelled volume picker", move || {
@@ -2534,7 +2739,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let second = first_choice.path().join("set.part2.rar");
     if !encrypted {
         let first_pick = second.clone();
-        main_window::answer_rar_picker(move |expected| {
+        main_window::answer_part_picker(move |expected| {
             // The first pick is right. Give the same file for the next slot.
             assert!(expected.ends_with("set.part2.rar") || expected.ends_with(last_choice));
             Some(first_pick.clone())
@@ -2549,9 +2754,20 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         let wrong_folder = tempfile::tempdir().unwrap();
         let wrong_volume = wrong_folder.path().join(last_choice);
         std::fs::copy(&archive, &wrong_volume).unwrap();
-        main_window::answer_rar_picker(move |expected| {
-            assert!(expected.ends_with(last_choice), "the earlier pick was lost");
-            Some(wrong_volume.clone())
+        // A pick is kept only for an open that succeeds, so the right one
+        // from before is asked for again.
+        let wrong_asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = wrong_asked.clone();
+        let first_pick = second.clone();
+        main_window::answer_part_picker(move |expected| {
+            let name = expected.file_name().unwrap().to_str().unwrap().to_string();
+            let answer = if name == "set.part2.rar" {
+                first_pick.clone()
+            } else {
+                wrong_volume.clone()
+            };
+            seen.borrow_mut().push(name);
+            Some(answer)
         });
         open();
         let weak = ui.as_weak();
@@ -2563,12 +2779,13 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             "{}",
             ui.get_error_text()
         );
+        assert_eq!(*wrong_asked.borrow(), ["set.part2.rar", last_choice]);
     }
     let requests = Rc::new(RefCell::new(Vec::new()));
     let asked = requests.clone();
     let last = second_choice.path().join(last_choice);
     let selected = [second.clone(), last.clone()];
-    main_window::answer_rar_picker(move |expected| {
+    main_window::answer_part_picker(move |expected| {
         let name = expected.file_name().unwrap().to_str().unwrap();
         asked.borrow_mut().push(name.to_string());
         match name {
@@ -2588,14 +2805,11 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         !ui.get_password_shown(),
         "the volume picker should reuse the password"
     );
-    let expected_picks = if encrypted {
-        vec!["set.part2.rar", last_choice]
-    } else {
-        vec![last_choice]
-    };
+    // The earlier attempts failed, so none of their picks were kept.
+    let expected_picks = vec!["set.part2.rar", last_choice];
     assert_eq!(*requests.borrow(), expected_picks);
     assert_eq!(ui.get_mode(), Mode::Fresh);
-    assert!(ui.get_relocated_rar() && !ui.get_kept_only());
+    assert!(ui.get_relocated_parts() && !ui.get_kept_only());
     assert!(
         ui.get_remove_archive(),
         "the ordinary extraction default stays enabled"
@@ -2682,7 +2896,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     for path in &selected {
         std::fs::rename(path, folder.join(path.file_name().unwrap())).unwrap();
     }
-    main_window::answer_rar_picker(move |expected| {
+    main_window::answer_part_picker(move |expected| {
         assert!(expected.ends_with("set.part2.rar") || expected.ends_with(last_choice));
         Some(folder.join(expected.file_name().unwrap()))
     });
@@ -2729,7 +2943,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         }
     }
     ui.hide().unwrap();
-    main_window::answer_rar_picker(|_| None);
+    main_window::answer_part_picker(|_| None);
 }
 
 #[test]
@@ -2764,9 +2978,14 @@ fn windows_end_to_end() {
     for (scheme, tag) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
         minimum_layout_flow(scheme, tag);
         main_window_flow(scheme, tag);
+        names_flow(scheme, tag);
+        names_guards_flow();
+        names_refused_flow(scheme, tag);
         tree_accessibility_edges(scheme);
+        entry_list_keys_flow(scheme);
         keep_flow(scheme, tag);
         selection_flow(scheme, tag);
+        filter_flow(scheme, tag);
         task_window_flow(scheme, tag);
         reserve_offer_flow(scheme, tag);
         damaged_offer_flow(scheme, tag);
@@ -2787,9 +3006,158 @@ fn windows_end_to_end() {
     close_flow();
     here_flow();
     keep_setting_flow();
+    keep_both_setting_flow();
     nested_flow();
     nested_task_window_flow();
     support_line_flow();
+}
+
+fn press(ui: &MainWindow, key: Key) {
+    let text: slint::SharedString = key.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+/// What has the keyboard: the entry list, or the accessible name of the
+/// control the focused item belongs to.
+fn focused(ui: &MainWindow) -> String {
+    // The opened screen's elements exist once it has been drawn, as on a
+    // real display.
+    let _ = ui.window().take_snapshot().unwrap();
+    let inner = WindowInner::from_pub(ui.window());
+    let mut item = inner.focus_item.borrow().upgrade();
+    while let Some(i) = item {
+        let ids = (0..i.element_count().unwrap_or(0))
+            .filter_map(|n| i.element_type_names_and_ids(n))
+            .flatten()
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>();
+        if ids.iter().any(|id| id.as_str() == "EntryList::scope") {
+            return "entry list".into();
+        }
+        if i.is_accessible()
+            && let Some(label) = i.accessible_string_property(AccessibleStringProperty::Label)
+            && !label.is_empty()
+        {
+            return label.into();
+        }
+        item = i.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    "nothing".into()
+}
+
+/// The entry list driven by keys: Return opens the file under the cursor
+/// through "Open from archive…" and does nothing on a folder, Escape
+/// empties the selection, and Tab goes from the list to Extract and back.
+fn entry_list_keys_flow(scheme: ColorScheme) {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = make_zip(dir.path());
+    let before = std::fs::read(&archive).unwrap();
+    let ui = open_in_window(&archive);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    // The single root opens by itself: Northwind, bin, data, README.txt.
+    assert_eq!(
+        row_names(&ui),
+        [
+            "Northwind",
+            "Northwind/bin",
+            "Northwind/data",
+            "Northwind/README.txt"
+        ]
+    );
+    assert_eq!(
+        focused(&ui),
+        "entry list",
+        "the list has the keyboard on open"
+    );
+    let (opened, copies) = std::sync::mpsc::channel();
+    main_window::watch_opened_entry(move |file| {
+        opened.send((file.to_path_buf(), std::fs::read(file)?))?;
+        Ok(())
+    });
+
+    // The cursor starts on the root folder, which can't be opened.
+    let open_button = || ElementHandle::find_by_accessible_label(&ui, "Open from archive…").next();
+    assert!(open_button().is_none());
+    press(&ui, Key::Return);
+    assert!(
+        !ui.get_open_entry_preparing(),
+        "Return on a folder is ignored"
+    );
+    assert_eq!(row_names(&ui).len(), 4, "nor does it fold the folder");
+    assert_eq!(ui.get_selection_count(), 0);
+
+    // Down to README.txt, a file: Return opens a temporary copy of it.
+    for _ in 0..3 {
+        press(&ui, Key::DownArrow);
+    }
+    assert_eq!(
+        inside_window(&ui, "Northwind/README.txt").accessible_item_selected(),
+        Some(true)
+    );
+    assert!(open_button().is_some());
+    press(&ui, Key::Return);
+    assert!(ui.get_open_entry_preparing());
+    let w = ui.as_weak();
+    wait_until("the copy opened with Return", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let (copy, data) = copies.try_recv().expect("Return opened the file");
+    assert_eq!(copy.file_name().unwrap(), "README.txt");
+    assert_eq!(data, b"Northwind demo build.\n");
+    assert!(copies.try_recv().is_err(), "opened once");
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    assert_eq!(focused(&ui), "entry list");
+
+    // Escape empties the selection and leaves the cursor where it is.
+    press(&ui, Key::Space);
+    press(&ui, Key::UpArrow);
+    press(&ui, Key::Space);
+    assert_eq!(ui.get_selection_count(), 2);
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_selection_count(), 0, "Escape empties the selection");
+    assert_eq!(
+        inside_window(&ui, "Northwind/data").accessible_item_selected(),
+        Some(true),
+        "the cursor stays"
+    );
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+
+    // Tab goes from the list through the controls to Extract, and comes
+    // back round to the list.
+    let mut stops = Vec::new();
+    loop {
+        press(&ui, Key::Tab);
+        let now = focused(&ui);
+        if now == "entry list" {
+            break;
+        }
+        assert!(
+            stops.len() < 20,
+            "Tab never came back to the list: {stops:?}"
+        );
+        stops.push(now);
+    }
+    // The cursor is on a folder, so there is no "Open from archive…".
+    assert_eq!(
+        stops,
+        [
+            "Browse…",
+            "Reserved space",
+            "Remove the archive during extraction",
+            "Verify archive before extracting",
+            "Test",
+            "Extract",
+            "Settings",
+            "Filter by name",
+        ],
+        "every Tab stop has a name, and Extract is one"
+    );
+    assert_eq!(ui.get_task().phase, Phase::Idle, "Tab presses nothing");
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    ui.hide().unwrap();
 }
 
 /// Opens the sample in a new main window with `settings` and extracts it.
@@ -2862,4 +3230,788 @@ fn support_line_flow() {
     ui.hide().unwrap();
     // SAFETY: as above.
     unsafe { std::env::remove_var("HATCHZIP_SUPPORT_MIN") };
+}
+
+/// A ZIP written byte by byte, so each name goes in exactly as given and
+/// without the UTF-8 flag, as Windows Explorer writes names in the system's
+/// code page. Every entry is a stored file holding its own name.
+fn legacy_zip(path: &Path, names: &[Vec<u8>]) {
+    legacy_zip_padded(path, names, 0);
+}
+
+/// [`legacy_zip`], with `padding` zero bytes after each file's name, so
+/// a run takes long enough to be paused.
+fn legacy_zip_padded(path: &Path, names: &[Vec<u8>], padding: usize) {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for name in names {
+        let mut data = name.clone();
+        data.resize(name.len() + padding, 0);
+        let offset = out.len() as u32;
+        let mut fixed = Vec::new();
+        fixed.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // no UTF-8 flag
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // stored
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // time
+        fixed.extend_from_slice(&0x21u16.to_le_bytes()); // 1980-01-01
+        fixed.extend_from_slice(&crc32fast::hash(&data).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        fixed.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        fixed.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&fixed);
+        out.extend_from_slice(name);
+        out.extend_from_slice(&data);
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&20u16.to_le_bytes()); // made by DOS
+        central.extend_from_slice(&fixed);
+        central.extend_from_slice(&[0; 6]); // comment, disk, internal
+        central.extend_from_slice(&0x20u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let start = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    std::fs::write(path, out).unwrap();
+}
+
+fn shift_jis(name: &str) -> Vec<u8> {
+    encoding_rs::SHIFT_JIS.encode(name).0.into_owned()
+}
+
+fn row_names(ui: &MainWindow) -> Vec<String> {
+    ui.get_entries()
+        .iter()
+        .map(|r| r.path.to_string())
+        .collect()
+}
+
+/// Drops `archive` on a new window and waits for its contents and plan.
+fn open_in_window(archive: &Path) -> MainWindow {
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.to_path_buf());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    ui
+}
+
+/// Opens the encoding list and clicks `label` in it, as a person would.
+fn pick_encoding(ui: &MainWindow, label: &str) {
+    click_control(ui, "File name encoding");
+    let start = Instant::now();
+    wait_until("the list to open", move || {
+        start.elapsed() > Duration::from_millis(100)
+    });
+    // The list is a popup drawn at its own place, so the click goes to the
+    // entry where the popup puts it, not to its position in the layout.
+    // Drawing lays the popup out first.
+    ui.window().take_snapshot().unwrap();
+    let entry = ElementHandle::find_by_accessible_label(ui, label)
+        .next()
+        .unwrap_or_else(|| panic!("no entry {label} in the list"));
+    let clicked = Rc::new(Cell::new(false));
+    let c = clicked.clone();
+    slint::spawn_local(async move {
+        entry.single_click(PointerEventButton::Left).await;
+        c.set(true);
+    })
+    .unwrap();
+    wait_until("the click", move || clicked.get());
+}
+
+/// The encoding a ZIP's names were read in, in the contents view: shown for
+/// names without the UTF-8 flag only, changed to read the names again
+/// before anything is extracted, used by the extraction, and fixed for an
+/// extraction already under way.
+fn names_flow(scheme: ColorScheme, tag: &str) {
+    slint::select_bundled_translation("en").unwrap();
+    // One label per encoding, in `NameEncoding::ALL`'s order, which is how
+    // the window maps a row to an encoding. The match makes a new encoding
+    // fail to build here until it has a label.
+    {
+        use hatchzip_core::archive::names::NameEncoding::{self, *};
+        let label = |e: &NameEncoding| match e {
+            Cp437 => "Western, DOS (CP437)",
+            Cp932 => "Japanese (Shift JIS / CP932)",
+            Gbk => "Chinese Simplified (GBK)",
+            Big5 => "Chinese Traditional (Big5)",
+            EucKr => "Korean (EUC-KR / CP949)",
+            Cp866 => "Cyrillic, DOS (CP866)",
+            Cp1251 => "Cyrillic, Windows (CP1251)",
+            Utf8 => "Unicode (UTF-8)",
+        };
+        let shown: Vec<String> = MainWindow::new()
+            .unwrap()
+            .get_name_encodings()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let want: Vec<&str> = NameEncoding::ALL.iter().map(label).collect();
+        assert_eq!(shown, want);
+    }
+    let dir = tempfile::tempdir().unwrap();
+
+    // Detected as Japanese, and another encoding reads the names again.
+    let japanese = dir.path().join("japanese.zip");
+    legacy_zip(
+        &japanese,
+        &[shift_jis("日本語ファイル.txt"), shift_jis("説明書.txt")],
+    );
+    let ui = open_in_window(&japanese);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    assert_eq!(ui.get_names_index(), 1);
+    assert!(!ui.get_names_locked());
+    let list = inside_window(&ui, "File name encoding");
+    assert_eq!(
+        list.accessible_value().as_deref(),
+        Some("Japanese (Shift JIS / CP932)")
+    );
+    assert_eq!(list.accessible_enabled(), Some(true));
+    assert!(row_names(&ui).contains(&"日本語ファイル.txt".to_string()));
+    shot(ui.window(), &format!("{tag}-names-1-japanese"));
+    pick_encoding(&ui, "Chinese Simplified (GBK)");
+    let w = ui.as_weak();
+    wait_until("the names read as GBK", move || {
+        let ui = w.unwrap();
+        !ui.get_notice().is_empty()
+            || (ui.get_screen() == Screen::Opened && ui.get_names_index() == 2)
+    });
+    assert_eq!(ui.get_notice(), "", "the names could not be read as GBK");
+    let gbk = encoding_rs::GBK
+        .decode_without_bom_handling(&shift_jis("日本語ファイル.txt"))
+        .0
+        .into_owned();
+    assert!(row_names(&ui).contains(&gbk), "{:?}", row_names(&ui));
+    shot(ui.window(), &format!("{tag}-names-2-gbk"));
+    // The row fits the smallest window in the languages whose words run
+    // longest or right to left.
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    for (language, label) in [
+        ("ru", "Кодировка имён файлов"),
+        ("hi", "फ़ाइल नामों की एन्कोडिंग"),
+        ("ar", "ترميز أسماء الملفات"),
+    ] {
+        slint::select_bundled_translation(language).unwrap();
+        inside_window(&ui, label);
+        shot(ui.window(), &format!("{tag}-names-minimum-{language}"));
+    }
+    slint::select_bundled_translation("en").unwrap();
+    ui.hide().unwrap();
+
+    // Too little to go on stays CP437; read as Japanese, the extraction
+    // writes the names the tree shows.
+    let one = dir.path().join("one.zip");
+    legacy_zip(&one, &[b"\x82\xa0.txt".to_vec()]);
+    let ui = open_in_window(&one);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    assert_eq!(ui.get_names_index(), 0);
+    assert_eq!(
+        inside_window(&ui, "File name encoding")
+            .accessible_value()
+            .as_deref(),
+        Some("Western, DOS (CP437)")
+    );
+    assert_eq!(row_names(&ui), ["éá.txt"]);
+    shot(ui.window(), &format!("{tag}-names-3-cp437"));
+    pick_encoding(&ui, "Japanese (Shift JIS / CP932)");
+    let w = ui.as_weak();
+    wait_until("the names read as Japanese", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_names_index() == 1 && ui.get_plan().ready
+    });
+    assert_eq!(row_names(&ui), ["あ.txt"]);
+    // A run that keeps the archive, and Back: the archive is looked at
+    // again with the encoding picked for it, not as detected.
+    let out = dir.path().join("one");
+    click_control(&ui, "Remove the archive during extraction");
+    assert!(!ui.get_remove_archive());
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the kept extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert!(out.join("あ.txt").exists() && one.exists());
+    ui.invoke_back();
+    let w = ui.as_weak();
+    wait_until("the archive to reopen", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 1);
+    assert_eq!(row_names(&ui), ["あ.txt"]);
+    std::fs::remove_dir_all(&out).unwrap();
+    click_control(&ui, "Remove the archive during extraction");
+    assert!(ui.get_remove_archive());
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    let written: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(written, ["あ.txt"]);
+    assert_eq!(std::fs::read(out.join("あ.txt")).unwrap(), b"\x82\xa0.txt");
+    assert!(!one.exists());
+    ui.hide().unwrap();
+
+    // Read as Shift JIS, where a lone 0xFF or 0xFE is no character, two
+    // names become the same U+FFFD name, which the engine refuses: the
+    // tree and the list stay as they were, and a notice says why.
+    let clash = dir.path().join("clash.zip");
+    legacy_zip(&clash, &[b"\xff.txt".to_vec(), b"\xfe.txt".to_vec()]);
+    let ui = open_in_window(&clash);
+    let detected = ui.get_names_index();
+    let rows = row_names(&ui);
+    assert!(detected >= 0 && detected != 1, "{detected}");
+    pick_encoding(&ui, "Japanese (Shift JIS / CP932)");
+    let w = ui.as_weak();
+    wait_until("the refused reading", move || {
+        !w.unwrap().get_notice().is_empty()
+    });
+    assert_eq!(
+        ui.get_notice(),
+        "The file names can't be read in that encoding, so they are still shown as before."
+    );
+    // The engine's reason is under it.
+    assert!(
+        ui.get_notice_detail().contains("more than once"),
+        "{}",
+        ui.get_notice_detail()
+    );
+    assert_eq!(ui.get_names_index(), detected);
+    assert_eq!(row_names(&ui), rows);
+    assert_eq!(ui.get_screen(), Screen::Opened);
+    let w = ui.as_weak();
+    wait_until("the plan again", move || w.unwrap().get_plan().ready);
+    // The refused pick is not the one used either: Extract selected… reads
+    // the names as the tree shows them. Read as Shift JIS, the archive
+    // would be refused again.
+    let first = rows[0].clone();
+    choose_row(&ui, &first);
+    let clash_out = dir.path().join("clash-out");
+    let answer = clash_out.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    ui.invoke_extract_selected();
+    let w = ui.as_weak();
+    wait_until("the extraction of the row", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(
+        ui.get_task().phase,
+        Phase::Done,
+        "{}",
+        ui.get_task().message
+    );
+    let written: Vec<String> = std::fs::read_dir(&clash_out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(written, [first]);
+    ui.hide().unwrap();
+
+    // Names marked as UTF-8 say their encoding; there is nothing to pick.
+    // The zip crate sets the flag for any name that isn't ASCII.
+    let flagged = dir.path().join("flagged.zip");
+    let mut w = zip::ZipWriter::new(std::fs::File::create(&flagged).unwrap());
+    w.start_file(
+        "日本語ファイル.txt",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    w.write_all(b"flagged").unwrap();
+    w.finish().unwrap();
+    let ui = open_in_window(&flagged);
+    assert_eq!(row_names(&ui), ["日本語ファイル.txt"]);
+    assert_eq!(ui.get_names_index(), -1);
+    // Drawn, so the search sees the laid-out window.
+    ui.window().take_snapshot().unwrap();
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "File name encoding")
+            .next()
+            .is_none()
+    );
+    ui.hide().unwrap();
+
+    // An extraction begun as GBK goes on as GBK, though the names detect
+    // as Japanese, and the list says why it can't change.
+    let begun = dir.path().join("begun.zip");
+    let raw = [shift_jis("日本語ファイル.txt"), shift_jis("説明書.txt")];
+    legacy_zip(&begun, &raw);
+    let mut as_gbk: Vec<String> = raw
+        .iter()
+        .map(|r| {
+            encoding_rs::GBK
+                .decode_without_bom_handling(r)
+                .0
+                .into_owned()
+        })
+        .collect();
+    as_gbk.sort();
+    let (primary, paths) = session::locate(&begun).unwrap();
+    let reads = Default::default();
+    let (State::Fresh(job, out), _) = session::open_encrypted_noting(
+        &primary,
+        &paths,
+        session::Output::Default,
+        None,
+        true,
+        None,
+        Some(hatchzip_core::archive::names::NameEncoding::Gbk),
+        session::Volumes::default(),
+        &reads,
+        |_| None,
+        |_, _| {},
+    )
+    .unwrap() else {
+        panic!("a new archive opens fresh");
+    };
+    session::begin(&job, &paths, out, false, None).unwrap();
+    drop(job);
+    let ui = open_in_window(&begun);
+    ui.global::<Palette>().set_color_scheme(scheme);
+    assert_eq!(ui.get_mode(), hatchzip_gui::Mode::Resume);
+    assert_eq!(ui.get_names_index(), 2);
+    assert!(ui.get_names_locked());
+    assert_eq!(
+        inside_window(&ui, "File name encoding").accessible_enabled(),
+        Some(false)
+    );
+    inside_window(
+        &ui,
+        "This archive is partially extracted, so its names keep the encoding the extraction began with.",
+    );
+    let mut rows = row_names(&ui);
+    rows.sort();
+    assert_eq!(rows, as_gbk);
+    shot(ui.window(), &format!("{tag}-names-4-resume"));
+    ui.invoke_extract();
+    let w = ui.as_weak();
+    wait_until("the resumed extraction", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    let mut written: Vec<String> = std::fs::read_dir(dir.path().join("begun"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    written.sort();
+    assert_eq!(written, as_gbk);
+    ui.hide().unwrap();
+}
+
+/// A ZIP whose names, read as detected, can't all be files: the error
+/// screen offers the encoding list at the reading that was refused, and
+/// Retry opens the archive with another. The Japanese names are detected as
+/// Shift JIS, where NEC's `87 54` and IBM's `FA 4A` are both `Ⅰ`, so two
+/// names become the same and are refused. GBK reads them as two different
+/// characters. Browsing the list, with the arrow keys too, keeps the error
+/// screen and the list on it until Retry.
+fn names_refused_flow(scheme: ColorScheme, tag: &str) {
+    slint::select_bundled_translation("en").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("refused.zip");
+    let (nec, ibm) = (b"\x87\x54.txt".to_vec(), b"\xfa\x4a.txt".to_vec());
+    legacy_zip(
+        &archive,
+        &[
+            shift_jis("日本語ファイル.txt"),
+            shift_jis("説明書.txt"),
+            nec.clone(),
+            ibm.clone(),
+        ],
+    );
+    let gbk = |raw: &[u8]| {
+        encoding_rs::GBK
+            .decode_without_bom_handling(raw)
+            .0
+            .into_owned()
+    };
+    let drops = Drops::default();
+    let settings = Settings {
+        keep_free: 0,
+        ..Settings::default()
+    };
+    let ui = main_window::build(None, &drops, settings, None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    ui.global::<Palette>().set_color_scheme(scheme);
+    (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+    let w = ui.as_weak();
+    wait_until("the refusal", move || {
+        matches!(w.unwrap().get_screen(), Screen::Error | Screen::Opened)
+    });
+    assert_eq!(
+        ui.get_screen(),
+        Screen::Error,
+        "read as {}: {:?}",
+        ui.get_names_index(),
+        row_names(&ui)
+    );
+    assert!(
+        ui.get_error_text().contains("more than once"),
+        "{}",
+        ui.get_error_text()
+    );
+    // The list shows the reading the engine refused, which it says.
+    assert_eq!(ui.get_names_index(), 1);
+    let list = inside_window(&ui, "File name encoding");
+    assert_eq!(
+        list.accessible_value().as_deref(),
+        Some("Japanese (Shift JIS / CP932)")
+    );
+    assert_eq!(list.accessible_enabled(), Some(true));
+    shot(ui.window(), &format!("{tag}-names-refused-1-error"));
+
+    // A pick from the list, then the arrow keys, only move the pick.
+    let still_here = |ui: &MainWindow, index: i32| {
+        let start = Instant::now();
+        wait_until("a moment", move || {
+            start.elapsed() > Duration::from_millis(100)
+        });
+        assert_eq!(ui.get_screen(), Screen::Error);
+        assert_eq!(ui.get_names_index(), index);
+        inside_window(ui, "File name encoding");
+    };
+    pick_encoding(&ui, "Korean (EUC-KR / CP949)");
+    still_here(&ui, 4);
+    for index in [3, 2] {
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::UpArrow.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::UpArrow.into(),
+        });
+        still_here(&ui, index);
+    }
+    assert_eq!(
+        inside_window(&ui, "File name encoding")
+            .accessible_value()
+            .as_deref(),
+        Some("Chinese Simplified (GBK)")
+    );
+
+    click_control(&ui, "Retry");
+    let w = ui.as_weak();
+    wait_until("the archive read as GBK", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 2);
+    let rows = row_names(&ui);
+    assert_ne!(gbk(&nec), gbk(&ibm));
+    assert!(
+        rows.contains(&gbk(&nec)) && rows.contains(&gbk(&ibm)),
+        "{rows:?}"
+    );
+    shot(ui.window(), &format!("{tag}-names-refused-2-opened"));
+
+    // The extraction reads the names as picked.
+    click_control(&ui, "Extract");
+    let w = ui.as_weak();
+    wait_until("the extraction", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+    });
+    assert_eq!(
+        ui.get_task().phase,
+        Phase::Done,
+        "{}",
+        ui.get_task().message
+    );
+    let out = dir.path().join("refused");
+    assert_eq!(std::fs::read(out.join(gbk(&nec))).unwrap(), nec);
+    assert_eq!(std::fs::read(out.join(gbk(&ibm))).unwrap(), ibm);
+    assert!(!archive.exists());
+    ui.hide().unwrap();
+}
+
+/// Presses Space on the row labelled `label`, which chooses it.
+fn choose_row(ui: &MainWindow, label: &str) {
+    click_control(ui, label);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+}
+
+/// Starts reading the names again as the list's `index` entry, without
+/// letting the event loop run, so the reading is still under way after.
+fn start_reading(ui: &MainWindow, index: i32) {
+    ui.set_names_index(index);
+    ui.invoke_names_chosen(index);
+}
+
+/// While a pick's reading of the names is under way, nothing runs on the
+/// tree's earlier reading: not Extract, Extract selected, a drag, nor a
+/// plan a setting asks for. Once shown, Extract selected writes the
+/// picked names. A folder answered after the names were read again under
+/// it does nothing. Back after a paused run reads the names as its
+/// journal says, not as picked.
+fn names_guards_flow() {
+    slint::select_bundled_translation("en").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let one = dir.path().join("one.zip");
+    legacy_zip(&one, &[b"\x82\xa0.txt".to_vec()]);
+    let before = std::fs::read(&one).unwrap();
+    let ui = open_in_window(&one);
+    assert_eq!(ui.get_names_index(), 0);
+    choose_row(&ui, "éá.txt");
+    assert_eq!(ui.get_selection_count(), 1);
+    let dragged = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
+    let d = dragged.clone();
+    main_window::watch_drags(move |paths| d.borrow_mut().push(paths));
+    ui.set_drag_out_available(true);
+    let picked = dir.path().join("picked");
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+
+    let (opened, preview) = std::sync::mpsc::channel();
+    main_window::watch_opened_entry(move |file| {
+        opened.send(file.to_path_buf())?;
+        Ok(())
+    });
+    start_reading(&ui, 1);
+    ui.invoke_open_entry(0);
+    assert!(
+        !ui.get_open_entry_preparing(),
+        "no preview of the old names"
+    );
+    // One reading at a time: a second pick meanwhile is not taken, and the
+    // list goes back to the one being read.
+    start_reading(&ui, 2);
+    assert_eq!(ui.get_names_index(), 1, "a second pick waits for the first");
+    assert!(!ui.get_plan().ready, "Extract waits for the new reading");
+    ui.invoke_keep_free_edited("1".into());
+    assert!(
+        !ui.get_plan().ready,
+        "a setting asks for no plan of the old one"
+    );
+    assert_eq!(
+        inside_window(&ui, "Extract selected…").accessible_enabled(),
+        Some(false)
+    );
+    ui.invoke_extract();
+    ui.invoke_extract_selected();
+    ui.invoke_test();
+    drag_row(&ui, "éá.txt");
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    assert!(dragged.borrow().is_empty(), "no drag of the old names");
+    assert!(!picked.exists());
+    let w = ui.as_weak();
+    wait_until("the names read as Japanese", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && row_names(&ui) == ["あ.txt"]
+    });
+    assert_eq!(ui.get_task().phase, Phase::Idle, "nothing ran meanwhile");
+    assert_eq!(std::fs::read(&one).unwrap(), before);
+
+    // Preview uses the same name as the tree. A second pick cannot
+    // change that reading while the temporary copy is being prepared.
+    click_control(&ui, "Open from archive…");
+    assert!(ui.get_open_entry_preparing());
+    start_reading(&ui, 0);
+    assert_eq!(ui.get_names_index(), 1);
+    let w = ui.as_weak();
+    wait_until("the preview to finish", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let copy = preview.try_recv().unwrap();
+    assert_eq!(copy.file_name().unwrap(), "あ.txt");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"\x82\xa0.txt");
+    assert_eq!(std::fs::read(&one).unwrap(), before);
+
+    // The folder comes back after the names were read again under the
+    // rows it was asked for: nothing is extracted.
+    choose_row(&ui, "あ.txt");
+    let w = ui.as_weak();
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || {
+        start_reading(&w.unwrap(), 0);
+        let w = w.clone();
+        wait_until("the names read as CP437", move || {
+            let ui = w.unwrap();
+            ui.get_plan().ready && row_names(&ui) == ["éá.txt"]
+        });
+        Some(answer.clone())
+    });
+    ui.invoke_extract_selected();
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    assert!(!picked.exists());
+
+    assert!(copy.is_file(), "changing encoding keeps the open copy");
+
+    // Read as Japanese again, Extract selected writes the Japanese name.
+    let answer = picked.clone();
+    main_window::answer_folder_picker(move || Some(answer.clone()));
+    start_reading(&ui, 1);
+    let w = ui.as_weak();
+    wait_until("the names read as Japanese", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && row_names(&ui) == ["あ.txt"]
+    });
+    // Back while another reading is under way looks at the archive again
+    // with the pick the tree shows, Japanese, not the CP437 one being read.
+    start_reading(&ui, 0);
+    ui.invoke_back();
+    let w = ui.as_weak();
+    wait_until("the archive to reopen", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 1, "reopened with the pick shown");
+    assert_eq!(row_names(&ui), ["あ.txt"]);
+    choose_row(&ui, "あ.txt");
+    ui.invoke_extract_selected();
+    let w = ui.as_weak();
+    wait_until("the extraction of the selection", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    assert_eq!(
+        std::fs::read(picked.join("あ.txt")).unwrap(),
+        b"\x82\xa0.txt"
+    );
+    assert_eq!(std::fs::read(&one).unwrap(), before, "the archive is kept");
+    ui.set_drag_out_available(false);
+    ui.hide().unwrap();
+
+    // A run begun as GBK pauses. The journal is changed to say CP932, as
+    // a journal a pick doesn't match: Back reads the names as it says
+    // instead of refusing the pick.
+    let many = dir.path().join("many.zip");
+    let raw: Vec<Vec<u8>> = (0..200)
+        .map(|i| shift_jis(&format!("日本語ファイル{i:03}.txt")))
+        .collect();
+    legacy_zip_padded(&many, &raw, 256 * 1024);
+    let ui = open_in_window(&many);
+    assert_eq!(ui.get_names_index(), 1);
+    start_reading(&ui, 2);
+    let w = ui.as_weak();
+    wait_until("the names read as GBK", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && ui.get_names_index() == 2
+    });
+    // SAFETY: no run is going, so no other thread reads the environment.
+    unsafe { std::env::set_var("HATCHZIP_BATCH_ENTRIES", "1") };
+    ui.invoke_extract();
+    // A pause is taken once the run is writing, one entry a batch.
+    let w = ui.as_weak();
+    wait_until("the run to write", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Working | Phase::Done)
+    });
+    ui.invoke_pause();
+    let w = ui.as_weak();
+    wait_until("the pause", move || {
+        matches!(w.unwrap().get_task().phase, Phase::Paused | Phase::Done)
+    });
+    // SAFETY: as above, the run has stopped.
+    unsafe { std::env::remove_var("HATCHZIP_BATCH_ENTRIES") };
+    assert_eq!(ui.get_task().phase, Phase::Paused);
+    let journal = session::locate(&many).unwrap().1.journal;
+    let text = std::fs::read_to_string(&journal).unwrap();
+    assert!(text.contains(r#""names":"gbk""#), "{text}");
+    std::fs::write(
+        &journal,
+        text.replace(r#""names":"gbk""#, r#""names":"cp932""#),
+    )
+    .unwrap();
+    ui.invoke_back();
+    let w = ui.as_weak();
+    wait_until("the half-extracted archive", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Error
+            || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+    });
+    assert_eq!(ui.get_screen(), Screen::Opened, "{}", ui.get_error_text());
+    assert_eq!(ui.get_mode(), hatchzip_gui::Mode::Resume);
+    assert_eq!(ui.get_names_index(), 1);
+    assert!(ui.get_names_locked());
+    ui.hide().unwrap();
+
+    // A reading that fails for another reason than the names says that
+    // reason: here the archive was replaced by one with another password,
+    // and the prompt for it is cancelled.
+    let locked = dir.path().join("locked.zip");
+    encrypted_legacy_zip(&locked, PASSWORD);
+    let drops = Drops::default();
+    let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    (drops.on_drop.borrow().as_ref().unwrap())(locked.clone());
+    let w = ui.as_weak();
+    wait_until("the prompt", move || w.unwrap().get_password_shown());
+    ui.invoke_password_ok(PASSWORD.into());
+    let w = ui.as_weak();
+    wait_until("the archive to open", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_names_index(), 0);
+    let rows = row_names(&ui);
+    encrypted_legacy_zip(&locked, OTHER_PASSWORD);
+    start_reading(&ui, 1);
+    let w = ui.as_weak();
+    wait_until("the prompt again", move || w.unwrap().get_password_shown());
+    ui.invoke_password_cancel();
+    let w = ui.as_weak();
+    wait_until("the notice", move || !w.unwrap().get_notice().is_empty());
+    assert_ne!(
+        ui.get_notice(),
+        "The file names can't be read in that encoding, so they are still shown as before."
+    );
+    assert!(
+        ui.get_notice().to_lowercase().contains("password"),
+        "{}",
+        ui.get_notice()
+    );
+    assert_eq!(
+        ui.get_notice_detail(),
+        "",
+        "the reason is the notice itself"
+    );
+    assert_eq!(ui.get_names_index(), 0);
+    assert_eq!(row_names(&ui), rows);
+    ui.hide().unwrap();
+}
+
+/// An AES-encrypted ZIP of one file named `あ.txt` in CP932, without the
+/// UTF-8 flag. The zip crate flags any name that isn't ASCII, so the file
+/// is written under a placeholder of the same length, which is then
+/// replaced in the local and central headers.
+fn encrypted_legacy_zip(path: &Path, password: &str) {
+    let placeholder = b"ab.txt";
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .with_aes_encryption(zip::AesMode::Aes256, password);
+    w.start_file(std::str::from_utf8(placeholder).unwrap(), opts)
+        .unwrap();
+    w.write_all(b"locked").unwrap();
+    let mut bytes = w.finish().unwrap().into_inner();
+    let mut found = 0;
+    let mut at = 0;
+    while let Some(i) = bytes[at..]
+        .windows(placeholder.len())
+        .position(|win| win == placeholder)
+    {
+        bytes[at + i..at + i + placeholder.len()].copy_from_slice(b"\x82\xa0.txt");
+        at += i + placeholder.len();
+        found += 1;
+    }
+    assert_eq!(found, 2, "the name is in the local and the central header");
+    std::fs::write(path, bytes).unwrap();
 }

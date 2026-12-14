@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The adaptive icon's foreground: assets/icon/hatchzip.svg on the 108 dp
+  canvas. At 2.75 dp a grid unit the mark is 44 dp square and lands on whole
+  pixels at xxxhdpi (11 px a unit); its corners stay inside the 66 dp circle
+  every launcher mask keeps.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="32"
+        android:translateY="32"
+        android:scaleX="2.75"
+        android:scaleY="2.75">
+        <path
+            android:fillColor="#F2B705"
+            android:pathData="M0 0h16v3h-1V2H1v1H0z" />
+        <path
+            android:fillColor="#1A1A1A"
+            android:pathData="M1 4h14v12H1z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M2 6h2v3h2V6h2v8H6v-3H4v3H2zM9 6h5v2l-3 4h3v2H9v-2l3-4H9z" />
+    </group>
+</vector>

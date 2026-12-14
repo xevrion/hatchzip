@@ -374,6 +374,10 @@ fn refuses_pax_sparse_entries_in_tar_and_targz() {
         assert!(!out.status.success(), "{path:?} should be refused");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains("sparse"), "{stderr}");
+        assert!(
+            stderr.contains("The archive was not modified; GNU tar can extract it"),
+            "{stderr}"
+        );
         assert_eq!(&fs::read(path).unwrap(), orig);
     }
 }
@@ -731,7 +735,11 @@ fn compressed_tar_streams_are_refused_without_touching_them() {
             "xz stream's structure",
         ),
         ("game.tar.bz2", &b"BZh9pretend bzip2"[..], "bzip2"),
-        ("zeros.tar.bz2", &[0; 32][..], "tar headers"),
+        (
+            "zeros.tar.bz2",
+            &[0; 32][..],
+            "does not start like a bzip2-compressed tar archive",
+        ),
         (
             "game.tar.gz",
             &b"\x1F\x8B\x08\x00pretend gzip"[..],
@@ -922,10 +930,12 @@ fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
     let bytes = fs::read(&whole).unwrap();
     fs::remove_file(&whole).unwrap();
     // The whole tar in `.001`, so it opens as the volumes that are there,
-    // and `.003` on disk with `.002` gone.
+    // and `.007` on disk with `.002` to `.006` gone: far enough past the
+    // gap that opening the set doesn't look that far, so only the .sfv
+    // names it.
     let first = tmp.path().join("game.tar.001");
     fs::write(&first, &bytes).unwrap();
-    let later = tmp.path().join("game.tar.003");
+    let later = tmp.path().join("game.tar.007");
     let junk = bytes[bytes.len() - 4096..].to_vec();
     fs::write(&later, &junk).unwrap();
 
@@ -933,7 +943,7 @@ fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
     let crc3 = crc32fast::hash(&junk);
     fs::write(
         tmp.path().join("game.tar.sfv"),
-        format!("; Generated SFV\r\ngame.tar.001 {crc1:08X}\r\ngame.tar.003 {crc3:08X}\r\n"),
+        format!("; Generated SFV\r\ngame.tar.001 {crc1:08X}\r\ngame.tar.007 {crc3:08X}\r\n"),
     )
     .unwrap();
 
@@ -944,7 +954,7 @@ fn a_volume_after_a_gap_in_sfv_stopped_before_modifying_anything() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
         stderr.contains(
-            "game.tar.003 listed in game.tar.sfv comes after game.tar.002, which is missing"
+            "game.tar.007 listed in game.tar.sfv comes after game.tar.002, which is missing"
         ),
         "{stderr}"
     );
@@ -1514,6 +1524,90 @@ fn a_lone_last_segment_with_bytes_after_its_comment_is_refused() {
     }
     fs::write(&last, bytes).unwrap();
     assert_split_refused(&last, &last, "last part of a split ZIP");
+}
+
+/// A ZIP cut short behind the marker a spanned or split ZIP starts with is
+/// told as cut short, with the advice that goes with it, not as no ZIP.
+#[test]
+fn a_cut_short_zip_behind_a_split_marker_says_so() {
+    let tmp = TempDir::new().unwrap();
+    let whole = zip_of(tmp.path(), "whole.zip", &sample_files());
+    let bytes = fs::read(&whole).unwrap();
+    for marker in [&b"PK\x07\x08"[..], b"PK00"] {
+        let mut cut = marker.to_vec();
+        cut.extend_from_slice(&bytes[..bytes.len() / 2]);
+        let archive = tmp.path().join("cut.zip");
+        fs::write(&archive, &cut).unwrap();
+        let out = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("it may be cut short"), "{err}");
+        assert_eq!(fs::read(&archive).unwrap(), cut);
+    }
+}
+
+/// A ZIP cut off before its index is damage, so every command exits with
+/// the damaged status the help names, 4, and keeps the salvage advice.
+#[test]
+fn a_cut_short_zip_exits_as_damaged() {
+    let tmp = TempDir::new().unwrap();
+    let whole = zip_of(tmp.path(), "whole.zip", &sample_files());
+    let bytes = fs::read(&whole).unwrap();
+    let cut = bytes[..bytes.len() / 2].to_vec();
+    let archive = tmp.path().join("cut.zip");
+    fs::write(&archive, &cut).unwrap();
+    for command in ["check", "list", "test", "extract"] {
+        let out = hatchzip(&[command, archive.to_str().unwrap()], &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{command}: {err}");
+        assert!(err.contains("it may be cut short"), "{command}: {err}");
+        assert!(err.contains("--salvage"), "{command}: {err}");
+        assert_eq!(fs::read(&archive).unwrap(), cut, "{command}");
+    }
+}
+
+/// A 7z cut off before its header is damage too: exit 4 from every command,
+/// with the advice to download it again, and the archive untouched.
+#[test]
+fn a_cut_short_7z_exits_as_damaged() {
+    let tmp = TempDir::new().unwrap();
+    let whole = sevenz_of(tmp.path(), "whole.7z", &sample_files(), true);
+    let bytes = fs::read(&whole).unwrap();
+    let cut = bytes[..bytes.len() / 2].to_vec();
+    let archive = tmp.path().join("cut.7z");
+    fs::write(&archive, &cut).unwrap();
+    for command in ["check", "list", "test", "extract"] {
+        let out = hatchzip(&[command, archive.to_str().unwrap()], &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(4), "{command}: {err}");
+        assert!(err.contains("it was cut short"), "{command}: {err}");
+        assert!(err.contains("download it again"), "{command}: {err}");
+        assert_eq!(fs::read(&archive).unwrap(), cut, "{command}");
+    }
+}
+
+/// With every count saturated, the part count is only in the ZIP64 end
+/// record, which a set with a gap can't place: the gap is still named as
+/// the missing part, not taken for damage.
+#[test]
+fn a_zip64_split_zip_with_a_part_missing_names_it() {
+    let tmp = TempDir::new().unwrap();
+    let split = Split {
+        zip64: true,
+        ..Split::default()
+    };
+    let first = split_zip_of(tmp.path(), &sample_files(), &split);
+    let mut before = split_zip_snapshot(&first);
+    let missing = first.with_extension("z02");
+    assert!(first.with_extension("z03").exists());
+    let says = format!(
+        "game.z02 is missing: this split ZIP has {} parts. Put the missing parts",
+        before.len()
+    );
+    fs::remove_file(&missing).unwrap();
+    before.retain(|(path, _)| path != &missing);
+    assert_split_refused(&first, &first, &says);
+    assert_unchanged(&before);
 }
 
 #[test]

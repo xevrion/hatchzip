@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://static.cloudflareinsights.com https://cloud.umami.is; connect-src https://cloudflareinsights.com https://cloud.umami.is https://gateway.umami.is https://api-gateway.umami.dev; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>ZIP won't extract on a Mac because the disk is full: causes and fixes</title>
+<meta name="description" content="Archive Utility or ditto stops with No space left on device? The Mac has to hold the ZIP and the extracted files at once. The real message, what it leaves behind, and how to extract anyway.">
+<link rel="canonical" href="https://hatchzip.dev/archive-utility-not-enough-space.html">
+<link rel="alternate" hreflang="en" href="https://hatchzip.dev/archive-utility-not-enough-space.html">
+<link rel="alternate" hreflang="zh-Hans" href="https://hatchzip.dev/zh-archive-utility-not-enough-space.html">
+<link rel="alternate" hreflang="x-default" href="https://hatchzip.dev/archive-utility-not-enough-space.html">
+<meta property="og:url" content="https://hatchzip.dev/archive-utility-not-enough-space.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="ZIP won't extract on a Mac because the disk is full: causes and fixes">
+<meta property="og:description" content="What ditto prints when the disk fills while extracting a ZIP on macOS, what it leaves behind, and how to extract anyway, with a test on a 50 MB disk.">
+<meta property="og:image" content="https://hatchzip.dev/img/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HatchZip: extract huge archives without double the disk space.">
+<meta property="article:published_time" content="2026-12-12">
+<meta property="article:modified_time" content="2026-12-12">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[{"@type":"Article","headline":"ZIP won't extract on a Mac because the disk is full: causes and fixes","description":"What ditto prints when the disk fills while extracting a ZIP on macOS, what it leaves behind, and how to extract anyway, with a test on a 50 MB disk.","image":"https://hatchzip.dev/img/og.png","datePublished":"2026-12-12","dateModified":"2026-12-12","inLanguage":"en","mainEntityOfPage":"https://hatchzip.dev/archive-utility-not-enough-space.html","author":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev","sameAs":["https://github.com/xevrion","https://x.com/xevrion_the1"]},"publisher":{"@type":"Person","name":"Yash Bavadiya","url":"https://xevrion.dev"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"HatchZip","item":"https://hatchzip.dev/"},{"@type":"ListItem","position":2,"name":"ZIP won't extract on a full Mac disk","item":"https://hatchzip.dev/archive-utility-not-enough-space.html"}]}]}
+</script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v=10">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<div class="page">
+<aside class="side">
+<a class="brand" href="./"><img src="favicon.svg" alt="" width="48" height="48"><span>HatchZip</span></a>
+<nav aria-label="Site">
+<ul>
+<li><a href="./">Home</a></li>
+<li><a href="./#download">Download</a></li>
+</ul>
+<p class="label">Guides</p>
+<ul>
+<li><a href="space.html">How much space do I need?</a></li>
+<li><a href="not-enough-space-to-extract.html">Not enough space to extract</a></li>
+<li><a href="winrar-not-enough-space.html">WinRAR space errors</a></li>
+<li><a href="7zip-not-enough-space.html">7-Zip space errors</a></li>
+<li><a href="unzip-disk-full.html">unzip and tar space errors</a></li>
+<li><a href="archive-utility-not-enough-space.html" aria-current="page">Mac ZIP space errors</a></li>
+</ul>
+<p class="label">Project</p>
+<ul>
+<li><a href="verify.html">Verify a download</a></li>
+<li><a href="android.html">Android status</a></li>
+<li><a href="https://github.com/xevrion/hatchzip">Source code</a></li>
+<li><a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a></li>
+</ul>
+<p class="label">Language</p>
+<ul>
+<li><a href="zh-archive-utility-not-enough-space.html" lang="zh-Hans" hreflang="zh-Hans">中文</a></li>
+</ul>
+</nav>
+</aside>
+
+<div class="content">
+<header>
+<nav class="crumbs" aria-label="Breadcrumb">
+<ol>
+<li><a href="./">HatchZip</a></li>
+<li aria-current="page">ZIP won't extract on a full Mac disk</li>
+</ol>
+</nav>
+<h1>ZIP won't extract on a Mac because the disk is full: causes and fixes</h1>
+</header>
+<main id="main" tabindex="-1">
+<p class="answer">When a ZIP stops extracting on a Mac with "No space left on device", the disk ran out of room partway through. Archive Utility, which opens when you double-click a ZIP in Finder, puts the files next to the ZIP and leaves the ZIP where it is, so the disk has to hold the ZIP and every extracted file at the same time. To extract anyway, delete the partial folder, then extract to another disk, free up space, or extract in place, which needs room for the extracted files only.</p>
+<p class="note">By <a href="https://xevrion.dev">Yash Bavadiya</a>, maker of <a href="https://github.com/xevrion/hatchzip">HatchZip</a>. Updated <time class="nw" datetime="2026-12-12">2026-12-12</time>.</p>
+
+<section aria-labelledby="ditto">
+<h2 id="ditto">What happens when the disk fills during extraction?</h2>
+<p>This test uses <code>ditto</code>, the command-line tool macOS ships for the same job, so the exact message and the files left behind can be shown. This is what it printed on macOS 27.0 when a 30.0 MB ZIP of 6 files was extracted on a disk with 21.7 MB free:</p>
+<pre><code>$ ditto -x -k photos.zip .
+ditto: /Volumes/hzfull/photos/IMG_0004.raw: No space left on device
+ditto: Couldn't read pkzip signature.</code></pre>
+<ul>
+<li><code>ditto</code> exited with status 1.</li>
+<li>It wrote 4 of the 6 files in full, each byte-identical to the original. The fifth, <code>IMG_0004.raw</code>, did not fit and was not left on the disk. The sixth was never created.</li>
+<li>"Couldn't read pkzip signature" came right after the failed write. The ZIP itself was not damaged: the same file extracted correctly afterwards, as shown below.</li>
+<li>The ZIP stayed on the disk, and the disk was left with 1.7 MB free.</li>
+<li>The folder and the files it left were readable only by the user who ran it (mode 700 for the folder, 600 for the files).</li>
+</ul>
+<p>A folder with some of the files looks like a finished extraction at a glance. Delete it before you try again, so nothing is missing without you noticing.</p>
+</section>
+
+<section aria-labelledby="check">
+<h2 id="check">How can I tell whether it will fit before I start?</h2>
+<p>Compare the extracted size with the free space on the disk the ZIP is on.</p>
+<ul>
+<li>In Finder, select the disk and press <kbd>Command</kbd>+<kbd>I</kbd> to see Available. In Terminal, <code>df -h .</code> shows it in the Avail column for the current folder's disk.</li>
+<li><code>unzip -l archive.zip</code> lists the files and ends with their total extracted size. ZIPs of video, photos or game data barely shrink, so the extracted size is close to the ZIP's size.</li>
+</ul>
+<p>Because the files go next to the ZIP, that disk needs the extracted size free on top of the ZIP. <code>hatchzip check archive.zip</code> reads the ZIP's index and the free space, changes nothing, and prints both what a normal extraction needs and what extracting in place needs.</p>
+</section>
+
+<section aria-labelledby="fixes">
+<h2 id="fixes">How do I extract it anyway?</h2>
+<ul>
+<li>Extract to another disk that has room: <code>ditto -x -k archive.zip /Volumes/Other/folder</code>. The ZIP stays where it is; only the destination needs the space. Copying the ZIP to the other disk first and double-clicking it there does the same in Finder.</li>
+<li>Free up space on the disk. This works only if you can free as much as the extracted size.</li>
+<li>Extract in place. HatchZip removes each part of the archive once the files in it are safely written, so the disk needs room for the extracted files plus a margin, and when it finishes only the files are left. It reads ZIP, 7z, tar, <code>.tar.gz</code>, <code>.tar.bz2</code>, <code>.tar.xz</code>, <code>.tar.zst</code>, RAR and split archives. <a href="./#download">Download HatchZip</a> for macOS, Windows or Linux.</li>
+</ul>
+<p>The <a href="not-enough-space-to-extract.html">guide to extracting without enough disk space</a> covers each fix in more detail.</p>
+</section>
+
+<section aria-labelledby="measured">
+<h2 id="measured">Measured: ditto and HatchZip on a 50 MB disk</h2>
+<p>Checked 2026-12-12. Method: 6 files of 5,000,000 random bytes each, 30.0 MB in total, were packed into a 30.0 MB ZIP with Info-ZIP Zip 3.0. A 50 MB APFS disk image was made with <code>hdiutil create -size 50m -fs APFS</code> and attached with <code>-nobrowse</code>. The ZIP was copied alone onto it, which left 21.7 MB free, and extracted onto the same disk. The disk image was made fresh for each tool.</p>
+<table class="stack">
+<thead>
+<tr><th scope="col">Tool</th><th scope="col">Result</th></tr>
+</thead>
+<tbody>
+<tr><th scope="row"><code>ditto -x -k</code></th><td data-label="Result">4 of 6 files complete, 1 removed after it failed, 1 not created: "No space left on device", exit status 1</td></tr>
+<tr><th scope="row">HatchZip</th><td data-label="Result">Finished: 6 of 6 files, each byte-identical to the original, and the ZIP removed</td></tr>
+</tbody>
+</table>
+<p>This is HatchZip's run, with the reserve lowered to 5 MB and <code>-y</code> to skip the confirmation prompt:</p>
+<pre><code>$ hz extract photos.zip --keep-free 5M -y
+photos.zip  30.0 MB zip, 30.0 MB uncompressed in 7 entries
+  available                    21.7 MB
+  standard extraction needs    30.0 MB
+  required                     5.0 MB (+5.0 MB reserved)
+  available after              21.7 MB
+Extraction complete: 7 entries in /Volumes/hzfull/photos. The archive was removed.</code></pre>
+<ul>
+<li>"standard extraction needs" is what Archive Utility or ditto would need here: 30.0 MB, more than the 21.7 MB free.</li>
+<li>"required" is the most free space HatchZip needs at any moment of the run, and "available after" is what is left when it finishes.</li>
+<li>The 7 entries are the 6 files and the <code>photos</code> folder inside the ZIP. HatchZip extracts into a folder named after the ZIP, so the files ended up in <code>photos/photos</code>.</li>
+</ul>
+<p>Each file was then compared with its original:</p>
+<pre><code>$ for f in photos/*.raw; do cmp "$f" "/Volumes/hzfull/photos/$f" &amp;&amp; echo "$f identical"; done
+photos/IMG_0001.raw identical
+photos/IMG_0002.raw identical
+photos/IMG_0003.raw identical
+photos/IMG_0004.raw identical
+photos/IMG_0005.raw identical
+photos/IMG_0006.raw identical</code></pre>
+<p>By default HatchZip keeps 2 GB free, so the disk never fills completely. The test disk was only 50 MB, so the reserve was lowered with <code>--keep-free 5M</code>. <code>hz</code> is a short name for the <code>hatchzip</code> command.</p>
+<p class="note">macOS 27.0, Apple M6. <code>ditto</code> and Zip 3.0 are the versions macOS 27.0 ships. HatchZip was built from its main branch on 2026-12-12 and reports version 0.1.14. The disk images were deleted afterwards.</p>
+</section>
+
+<section aria-labelledby="fit">
+<h2 id="fit">Where HatchZip fits, and where it doesn't</h2>
+<p>It fits when the ZIP and the files are on the same disk, and the disk has room for the files but not for both.</p>
+<p>It does not help when:</p>
+<ul>
+<li>The disk cannot hold the extracted files themselves. Only another or a bigger disk helps then.</li>
+<li>The archive is a small 7z made with 7-Zip's default settings, under 512 MiB of contents. That is one solid block, which HatchZip frees whole once all of it is out, so the disk needs room for about all of its contents. A larger one made on 4 or more threads, 7-Zip's default on most computers, frees its space as it goes on a disk that supports it. <code>hatchzip check</code> tells you which first.</li>
+<li>The archive is a solid RAR. HatchZip extracts it only while keeping the archive, which needs the full space.</li>
+<li>You want to keep the ZIP afterwards.</li>
+</ul>
+<p>The ZIP is used up as the files come out. If the download is damaged, the files before the damage come out and the ZIP is partly gone; <code>--verify-first</code> reads the whole ZIP before deleting anything, for downloads you cannot fetch again.</p>
+</section>
+
+<section aria-labelledby="sources">
+<h2 id="sources">Sources</h2>
+<p class="note">Checked 2026-12-12.</p>
+<ul>
+<li>The <code>ditto</code> manual page on macOS 27.0: <code>-x</code> extracts an archive and <code>-k</code> reads it as PKZip.</li>
+<li>The messages above, from running <code>ditto</code> and HatchZip on a full disk, as described in the test.</li>
+</ul>
+</section>
+
+<section aria-labelledby="related">
+<h2 id="related">Related guides</h2>
+<ul>
+<li><a href="unzip-disk-full.html">unzip "write error (disk full?)" on Linux and macOS: causes and fixes</a></li>
+<li><a href="not-enough-space-to-extract.html">How to extract a ZIP, RAR or 7z without enough disk space</a></li>
+<li><a href="space.html">How much space do I need to extract this?</a></li>
+<li><a href="extract-damaged-archive.html">How to extract a damaged or partly downloaded archive</a></li>
+<li><a href="./#download">Download HatchZip</a> for Windows, macOS or Linux</li>
+</ul>
+</section>
+<p class="note support">HatchZip is free. If this guide helped, <a href="sponsor.html" data-umami-event="support-link" data-umami-event-from="guide">support it</a>.</p>
+</main>
+
+<footer>
+<p>HatchZip is licensed under <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> OR <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a>. <a href="https://github.com/xevrion/hatchzip">Source on GitHub</a>. <a href="verify.html">Verify your download</a>. <a href="https://github.com/xevrion/hatchzip/issues">Report a bug</a>.</p>
+<p>Made by <a href="https://xevrion.dev">Yash Bavadiya</a> (<a href="https://x.com/xevrion_the1">@xevrion_the1</a>).</p>
+</footer>
+</div>
+</div>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "65b9369f91c942498d33c347e9710538"}'></script>
+<script defer src="https://cloud.umami.is/script.js" data-website-id="dfefc9c5-aa3b-42fa-9074-391ccd0b23af"></script>
+</body>
+</html>

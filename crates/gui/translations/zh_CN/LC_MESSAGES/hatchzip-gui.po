@@ -76,6 +76,48 @@ msgstr "所有条目均已解压。"
 msgid "This archive is empty."
 msgstr "此压缩包为空。"
 
+msgid "Filter by name"
+msgstr "按名称筛选"
+
+msgid "No entries match the filter."
+msgstr "没有与筛选条件匹配的条目。"
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "换用其他编码，文件名可能会以不同方式读取。选择一种编码，用它打开压缩包。"
+
+msgid "File name encoding"
+msgstr "文件名编码"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "此压缩包已部分解压，因此文件名保持解压开始时使用的编码。"
+
+msgid "Western, DOS (CP437)"
+msgstr "西欧，DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "日文 (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "简体中文 (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "繁体中文 (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "韩文 (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "西里尔文，DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "西里尔文，Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "无法用该编码读取文件名，因此仍按原来的方式显示。"
+
 msgid "Extract to"
 msgstr "解压到"
 
@@ -346,6 +388,9 @@ msgstr "压缩包剩余：{}"
 msgid "Waiting for disk"
 msgstr "正在等待磁盘"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "正在等待可用空间：再释放 {} 即可继续。进度已保存。"
+
 msgid "{}/s, {} remaining"
 msgstr "{}/秒，剩余 {}"
 
@@ -510,6 +555,9 @@ msgstr "现有文件会被替换。旧副本会保留到解压完成，然后删
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "保留现有文件，不保留压缩包中的副本。"
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "保留现有文件，同时在旁边添加压缩包中的副本，并在其名称后加上编号。"
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "逐一显示目标位置中已有的文件，可选择替换、跳过或保留两者。"
 
@@ -565,6 +613,19 @@ msgstr[0] "压缩包 {0} / {1}。还有 {2} 个压缩包未开始。"
 msgid "Not started: {}."
 msgstr "未开始：{}。"
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "已完成 {0} / {1} 个压缩包。"
+
+# Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "无法将 {} 交给已打开的 HatchZip 窗口，因此它可能不会加入该窗口。如果没有加入，请在该窗口完成后再次选择同一菜单项。"
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "未完成：{}。对其中一个再次选择同一菜单项，即可继续或查看停止原因。"
+
 msgid "Required: {}. Available: {}."
 msgstr "所需：{}。可用：{}。"
 
@@ -607,6 +668,15 @@ msgstr "只检查了本次运行写出的文件。"
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "一次最多可拖出 {}。更多内容请使用“解压所选项…”。"
 
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "临时副本将写入 {} 所在的磁盘。“解压所选项…”会直接写入目标位置，不使用临时副本。"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "默认目标文件夹 {} 不可用。请连接其所在磁盘，或选择其他文件夹。"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "默认目标文件夹 {} 不可用。请连接其所在磁盘，或在设置中选择其他文件夹。"
+
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "从压缩包拖出的条目仍在解压。完成后请重试。"
 
@@ -617,11 +687,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "要显示它们，请在“访达”中打开“快速操作”里的“自定…”，勾选一次。"
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "选择 RAR 分卷 {}"
+msgid "Select part {}"
+msgstr "选择分卷 {}"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "仍缺少 RAR 分卷 {}。请重新打开压缩包再试一次。"
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "仍缺少分卷 {}。请重新打开压缩包再试一次。"
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "文件 {0} 不是分卷 {1}。请重新打开压缩包并选择该分卷。"
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "缺少分卷 {}，无法完整读取压缩包。如果有该分卷，请重新打开压缩包并选择它。"
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "解压完成，但损坏的条目除外。"
@@ -794,3 +870,12 @@ msgstr "大型解压后请求支持"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "解压释放 5 GB 或更多空间后，在结果下方显示一行，每 30 天最多一次。只有点击时才会打开赞助页面。"
+
+msgid "Open from archive…"
+msgstr "从压缩包打开…"
+
+msgid "Preparing a temporary copy…"
+msgstr "正在准备临时副本…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "无法打开临时副本。原压缩包未更改。"

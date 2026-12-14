@@ -11,7 +11,7 @@
 
 use aes::{Aes128, Aes256};
 use cbc::cipher::block_padding::NoPadding;
-use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use sha2::Sha256;
 
 pub(super) const BLOCK: u64 = 16;
@@ -29,6 +29,25 @@ pub(super) fn decrypt5(key: &[u8; 32], iv: &[u8], buf: &mut [u8]) {
     cbc::Decryptor::<Aes256>::new_from_slices(key, iv)
         .expect("a 32-byte key and a 16-byte IV")
         .decrypt_padded::<NoPadding>(buf)
+        .expect("whole blocks");
+}
+
+/// Encrypts whole blocks of a RAR 5 header in place, for the end header
+/// restore writes after the last file left.
+pub(super) fn encrypt5(key: &[u8; 32], iv: &[u8; 16], buf: &mut [u8]) {
+    let len = buf.len();
+    cbc::Encryptor::<Aes256>::new_from_slices(key, iv)
+        .expect("a 32-byte key and a 16-byte IV")
+        .encrypt_padded::<NoPadding>(buf, len)
+        .expect("whole blocks");
+}
+
+/// Encrypts whole blocks of a RAR 4 header in place.
+pub(super) fn encrypt4(key: &[u8; 16], iv: &[u8; 16], buf: &mut [u8]) {
+    let len = buf.len();
+    cbc::Encryptor::<Aes128>::new_from_slices(key, iv)
+        .expect("a 16-byte key and a 16-byte IV")
+        .encrypt_padded::<NoPadding>(buf, len)
         .expect("whole blocks");
 }
 

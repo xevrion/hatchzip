@@ -556,6 +556,27 @@ then publish each one as below. The Flatpak is updated by hand, as
 [flatpak/README.md](flatpak/README.md) describes, since it names the tag's
 commit and needs its crate list regenerated.
 
+To see which manifests lag behind `Cargo.toml`:
+
+```sh
+sh packaging/check-versions.sh           # one line per manifest
+sh packaging/check-versions.sh --strict  # the same, and exits 1 on any drift
+```
+
+It reads the version of both AUR packages, Chocolatey, the Homebrew cask,
+tap formula and homebrew-core formula, Scoop, the snap, the Flatpak tag,
+the newest release in the Flatpak metainfo and the newest winget folder,
+and marks each one that differs from `Cargo.toml` as `DRIFT`. It reads
+files only.
+
+The script has offline tests, which run it on a copy of the manifests with
+stand-in checksums and no network. Run them after changing the script or
+the shape of a manifest:
+
+```sh
+python3 -I -m unittest discover packaging/tests
+```
+
 Chocolatey, Flathub and the Snap Store are published as their own READMEs
 describe.
 

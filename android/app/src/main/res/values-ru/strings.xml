@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="locale_tag">ru</string>
+    <string name="home_intro">Извлекайте архив на месте: он уменьшается по мере извлечения файлов, поэтому место нужно только для файлов.</string>
+    <string name="home_pick">Выбрать архив</string>
+    <string name="home_about">О программе</string>
+    <string name="home_unfinished">Незавершённые</string>
+    <string name="run_out">Извлечено %1$s из %2$s (%3$s)</string>
+    <string name="action_continue">Продолжить</string>
+    <string name="action_restore">Восстановить</string>
+    <string name="run_continue">Продолжить %1$s</string>
+    <string name="run_restore">Восстановить %1$s</string>
+    <string name="check_title">Проверка</string>
+    <string name="check_nothing_changed">Ничего не изменено.</string>
+    <string name="action_back">Назад</string>
+    <string name="check_size">Размер</string>
+    <string name="check_output">Папка назначения</string>
+    <string name="check_needed">Нужно места</string>
+    <string name="check_free">Доступно</string>
+    <string name="check_refused_names">Android не допускает эти имена, поэтому ничего не изменено:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">Будет изменено %d имя</item>
+        <item quantity="few">Будут изменены %d имени</item>
+        <item quantity="many">Будет изменено %d имён</item>
+        <item quantity="other">Будет изменено %d имени</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s станет %2$s</string>
+    <string name="check_solid_block">Один большой блок этого архива можно освободить только после его полного извлечения.</string>
+    <string name="check_kept_whole">Этот архив остаётся целым до конца.</string>
+    <string name="check_kept_shared">Приложение, которое поделилось этим архивом, не позволяет HatchZip сохранить к нему доступ, поэтому остановленное извлечение нельзя было бы продолжить. Архив сохраняется.</string>
+    <string name="check_choose_folder">Выбрать другую папку</string>
+    <string name="check_default_folder">Использовать Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip не может создавать файлы в этой папке, поэтому папка назначения не изменилась. Выберите папку на этом телефоне или его SD-карте, например внутри Download или Documents.</string>
+    <string name="check_kept_other_volume">Папка назначения находится на другом накопителе, чем архив, и обрезка архива там ничего не освободит. Поэтому архив сохраняется, а нужно место для всех файлов.</string>
+    <string name="check_kept_not_in_place">Этот архив нельзя извлечь на месте, поэтому он сохраняется, а нужно место для всех файлов.</string>
+    <string name="check_output_grant_lost">У HatchZip больше нет доступа к папке, в которую идёт это извлечение. Выберите эту папку снова, чтобы продолжить, или вернитесь назад и восстановите архив.</string>
+    <string name="check_choose_that_folder">Это извлечение идёт в %1$s. Выберите эту папку, чтобы продолжить.</string>
+    <string name="action_extract">Извлечь</string>
+    <string name="check_fits">Места хватает</string>
+    <string name="check_needs_more">Нужно ещё %1$s</string>
+    <string name="check_cannot">Невозможно извлечь</string>
+    <string name="check_password">Пароль</string>
+    <string name="check_password_needed">Требуется пароль</string>
+    <string name="check_password_wrong">Неверный пароль.</string>
+    <string name="progress_title">Извлечение</string>
+    <string name="progress_bytes">%1$s, %2$s из %3$s</string>
+    <string name="progress_amount">%1$s из %2$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d из %2$d файла</item>
+        <item quantity="few">%1$d из %2$d файлов</item>
+        <item quantity="many">%1$d из %2$d файлов</item>
+        <item quantity="other">%1$d из %2$d файла</item>
+    </plurals>
+    <string name="progress_freed">Освобождено %1$s</string>
+    <string name="progress_into">В %1$s</string>
+    <string name="action_pausing">Приостановка</string>
+    <string name="action_pause">Пауза</string>
+    <string name="progress_paused">Приостановлено. Продолжите с начального экрана. Если удалить приложение сейчас, запись об этом извлечении будет потеряна.</string>
+    <string name="action_done">Готово</string>
+    <string name="progress_finished">Завершено</string>
+    <string name="progress_stopped">Остановлено</string>
+    <string name="progress_failed_hint">Уже извлечённое сохраняется. Продолжите извлечение или восстановите архив с начального экрана.</string>
+    <string name="notification_paused">Приостановлено. Откройте HatchZip, чтобы продолжить.</string>
+    <string name="notification_channel">Извлечение</string>
+    <string name="boot_paused">Извлечение приостановлено. Нажмите, чтобы продолжить</string>
+    <string name="channel_paused">Приостановленные извлечения</string>
+    <string name="about_title">О программе</string>
+    <string name="about_version">Версия %1$s</string>
+    <string name="about_summary">Извлекает архивы на месте.</string>
+    <string name="about_permissions">Без разрешения на доступ к интернету и без разрешения на доступ к хранилищу.</string>
+    <string name="about_license">Лицензия MIT или Apache-2.0.</string>
+    <string name="about_thanks">Благодарности</string>
+    <string name="about_credits">Hatch, неофициальный порт HatchZip для Android от %1$s, рано показал, что движок работает на Android. %1$s также провёл на двух телефонах проверки хранилища, на которых основано это приложение.</string>
+    <string name="about_licenses">Лицензии открытого ПО</string>
+    <string name="about_licenses_intro">Приложение включает эти библиотеки, каждая распространяется под указанной лицензией.</string>
+    <string name="about_rust">Крейты Rust</string>
+    <string name="about_android_libs">Библиотеки Android и Kotlin</string>
+    <string name="about_license_texts">Тексты лицензий</string>
+
+    <string name="split_folder_title">%1$s является одним томом архива</string>
+    <string name="split_folder_text">Выберите папку, в которой лежат все его тома. HatchZip открывает их через эту папку, извлекает на месте и удаляет каждый том, как только он опустеет. Доступ к папке возвращается, когда извлечение закончится.</string>
+    <string name="split_folder_choose">Выбрать папку</string>
+    <string name="split_folder_cancel">Отмена</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Извлечение без лишнего места</string>
+    <string name="home_hero_description">Файлы переходят из архива в папку, а архив уменьшается, поэтому занятое место почти не меняется.</string>
+    <string name="home_how">Как это работает</string>
+    <string name="home_step_pick">Выберите архив zip, 7z или tar.</string>
+    <string name="home_step_check">Посмотрите, сколько места нужно, до каких-либо изменений.</string>
+    <string name="home_step_extract">Файлы извлекаются один за другим, а архив уменьшается, пока от него ничего не останется.</string>
+    <string name="check_compare_hatchzip">HatchZip нужно</string>
+    <string name="check_compare_other">Другому приложению нужно</string>
+    <string name="check_free_up">Освободить место</string>
+    <string name="details">Подробности</string>
+    <string name="progress_paused_title">Приостановлено</string>
+    <string name="label_archive">Осталось в архиве</string>
+    <string name="label_files">Извлечено файлов</string>
+    <string name="progress_got_back">Освобождено места</string>
+    <string name="action_open_folder">Открыть папку</string>
+    <string name="check_archive_removed">Архив удаляется по мере опустошения, поэтому его место возвращается.</string>
+    <string name="check_archive_kept">Архив сохраняется как есть.</string>
+    <string name="progress_archive_removed">Архив удалён.</string>
+    <string name="progress_archive_kept">Архив сохранён.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d файл</item>
+        <item quantity="few">%d файла</item>
+        <item quantity="many">%d файлов</item>
+        <item quantity="other">%d файла</item>
+    </plurals>
+</resources>

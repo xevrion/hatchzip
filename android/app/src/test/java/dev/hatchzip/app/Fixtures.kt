@@ -27,6 +27,8 @@ class TestGrants(vararg held: String) : Grants {
     override fun keepOnly(uris: Set<String>) {
         held.retainAll(uris)
     }
+
+    override fun holds(uri: String): Boolean = uri in held
 }
 
 /** Opens documents as numbered descriptors; a grant taken is added to [grants]. */
@@ -42,10 +44,23 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
         return PickedArchive(fd, uri, uri.substringAfterLast('/'), continuing, taken)
     }
 
+    override fun openReadOnly(uri: String): PickedArchive {
+        val fd = nextFd++
+        descriptors.sizes[fd] = 100 * MB
+        return PickedArchive(fd, uri, uri.substringAfterLast('/'), grantModesTaken = 0, sharedReadOnly = true)
+    }
+
     override fun discard(picked: PickedArchive) {
         discarded += picked
         descriptors.close(picked.fd)
         grants.release(picked.uri, picked.grantModesTaken)
+    }
+
+    val deleted = mutableListOf<Pair<String, Long>>()
+
+    override fun deleteIfEmptied(uri: String, inode: Long): Deletion {
+        deleted += uri to inode
+        return Deletion.Deleted(null)
     }
 }
 
@@ -67,3 +82,6 @@ inline fun <reified T : ViewModel> ViewModelStore.create(crossinline make: () ->
 const val MB = 1_000_000L
 const val GB = 1_000 * MB
 const val PARENT = "/storage/emulated/0/Download/HatchZip"
+
+/** The password FakeEngine takes for secret.zip in the tests. */
+const val SECRET = "hunter2"

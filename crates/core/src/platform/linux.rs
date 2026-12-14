@@ -14,18 +14,19 @@ pub(crate) use super::unix::file_link_count;
 pub use super::unix::{hold_exclusive, open_exclusive};
 // Android has its own, in `android.rs`.
 #[cfg(target_os = "linux")]
-pub use super::unix::{SYMLINKS, name_problem};
+pub use super::unix::{SYMLINKS, file_on_filesystem_of, name_problem, safe_name};
 
 pub use super::unix::{
-    LINKS_COME_BACK, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
-    create_symlink_new, device, file_identity, file_on_filesystem_of, flush_open, flush_renamed,
-    foreign_owner, is_locked, journal_save_orders_renames, link_count, local_parts, local_time,
-    meta_identity, mode_hides, names, open_existing_no_follow, open_folder_no_follow,
-    open_read_no_follow, open_source, opened_for_writing, others_can_read, path_identity, path_len,
-    read_at, read_at_uncached, read_back_open, read_back_read, read_exact_at, remove_same,
-    rename_flushed, same_file, same_filesystem, set_len_now, set_mode_no_follow, shown_path,
-    symlink_is_ours, sync_dir, unlock_file, unlock_file_no_follow, unlock_folder, unread_cause,
-    write_all_at, zip_link_target, zip_mode,
+    LINKS_COME_BACK, Uncached, allocated_bytes, apply_mode, create_new_no_follow, create_symlink,
+    create_symlink_new, device, download_mark, file_identity, flush_open, flush_renamed,
+    foreign_owner, hard_link_beneath, is_locked, journal_save_orders_renames, link_count,
+    local_parts, local_time, mark_download, meta_identity, mode_hides, name_len, names,
+    no_hard_links, open_existing_no_follow, open_folder_no_follow, open_read_no_follow,
+    open_source, opened_for_writing, others_can_read, path_identity, path_len, read_at,
+    read_back_open, read_back_read, read_exact_at, remove_same, rename_flushed, same_file,
+    same_filesystem, set_len_now, set_mode_no_follow, shown_path, symlink_is_ours, sync_dir,
+    unlock_file, unlock_file_no_follow, unlock_folder, unread_cause, write_all_at, zip_link_target,
+    zip_mode,
 };
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -181,6 +182,44 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
     }
 }
 
+/// Whether the file system `file` is on keeps a file's number for as long
+/// as the file lives: `Some(true)` only for local file systems known to,
+/// whose numbers are inodes on disk. FAT and exFAT have none: the kernel
+/// makes them up as files are looked up, and the same file can get another
+/// one after a remount, as an SD card gets on every insertion. Network file
+/// systems may hand out numbers of their own (SMB with `noserverino`, NFS
+/// across a server's restart), and FUSE says nothing about the file system
+/// behind it: Android serves both its own storage and SD cards that way.
+/// Every one not known is `None`, and the caller refuses what it can't
+/// rely on.
+pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+    // From the kernel's magic.h, and bcachefs and ZFS's own.
+    const KEEPS: [u32; 10] = [
+        0xEF53,      // ext2, ext3, ext4
+        0x5846_5342, // XFS
+        0x9123_683E, // Btrfs
+        0xF2F5_2010, // F2FS, Android's own storage
+        0x0102_1994, // tmpfs
+        0x8584_58F6, // ramfs
+        0x2FC1_2FC1, // ZFS
+        0xCA45_1A4E, // bcachefs
+        0x3153_464A, // JFS
+        0x7366_746E, // ntfs3
+    ];
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(match st.f_type as u32 {
+        MSDOS | EXFAT => Some(false),
+        kind if KEEPS.contains(&kind) => Some(true),
+        _ => None,
+    })
+}
+
 // From statfs(2) and the kernel's magic.h.
 const NETWORK: [u32; 14] = [
     0x6969,      // NFS
@@ -233,6 +272,16 @@ pub const MAX_LINK_TARGET: usize = 4095;
 #[cfg(target_os = "linux")]
 pub const SYNC_EACH_FILE: bool = false;
 
+/// How much memory a compressed tar's walk may give to blocks decoded ahead
+/// on other threads: their output, their decoders' dictionaries and the
+/// block being handed out, all counted. A 32-bit build gets half.
+#[cfg(target_os = "linux")]
+pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
+    192 << 20
+} else {
+    96 << 20
+};
+
 /// Linux flushes a batch with one `syncfs`, and Android each file as it is
 /// finished: nothing is left for the commit to flush file by file.
 pub const DEFER_FILE_SYNC: bool = false;
@@ -251,7 +300,90 @@ pub fn sync_batch(output: &Path) -> io::Result<()> {
     if unsafe { libc::syncfs(f.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    let known = unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } == 0;
+    // A debug build can take this path on any file system, so the tests
+    // see that it runs.
+    let as_fat = crate::engine::test_knob("HATCHZIP_FLUSH_AS_FAT").is_some();
+    if !known || as_fat || syncfs_leaves_drive_cache(st.f_type as u32) {
+        flush_drive_cache(&f)?;
+    }
     Ok(())
+}
+
+/// The mount points strictly below `out`, named under `out` as given, from
+/// `/proc/self/mountinfo`. [`sync_batch`] of `out` does not reach the file
+/// systems mounted there. Read once per batch, so a mount made during the
+/// run is seen, at the cost of one small read instead of a `stat` of every
+/// folder the batch wrote to.
+pub fn mounts_below(out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    let real = std::fs::canonicalize(out)?;
+    let table = std::fs::read("/proc/self/mountinfo")?;
+    Ok(mount_points(&table)
+        .into_iter()
+        .filter_map(|at| {
+            let rel = at.strip_prefix(&real).ok()?;
+            (!rel.as_os_str().is_empty()).then(|| out.join(rel))
+        })
+        .collect())
+}
+
+/// The mount point of each line of a `mountinfo` table: the fifth field,
+/// with the octal escapes the kernel writes for space, tab, newline and
+/// backslash undone.
+fn mount_points(table: &[u8]) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    table
+        .split(|&b| b == b'\n')
+        .filter_map(|line| line.split(|&b| b == b' ').nth(4))
+        .map(|field| {
+            let mut name = Vec::with_capacity(field.len());
+            let mut i = 0;
+            while i < field.len() {
+                let octal = field
+                    .get(i + 1..i + 4)
+                    .filter(|d| field[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
+                match octal {
+                    Some(d) => {
+                        let byte = d.iter().fold(0u32, |n, c| n * 8 + u32::from(c - b'0'));
+                        name.push(byte as u8);
+                        i += 4;
+                    }
+                    None => {
+                        name.push(field[i]);
+                        i += 1;
+                    }
+                }
+            }
+            std::ffi::OsString::from_vec(name).into()
+        })
+        .collect()
+}
+
+/// The `fsync` of the output folder that empties the drive's write cache
+/// on FAT and exFAT; see [`syncfs_leaves_drive_cache`].
+#[cfg(target_os = "linux")]
+fn flush_drive_cache(folder: &File) -> io::Result<()> {
+    if crate::engine::test_knob("HATCHZIP_FAIL_DRIVE_CACHE_FLUSH").is_some() {
+        return Err(io::Error::other("simulated drive cache flush failure"));
+    }
+    folder.sync_all()
+}
+
+/// Whether `syncfs` on a file system of this kind writes the batch out to
+/// the drive without asking the drive to empty its own write cache. On ext4,
+/// XFS and Btrfs its `sync_fs` step does; FAT has no such step, and exFAT's
+/// does not always issue one. There a file's `fsync` (`fat_file_fsync`,
+/// `exfat_file_fsync`) ends with a cache flush of the whole device, and so
+/// does one of the output folder: once `syncfs` has waited for every write,
+/// that one flush covers the batch, as one per file would.
+#[cfg(target_os = "linux")]
+fn syncfs_leaves_drive_cache(kind: u32) -> bool {
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+    matches!(kind, MSDOS | EXFAT)
 }
 
 /// Flushes a file a batch has finished writing, where `SYNC_EACH_FILE` says
@@ -267,7 +399,7 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
 }
 
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
-/// read of them goes to the disk (see [`super::read_at_uncached`]).
+/// read of them goes to the disk (see [`super::Uncached`]).
 /// `POSIX_FADV_DONTNEED` does it for one range of one file, without root, on
 /// the handle already open. `O_DIRECT` would also skip the cache, but it
 /// needs a second open of the archive, which may have no path, and reads
@@ -359,6 +491,21 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 
 const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
+const NFS_MAGIC: i64 = 0x6969;
+
+/// The unit files take space in where `dir` lives, from `statvfs`, except
+/// where that figure is not one. ZFS reports its record size, 128 KiB by
+/// default and often 1 MiB, which is only the largest block a file gets: a
+/// small file takes one block of its own size, rounded to the pool's
+/// sector, 4 KiB at most in practice. NFS reports the size it transfers in,
+/// and the server's own file system decides what a file takes. Both are
+/// counted in 4 KiB, what the plan assumed before it asked.
+pub fn allocation_unit(dir: &Path) -> io::Result<u64> {
+    match filesystem(dir) {
+        Some((ZFS_MAGIC | NFS_MAGIC, _)) => Ok(4096),
+        _ => super::unix::allocation_unit(dir),
+    }
+}
 
 /// The most of a punched range the filesystem may keep allocated at each end.
 /// btrfs only frees an extent once nothing references any of it, and its
@@ -1404,6 +1551,117 @@ mod pipe {
 
 #[cfg(test)]
 mod tests {
+    /// On 32-bit Android (armeabi-v7a) the C library's `off_t` is 32 bits,
+    /// so a file offset past 2 GiB given to `fallocate`, `ftruncate` and the
+    /// like is cut short. The code Android builds must call their 64-bit
+    /// forms. That is `android.rs`, `unix.rs`, the bridge, and `linux.rs`
+    /// except the items it builds only for Linux. Tests are left out.
+    #[test]
+    fn android_offsets_are_64_bit() {
+        const NARROW: &[&str] = &[
+            "libc::off_t",
+            "libc::fallocate(",
+            "libc::posix_fallocate(",
+            "libc::posix_fadvise(",
+            "libc::ftruncate(",
+            "libc::truncate(",
+            "libc::lseek(",
+            "libc::pread(",
+            "libc::pwrite(",
+            "libc::preadv(",
+            "libc::pwritev(",
+            "libc::sendfile(",
+            "libc::mmap(",
+        ];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let platform = root.join("src/platform");
+        let mut files = vec![
+            platform.join("android.rs"),
+            platform.join("unix.rs"),
+            platform.join("linux.rs"),
+        ];
+        let mut dirs = vec![root.join("../android/src")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("tests.rs")
+                {
+                    files.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap();
+            let linux = file.ends_with("linux.rs");
+            let mut linux_only = false;
+            for (n, line) in text.lines().enumerate() {
+                if line.starts_with("mod tests") {
+                    break;
+                }
+                if linux && line == "#[cfg(target_os = \"linux\")]" {
+                    linux_only = true;
+                    continue;
+                }
+                if linux_only {
+                    // An item of one line, or the closing brace of a longer one.
+                    if line == "}" || (!line.starts_with(' ') && line.ends_with(';')) {
+                        linux_only = false;
+                    }
+                    continue;
+                }
+                if NARROW.iter().any(|call| line.contains(call)) {
+                    found.push(format!("{}:{}: {}", file.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "32-bit offsets on armeabi-v7a:\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// FAT and exFAT get a flush of the drive's cache after the batch's
+    /// `syncfs`; file systems whose `syncfs` issues one do not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_batch_on_fat_or_exfat_also_flushes_the_drive_cache() {
+        use super::syncfs_leaves_drive_cache;
+        assert!(syncfs_leaves_drive_cache(0x4D44));
+        assert!(syncfs_leaves_drive_cache(0x2011_BAB0));
+        for kind in [0xEF53, 0x5846_5342, 0x9123_683E, 0x0102_1994] {
+            assert!(!syncfs_leaves_drive_cache(kind), "{kind:#x}");
+        }
+        // And the call itself, on whatever the temporary folder is.
+        let dir = tempfile::tempdir().unwrap();
+        super::sync_batch(dir.path()).unwrap();
+    }
+
+    /// Mount points come from the fifth field, escapes undone.
+    #[test]
+    fn mount_points_are_read_from_the_fifth_field() {
+        let table = b"22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+            40 22 0:35 / /home/a\\040b/out/c\\134d rw - tmpfs tmpfs rw\n\
+            41 22 8:1 /x /mnt/bind\\011x rw - ext4 /dev/sda1 rw\n";
+        use std::path::Path;
+
+        let got = super::mount_points(table);
+        assert_eq!(
+            got,
+            [
+                Path::new("/"),
+                Path::new("/home/a b/out/c\\d"),
+                Path::new("/mnt/bind\tx")
+            ]
+        );
+        // The temporary folder has nothing mounted below it.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::mounts_below(dir.path()).unwrap().is_empty());
+    }
+
     /// Which answers to the `O_TMPFILE` check keep a run on files with no
     /// name, and which send it to the part-file path.
     #[cfg(target_os = "linux")]

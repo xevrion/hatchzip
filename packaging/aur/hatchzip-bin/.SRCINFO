@@ -1,7 +1,7 @@
 pkgbase = hatchzip-bin
 	pkgdesc = Extract huge archives in place, without needing room for both the archive and its contents
 	pkgver = 0.1.14
-	pkgrel = 1
+	pkgrel = 2
 	url = https://hatchzip.dev
 	arch = x86_64
 	license = MIT OR Apache-2.0
@@ -10,6 +10,7 @@ pkgbase = hatchzip-bin
 	depends = glibc
 	depends = hicolor-icon-theme
 	depends = libgcc
+	depends = libstdc++
 	optdepends = libxkbcommon: keyboard input in the desktop app
 	optdepends = wayland: desktop app on Wayland
 	optdepends = libxkbcommon-x11: desktop app on X11

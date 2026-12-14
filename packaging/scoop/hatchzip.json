@@ -2,8 +2,12 @@
     "version": "0.1.14",
     "description": "Extract huge archives in place, without needing room for both the archive and its contents.",
     "homepage": "https://hatchzip.dev",
-    "license": "MIT|Apache-2.0",
+    "license": {
+        "identifier": "MIT|Apache-2.0,Freeware",
+        "url": "https://github.com/xevrion/hatchzip#license"
+    },
     "notes": [
+        "MIT OR Apache-2.0, with UnRAR (freeware) for RAR support. UnRAR's license is in LICENSE-UNRAR.txt next to hatchzip.exe.",
         "For tab completion in PowerShell, add this line to your $PROFILE:",
         "hatchzip completions powershell | Out-String | Invoke-Expression"
     ],

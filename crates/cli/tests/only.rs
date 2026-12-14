@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use common::*;
+use hatchzip_core::engine::ENTRY_RECORD;
 use hatchzip_core::session::{self, State};
 use tempfile::TempDir;
 
@@ -183,7 +184,13 @@ fn the_space_plan_counts_only_the_selection() {
     let plan = session::plan(&job, &out, false, 0, true).unwrap();
     let tail = job.storage.original_len() - job.tail_start;
     let config = files["game/config/settings.ini"].len() as u64;
-    assert_eq!(plan.needed, config.next_multiple_of(4096) + tail);
+    // The file in whole blocks with its record, and a block each for the
+    // output folder, `game` and `game/config`.
+    let block = hatchzip_core::allocation_unit(&out);
+    assert_eq!(
+        plan.needed,
+        config.next_multiple_of(block) + ENTRY_RECORD + 3 * block + tail
+    );
     assert_eq!(job.item_count(), 1);
     assert_eq!(job.remaining_size(), config);
 }

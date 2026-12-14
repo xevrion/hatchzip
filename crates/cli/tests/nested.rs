@@ -179,6 +179,92 @@ fn a_skipped_file_is_not_extracted() {
     assert_eq!(fs::read(out.join("first.zip")).unwrap(), user);
 }
 
+/// With `--keep-both`, the archive's copy of a nested archive is renamed
+/// beside the person's file at its path. That copy is one this run wrote,
+/// so it is extracted under its new name; the person's file is not, and the
+/// summary names the name the copy really got.
+#[test]
+fn keep_both_nested_extracts_the_archives_copy() {
+    for taken in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        let user = zip_bytes(&[("user.txt", b"mine")]);
+        fs::write(out.join("inner.zip"), &user).unwrap();
+        let older = zip_bytes(&[("older.txt", b"older")]);
+        if taken {
+            fs::write(out.join("inner (2).zip"), &older).unwrap();
+        }
+        let copy = if taken { "inner (3)" } else { "inner (2)" };
+
+        let inner = zip_bytes(&[("a.txt", b"from the archive")]);
+        let outer = zip_bytes(&[("inner.zip", &inner), ("x.txt", b"x")]);
+        let archive = tmp.path().join("outer.zip");
+        fs::write(&archive, outer).unwrap();
+
+        let run = extract_nested(&archive, &out, &["--keep-both"]);
+        assert_ok(&run);
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            !said.contains("No archives among the extracted files"),
+            "{said}"
+        );
+        let note = format!(
+            "The archive's copy of {} was saved as {}.",
+            out.join("inner.zip").display(),
+            out.join(format!("{copy}.zip")).display()
+        );
+        assert!(said.contains(&note), "{taken}: {said}");
+        assert_eq!(
+            fs::read(out.join(copy).join("a.txt")).unwrap(),
+            b"from the archive"
+        );
+        assert!(!out.join(format!("{copy}.zip")).exists(), "{taken}");
+        // The person's archives stay as they were, and are not extracted.
+        assert_eq!(fs::read(out.join("inner.zip")).unwrap(), user);
+        assert!(!out.join("inner").exists());
+        if taken {
+            assert_eq!(fs::read(out.join("inner (2).zip")).unwrap(), older);
+            assert!(!out.join("inner (2)").exists());
+        }
+        assert_eq!(fs::read(out.join("x.txt")).unwrap(), b"x");
+    }
+}
+
+/// `--keep-both` and `--skip-existing` hold for the nested archives too: a
+/// file of the person's where a nested archive extracts stays as it was, and
+/// the run goes on instead of stopping at it.
+#[test]
+fn keep_both_and_skip_existing_apply_to_nested_archives() {
+    for flag in ["--keep-both", "--skip-existing"] {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(out.join("inner")).unwrap();
+        fs::write(out.join("inner/x.txt"), b"mine").unwrap();
+
+        let inner = zip_bytes(&[("x.txt", b"from the archive"), ("y.txt", b"y")]);
+        let outer = zip_bytes(&[("inner.zip", &inner)]);
+        let archive = tmp.path().join("outer.zip");
+        fs::write(&archive, outer).unwrap();
+
+        let run = extract_nested(&archive, &out, &[flag]);
+        assert_ok(&run);
+        assert_eq!(
+            fs::read(out.join("inner/x.txt")).unwrap(),
+            b"mine",
+            "{flag}"
+        );
+        assert_eq!(fs::read(out.join("inner/y.txt")).unwrap(), b"y", "{flag}");
+        assert!(!out.join("inner.zip").exists(), "{flag}");
+        let beside = out.join("inner/x (2).txt");
+        if flag == "--keep-both" {
+            assert_eq!(fs::read(&beside).unwrap(), b"from the archive");
+        } else {
+            assert!(!beside.exists());
+        }
+    }
+}
+
 /// A `.zip` this run wrote next to the person's own `.z01` names a split set
 /// whose first part is theirs. Extracting it in place would remove their
 /// file, so it is not offered.
@@ -659,4 +745,66 @@ fn an_incomplete_or_mixed_numbered_split_is_not_extracted() {
     assert_ok(&extract_nested(&archive2, &out, &[]));
     assert_parts(&out, &mixed.iter().collect::<Vec<_>>());
     assert!(!out.join("mix").exists());
+}
+
+/// xz in 1 MiB blocks, so a nested file of several can be freed in place.
+fn xz_blocks(data: &[u8]) -> Vec<u8> {
+    use lzma_rust2::{XzOptions, XzWriter};
+    let mut opts = XzOptions::with_preset(0);
+    opts.set_block_size(std::num::NonZeroU64::new(1024 * 1024));
+    let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+    w.write_all(data).unwrap();
+    w.finish().unwrap()
+}
+
+/// Only real archives are offered. A bare `.xz`, `.zst`, `.gz` or `.bz2` is
+/// usually a log, a man page or a web asset, and extracting it in place
+/// removes a file gzip may not write again byte for byte, so it is left as
+/// it landed, even one that holds a tar. A `.tar.xz` is offered when its
+/// first header is a tar's, and not when it holds no tar.
+#[test]
+fn only_compressed_tars_are_offered_not_bare_compressed_files() {
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    let image = noise(3_000_000, 17);
+    let mut files = Files::new();
+    files.insert("backup/notes.txt".into(), b"in a tar".to_vec());
+    // Big enough for several blocks, so it is not refused in place.
+    files.insert("backup/big.bin".into(), noise(2_500_000, 18));
+    let tar = tar_bytes_of(&files);
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&image).unwrap();
+    let gz = enc.finish().unwrap();
+    let bare = [
+        ("disk.img.xz", xz_blocks(&image)),
+        ("backup.xz", xz_blocks(&tar)),
+        ("dump.sql.gz", gz),
+    ];
+    let mut entries: Vec<(&str, &[u8])> = bare.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+    let game = xz_blocks(&tar);
+    let lying = xz_blocks(&image);
+    entries.push(("game.tar.xz", &game));
+    entries.push(("lying.tar.xz", &lying));
+    let archive = tmp.path().join("outer.zip");
+    fs::write(&archive, zip_bytes(&entries)).unwrap();
+
+    assert_ok(&extract_nested(&archive, &out, &[]));
+    for (name, bytes) in &bare {
+        assert_eq!(
+            &fs::read(out.join(name)).unwrap(),
+            bytes,
+            "{name} was touched"
+        );
+    }
+    assert!(!out.join("disk.img").exists() && !out.join("dump.sql").exists());
+    assert!(!out.join("backup.xz-extracted").exists());
+    assert_eq!(
+        fs::read(out.join("game/backup/notes.txt")).unwrap(),
+        b"in a tar"
+    );
+    assert!(!out.join("game.tar.xz").exists());
+    assert!(
+        out.join("lying.tar.xz").exists() && !out.join("lying").exists(),
+        "a .tar.xz that holds no tar is not offered"
+    );
 }

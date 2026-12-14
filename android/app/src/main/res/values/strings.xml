@@ -1,4 +1,134 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Every string the app shows. The translations in values-es, values-hi,
+  values-ru, values-sv, values-tr and values-zh-rCN take their terms from the
+  desktop catalogs (crates/gui/translations). StringsTest fails if a locale
+  misses a key or changes a placeholder.
+-->
 <resources>
-    <string name="app_name">HatchZip</string>
+    <string name="app_name" translatable="false">HatchZip</string>
+    <!-- The language of this file, as a BCP 47 tag. Sizes and percentages are
+         formatted for it, so numbers match the language the strings are in. -->
+    <string name="locale_tag">en</string>
+
+    <!-- Start -->
+    <string name="home_intro">Extract an archive in place: it shrinks as the files come out, so you only need space for the files.</string>
+    <string name="home_pick">Pick an archive</string>
+    <string name="home_about">About</string>
+    <string name="home_unfinished">Unfinished</string>
+    <!-- Bytes out, bytes in all, percent. -->
+    <string name="run_out">%1$s of %2$s out (%3$s)</string>
+    <string name="action_continue">Continue</string>
+    <string name="action_restore">Restore</string>
+    <!-- What TalkBack says for the buttons on an unfinished run's card; %1$s is the archive's name. -->
+    <string name="run_continue">Continue %1$s</string>
+    <string name="run_restore">Restore %1$s</string>
+
+    <!-- Check -->
+    <string name="check_title">Check</string>
+    <string name="check_nothing_changed">Nothing was changed.</string>
+    <string name="action_back">Back</string>
+    <string name="check_size">Size</string>
+    <string name="check_output">Output</string>
+    <string name="check_needed">Space needed</string>
+    <string name="check_free">Free</string>
+    <string name="check_refused_names">Android refuses these names, so nothing was changed:</string>
+    <!-- Names shared storage refuses and the run changes; the first few follow. -->
+    <plurals name="check_renamed_names">
+        <item quantity="one">%d name will be changed</item>
+        <item quantity="other">%d names will be changed</item>
+    </plurals>
+    <!-- A name as the archive has it, and the name it is extracted under. -->
+    <string name="check_renamed_name">%1$s to %2$s</string>
+    <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
+    <string name="check_kept_whole">This archive stays whole until the end.</string>
+    <string name="check_kept_shared">The app that shared this archive doesn\'t let HatchZip keep access to it, so a stopped extraction couldn\'t go on. The archive is kept.</string>
+    <string name="check_choose_folder">Choose another folder</string>
+    <string name="check_default_folder">Use Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip can\'t create files in that folder, so the output stays where it was. Choose a folder on this phone or its SD card, such as one inside Download or Documents.</string>
+    <string name="check_kept_other_volume">The output folder is on other storage than the archive, where cutting the archive would free nothing. So the archive is kept, and the space needed is room for every file.</string>
+    <string name="check_kept_not_in_place">This archive can\'t be extracted in place, so it is kept, and the space needed is room for every file.</string>
+    <string name="check_output_grant_lost">HatchZip no longer has access to the folder this extraction writes to. Choose that folder again to continue, or go back and restore the archive.</string>
+    <string name="check_choose_that_folder">This extraction writes to %1$s. Choose that folder to continue.</string>
+    <string name="action_extract">Extract</string>
+    <string name="check_fits">Fits</string>
+    <string name="check_needs_more">Needs %1$s more</string>
+    <string name="check_cannot">Can\'t be extracted</string>
+    <string name="check_password">Password</string>
+    <string name="check_password_needed">Password required</string>
+    <string name="check_password_wrong">Incorrect password.</string>
+
+    <!-- Progress -->
+    <string name="progress_title">Extracting</string>
+    <!-- Percent, bytes out, bytes in all. -->
+    <string name="progress_bytes">%1$s, %2$s of %3$s</string>
+    <string name="progress_amount">%1$s of %2$s</string>
+    <!-- Files out, files in all; the form follows the second. -->
+    <plurals name="progress_files">
+        <item quantity="one">%1$d of %2$d file</item>
+        <item quantity="other">%1$d of %2$d files</item>
+    </plurals>
+    <string name="progress_freed">%1$s freed</string>
+    <string name="progress_into">Into %1$s</string>
+    <string name="action_pausing">Pausing</string>
+    <string name="action_pause">Pause</string>
+    <string name="progress_paused">Paused. Continue it from the start screen. Uninstalling the app now would lose the record of this run.</string>
+    <string name="action_done">Done</string>
+    <string name="progress_finished">Finished</string>
+    <string name="progress_stopped">Stopped</string>
+    <string name="progress_failed_hint">What is already out is kept. Continue or restore the archive from the start screen.</string>
+
+    <!-- Notifications -->
+    <string name="notification_paused">Paused. Open HatchZip to continue.</string>
+    <string name="notification_channel">Extraction</string>
+    <!-- Shown after the phone restarts while a run is paused. -->
+    <string name="boot_paused">An extraction is paused. Tap to continue</string>
+    <!-- The channel of that notification, in the system's notification settings. -->
+    <string name="channel_paused">Paused extractions</string>
+
+    <!-- About -->
+    <string name="about_title">About</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_summary">Extracts archives in place.</string>
+    <string name="about_permissions">No internet permission, no storage permission.</string>
+    <string name="about_license">Licensed under MIT or Apache-2.0.</string>
+    <string name="about_thanks">Thanks</string>
+    <!-- The name is @Xnick417x, twice. -->
+    <string name="about_credits">Hatch, an unofficial Android port of HatchZip by %1$s, showed early that the engine runs on Android. %1$s also ran the storage probes on two phones that this app is designed on.</string>
+    <string name="about_licenses">Open-source licences</string>
+    <string name="about_licenses_intro">The app includes these libraries, each under the licence shown.</string>
+    <string name="about_rust">Rust crates</string>
+    <string name="about_android_libs">Android and Kotlin libraries</string>
+    <string name="about_license_texts">Licence texts</string>
+
+    <!-- After a part of a split set (game.7z.001, game.z01) is picked. %1$s is its file name. -->
+    <string name="split_folder_title">%1$s is one part of an archive</string>
+    <string name="split_folder_text">Choose the folder that holds every part of it. HatchZip opens them all through that folder, extracts them in place and deletes each part once it is emptied. The folder access is given back when the extraction ends.</string>
+    <string name="split_folder_choose">Choose folder</string>
+    <string name="split_folder_cancel">Cancel</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Extract without the extra space</string>
+    <string name="home_hero_description">Files move from the archive into a folder while the archive shrinks, so the storage used stays about the same.</string>
+    <string name="home_how">How it works</string>
+    <string name="home_step_pick">Pick a zip, 7z or tar archive.</string>
+    <string name="home_step_check">See how much space it needs before anything changes.</string>
+    <string name="home_step_extract">Files come out one by one while the archive shrinks, until nothing is left of it.</string>
+    <string name="check_compare_hatchzip">HatchZip needs</string>
+    <string name="check_compare_other">Another app would need</string>
+    <string name="check_free_up">Free up space</string>
+    <string name="details">Details</string>
+    <string name="progress_paused_title">Paused</string>
+    <string name="label_archive">Archive left</string>
+    <string name="label_files">Files out</string>
+    <string name="progress_got_back">Space you got back</string>
+    <string name="action_open_folder">Open folder</string>
+    <string name="check_archive_removed">The archive is removed as it empties, so its space comes back.</string>
+    <string name="check_archive_kept">The archive is kept as it is.</string>
+    <string name="progress_archive_removed">The archive was removed.</string>
+    <string name="progress_archive_kept">The archive was kept.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
 </resources>

@@ -1,12 +1,59 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+/// The preview directory belongs to this user and the file is read-only.
+pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+
+    tempfile::Builder::new()
+        .prefix(crate::open_entry::PREVIEW_PREFIX)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+pub(crate) fn mark_preview_readonly(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
+}
+
+pub(crate) fn remove_preview_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+pub(crate) fn remove_preview_dir(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
+}
+
+pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    open::that_detached(path).context("opening the preview in its default app")
+}
+
+pub(crate) fn copy_download_mark(_archive: &Path, _entry: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
+/// Characters an entry name can't hold here. Only `/` and NUL are special,
+/// and the path is already split on `/`, so `notes: 2024.txt` is a plain name.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &[];
 
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Files;
 
-/// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo, Thunar).
+/// The file managers hatchzip-shell knows (Dolphin, GNOME Files, Nemo,
+/// Thunar, Caja, PCManFM-Qt).
 pub fn shell_menu() -> bool {
     true
 }
+
+/// Nothing registers the menu entries again when the app is updated, so
+/// the app adds the ones a newer version has when it starts.
+pub const REPAIRS_SHELL_MENU: bool = true;
+
+/// Whether stderr reaches the user, or at least a terminal or log.
+pub const HAS_CONSOLE: bool = true;
 
 /// The menu bar is drawn inside the window here, so the content gets an
 /// edge under it.
@@ -68,11 +115,28 @@ pub fn shown_path(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// File managers hand over the whole selection at once (`%F`), so the queue
+/// only has to take right-clicks made while a window is running.
+pub const ONE_PROCESS_PER_FILE: bool = false;
+
+/// The right-click queue's lock and job files, next to the settings, which
+/// only this user can write.
+pub fn queue_dir() -> Option<PathBuf> {
+    Some(config_dir()?.join("queue"))
+}
+
 /// `$XDG_CONFIG_HOME/hatchzip`, or `~/.config/hatchzip`.
 pub fn config_dir() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(d) => PathBuf::from(d),
-        None => std::env::home_dir()?.join(".config"),
+    config_dir_from(std::env::var_os("XDG_CONFIG_HOME"), std::env::home_dir())
+}
+
+/// The XDG base directory spec says a relative `XDG_CONFIG_HOME` is invalid
+/// and must be ignored. Taken as is, it would put the settings under
+/// whatever folder the app was started from.
+fn config_dir_from(var: Option<OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    let base = match var.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        Some(d) => d,
+        None => home?.join(".config"),
     };
     Some(base.join("hatchzip"))
 }
@@ -80,6 +144,13 @@ pub fn config_dir() -> Option<PathBuf> {
 /// File managers pass the files as arguments here, so there is nothing to
 /// listen for.
 pub fn forward_opened_files(_on_open: impl Fn(PathBuf) + 'static) {}
+
+/// Renames `from` to `to` unless something is at `to`. Only the Finder's
+/// file promises need it, so the check before the move is enough here.
+#[allow(dead_code)]
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    super::rename_checked(from, to)
+}
 
 /// winit has no way to start a drag from the window here, on X11 or
 /// Wayland, so rows can't be dragged out; "Extract selected…" does it.
@@ -92,6 +163,10 @@ pub const DRAG_LIMIT: Option<u64> = None;
 pub fn drag_out(_window: &slint::Window, _drag: crate::drag::Drag) -> bool {
     false
 }
+
+/// No progress on the launcher here: the desktops that show one each want
+/// their own D-Bus interface. The end of a run still marks the window urgent.
+pub fn show_progress(_window: &slint::Window, _shown: crate::progress::Indicator) {}
 
 #[cfg(test)]
 mod tests {
@@ -128,6 +203,28 @@ mod tests {
 
         assert!(!runs_from_appimage(None, Some(mount), Some(inside)));
         assert!(!runs_from_appimage(Some(appimage), Some(mount), None));
+    }
+
+    #[test]
+    fn only_an_absolute_xdg_config_home_counts() {
+        let home = Some(PathBuf::from("/home/sam"));
+        let fallback = Some(PathBuf::from("/home/sam/.config/hatchzip"));
+        assert_eq!(
+            config_dir_from(Some("/srv/conf".into()), home.clone()),
+            Some(PathBuf::from("/srv/conf/hatchzip"))
+        );
+        assert_eq!(config_dir_from(Some("conf".into()), home.clone()), fallback);
+        assert_eq!(
+            config_dir_from(Some("./conf".into()), home.clone()),
+            fallback
+        );
+        assert_eq!(config_dir_from(Some("".into()), home.clone()), fallback);
+        assert_eq!(config_dir_from(None, home), fallback);
+        assert_eq!(config_dir_from(Some("conf".into()), None), None);
+        assert_eq!(
+            config_dir_from(Some("/srv/conf".into()), None),
+            Some(PathBuf::from("/srv/conf/hatchzip"))
+        );
     }
 
     #[test]

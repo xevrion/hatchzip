@@ -500,7 +500,8 @@ fn an_oversized_header_record_is_refused_before_it_is_read() {
     let tmp = TempDir::new().unwrap();
     let big = vec![b'a'; 1 << 20];
     for kind in [b'L', b'K', b'x', b'g'] {
-        // A global pax record is an entry of its own, so only its data counts.
+        // A global pax record is an entry of its own; its header block and
+        // its data count toward the cap.
         let record = if kind == b'g' {
             [&big[..], b"a"].concat()
         } else {
@@ -583,6 +584,57 @@ fn a_long_name_record_then_the_end_marker_at_the_start_is_damage() {
     let run = pipe(&junk, &tmp.path().join("junk"), &[], &[]);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(stderr(&run).contains("not a tar"), "{}", stderr(&run));
+}
+
+#[test]
+fn hard_links_on_fallback_path_go_only_to_files_this_run_wrote() {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut add = |name: &str, kind: tar::EntryType, data: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_mode(0o644);
+        if matches!(kind, tar::EntryType::Link | tar::EntryType::Symlink) {
+            h.set_size(0);
+            b.append_link(&mut h, name, std::str::from_utf8(data).unwrap())
+                .unwrap();
+        } else {
+            h.set_size(data.len() as u64);
+            b.append_data(&mut h, name, data).unwrap();
+        }
+    };
+    add("src.txt", tar::EntryType::Regular, b"hello");
+    add("l1", tar::EntryType::Link, b"src.txt");
+    add("chain", tar::EntryType::Link, b"l1");
+    add("pre", tar::EntryType::Link, b"existing.txt");
+    add("sym", tar::EntryType::Symlink, b"../secret.txt");
+    add("hl", tar::EntryType::Link, b"sym");
+    let tar = b.into_inner().unwrap();
+
+    for extra_env in [
+        vec![("HATCHZIP_PIPE_UNSUPPORTED", "1")],
+        vec![
+            ("HATCHZIP_PIPE_UNSUPPORTED", "1"),
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+        ],
+    ] {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("secret.txt"), b"outside").unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("existing.txt"), b"someone else's").unwrap();
+
+        let run = pipe(&tar, &out, &[], &extra_env);
+        assert_ok(&run);
+        assert_eq!(fs::read(out.join("l1")).unwrap(), b"hello", "{extra_env:?}");
+        assert!(!out.join("chain").exists(), "{extra_env:?}");
+        assert!(!out.join("pre").exists(), "{extra_env:?}");
+        assert!(!out.join("hl").exists(), "{extra_env:?}");
+        assert!(
+            stdout(&run).contains("Did not make 3 hard links"),
+            "{extra_env:?}\n{}",
+            stdout(&run)
+        );
+    }
 }
 
 /// Linux writes each file with no name and links it into place

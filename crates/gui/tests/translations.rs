@@ -302,8 +302,10 @@ fn bundled_hindi_and_english_fallback() {
     );
     window.hide().unwrap();
     if let Some(dir) = std::env::var_os("HATCHZIP_TRANSLATION_SHOTS") {
-        for language in ["en", "hi"] {
-            slint::select_bundled_translation(language).unwrap();
+        // Arabic is drawn right to left: `locale::select` sets the layout
+        // direction each window picks up when it is built.
+        for language in ["en", "hi", "ar"] {
+            hatchzip_gui::locale::select(Some(language));
             let preview = main_window::build(
                 Some(dir_path.join("sample.zip")),
                 &drops,
@@ -325,7 +327,83 @@ fn bundled_hindi_and_english_fallback() {
                     std::path::Path::new(&dir).join(format!("{language}-{tag}.png")),
                 );
             }
+            // The filter box with a match and with none.
+            for (tag, query) in [("filter", "one"), ("filter-none", "zzz")] {
+                preview.set_filter_text(query.into());
+                preview.invoke_filter_entries(query.into());
+                snapshot(
+                    preview.window(),
+                    std::path::Path::new(&dir).join(format!("{language}-{tag}.png")),
+                );
+            }
+            preview.set_filter_text("".into());
+            preview.invoke_filter_entries("".into());
+            preview.invoke_open_settings();
+            let settings = main_window::settings_window().expect("Settings opens");
+            settings
+                .window()
+                .set_size(slint::LogicalSize::new(720.0, 520.0));
+            for section in [0, 1] {
+                settings.set_section(section);
+                snapshot(
+                    settings.window(),
+                    std::path::Path::new(&dir).join(format!("{language}-settings-{section}.png")),
+                );
+            }
+            settings.hide().unwrap();
+            preview.invoke_about();
+            let about = main_window::about_window().expect("About opens");
+            snapshot(
+                about.window(),
+                std::path::Path::new(&dir).join(format!("{language}-about.png")),
+            );
+            about.hide().unwrap();
+            // The pack screen for a small folder, then with removing chosen
+            // for the checkbox's warning.
+            let folder = dir_path.join("photos");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("one.txt"), b"hello").unwrap();
+            main_window::answer_folder_picker(move || Some(folder.clone()));
+            preview.invoke_pack_folder();
+            let weak = preview.as_weak();
+            wait_until("the pack plan", move || {
+                weak.upgrade().is_some_and(|w| {
+                    w.get_screen() == Screen::Pack
+                        && w.get_pack().phase == hatchzip_gui::PackPhase::Idle
+                })
+            });
+            for remove in [false, true] {
+                preview.set_pack_remove(remove);
+                snapshot(
+                    preview.window(),
+                    std::path::Path::new(&dir).join(format!(
+                        "{language}-pack{}.png",
+                        if remove { "-remove" } else { "" }
+                    )),
+                );
+            }
+            preview.set_pack_remove(false);
             preview.hide().unwrap();
+            let (task, start) = hatchzip_gui::task_window::build(
+                hatchzip_gui::args::TaskArgs {
+                    kind: hatchzip_gui::args::TaskKind::Test,
+                    archives: vec![dir_path.join("sample.zip")],
+                    keep_archive: false,
+                },
+                Settings::default(),
+            )
+            .unwrap();
+            start();
+            let weak = task.as_weak();
+            wait_until("the test in the task window", move || {
+                weak.upgrade()
+                    .is_some_and(|w| w.get_task().phase == hatchzip_gui::Phase::Done)
+            });
+            snapshot(
+                task.window(),
+                std::path::Path::new(&dir).join(format!("{language}-task.png")),
+            );
+            task.hide().unwrap();
         }
     }
     // GB is deliberately absent from the catalog and falls back to English.

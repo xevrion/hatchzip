@@ -894,8 +894,18 @@ fn duplicate_zip() -> Vec<u8> {
 fn zip_duplicate_names_are_refused() {
     let tmp = TempDir::new().unwrap();
     let archive = write(tmp.path(), "collision.zip", duplicate_zip());
+    // Listing shows the archive and says extraction refuses it.
     let list = hatchzip(&["list", archive.to_str().unwrap()], &[]);
-    assert!(!list.status.success());
+    let said = String::from_utf8_lossy(&list.stdout);
+    assert_ok(&list);
+    assert!(said.contains("dup.txt"), "{said}");
+    assert!(
+        said.contains("note: 'dup.txt' appears more than once in the archive")
+            && said.contains("HatchZip does not extract it"),
+        "{said}"
+    );
+    let test = hatchzip(&["test", archive.to_str().unwrap()], &[]);
+    assert!(!test.status.success());
     assert_refused(&archive, "'dup.txt' appears more than once in the archive");
 }
 
@@ -1208,6 +1218,152 @@ fn an_unfinished_link_copy_is_made_again() {
     assert!(!archive.exists());
 }
 
+/// The copy is given its name by first taking it with an empty file on
+/// FAT and exFAT. A run stopped before the rename leaves that empty file at
+/// the link's name, with the finished copy under the part name, and the
+/// next run takes both as its own. An empty file with no such copy beside
+/// it may be another program's, and is kept.
+#[test]
+fn an_empty_file_left_at_a_link_name_is_replaced_by_the_link() {
+    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    fs::write(out.join("h.hatchzip-part"), linked_bytes()).unwrap();
+    fs::File::create(out.join("h")).unwrap();
+    assert_ok(&extract(&archive, &out, &copy));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!out.join("h.hatchzip-part").exists());
+    assert!(!archive.exists());
+
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    fs::File::create(out.join("h")).unwrap();
+    let run = extract(&archive, &out, &copy);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("a file of yours is already there"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(out.join("h")).unwrap(), b"");
+}
+
+/// A hard link's copy is flushed before it takes the link's name, as an
+/// extracted file is. The batch flush may not cover it: the copy can be on
+/// another mount below the output. A copy whose flush failed must not have
+/// the name, or a power cut could leave the name holding bytes the next
+/// run does not accept as its own.
+#[test]
+fn a_link_copy_is_flushed_before_it_takes_its_name() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let journal = side_files(&archive)[0].clone();
+    let run = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_FAIL_LINK_COPY_FLUSH", "1"),
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("simulated link copy flush failure"),
+        "{stderr}"
+    );
+    assert!(!out.join("h").exists(), "an unflushed copy took the name");
+    assert!(!out.join("h.hatchzip-part").exists());
+    assert!(journal.exists());
+
+    assert_ok(&extract(&archive, &out, &[("HATCHZIP_NO_HARD_LINKS", "1")]));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!archive.exists());
+}
+
+/// A link's folder on another mount below the output, where a hard link
+/// falls back to a copy with `EXDEV`, is not reached by the batch flush, so
+/// it is flushed on its own before the journal lets the link go. A resume
+/// that finds the copy already made flushes it too.
+#[test]
+fn a_link_folder_on_another_file_system_is_flushed_on_its_own() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    let journal = side_files(&archive)[0].clone();
+    let failing = [
+        ("HATCHZIP_NO_HARD_LINKS", "1"),
+        ("HATCHZIP_LINKS_ON_OTHER_FS", "1"),
+        ("HATCHZIP_FAIL_OTHER_FS_FLUSH", "1"),
+    ];
+    for attempt in ["first run", "resume with the copy in place"] {
+        let run = extract(&archive, &out, &failing);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{attempt}: {stderr}");
+        assert!(
+            stderr.contains("simulated flush failure of"),
+            "{attempt}: {stderr}"
+        );
+        assert!(journal.exists(), "{attempt}");
+        assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    }
+    assert_ok(&extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_LINKS_ON_OTHER_FS", "1"),
+        ],
+    ));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+    assert!(!archive.exists());
+
+    // A folder on the output's own file system, as every one here really
+    // is, is left to the batch flush: the failing flush is never reached.
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = crashed_before_links(tmp.path());
+    assert_ok(&extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_FAIL_OTHER_FS_FLUSH", "1"),
+        ],
+    ));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+}
+
+/// Windows writes a symbolic link as a small text file, under the part name
+/// and then renamed, and flushes it before the rename as well. A symbolic
+/// link elsewhere holds no data to flush.
+#[test]
+fn a_text_link_is_flushed_before_it_takes_its_name() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "links.tar",
+        tar_bytes(&[Tar::File("a.txt", b"target\n"), Tar::Symlink("s", "a.txt")]),
+    );
+    let out = tmp.path().join("out");
+    let fail = [("HATCHZIP_FAIL_LINK_COPY_FLUSH", "1")];
+    let run = extract(&archive, &out, &fail);
+    if !cfg!(windows) {
+        assert_ok(&run);
+        return;
+    }
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("simulated link copy flush failure"),
+        "{stderr}"
+    );
+    assert!(!out.join("s").exists(), "an unflushed link took the name");
+    assert!(!out.join("s.hatchzip-part").exists());
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("s")).unwrap(), b"a.txt");
+    assert!(!archive.exists());
+}
+
 fn linked_bytes() -> Vec<u8> {
     (0..200_000u32).map(|i| (i % 251) as u8).collect()
 }
@@ -1240,13 +1396,12 @@ fn crashed_before_links(dir: &Path) -> (PathBuf, PathBuf) {
     (archive, out)
 }
 
-/// One name past 255 bytes, counting the `.hatchzip-part` it is written
-/// under first, can't be created anywhere.
+/// One name past 255 bytes can't be created anywhere.
 #[test]
 fn a_name_longer_than_the_file_system_allows_is_refused_up_front() {
     let tmp = TempDir::new().unwrap();
     let mut z = ZipWriter::new(Cursor::new(Vec::new()));
-    z.start_file(format!("game/{}.txt", "n".repeat(240)), stored())
+    z.start_file(format!("game/{}.txt", "n".repeat(252)), stored())
         .unwrap();
     z.write_all(b"long\n").unwrap();
     z.start_file("game/a.pak", stored()).unwrap();
@@ -1477,22 +1632,33 @@ fn android_refuses_an_archive_with_a_symbolic_link() {
     );
 }
 
+/// Names shared storage refuses come out under names it takes, from a tar
+/// read entry by entry and from a compressed one read as a stream.
 #[cfg(unix)]
 #[test]
-fn android_refuses_names_its_storage_cannot_create() {
-    for name in [
-        "a:b.txt",
-        "what?.txt",
-        "star*.txt",
-        "q\"q.txt",
-        "p|q.txt",
-        "dir./x.txt",
-        "end.",
+fn android_renames_names_its_storage_cannot_create() {
+    for (name, safe) in [
+        ("a:b.txt", "a\u{ff1a}b.txt"),
+        ("what?.txt", "what\u{ff1f}.txt"),
+        ("star*.txt", "star\u{ff0a}.txt"),
+        ("q\"q.txt", "q\u{ff02}q.txt"),
+        ("p|q.txt", "p\u{ff5c}q.txt"),
+        ("dir./x.txt", "dir/x.txt"),
+        ("end.", "end"),
     ] {
-        let tmp = TempDir::new().unwrap();
-        let bytes = tar_bytes(&[Tar::File(name, b"x\n")]);
-        let archive = write(tmp.path(), "names.tar", bytes);
-        assert_refused_as_on_android(&archive, "cannot be created at this location");
+        for gz in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let bytes = tar_bytes(&[Tar::File(name, b"x\n")]);
+            let (file, bytes) = match gz {
+                false => ("names.tar", bytes),
+                true => ("names.tar.gz", gzip(&bytes)),
+            };
+            let archive = write(tmp.path(), file, bytes);
+            let out = tmp.path().join("out");
+            assert_ok(&extract(&archive, &out, &[("HATCHZIP_ANDROID_RULES", "1")]));
+            assert_eq!(fs::read(out.join(safe)).unwrap(), b"x\n", "{name} {file}");
+            assert_consumed(&archive);
+        }
     }
 }
 

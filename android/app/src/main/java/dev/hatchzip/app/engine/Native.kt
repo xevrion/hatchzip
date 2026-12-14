@@ -14,11 +14,13 @@ internal object Native {
     @JvmStatic external fun init(stateDir: String): String
 
     /** Takes ownership of [fd], also when it refuses it. */
-    @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String): String
+    @JvmStatic external fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
 
-    @JvmStatic external fun plan(handle: Long, outputDir: String): String
+    /** [password] is "" for none. */
+    @JvmStatic external fun plan(handle: Long, outputDir: String, password: String, otherVolume: Boolean): String
 
-    @JvmStatic external fun start(handle: Long, outputDir: String): String
+    /** [password] and [outputTree] are "" for none. */
+    @JvmStatic external fun start(handle: Long, outputDir: String, password: String, outputTree: String, otherVolume: Boolean): String
 
     @JvmStatic external fun progress(run: String): String
 
@@ -30,5 +32,13 @@ internal object Native {
 
     @JvmStatic external fun restore(run: String): String
 
+    @JvmStatic external fun forget(run: String): String
+
     @JvmStatic external fun release(handle: Long): String
+
+    /** Takes ownership of every descriptor in [parts], a JSON list of `{"fd", "uri", "name"}`. */
+    @JvmStatic external fun openSet(parts: String, treeUri: String, onPrimaryStorage: Boolean): String
+
+    /** [names] is a JSON list of the file names in the picked document's folder. */
+    @JvmStatic external fun volumeNames(picked: String, names: String): String
 }

@@ -76,6 +76,48 @@ msgstr "تم استخراج كل العناصر."
 msgid "This archive is empty."
 msgstr "هذا الأرشيف فارغ."
 
+msgid "Filter by name"
+msgstr "تصفية حسب الاسم"
+
+msgid "No entries match the filter."
+msgstr "لا توجد عناصر تطابق عامل التصفية."
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "قد تُقرأ أسماء الملفات بشكل مختلف بترميز آخر. اختر واحدًا لفتح الأرشيف به."
+
+msgid "File name encoding"
+msgstr "ترميز أسماء الملفات"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "استُخرج هذا الأرشيف جزئيًا، لذا تبقى أسماؤه بالترميز الذي بدأ به الاستخراج."
+
+msgid "Western, DOS (CP437)"
+msgstr "غربي، DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "ياباني (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "صيني مبسط (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "صيني تقليدي (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "كوري (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "سيريلي، DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "سيريلي، Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "يونيكود (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "لا يمكن قراءة أسماء الملفات بهذا الترميز، لذا تبقى معروضة كما كانت."
+
 msgid "Extract to"
 msgstr "الاستخراج إلى"
 
@@ -361,6 +403,9 @@ msgstr "المتبقي من الأرشيف: {}"
 msgid "Waiting for disk"
 msgstr "في انتظار القرص"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "في انتظار مساحة حرة: حرّر {} إضافية للمتابعة. تم حفظ التقدم."
+
 msgid "{}/s, {} remaining"
 msgstr "{0}/s، المتبقي {1}"
 
@@ -550,6 +595,9 @@ msgstr "تُستبدل الملفات الموجودة. يُحتفظ بالنس�
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "يُحتفظ بالملفات الموجودة، ولا يُحتفظ بنسخ الأرشيف منها."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "يُحتفظ بالملفات الموجودة، وتُضاف نسخ الأرشيف بجانبها برقم بعد أسمائها."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "يُعرض كل ملف موجود في الوجهة، مع خيار استبداله أو تخطيه أو الاحتفاظ بكليهما."
 
@@ -610,6 +658,24 @@ msgstr[5] "الأرشيف {0} من {1}. لم يبدأ {2} أرشيف آخر بع
 msgid "Not started: {}."
 msgstr "لم يبدأ بعد: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "اكتمل {0} من {1} أرشيف."
+msgstr[1] "اكتمل {0} من أرشيف واحد."
+msgstr[2] "اكتمل {0} من أرشيفين."
+msgstr[3] "اكتمل {0} من {1} أرشيفات."
+msgstr[4] "اكتمل {0} من {1} أرشيفًا."
+msgstr[5] "اكتمل {0} من {1} أرشيف."
+
+# Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "تعذّر تسليم {} إلى نافذة HatchZip المفتوحة بالفعل، لذا قد لا يُضاف إليها. إن لم يُضَف، فاختر عنصر القائمة نفسه مرة أخرى بعد انتهاء تلك النافذة."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "لم يكتمل: {}. اختيار عنصر القائمة نفسه لأحدها مرة أخرى يستأنفه أو يبيّن سبب توقفه."
+
 msgid "Required: {}. Available: {}."
 msgstr "المطلوب: {0}. المتاح: {1}."
 
@@ -667,6 +733,15 @@ msgstr "لم يُبحث عن أرشيفات إلا في الملفات التي 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "الحد الأقصى للسحب في المرة الواحدة: {}. استخدم «استخراج المحدد…» لأكثر من ذلك."
 
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "تُنشأ النسخة المؤقتة على محرك الأقراص الذي يضم {}. أما «استخراج المحدد…» فيكتب مباشرة في الوجهة دون نسخة مؤقتة."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "مجلد الوجهة الافتراضي {} غير متاح. صِل محرك الأقراص الخاص به أو اختر مجلدًا آخر."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "مجلد الوجهة الافتراضي {} غير متاح. صِل محرك الأقراص الخاص به أو اختر مجلدًا آخر في الإعدادات."
+
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "لا يزال استخراج العناصر المسحوبة من الأرشيف جاريًا. حاول مرة أخرى بعد انتهائه."
 
@@ -677,11 +752,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "لإظهارها، حددها مرة واحدة من «إجراءات سريعة» ثم «تخصيص…» في Finder."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "تحديد جزء RAR رقم {}"
+msgid "Select part {}"
+msgstr "تحديد الجزء {}"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "لا يزال جزء RAR رقم {} مفقودًا. أعد فتح الأرشيف للمحاولة مرة أخرى."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "لا يزال الجزء {} مفقودًا. أعد فتح الأرشيف للمحاولة مرة أخرى."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "الملف {0} ليس الجزء {1}. أعد فتح الأرشيف وحدّد ذلك الجزء."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "لا يُقرأ الأرشيف كاملًا بدون الجزء {}. إن كان هذا الجزء موجودًا، فأعد فتح الأرشيف وحدّده."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "اكتمل الاستخراج باستثناء العناصر التالفة."
@@ -874,3 +955,12 @@ msgstr "طلب الدعم بعد استخراج كبير"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "سطر واحد أسفل النتيجة بعد أن يحرر الاستخراج 5 GB أو أكثر، مرة واحدة كل 30 يومًا على الأكثر. لا يفتح صفحة الرعاية إلا عند النقر عليه."
+
+msgid "Open from archive…"
+msgstr "فتح من الأرشيف…"
+
+msgid "Preparing a temporary copy…"
+msgstr "جارٍ إعداد نسخة مؤقتة…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "تعذر فتح نسخة مؤقتة. لم يتغير الأرشيف."

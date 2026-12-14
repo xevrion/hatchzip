@@ -11,10 +11,10 @@ both read on 2026-12-11.
 | Asset | Required | Have | Status |
 |---|---|---|---|
 | App icon, 512 x 512 | Yes | `assets/icon/png/hatchzip-512.png` | Needs a full-square variant |
-| Feature graphic, 1024 x 500 | Yes | `site/img/og.png` is 1200 x 630 | To make |
-| Phone screenshots, 2 to 8 | Yes | None (the app is not built) | To capture from the test build |
+| Feature graphic, 1024 x 500 | Yes | `feature-graphic.png` from `feature-graphic.svg` | Made; check in the console preview |
+| Phone screenshots, 2 to 8 | Yes | `screenshots.sh`, run by the play screenshots workflow | Captured as an artifact, not committed |
 | Tablet / Chromebook screenshots | No | None | Skip for milestone 1 |
-| Launcher icon inside the app (adaptive) | For the app, not the listing | The SVG | App work in milestone 1 |
+| Launcher icon inside the app (adaptive) | For the app, not the listing | `android/app/src/main/res/mipmap-anydpi-v26/` | Made |
 
 ## App icon
 
@@ -66,14 +66,17 @@ fills the height, and it says "cargo install hatchzip" and "Windows, macOS and
 Linux", which is wrong for the Android listing. No source file for it is in
 the repo.
 
-To make: `packaging/play/feature-graphic.png`, 1024 x 500, no alpha, in the
-same style as `og.png`:
+Made: [feature-graphic.png](feature-graphic.png), 1024 x 500, 24-bit PNG
+without alpha, rendered from [feature-graphic.svg](feature-graphic.svg) by
+[make-feature-graphic.sh](make-feature-graphic.sh) (`rsvg-convert` and
+ImageMagick):
 
-- `#fafafa` background, the icon and the word HatchZip in the same font as
-  `og.png`, one line under it: "Extract archives in place, on your phone."
-- Keep the logo and the line centred, with room around them, and check the
-  listing preview in Play Console before publishing.
-- Keep its source (an SVG or HTML) next to the PNG so it can be changed.
+- `#fafafa` background, the icon at 12x (so its edges stay on whole pixels),
+  the word HatchZip, and one line under it: "Extract archives in place, on
+  your phone."
+- The text is set in the system's Helvetica or Arial; `og.png` has no source
+  in the repo, so its font could not be matched exactly.
+- Check the listing preview in Play Console before publishing.
 
 ## Phone screenshots
 
@@ -98,20 +101,25 @@ be 9:16):
 4. **Done**: the finished run with "Open folder".
 
 Optional fifth: the Check screen for an archive that does not fit ("Needs X
-more"), which shows the point of the app.
+more"), which shows the point of the app. Not captured yet.
 
-How:
+How it is done: [screenshots.sh](screenshots.sh), which the **play
+screenshots** workflow (`.github/workflows/play-screenshots.yml`) runs on an
+Android 16 emulator, on demand (workflow_dispatch) only.
 
-- Capture with `adb exec-out screencap -p > 01-start.png`, during a run of
-  `hatchzip-android-ctl` on archives it generates (`generate`, `open`,
-  `extract`), so the names and sizes are real output, not mock-ups.
-- Name the archive something plain (`photos-2024.zip`, `project-backup.7z`),
-  never a game, film or other brand.
-- Light theme, English, status bar clean (`adb shell settings put global
-  sysui_demo_allowed 1` and demo mode for a fixed time and full battery).
-- Remove the alpha channel before upload; `screencap` writes RGBA PNGs.
-- Store them in `packaging/play/screenshots/`, named like
-  `packaging/msstore/screenshots/` (`01-start-en-light.png`).
+- It sets the screen to 1080 x 1920 at 420 dpi and puts the status bar in
+  demo mode (10:00, full battery, no notification icons).
+- It stages `photos-2024.zip` (1,200 MiB of zeros) in
+  `Download/hatchzip-verify` and runs the instrumented `WalkTest` on it,
+  which picks it through the real system picker and takes the Start, Check
+  and finished screens. The script catches the Progress screen itself, a few
+  seconds into the run.
+- The debug build runs FakeEngine, so the Progress numbers are the fake's,
+  not a measurement. The Start screen shows no paused run.
+- It removes the alpha channel and checks each file is 1080 x 1920. The
+  workflow uploads them as the `play-screenshots` artifact, named
+  `phoneScreenshots/01-start-en-light.png` and so on, with the feature
+  graphic. They are not committed.
 - Captions or frames around the screenshots: none. Plain screens, like the
   Microsoft Store set.
 
@@ -124,10 +132,22 @@ tablet layout.
 
 ## Launcher icon inside the app
 
-Not a listing asset, but the same drawing: the app's own icon is an
-Android adaptive icon (a foreground and a background layer, plus a
-monochrome layer for themed icons on Android 13 and later). It is made in
-`android/app/src/main/res/` from `assets/icon/hatchzip.svg` as a vector
-drawable when the app skeleton is built. Check its safe zone against
-Android's adaptive icon guide then; the desktop icon's edge-to-edge drawing
-needs the same inset as the Play icon.
+Not a listing asset, but the same drawing, and the same `#fafafa`
+background the Play icon above and the feature graphic use, so the three
+match. The app's icon is an Android adaptive icon,
+`android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml` (and
+`ic_launcher_round.xml`, the same layers), made of vector drawables in
+`res/drawable/`:
+
+- `ic_launcher_background.xml`: `#fafafa`.
+- `ic_launcher_foreground.xml`: `assets/icon/hatchzip.svg` at 2.75 dp a grid
+  unit, 44 dp square, centred on the 108 dp canvas. That is 11 px a unit at
+  xxxhdpi, so the edges stay on whole pixels there, and the drawing's corners
+  are 31 dp from the centre, inside the 66 dp circle every launcher mask
+  keeps.
+- `ic_launcher_monochrome.xml`: the same shape in one colour with the letters
+  cut out, for themed icons on Android 13 and later.
+
+minSdk is 30, so `anydpi-v26` covers every device and there are no PNG
+mipmaps. The notification icon, `res/drawable/ic_stat_hatchzip.xml`, is
+`assets/icon/hatchzip-24.svg` in white with the letters cut out.

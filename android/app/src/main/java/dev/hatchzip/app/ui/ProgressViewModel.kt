@@ -16,7 +16,9 @@ data class ProgressState(
     val outputDir: String,
     val progress: Progress,
     val pausing: Boolean = false,
-    val message: String? = null,
+    val message: Message? = null,
+    /** The archive's size when the run began; 0 when unknown. */
+    val archiveBytes: Long = 0,
 )
 
 /**
@@ -27,13 +29,13 @@ class ProgressViewModel(
     private val runs: RunController,
     private val run: StartedRun,
 ) : ViewModel() {
-    private val initial = ProgressState(run.displayName, run.outputDir, Progress(RunState.Running, 0, 0, 0, 0, 0))
+    private val initial = ProgressState(run.displayName, run.outputDir, Progress(RunState.Running, 0, 0, 0, 0, 0), archiveBytes = run.archiveBytes)
 
     val state: StateFlow<ProgressState> = runs.state
         .map { active -> active?.takeIf { it.run.run == run.run }?.let(::toState) ?: initial }
         .stateIn(viewModelScope, SharingStarted.Eagerly, runs.state.value?.takeIf { it.run.run == run.run }?.let(::toState) ?: initial)
 
-    private fun toState(a: ActiveRun) = ProgressState(a.run.displayName, a.run.outputDir, a.progress, a.pausing, a.message)
+    private fun toState(a: ActiveRun) = ProgressState(a.run.displayName, a.run.outputDir, a.progress, a.pausing, a.message, a.run.archiveBytes)
 
     fun pause() {
         if (runs.state.value?.run?.run == run.run) runs.pause()

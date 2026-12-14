@@ -3,8 +3,9 @@ package dev.hatchzip.app
 import dev.hatchzip.app.engine.UnfinishedRun
 
 /**
- * Where an archive extracts to: `Download/HatchZip/<archive name>/`
- * (docs/android.md, "Output folder").
+ * Where an archive extracts to: `Download/HatchZip/<archive name>/`, or
+ * `<archive name>/` inside a folder the person chose (docs/android.md,
+ * "Output folder").
  *
  * An unfinished run of the same document keeps the folder it started in. Any
  * other folder already there gets a number, `photos (2)`, so a new
@@ -16,14 +17,19 @@ import dev.hatchzip.app.engine.UnfinishedRun
  * archive is touched (the bridge, like session::retarget on the desktop).
  */
 class OutputFolder(private val parent: String, private val exists: (String) -> Boolean) {
-    fun choose(documentUri: String, displayName: String, runs: List<UnfinishedRun>): String {
+    /**
+     * The folder for [displayName] inside [inside], `Download/HatchZip`
+     * unless the person chose another ([ChosenFolder.path]).
+     */
+    fun choose(documentUri: String, displayName: String, runs: List<UnfinishedRun>, inside: String = parent): String {
         runs.firstOrNull { it.documentUri == documentUri }?.let { return it.outputDir }
         val base = folderName(displayName)
         // Shared storage may be case-insensitive (Samsung's is), so a run's
         // folder is matched without case too.
         val claimed = runs.map { it.outputDir.lowercase() }.toSet()
-        return sequenceOf("$parent/$base")
-            .plus(generateSequence(2) { it + 1 }.map { "$parent/$base ($it)" })
+        val dir = inside.trimEnd('/')
+        return sequenceOf("$dir/$base")
+            .plus(generateSequence(2) { it + 1 }.map { "$dir/$base ($it)" })
             .first { !exists(it) && it.lowercase() !in claimed }
     }
 

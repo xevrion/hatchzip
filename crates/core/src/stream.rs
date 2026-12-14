@@ -28,7 +28,7 @@
 //! other. Whether a run does this is decided once, before anything is
 //! written; `docs/design/stream-batch-flush.md` has the reasoning.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -181,7 +181,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         })?;
         Ok(links_and_folders)
     });
-    let (links, made) = match read {
+    let (links, made, written) = match read {
         Ok(v) => v,
         Err(e) => return Err(stopped(e, &done)),
     };
@@ -189,8 +189,16 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         finish_unnamed(unnamed, &links, &made, out, &mut done).map_err(|e| stopped(e, &done))?;
         return Ok(done);
     }
-    engine::make_links(&links, out).map_err(|e| stopped(e, &done))?;
-    done.links = links.len() as u64;
+    let mut allowed = Vec::with_capacity(links.len());
+    for link in links {
+        if link.hard && !written.contains(&link.target) {
+            done.not_linked.push(link.path);
+        } else {
+            allowed.push(link);
+        }
+    }
+    engine::make_links(&allowed, out).map_err(|e| stopped(e, &done))?;
+    done.links = allowed.len() as u64;
     folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
 }
@@ -252,6 +260,12 @@ fn stopped(e: anyhow::Error, done: &Streamed) -> anyhow::Error {
     if e.is::<Damaged>() {
         return Damaged(anyhow!("{e:#}. {note}")).into();
     }
+    if let Some(large) = e.downcast_ref::<HeaderTooLarge>() {
+        return HeaderTooLarge {
+            after: format!("{}. {note}", large.after),
+        }
+        .into();
+    }
     // What stopped the run reads first, then what it left.
     anyhow!("{e:#}. {note}")
 }
@@ -280,9 +294,10 @@ fn read_entries(
     keep_free: u64,
     done: &mut Streamed,
     unnamed: &mut Option<Unnamed>,
-) -> Result<(Vec<Link>, Vec<folders::Folder>)> {
+) -> Result<(Vec<Link>, Vec<folders::Folder>, HashSet<PathBuf>)> {
     let mut links = Vec::new();
     let mut made = HashMap::new();
+    let mut written = HashSet::new();
     let mut seen = Seen::default();
     let mut headers = Vec::new();
     let mut first = true;
@@ -307,14 +322,18 @@ fn read_entries(
                 .next()
                 .ok_or_else(|| Damaged(anyhow!("reading the tar headers: an entry is incomplete")))?
                 .map_err(|err| {
-                    if first {
+                    if first && !valid_header(&headers) {
                         not_a_tar(err)
                     } else {
                         Damaged(anyhow!("reading the tar headers: {err}")).into()
                     }
                 })?;
-            if e.header().entry_type().is_pax_global_extensions() && e.size() > MAX_HEADER {
-                bail!("reading the tar headers: a global pax record exceeds 1 MiB");
+            // A pax record whose lengths don't add up is a broken tar; left to
+            // `describe`, it would read as some other failure.
+            if let Some(records) = e.pax_extensions().map_err(broken_header)? {
+                for r in records {
+                    r.map_err(broken_header)?;
+                }
             }
             first = false;
             let mut at = Run {
@@ -323,6 +342,7 @@ fn read_entries(
                 done: &mut *done,
                 links: &mut links,
                 made: &mut made,
+                written: &mut written,
                 seen: &mut seen,
                 unnamed: unnamed.as_mut(),
             };
@@ -332,7 +352,7 @@ fn read_entries(
         let read = counted.read;
         skip_rest(input, size, read)?;
     }
-    Ok((links, made.into_values().flatten().collect()))
+    Ok((links, made.into_values().flatten().collect(), written))
 }
 
 fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
@@ -346,23 +366,31 @@ fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
 /// long-name, long-link and pax records with their data, then the entry's
 /// own header. [`group`] refuses records over [`MAX_HEADER`] before their
 /// data is read, so a stream can't make the run hold an unbounded name in
-/// memory. `false` at the tar's end marker, or where the stream ends.
+/// memory. A global pax record, whose data the tar crate reads from the
+/// stream, counts toward the same limit. `false` at the tar's end marker,
+/// or where the stream ends.
 fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Result<bool> {
     headers.clear();
     loop {
-        // Too many records is refused as such; any other record that does
-        // not add up is a stream that is damaged or cut off.
-        let grouped = group(headers).map_err(|e| {
-            if e.is::<HeaderTooLarge>() {
-                e
-            } else if first && !valid_header(headers) {
-                not_a_tar(format!("{e:#}"))
-            } else {
-                Damaged(e).into()
+        match group(headers).map_err(|e| header_error(e, headers, first))? {
+            Group::Complete => {
+                let last = &headers[headers.len() - 512..];
+                if last[156] == b'g' {
+                    let size = ::tar::Header::from_byte_slice(last)
+                        .entry_size()
+                        .map_err(|e| header_error(e.into(), headers, first))?;
+                    let end =
+                        (headers.len() as u64).saturating_add(size.saturating_add(511) & !511);
+                    if end > MAX_HEADER {
+                        return Err(header_error(
+                            HeaderTooLarge::default().into(),
+                            headers,
+                            first,
+                        ));
+                    }
+                }
+                return Ok(true);
             }
-        })?;
-        match grouped {
-            Group::Complete => return Ok(true),
             Group::End => return Ok(false),
             Group::Need(needed) => {
                 let got = input
@@ -385,6 +413,32 @@ fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Res
             }
         }
     }
+}
+
+/// What a record group that can't be taken is. Input whose first block is
+/// no tar header is not a tar at all. Past that, too many records is
+/// refused as such, but only when the block claiming them is a header, since
+/// a size read from a broken block means nothing; anything else that does
+/// not add up is a stream that is damaged or cut off.
+fn header_error(e: anyhow::Error, headers: &[u8], first: bool) -> anyhow::Error {
+    if first && !valid_header(headers) {
+        return not_a_tar(format!("{e:#}"));
+    }
+    if !e.is::<HeaderTooLarge>() {
+        return Damaged(e).into();
+    }
+    if !valid_header(&headers[headers.len().saturating_sub(512)..]) {
+        return broken_header("a header's checksum does not add up");
+    }
+    e
+}
+
+/// A header record that does not add up, with what to do about it.
+fn broken_header(err: impl std::fmt::Display) -> anyhow::Error {
+    Damaged(anyhow!(
+        "reading the tar headers: {err}. The tar is damaged; download or create it again"
+    ))
+    .into()
 }
 
 /// Whether `held` starts with a tar header block whose checksum adds up,
@@ -444,6 +498,7 @@ struct Run<'a> {
     done: &'a mut Streamed,
     links: &'a mut Vec<Link>,
     made: &'a mut HashMap<PathBuf, Option<folders::Folder>>,
+    written: &'a mut HashSet<PathBuf>,
     seen: &'a mut Seen,
     unnamed: Option<&'a mut Unnamed>,
 }
@@ -548,6 +603,7 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
                 Some(u) => write_unnamed(e, &item, out, u, made, done)?,
                 None => {
                     write_file(e, &item, out, made)?;
+                    run.written.insert(path.clone());
                     done.files += 1;
                     done.bytes += item.size;
                 }
@@ -662,9 +718,7 @@ fn check_name(path: &Path, out: &Path) -> Result<()> {
 }
 
 fn pipe_part(dest: &Path) -> PathBuf {
-    let mut part = dest.as_os_str().to_owned();
-    part.push(PIPE_PART_SUFFIX);
-    PathBuf::from(part)
+    engine::working_path(dest, PIPE_PART_SUFFIX)
 }
 
 /// Records each folder created here so a later header can supply its metadata.
@@ -1166,6 +1220,350 @@ mod tests {
         }
         let zip = sniff(b"PK\x03\x04\x14\x00").unwrap_err().to_string();
         assert!(zip.contains("Save it to a file first"), "{zip}");
+    }
+
+    /// One header block of type `kind` claiming `size` bytes of data.
+    fn block(kind: u8, name: &str, size: u64) -> Vec<u8> {
+        let mut h = ::tar::Header::new_gnu();
+        h.set_entry_type(::tar::EntryType::new(kind));
+        h.set_path(name).unwrap();
+        h.set_mode(0o644);
+        h.set_size(size);
+        h.set_cksum();
+        h.as_bytes().to_vec()
+    }
+
+    /// The same block with a checksum that no longer adds up.
+    fn broken(mut b: Vec<u8>) -> Vec<u8> {
+        b[0] ^= 1;
+        b
+    }
+
+    fn padded(data: &[u8]) -> Vec<u8> {
+        let mut v = data.to_vec();
+        v.resize(data.len().next_multiple_of(512), 0);
+        v
+    }
+
+    fn file(name: &str) -> Vec<u8> {
+        [block(b'0', name, 5), padded(b"hello")].concat()
+    }
+
+    fn run(stream: Vec<u8>) -> (tempfile::TempDir, anyhow::Error) {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let e = extract(io::Cursor::new(stream), &out, 0).expect_err("the stream is refused");
+        (dir, e)
+    }
+
+    fn is_not_a_tar(e: &anyhow::Error) -> bool {
+        !e.is::<Damaged>() && !e.is::<HeaderTooLarge>() && format!("{e:#}").contains("not a tar")
+    }
+
+    #[test]
+    fn a_broken_header_after_a_valid_first_record_is_damage() {
+        let name = "a".repeat(200);
+        let stream = [
+            block(b'L', "././@LongLink", name.len() as u64 + 1),
+            padded(format!("{name}\0").as_bytes()),
+            broken(block(b'0', "f.txt", 5)),
+            padded(b"hello"),
+            vec![0; 1024],
+        ]
+        .concat();
+        let (_dir, e) = run(stream);
+        assert!(e.is::<Damaged>(), "{e:#}");
+    }
+
+    #[test]
+    fn a_broken_first_record_is_not_a_tar_whatever_size_it_claims() {
+        let (_dir, e) = run(broken(block(b'L', "././@LongLink", 1 << 30)));
+        assert!(is_not_a_tar(&e), "{e:#}");
+        // Later in the stream the same record is damage, not a size refusal.
+        let stream = [file("f.txt"), broken(block(b'L', "././@LongLink", 1 << 30))].concat();
+        let (_dir, e) = run(stream);
+        assert!(e.is::<Damaged>(), "{e:#}");
+    }
+
+    #[test]
+    fn a_pax_record_whose_length_does_not_add_up_is_damage() {
+        for kind in [b'x', b'g'] {
+            let record = b"99 comment=ok\n";
+            let stream = [
+                block(kind, "pax", record.len() as u64),
+                padded(record),
+                file("f.txt"),
+                vec![0; 1024],
+            ]
+            .concat();
+            let (_dir, e) = run(stream);
+            assert!(e.is::<Damaged>(), "{}: {e:#}", kind as char);
+        }
+    }
+
+    #[test]
+    fn a_global_pax_record_counts_toward_the_one_cap() {
+        // Each record alone is under the cap, together they are over it. The
+        // stream ends after the global header, so reading its data would
+        // be a cut-off stream instead of the refusal.
+        let near = MAX_HEADER - 1024;
+        let stream = [
+            block(b'L', "././@LongLink", near),
+            vec![b'a'; near as usize],
+            block(b'g', "pax_global_header", near),
+        ]
+        .concat();
+        let (_dir, e) = run(stream);
+        assert!(e.is::<HeaderTooLarge>(), "{e:#}");
+
+        let (_dir, e) = run(block(b'g', "pax_global_header", MAX_HEADER));
+        assert!(e.is::<HeaderTooLarge>(), "{e:#}");
+    }
+
+    #[test]
+    fn an_oversized_record_stays_a_refusal_after_a_written_file() {
+        let stream = [file("f.txt"), block(b'L', "././@LongLink", 1 << 30)].concat();
+        let (dir, e) = run(stream);
+        assert!(e.is::<HeaderTooLarge>(), "{e:#}");
+        let shown = format!("{e:#}");
+        assert!(
+            shown.contains("exceed 1 MiB") && shown.contains("1 file"),
+            "{shown}"
+        );
+        assert_eq!(fs::read(dir.path().join("out/f.txt")).unwrap(), b"hello");
+    }
+
+    /// A file header with `name` as raw bytes, which `set_path` would refuse
+    /// for `..` and absolute names.
+    fn named(name: &[u8], size: u64) -> Vec<u8> {
+        let mut h = ::tar::Header::new_gnu();
+        h.set_entry_type(::tar::EntryType::Regular);
+        h.as_old_mut().name[..name.len()].copy_from_slice(name);
+        h.set_mode(0o644);
+        h.set_size(size);
+        h.set_cksum();
+        h.as_bytes().to_vec()
+    }
+
+    #[test]
+    fn names_that_leave_the_output_folder_are_refused_before_anything_is_written() {
+        for name in [
+            &b"../evil.txt"[..],
+            b"a/../../evil.txt",
+            b"a/b/../../../evil.txt",
+            b"..",
+            b"..\\evil.txt",
+            b"C:/evil.txt",
+            b"C:\\evil.txt",
+        ] {
+            let shown = String::from_utf8_lossy(name);
+            let stream = [named(name, 5), padded(b"hello"), vec![0; 1024]].concat();
+            let (dir, e) = run(stream);
+            let msg = format!("{e:#}");
+            assert!(
+                msg.contains("outside the destination folder"),
+                "{shown}: {msg}"
+            );
+            assert!(!dir.path().join("evil.txt").exists(), "{shown}");
+            assert!(!dir.path().join("out/evil.txt").exists(), "{shown}");
+        }
+    }
+
+    #[test]
+    fn an_absolute_name_lands_inside_the_output_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let stream = [
+            named(b"/hatchzip-abs/f.txt", 5),
+            padded(b"hello"),
+            named(b"//./x/./y.txt", 2),
+            padded(b"hi"),
+            vec![0; 1024],
+        ]
+        .concat();
+        extract(io::Cursor::new(stream), &out, 0).unwrap();
+        assert_eq!(fs::read(out.join("hatchzip-abs/f.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(out.join("x/y.txt")).unwrap(), b"hi");
+        assert!(!Path::new("/hatchzip-abs").exists());
+    }
+
+    #[test]
+    fn check_name_takes_nested_and_dotted_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "f.txt",
+            "a/b/c/d.txt",
+            ".hidden",
+            "a/.config/x",
+            "a..b/c...d",
+            "v1.2.3.tar.gz",
+            "report.hatchzip-part.txt",
+        ] {
+            check_name(Path::new(name), dir.path()).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        }
+    }
+
+    #[test]
+    fn check_name_refuses_working_names_and_overlong_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "f.txt.hatchzip-part",
+            "a/F.HATCHZIP-PART/b.txt",
+            "a/f.hatchzip-pipe",
+        ] {
+            let e = check_name(Path::new(name), dir.path()).expect_err(name);
+            assert!(
+                format!("{e:#}").contains("HatchZip gives a file"),
+                "{name}: {e:#}"
+            );
+        }
+        let long = "a".repeat(300);
+        let e = check_name(Path::new(&long), dir.path()).expect_err("an overlong name");
+        assert!(format!("{e:#}").contains("cannot be created"), "{e:#}");
+    }
+
+    #[test]
+    fn check_name_refuses_a_path_that_resolves_outside_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir_all(&out).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        // Not `create_symlink`: on Windows that writes a text file in place
+        // of the link.
+        if platform::link_folder(&out.join("a"), &elsewhere).is_err() {
+            eprintln!("skipped: this system won't make a folder link here");
+            return;
+        }
+        for name in ["a/f.txt", "a/b/f.txt"] {
+            let e = check_name(Path::new(name), &out).expect_err(name);
+            assert!(format!("{e:#}").contains("is a link"), "{name}: {e:#}");
+        }
+        // The link itself is a name like any other; replacing it is not a
+        // write through it.
+        check_name(Path::new("a"), &out).unwrap();
+        check_name(Path::new("b/f.txt"), &out).unwrap();
+    }
+
+    /// A 512-byte header with `stored` written as its checksum field.
+    fn with_cksum(mut b: Vec<u8>, stored: u32) -> Vec<u8> {
+        b[148..156].copy_from_slice(format!("{stored:06o}\0 ").as_bytes());
+        b
+    }
+
+    fn unsigned_sum(b: &[u8]) -> u32 {
+        b.iter()
+            .enumerate()
+            .map(|(i, x)| u32::from(if (148..156).contains(&i) { b' ' } else { *x }))
+            .sum()
+    }
+
+    #[test]
+    fn valid_header_needs_the_exact_unsigned_checksum() {
+        let good = block(b'0', "f.txt", 5);
+        assert!(valid_header(&good));
+        // More bytes after the header don't matter, fewer than a block do.
+        assert!(valid_header(&[good.clone(), vec![0xFF; 100]].concat()));
+        assert!(!valid_header(&good[..511]));
+        assert!(!valid_header(&[]));
+
+        let sum = unsigned_sum(&good);
+        assert!(valid_header(&with_cksum(good.clone(), sum)));
+        assert!(!valid_header(&with_cksum(good.clone(), sum + 1)));
+        assert!(!valid_header(&with_cksum(good.clone(), sum - 1)));
+        // One flipped bit in the name.
+        assert!(!valid_header(&broken(good)));
+    }
+
+    #[test]
+    fn valid_header_takes_the_unsigned_sum_only() {
+        // Bytes over 0x7F make the signed sum that some old tars wrote
+        // differ from the unsigned one POSIX asks for.
+        let mut b = block(b'0', "f.txt", 5);
+        b[..5].copy_from_slice("\u{e9}t\u{e9}".as_bytes());
+        let unsigned = unsigned_sum(&b);
+        let signed: i64 = b
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                if (148..156).contains(&i) {
+                    i64::from(b' ')
+                } else {
+                    i64::from(*x as i8)
+                }
+            })
+            .sum();
+        let signed = u32::try_from(signed).unwrap();
+        assert_ne!(signed, unsigned);
+        assert!(valid_header(&with_cksum(b.clone(), unsigned)));
+        // The tar crate's reader refuses a signed sum as well, so taking it
+        // here would only turn "not a tar" into "damaged".
+        assert!(!valid_header(&with_cksum(b, signed)));
+    }
+
+    #[test]
+    fn valid_header_refuses_all_zeros() {
+        assert!(!valid_header(&[0; 512]));
+        assert!(!valid_header(&[0; 1024]));
+        // Zeros with a checksum field that sums the eight spaces alone.
+        assert!(!valid_header(&with_cksum(vec![0; 512], 0)));
+    }
+
+    #[test]
+    fn skip_rest_reads_to_the_next_block() {
+        let mut input = io::Cursor::new(vec![7u8; 2048]);
+        skip_rest(&mut input, 5, 5).unwrap();
+        assert_eq!(input.position(), 507);
+        let mut input = io::Cursor::new(vec![7u8; 2048]);
+        skip_rest(&mut input, 1024, 0).unwrap();
+        assert_eq!(input.position(), 1024);
+        let mut input = io::Cursor::new(Vec::new());
+        skip_rest(&mut input, 0, 0).unwrap();
+    }
+
+    #[test]
+    fn skip_rest_on_a_short_stream_is_a_clear_error() {
+        // A reader that hands out one byte at a time and then ends, as a
+        // pipe that was cut off would.
+        struct Trickle(usize);
+        impl Read for Trickle {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 == 0 || buf.is_empty() {
+                    return Ok(0);
+                }
+                self.0 -= 1;
+                buf[0] = 0;
+                Ok(1)
+            }
+        }
+        for available in [0, 1, 300, 511] {
+            let e = skip_rest(&mut Trickle(available), 512, 0).expect_err("cut off");
+            assert!(e.is::<Damaged>(), "{e:#}");
+            assert!(format!("{e:#}").contains("cut off"), "{e:#}");
+        }
+        let e = skip_rest(&mut io::Cursor::new(vec![0; 100]), 5000, 10).expect_err("cut off");
+        assert!(format!("{e:#}").contains("cut off"), "{e:#}");
+
+        struct Failing;
+        impl Read for Failing {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("the pipe broke"))
+            }
+        }
+        let e = skip_rest(&mut Failing, 512, 0).expect_err("a failed read");
+        assert!(e.is::<Damaged>(), "{e:#}");
+        assert!(format!("{e:#}").contains("the pipe broke"), "{e:#}");
+    }
+
+    #[test]
+    fn skip_rest_refuses_sizes_that_do_not_add_up() {
+        let mut input = io::Cursor::new(vec![0; 1024]);
+        for (size, read) in [(u64::MAX, 0), (u64::MAX - 10, 0), (5, 513)] {
+            let e = skip_rest(&mut input, size, read).expect_err("an invalid size");
+            assert!(e.is::<Damaged>(), "{size} {read}: {e:#}");
+            assert!(format!("{e:#}").contains("size is invalid"), "{e:#}");
+        }
+        assert_eq!(input.position(), 0);
     }
 
     #[test]

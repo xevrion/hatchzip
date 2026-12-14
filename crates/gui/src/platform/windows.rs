@@ -1,4 +1,7 @@
 use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read};
 use std::mem::ManuallyDrop;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -20,11 +23,148 @@ use windows::Win32::System::Ole::{
     IDropSource_Impl, OleInitialize, OleUninitialize,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Shell::{DROPFILES, SHCreateDataObject};
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
-use windows_core::{BOOL, HRESULT, implement};
+use windows::Win32::UI::Shell::{
+    DROPFILES, SEE_MASK_NOASYNC, SHCreateDataObject, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SW_SHOWNORMAL, SetTimer};
+use windows_core::{BOOL, HRESULT, PCWSTR, implement};
 
 use crate::drag::Drag;
+
+pub(crate) fn new_preview_dir() -> io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(crate::open_entry::PREVIEW_PREFIX)
+        .tempdir()
+}
+
+pub(crate) fn mark_preview_readonly(path: &Path) -> io::Result<()> {
+    let mut permissions = path.metadata()?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions)
+}
+
+pub(crate) fn remove_preview_file(path: &Path) {
+    if let Ok(meta) = path.metadata() {
+        let readonly = meta.permissions();
+        let mut writable = readonly.clone();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "on Windows this only clears FILE_ATTRIBUTE_READONLY for deletion"
+        )]
+        writable.set_readonly(false);
+        if fs::set_permissions(path, writable).is_ok() && fs::remove_file(path).is_err() {
+            let _ = fs::set_permissions(path, readonly);
+        }
+    }
+}
+
+pub(crate) fn remove_preview_dir(path: &Path) {
+    if fs::remove_dir_all(path).is_ok() {
+        return;
+    }
+    remove_readonly_tree(path);
+    let _ = fs::remove_dir_all(path);
+}
+
+fn remove_readonly_tree(dir: &Path) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            remove_readonly_tree(&path);
+            let _ = fs::remove_dir(&path);
+        } else if kind.is_file() {
+            remove_preview_file(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Hand the staged document to its registered Windows viewer.
+pub(crate) fn open_preview(entry: &Path) -> Result<()> {
+    fn wide(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain([0]).collect()
+    }
+
+    let file = wide(entry.as_os_str());
+    let verb = wide(OsStr::new("open"));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: the strings outlive ShellExecuteExW, and this worker
+    // balances a successful COM initialization.
+    unsafe { OleInitialize(None) }.context("starting the Windows shell")?;
+    let started = unsafe { ShellExecuteExW(&mut info) };
+    unsafe { OleUninitialize() };
+    started.context("opening the preview in its default app")
+}
+
+/// Extraction makes a new file. Copy the archive's download mark so the
+/// shell still knows where the document came from.
+pub(crate) fn copy_download_mark(archive: &Path, entry: &Path) -> Result<()> {
+    fn mark_of_web(path: &Path) -> PathBuf {
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        stream.into()
+    }
+    copy_download_mark_to(fs::File::open(mark_of_web(archive)), |bytes| {
+        fs::write(mark_of_web(entry), bytes)
+    })
+}
+
+/// Characters an entry name can't hold here. `:` would name an alternate data
+/// stream of the file before it (the same trick `mark_of_web` uses on
+/// purpose), and the rest are refused by the file system.
+pub(crate) const NAME_REFUSED_CHARS: &[char] = &['<', '>', ':', '"', '|', '?', '*'];
+
+fn copy_download_mark_to(
+    mark: io::Result<impl Read>,
+    write_mark: impl FnOnce(Vec<u8>) -> io::Result<()>,
+) -> Result<()> {
+    let mark = match mark {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound || streams_unsupported(&err) => {
+            return Ok(());
+        }
+        Err(err) => return Err(err).context("reading the archive's download mark"),
+    };
+    let mut bytes = Vec::new();
+    mark.take(16_385)
+        .read_to_end(&mut bytes)
+        .context("reading the archive's download mark")?;
+    if bytes.len() > 16_384 {
+        bail!("the archive's download mark is too large to copy");
+    }
+    // Once we have a mark, opening the preview without it would discard its provenance.
+    write_mark(bytes).context("preserving the archive's download mark")
+}
+
+fn streams_unsupported(error: &io::Error) -> bool {
+    use windows::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_NAME, ERROR_NOT_SUPPORTED,
+    };
+
+    error.raw_os_error().is_some_and(|code| {
+        [
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_NAME,
+            ERROR_NOT_SUPPORTED,
+        ]
+        .iter()
+        .any(|error| error.0 == code as u32)
+    })
+}
 
 /// The settings switch, named after this system's file manager.
 pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Explorer;
@@ -36,6 +176,11 @@ pub const SHELL_MENU_NAME: super::ShellMenuName = super::ShellMenuName::Explorer
 pub fn shell_menu() -> bool {
     !packaged()
 }
+
+/// The installer registers the menu entries again on every update, so the
+/// app never does it on its own. Doing it from any window that opens would
+/// also point Explorer at whatever program opened it, such as a test.
+pub const REPAIRS_SHELL_MENU: bool = false;
 
 /// The Microsoft Store's page for HatchZip, opened in the Store app.
 const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N7B59N6WPKC";
@@ -49,6 +194,10 @@ pub fn packaged() -> bool {
     let status = unsafe { GetCurrentPackageFullName(&mut len, None) };
     status != APPMODEL_ERROR_NO_PACKAGE
 }
+
+/// Release builds have no console (`windows_subsystem` in `main.rs`), so
+/// stderr goes nowhere there.
+pub const HAS_CONSOLE: bool = cfg!(debug_assertions);
 
 /// The menu bar is a native Win32 menu, with its own edge.
 pub const IN_WINDOW_MENU: bool = false;
@@ -155,6 +304,18 @@ pub fn shown_path(path: &Path) -> String {
     }
 }
 
+/// Explorer starts a classic menu verb once per selected file, so the first
+/// process waits for the others before its window starts.
+pub const ONE_PROCESS_PER_FILE: bool = true;
+
+/// The right-click queue's lock and job files, in `%LOCALAPPDATA%\HatchZip`:
+/// this machine's own, never synced with a roaming or redirected profile,
+/// whose share's clock could make a new job look a minute old.
+pub fn queue_dir() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(local).join("HatchZip").join("queue"))
+}
+
 /// `%APPDATA%\HatchZip`, which roams with the user's profile.
 pub fn config_dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
@@ -164,6 +325,13 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Explorer passes the files as arguments here, so there is nothing to
 /// listen for.
 pub fn forward_opened_files(_on_open: impl Fn(PathBuf) + 'static) {}
+
+/// Renames `from` to `to` unless something is at `to`. Only the Finder's
+/// file promises need it, so the check before the move is enough here.
+#[allow(dead_code)]
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    super::rename_checked(from, to)
+}
 
 /// Rows dragged out go to Explorer through OLE, as files.
 pub const DRAG_OUT: bool = true;
@@ -350,11 +518,126 @@ fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
     Ok(block)
 }
 
+thread_local! {
+    // Created on first use and kept: the taskbar is asked again on every
+    // percent, and the window and the COM apartment last as long as the app.
+    static TASKBAR: RefCell<Option<windows::Win32::UI::Shell::ITaskbarList3>> =
+        const { RefCell::new(None) };
+}
+
+/// The run's percent on the taskbar button: green while it works, yellow
+/// while it pauses or waits for space, a moving bar while it checks, red
+/// once it fails, and nothing once it stops otherwise.
+pub fn show_progress(window: &slint::Window, shown: crate::progress::Indicator) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let hwnd = window.with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    });
+    let Some(Some(hwnd)) = hwnd else {
+        return;
+    };
+    TASKBAR.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.is_none() {
+            *t = taskbar();
+        }
+        if let Some(taskbar) = t.as_ref() {
+            // Failing here only leaves the button as it was.
+            let _ = set_progress(taskbar, hwnd, shown);
+        }
+    });
+}
+
+fn taskbar() -> Option<windows::Win32::UI::Shell::ITaskbarList3> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
+
+    // SAFETY: plain COM calls on the UI thread. winit has usually set up the
+    // apartment already, which makes this a counted no-op; it is never
+    // undone, as the taskbar object is kept for the life of the app.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let taskbar: ITaskbarList3 =
+            CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok()?;
+        taskbar.HrInit().ok()?;
+        Some(taskbar)
+    }
+}
+
+fn set_progress(
+    taskbar: &windows::Win32::UI::Shell::ITaskbarList3,
+    hwnd: HWND,
+    shown: crate::progress::Indicator,
+) -> windows_core::Result<()> {
+    use crate::progress::Indicator;
+    use windows::Win32::UI::Shell::{
+        TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    };
+
+    // SAFETY: `hwnd` is this app's live window, read from winit just now.
+    unsafe {
+        match shown {
+            Indicator::None => taskbar.SetProgressState(hwnd, TBPF_NOPROGRESS),
+            Indicator::Busy => taskbar.SetProgressState(hwnd, TBPF_INDETERMINATE),
+            Indicator::Normal(p) => {
+                taskbar.SetProgressState(hwnd, TBPF_NORMAL)?;
+                taskbar.SetProgressValue(hwnd, u64::from(p), 100)
+            }
+            Indicator::Paused(p) => {
+                taskbar.SetProgressState(hwnd, TBPF_PAUSED)?;
+                taskbar.SetProgressValue(hwnd, u64::from(p), 100)
+            }
+            // A full red bar: the percent it stopped at says nothing useful.
+            Indicator::Failed => {
+                taskbar.SetProgressState(hwnd, TBPF_ERROR)?;
+                taskbar.SetProgressValue(hwnd, 100, 100)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_marked_preview_requires_a_writable_download_mark() {
+        use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        let code = ERROR_NOT_SUPPORTED.0 as i32;
+        let error = copy_download_mark_to(Ok(mark.as_slice()), |bytes| {
+            assert_eq!(bytes.as_slice(), mark);
+            Err(io::Error::from_raw_os_error(code))
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().raw_os_error(),
+            Some(code)
+        );
+    }
+
+    #[test]
+    fn an_unmarked_archive_needs_no_destination_stream() {
+        use windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
+
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED.0 as i32),
+        ] {
+            copy_download_mark_to(Err::<&[u8], _>(error), |_| {
+                panic!("an unmarked archive should not write a download mark")
+            })
+            .unwrap();
+        }
+    }
 
     fn local_appdata(root: &Path) -> PathBuf {
         root.join("AppData").join("Local")

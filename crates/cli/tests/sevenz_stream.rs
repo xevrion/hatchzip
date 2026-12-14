@@ -1072,3 +1072,120 @@ fn a_finished_file_without_permissions_is_taken_back() {
     assert_tree(&out, &files);
     assert_consumed(&path);
 }
+
+/// With writers (`--writers`, here `auto` given 4 by its debug knob), the
+/// block's files of 1 MiB or more go to writer threads, and every resume
+/// point first waits for them. Killed at every step of a point and while a
+/// writer holds a file, a resumed run gives the same files, with writers
+/// and without.
+#[test]
+fn writers_survive_a_crash_at_every_step_of_a_resume_point() {
+    let files = files();
+    let writers = ("HATCHZIP_WRITERS_AUTO", "4");
+    for (point, afters) in [
+        ("writers-in-flight", &["0", "1", "2"][..]),
+        ("stream-after-sync", &["0", "3"]),
+        ("stream-after-journal", &["0", "4"]),
+        ("stream-after-punch", &["1", "6"]),
+    ] {
+        for (n, &after) in afters.iter().enumerate() {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path(), &files);
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let what = format!("{point}#{after}");
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    writers,
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", after),
+                ]),
+            );
+            assert!(aborted(&crashed), "{what} should have crashed");
+            check_crashed(&archive, &original, point == "stream-after-punch", &what);
+            let resume = match n % 2 {
+                0 => stream_env(&[writers]),
+                _ => stream_env(&[]),
+            };
+            assert_ok(&extract(&archive, &out, &resume));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// What a point claims of the file a writer has open is on disk before the
+/// point is journaled, also when the writer is chunks behind its decoder
+/// (`HATCHZIP_WRITER_DRAG`) and nothing reads the file back
+/// (`HATCHZIP_NO_READ_BACK`): killed right after such a point, a resumed
+/// run finds the file as long as the point says, and finishes.
+#[test]
+fn a_point_inside_a_dragged_writers_file_claims_only_what_is_written() {
+    let files = files();
+    let mut inside = 0;
+    for after in ["0", "2", "4", "6"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_WRITERS_AUTO", "4"),
+                ("HATCHZIP_WRITER_DRAG", "huge.bin"),
+                ("HATCHZIP_NO_READ_BACK", "1"),
+                ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ]),
+        );
+        assert!(aborted(&crashed), "#{after} should have crashed");
+        let j = journal(&archive);
+        let point = &j["resume"]["stream"]["at"]["file"]["path"];
+        if point.as_str().map(|p| p.replace('\\', "/")).as_deref() == Some(HUGE) {
+            inside += 1;
+        }
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+    assert!(inside >= 2, "only {inside} points fell inside {HUGE}");
+}
+
+/// A point claims the files finished before it, so it waits for their
+/// writers to name them. Without the read back nothing else would notice a
+/// point that did not wait: killed right after each point, with the writer
+/// of mid.bin held back before it names it, a resumed run still gives
+/// every file.
+#[test]
+fn a_point_waits_for_a_slow_writer() {
+    let files = files();
+    // huge.bin, before mid.bin, holds the first 9 points.
+    for after in 8.. {
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), &files);
+        let out = tmp.path().join("out");
+        let after_s = after.to_string();
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_WRITERS_AUTO", "4"),
+                ("HATCHZIP_WRITER_SLOW", "mid.bin"),
+                ("HATCHZIP_NO_READ_BACK", "1"),
+                ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ]),
+        );
+        // Past the last point the run finishes.
+        if !aborted(&crashed) {
+            assert_ok(&crashed);
+            assert_tree(&out, &files);
+            break;
+        }
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}

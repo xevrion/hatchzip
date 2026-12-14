@@ -20,15 +20,64 @@ pub fn available_space(path: &Path) -> Result<u64> {
     // The same, read from a file each time, so a test can free space while
     // a run waits for it.
     if cfg!(debug_assertions)
-        && let Some(free) = std::env::var_os("HATCHZIP_FREE_FILE")
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|v| v.trim().parse().ok())
+        && let Some(file) = std::env::var_os("HATCHZIP_FREE_FILE")
     {
-        return Ok(free);
+        return free_file(Path::new(&file));
     }
     let probe = existing_ancestor(path);
     platform::available_space(&probe)
-        .with_context(|| format!("reading free space of {}", probe.display()))
+        .with_context(|| format!("reading free space of {}", platform::shown_path(&probe)))
+}
+
+/// The free space a test wrote to `file`. A test rewrites it while a run
+/// waits, and a look that lands between the truncate and the write finds it
+/// empty. Taking the real disk's free space then let a waiting run go on,
+/// or a plan fit, at a random moment, so it reads again until the file
+/// holds a number.
+fn free_file(file: &Path) -> Result<u64> {
+    let mut tries = 0;
+    loop {
+        if let Some(free) = fs::read_to_string(file)
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+        {
+            return Ok(free);
+        }
+        tries += 1;
+        if tries == 1000 {
+            anyhow::bail!("no free space in {}", file.display());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The size of the disk holding `path`. With the test suite's free space
+/// set, that figure, so a test's disk is as small as its free space.
+pub fn total_space(path: &Path) -> u64 {
+    if cfg!(debug_assertions)
+        && (std::env::var_os("HATCHZIP_FREE").is_some()
+            || std::env::var_os("HATCHZIP_FREE_FILE").is_some())
+    {
+        return available_space(path).unwrap_or(0);
+    }
+    fs4::total_space(existing_ancestor(path)).unwrap_or(0)
+}
+
+/// The unit the disk holding `path` allocates files in, which the space
+/// plan rounds every file up to. See [`plausible_unit`] for the range kept.
+pub fn allocation_unit(path: &Path) -> u64 {
+    plausible_unit(platform::allocation_unit(&existing_ancestor(path)).ok())
+}
+
+/// What the space plan takes for an allocation unit the system reported.
+/// Never below 4 KiB, what the plan assumed before it asked: a smaller unit
+/// is rare, and a file system that can't say, or says zero, is better
+/// counted too high than too low. Never above 1 MiB: exFAT's 128 KiB
+/// clusters on drives from 32 GB up are real, but a larger figure is more
+/// likely a transfer or record size than what a small file takes, and
+/// would plan every small file at that size and refuse runs that fit.
+fn plausible_unit(reported: Option<u64>) -> u64 {
+    reported.map_or(4096, |unit| unit.clamp(4096, 1 << 20))
 }
 
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
@@ -50,6 +99,23 @@ pub fn fold_name(name: &str) -> String {
         .flat_map(char::to_lowercase)
         .collect();
     folded.nfd().collect()
+}
+
+/// Whether the file at `picked` has the name `expected`, as its folder
+/// compares names: in any case in a folder that ignores case, as written in
+/// one that keeps it or that can't be asked. For a part of a split archive
+/// picked in a dialog, which may show the name in another case than the
+/// set's first part has. [`fold_name`] also normalizes, which NTFS does not:
+/// two spellings of one accented name match here, the set's own spelling is
+/// then not found there, and opening the set fails before anything is
+/// touched. The pick is never taken for another file.
+pub fn same_name(picked: &Path, expected: &std::ffi::OsStr) -> bool {
+    let Some(name) = picked.file_name() else {
+        return false;
+    };
+    name == expected
+        || matches!((name.to_str(), expected.to_str()), (Some(a), Some(b)) if fold_name(a) == fold_name(b))
+            && picked.parent().is_some_and(platform::ignores_case)
 }
 
 /// The text of a small file a person may have saved by hand, such as a list
@@ -108,21 +174,90 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Err(e) = fs::remove_file(&tmp)
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        return Err(e).with_context(|| format!("removing {}", tmp.display()));
+        return Err(e).with_context(|| format!("removing {}", platform::shown_path(&tmp)));
     }
-    {
-        let mut f = platform::create_new_no_follow(&tmp)
-            .with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
+    // Until the rename, the old file is the one in force whatever fails:
+    // the temporary file goes, since a full disk fails here and a leftover
+    // would hold space the next save needs.
+    let not_replaced = |e: anyhow::Error| {
+        if fs::symlink_metadata(&tmp).is_ok()
+            && let Err(r) = fs::remove_file(&tmp)
+        {
+            eprintln!("hatchzip: could not remove {}: {r}", tmp.display());
+        }
+        e.context(NotReplaced(path.to_path_buf()))
+    };
+    // A failed create leaves the name alone: whatever is there now appeared
+    // after the removal above and is not this call's to remove.
+    let mut f = full_for_test(true)
+        .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
+        .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
+        .map_err(|e| e.context(NotReplaced(path.to_path_buf())))?;
+    let written = f
+        .write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .with_context(|| format!("writing {}", platform::shown_path(&tmp)));
+    // Closed before the removal or the rename, which Windows refuses on an
+    // open file.
+    drop(f);
+    written.map_err(not_replaced)?;
     // The data is flushed above; the rename publishes it. On Windows it
     // flushes the new name, since the file may be the output choice
     // recorded in the profile folder, on another volume from the archive
     // that is about to be cut.
-    platform::rename_flushed(&tmp, path, true)
-        .with_context(|| format!("replacing {}", path.display()))?;
+    let renamed = full_for_test(false)
+        .map_or_else(|| platform::rename_flushed(&tmp, path, true), Err)
+        .with_context(|| format!("replacing {}", platform::shown_path(path)));
+    if let Err(e) = renamed {
+        // Still at its temporary name, so the rename did not happen. Gone
+        // from it, the rename may have, and only the flush after it failed.
+        return Err(match fs::symlink_metadata(&tmp) {
+            Ok(_) => not_replaced(e),
+            Err(_) => e,
+        });
+    }
     sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+/// [`write_atomic`] failed before the new file took the old one's place:
+/// what was at the path is still there, unchanged.
+#[derive(Debug)]
+pub struct NotReplaced(pub PathBuf);
+
+impl std::fmt::Display for NotReplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is unchanged", platform::shown_path(&self.0))
+    }
+}
+
+impl std::error::Error for NotReplaced {}
+
+thread_local! {
+    /// `Some(true)` fails the next creation of a temporary file,
+    /// `Some(false)` the next rename.
+    static FAIL_NEXT_REPLACE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Lets the test suite make the next [`write_atomic`] on this thread fail
+/// as a full disk would: creating its temporary file if `create`, else
+/// renaming it. Release builds ignore it.
+pub(crate) fn fail_next_replace_for_test(create: bool) {
+    if cfg!(debug_assertions) {
+        FAIL_NEXT_REPLACE.set(Some(create));
+    }
+}
+
+/// Takes back [`fail_next_replace_for_test`] if it has not fired yet.
+pub(crate) fn clear_fail_for_test() {
+    FAIL_NEXT_REPLACE.set(None);
+}
+
+fn full_for_test(create: bool) -> Option<std::io::Error> {
+    let due = FAIL_NEXT_REPLACE.get() == Some(create);
+    if due {
+        FAIL_NEXT_REPLACE.set(None);
+    }
+    due.then(|| std::io::ErrorKind::StorageFull.into())
 }
 
 pub fn sync_dir(dir: &Path) -> Result<()> {
@@ -131,14 +266,16 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
     } else {
         dir
     };
-    platform::sync_dir(dir).with_context(|| format!("syncing directory {}", dir.display()))
+    platform::sync_dir(dir)
+        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))
 }
 
 /// [`sync_dir`] for a folder of a batch extracted into `out`. Where the
 /// system flushes a batch's files and folders together, the folder is
 /// durable only once `platform::sync_batch(out)` has returned as well.
 pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
-    platform::stage_dir(dir, out).with_context(|| format!("syncing directory {}", dir.display()))
+    platform::stage_dir(dir, out)
+        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))
 }
 
 /// Whether punching holes in files in `dir` really gives space back. The
@@ -150,7 +287,6 @@ pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
 pub fn can_punch(dir: &Path) -> bool {
     let probe = dir.join(format!(".hatchzip-probe-{}", std::process::id()));
     let verdict = punch_probe(&probe);
-    let _ = fs::remove_file(&probe);
     if cfg!(debug_assertions) {
         eprintln!(
             "hatchzip: punch probe in {}: {}",
@@ -189,8 +325,10 @@ impl Probe {
     }
 }
 
+/// Runs [`measure_punch`] on a scratch file at `path` and removes it after.
+/// Only a file this call created is removed: anything already at that name
+/// fails the probe and is left as it was.
 fn punch_probe(path: &Path) -> Probe {
-    const LEN: u64 = 1 << 20;
     let mut f = match fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -200,6 +338,15 @@ fn punch_probe(path: &Path) -> Probe {
         Ok(f) => f,
         Err(e) => return Probe::Failed(e),
     };
+    let verdict = measure_punch(&mut f, path);
+    // Closed first: Windows does not remove an open file.
+    drop(f);
+    let _ = fs::remove_file(path);
+    verdict
+}
+
+fn measure_punch(f: &mut fs::File, path: &Path) -> Probe {
+    const LEN: u64 = 1 << 20;
     // Noise, because btrfs, ZFS and NTFS compress zeros or repeats into
     // almost nothing, and then there would be nothing to see freed.
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -221,7 +368,7 @@ fn punch_probe(path: &Path) -> Probe {
         Ok(b) => b,
         Err(e) => return Probe::Failed(e),
     };
-    match platform::punch_hole(&f, 0, LEN) {
+    match platform::punch_hole(f, 0, LEN) {
         Ok(true) => {}
         Ok(false) => return Probe::Refused,
         Err(e) => return Probe::Failed(e),
@@ -269,7 +416,8 @@ pub fn epoch_secs(t: SystemTime) -> Option<i64> {
         Err(e) => {
             let d = e.duration();
             let secs = d.as_secs() + u64::from(d.subsec_nanos() > 0);
-            i64::try_from(secs).ok().map(|s| -s)
+            // Subtracted from zero, since `i64::MIN` has no positive twin.
+            0i64.checked_sub_unsigned(secs)
         }
     }
 }
@@ -300,6 +448,21 @@ pub fn from_filetime(ticks: u64) -> Option<SystemTime> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn allocation_units_are_kept_between_4_kib_and_1_mib() {
+        use super::plausible_unit;
+        assert_eq!(plausible_unit(None), 4096);
+        assert_eq!(plausible_unit(Some(0)), 4096);
+        assert_eq!(plausible_unit(Some(512)), 4096);
+        assert_eq!(plausible_unit(Some(4096)), 4096);
+        // exFAT's default cluster on large drives.
+        assert_eq!(plausible_unit(Some(128 << 10)), 128 << 10);
+        assert_eq!(plausible_unit(Some(1 << 20)), 1 << 20);
+        // A record or transfer size, such as 16 MiB from a ZFS dataset.
+        assert_eq!(plausible_unit(Some(16 << 20)), 1 << 20);
+        assert_eq!(plausible_unit(Some(u64::MAX)), 1 << 20);
+    }
+
     use super::*;
 
     #[test]
@@ -375,6 +538,130 @@ mod tests {
         assert_eq!(epoch_secs(t), Some(-2));
     }
 
+    /// Every second an `i64` holds round trips wherever the system can hold
+    /// the time, and one it can't is `None` rather than a panic. Unix holds
+    /// both ends, Windows neither.
+    #[test]
+    fn the_ends_of_i64_round_trip_or_are_none() {
+        let top = Duration::from_secs(i64::MAX as u64);
+        let bottom = Duration::from_secs(i64::MIN.unsigned_abs());
+        assert_eq!(
+            from_epoch_secs(i64::MAX).is_some(),
+            UNIX_EPOCH.checked_add(top).is_some()
+        );
+        assert_eq!(
+            from_epoch_secs(i64::MIN).is_some(),
+            UNIX_EPOCH.checked_sub(bottom).is_some()
+        );
+        for secs in [i64::MAX, i64::MAX - 1, i64::MIN, i64::MIN + 1] {
+            if let Some(t) = from_epoch_secs(secs) {
+                assert_eq!(epoch_secs(t), Some(secs), "{secs}");
+            }
+        }
+        // A fraction of a second above the lowest whole second rounds down
+        // to it, which is still an i64.
+        if let Some(t) = UNIX_EPOCH.checked_sub(Duration::new(i64::MAX as u64, 500_000_000)) {
+            assert_eq!(epoch_secs(t), Some(i64::MIN));
+        }
+        // Past either end there is no i64 to give.
+        if let Some(t) = UNIX_EPOCH.checked_add(top + Duration::from_secs(1)) {
+            assert_eq!(epoch_secs(t), None);
+        }
+        if let Some(t) = UNIX_EPOCH.checked_sub(bottom + Duration::from_nanos(1)) {
+            assert_eq!(epoch_secs(t), None);
+        }
+    }
+
+    #[test]
+    fn existing_ancestor_is_the_nearest_folder_that_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert_eq!(existing_ancestor(dir), dir);
+        assert_eq!(existing_ancestor(&dir.join("a/b/c")), dir);
+        fs::create_dir(dir.join("a")).unwrap();
+        assert_eq!(existing_ancestor(&dir.join("a/b/c")), dir.join("a"));
+        // A relative path is answered with an absolute one.
+        let here = existing_ancestor(Path::new("no-such-folder-hatchzip/x"));
+        assert!(here.is_absolute(), "{}", here.display());
+        assert_eq!(here, std::env::current_dir().unwrap());
+    }
+
+    #[test]
+    fn same_path_resolves_the_folder_and_keeps_the_last_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        fs::create_dir(dir.join("real")).unwrap();
+        fs::write(dir.join("real/game.zip"), b"zip").unwrap();
+        fs::write(dir.join("real/other.zip"), b"zip").unwrap();
+        let game = dir.join("real/game.zip");
+
+        assert!(same_path(&game, &game));
+        assert!(same_path(&game, &dir.join("real/./game.zip")));
+        assert!(same_path(&game, &dir.join("real/../real/game.zip")));
+        assert!(!same_path(&game, &dir.join("real/other.zip")));
+        // Names not there yet are compared as written.
+        assert!(same_path(&dir.join("new/a"), &dir.join("new/./a")));
+        assert!(!same_path(&dir.join("new/a"), &dir.join("new/b")));
+
+        if platform::link_folder(&dir.join("via"), &dir.join("real")).is_ok() {
+            // A link in the folder is followed...
+            assert!(same_path(&game, &dir.join("via/game.zip")));
+            // ...one at the last name is not: it is a file of its own.
+            assert!(!same_path(&dir.join("real"), &dir.join("via")));
+        }
+    }
+
+    #[test]
+    fn same_name_folds_case_only_where_the_folder_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let name = std::ffi::OsStr::new("game.z01");
+        assert!(same_name(&dir.join("game.z01"), name));
+        assert!(!same_name(&dir.join("game.z02"), name));
+        assert_eq!(
+            same_name(&dir.join("GAME.Z01"), name),
+            platform::ignores_case(dir)
+        );
+        // A path with no name of its own is never taken for the file.
+        assert!(!same_name(Path::new("/"), name));
+        assert!(!same_name(&dir.join(".."), std::ffi::OsStr::new("..")));
+    }
+
+    /// A canonical folder on Windows starts with `\\?\`, and progress files
+    /// sit next to an archive named that way, such as the one a pack wrote
+    /// to its default name. A save that fails names them the way the user
+    /// would write them.
+    #[test]
+    fn a_failed_save_is_named_without_the_verbatim_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        let path = dir.join("gone").join("game.zip.hatchzip");
+        let err = write_atomic(&path, b"new").unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(!msg.contains(r"\\?\"), "{msg}");
+        assert!(msg.contains(&platform::shown_path(&path)), "{msg}");
+    }
+
+    #[test]
+    fn stage_dir_flushes_a_folder_and_names_one_it_cannot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path();
+        fs::create_dir(out.join("sub")).unwrap();
+        stage_dir(&out.join("sub"), out).unwrap();
+        // Unix opens the folder to flush it, so a missing one fails and is
+        // named. Windows flushes no folders (names are made durable by the
+        // file and rename flushes), so there it has nothing to fail on.
+        let gone = out.join("gone");
+        match stage_dir(&gone, out) {
+            Err(e) => assert!(
+                format!("{e:#}").contains(&format!("syncing directory {}", gone.display())),
+                "{e:#}"
+            ),
+            Ok(()) if cfg!(unix) => panic!("a missing folder was flushed"),
+            Ok(()) => {}
+        }
+    }
+
     /// Each file has its own temporary file, so writing the journal leaves
     /// a file named like the old shared one alone, and one a crash left
     /// behind doesn't get in the way.
@@ -393,6 +680,43 @@ mod tests {
         assert_eq!(fs::read(&other).unwrap(), b"someone else's");
         assert!(!stale.exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A write that fails, as on a full disk, leaves the old file as it was
+    /// and no temporary file beside it, and says the old one is in force.
+    #[test]
+    fn a_failed_atomic_write_leaves_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-atomic-fail-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("game.zip.hatchzip");
+        fs::write(&journal, b"old").unwrap();
+        for create in [true, false] {
+            fail_next_replace_for_test(create);
+            let e = write_atomic(&journal, b"new").unwrap_err();
+            assert!(e.downcast_ref::<NotReplaced>().is_some(), "{e:#}");
+            let full = e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>());
+            assert!(
+                full.into_iter()
+                    .any(|io| io.kind() == std::io::ErrorKind::StorageFull),
+                "{e:#}"
+            );
+            assert_eq!(fs::read(&journal).unwrap(), b"old");
+            assert!(!dir.join("game.zip.hatchzip.tmp").exists());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The probe's scratch name may already hold a file, and that file is
+    /// not the probe's to remove.
+    #[test]
+    fn the_punch_probe_leaves_a_file_at_its_name_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir
+            .path()
+            .join(format!(".hatchzip-probe-{}", std::process::id()));
+        fs::write(&there, b"keep me").unwrap();
+        assert!(!can_punch(dir.path()));
+        assert_eq!(fs::read(&there).unwrap(), b"keep me");
     }
 
     /// Where the probe says punching works, a punched range must read as
@@ -448,5 +772,29 @@ mod tests {
             );
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_test_free_space_is_never_the_real_disk_while_it_is_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("free");
+        fs::write(&file, "0").unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (file, done) = (file.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut n = 0u64;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    fs::write(&file, (n % 2).to_string()).unwrap();
+                    n += 1;
+                }
+            })
+        };
+        for _ in 0..20_000 {
+            let free = free_file(&file).unwrap();
+            assert!(free <= 1, "{free}");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
     }
 }

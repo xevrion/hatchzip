@@ -13,7 +13,7 @@ use crate::archive::names::NameEncoding;
 use crate::archive::storage::{self, Reads, Storage};
 use crate::engine::Job;
 use crate::fsutil;
-use crate::journal::{Journal, Paths, Plan};
+use crate::journal::{HeldIdentity, Journal, Paths, Plan};
 
 /// Names the folder where extraction and pack records are kept, for a
 /// system with no such folder of its own: Android has none until the app
@@ -23,6 +23,21 @@ pub fn set_state_dir(dir: PathBuf) {
     crate::chosen::name_state_dir(dir);
 }
 
+static DELETES_ARCHIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says this front end deletes the archives it extracts itself, as an app
+/// holding only a descriptor to one must; see [`begin_leaving_archive`].
+/// Call it once, before opening anything. Every other front end refuses to
+/// start or go on with such a run, which only the one that started it can
+/// finish.
+pub fn front_end_deletes_archives() {
+    DELETES_ARCHIVES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn deletes_archives() -> bool {
+    DELETES_ARCHIVES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether records have a folder to go in, from the system or
 /// [`set_state_dir`]. Without one, extraction in place and pack refuse to
 /// start, since they could not be resumed.
@@ -30,11 +45,10 @@ pub fn has_state_dir() -> bool {
     crate::chosen::state_dir().is_some()
 }
 
-/// A complete, explicitly located RAR set, opened for listing and testing.
-#[cfg(feature = "rar")]
+/// A complete split set whose parts were located one by one, opened for
+/// listing and testing.
 pub struct VolumeInspection(Job);
 
-#[cfg(feature = "rar")]
 impl VolumeInspection {
     pub fn entries(&self) -> impl Iterator<Item = &crate::archive::Item> {
         self.0.units.iter().rev().flat_map(|unit| &unit.items)
@@ -59,12 +73,13 @@ impl VolumeInspection {
 
 /// Opens the first volume and locates subsequent siblings and the explicitly
 /// selected missing volumes. A missing part is reported as a
-/// [`crate::archive::MissingVolume`].
-#[cfg(feature = "rar")]
+/// [`crate::archive::MissingVolume`]. `names` is how a ZIP's names that are
+/// not UTF-8 are read, detected when `None`.
 pub fn inspect_volumes(
     primary: &Path,
     selected: &[PathBuf],
     password: Option<&str>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
 ) -> Result<VolumeInspection> {
     if Paths::for_archive(primary).exists() {
@@ -78,30 +93,29 @@ pub fn inspect_volumes(
         false,
         true,
         password,
-        None,
+        names,
         reads.clone(),
     )
     .map(VolumeInspection)
 }
 
 /// Opens the selected set and checks the password required to read it.
-#[cfg(feature = "rar")]
 pub fn inspect_volumes_encrypted(
     primary: &Path,
     selected: &[PathBuf],
     password: &mut Option<String>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<VolumeInspection> {
-    with_rar_password(password, ask, |password| {
-        let archive = inspect_volumes(primary, selected, password, reads)?;
+    with_password(password, ask, |password| {
+        let archive = inspect_volumes(primary, selected, password, names, reads)?;
         archive.0.check_password()?;
         Ok(archive)
     })
 }
 
-#[cfg(feature = "rar")]
-fn with_rar_password<T>(
+fn with_password<T>(
     password: &mut Option<String>,
     mut ask: impl FnMut(bool) -> Option<String>,
     mut open: impl FnMut(Option<&str>) -> Result<T>,
@@ -369,21 +383,22 @@ pub fn open(
 /// or have no path at all. `file` stays the caller's; the run uses a copy of
 /// the descriptor, which a writable open locks until the run lets go.
 ///
-/// Until the journal can tell that a file handed over is the one a run
-/// began on, a held archive is only opened fresh, and only extracted while
-/// it is kept, from a writable open ([`begin`] refuses anything else; a
-/// read-only open is for listing and checking). So it is refused here,
-/// before anything is read:
+/// A run's progress files go in a folder of the front end's own
+/// ([`Paths::held`]). When they hold an extraction under way, `file` must be
+/// the archive it began on: same file number, a length the run could have
+/// left, and the same first bytes (see [`crate::journal::HeldIdentity`]).
+/// Then this is a resume, or a finish for a run that got past its last
+/// commit, and the extraction goes on in place or keeping the archive, as
+/// it began. Anything else is refused, before anything is read:
 ///
 /// - without a folder to extract to: the folder next to `name`
 ///   ([`Output::Default`]) means nothing for a file with no path;
 /// - when `name` names a volume of a split set, which is only opened by path;
-/// - for a writable open, when `paths` already holds progress, which can't
-///   be continued yet (a read-only open ignores it);
-/// - for a writable open, when any of `paths` is where a run by path would
-///   look for progress: next to `name`, or named like those files
-///   (`.hatchzip`, `.hatchzip-tail`, `.hatchzip-folders`), so no extraction
-///   by path ever takes up a held run's progress.
+/// - for a writable open, when `paths` is not a [`Paths::held`], or when any
+///   of its files is where a run by path would look for progress: next to
+///   `name`, or named like those files (`.hatchzip`, `.hatchzip-tail`,
+///   `.hatchzip-folders`), so no extraction by path ever takes up a held
+///   run's progress.
 #[allow(clippy::too_many_arguments)]
 pub fn open_held(
     file: &fs::File,
@@ -395,35 +410,100 @@ pub fn open_held(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    if storage::names_a_volume(name) {
+        bail!(
+            "{} is part of a split archive. Hand over all of its parts. Nothing was modified",
+            name.display()
+        );
+    }
+    open_held_set(
+        file,
+        Vec::new(),
+        &[name.to_path_buf()],
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        reads,
+    )
+}
+
+/// [`open_held`] for a split set handed over open: `file` is its first
+/// volume, `later` the others in order, and `names` every volume's name,
+/// the first's included, as [`storage::held_volume_names`] orders them.
+/// Nothing is opened by those names. When the run's progress files hold an
+/// extraction under way, a volume the run emptied already may be `None`,
+/// since the front end deletes each one as it is emptied; one it still
+/// needs must be there and be the volume it began on.
+#[allow(clippy::too_many_arguments)]
+pub fn open_held_set(
+    file: &fs::File,
+    later: Vec<Option<fs::File>>,
+    names: &[PathBuf],
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    let name = names
+        .first()
+        .context("an archive handed over open needs a name")?;
+    if names.len() != later.len() + 1 {
+        bail!("each volume handed over needs a name. Nothing was modified");
+    }
+    if !later.is_empty() && !storage::names_first_volume(name) {
+        bail!(
+            "{} is not the first part of a split archive. Nothing was modified",
+            name.display()
+        );
+    }
     if output == Output::Default {
         bail!(
             "name the folder to extract {} to. Nothing was modified",
             name.display()
         );
     }
-    if storage::names_a_volume(name) {
-        bail!(
-            "{} is part of a split archive, whose parts are only opened by their paths. Nothing \
-             was modified",
-            name.display()
-        );
-    }
     if writable {
-        if paths.any_exist() {
-            bail!(
-                "{} has an extraction under way, and HatchZip cannot yet continue one of an \
-                 archive it was handed open. Nothing was modified",
-                name.display()
-            );
-        }
         if held_paths_look_like_a_path_run(name, paths) {
             bail!(
                 "the progress files of an archive handed over open must be kept apart from \
                  those of an extraction by path. Nothing was modified"
             );
         }
+        if paths.identity.is_none() {
+            bail!(
+                "the progress files of an archive handed over open go in a folder of their own \
+                 (Paths::held). Nothing was modified"
+            );
+        }
     }
-    let job = Job::open_held(file, name, writable, password, None, reads.clone())?;
+    // Held for the whole run, so no other run and no discard works on
+    // these progress files meanwhile.
+    let run_lock = if writable {
+        Some(paths.lock_run()?)
+    } else {
+        None
+    };
+    if paths.identity.is_some() && paths.exists() {
+        return open_held_progress(
+            file, later, names, paths, &output, only, writable, password, reads, run_lock,
+        );
+    }
+    let later = later
+        .into_iter()
+        .zip(&names[1..])
+        .map(|(f, n)| f.ok_or_else(|| crate::archive::MissingVolume::new(n.clone()).into()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut job = Job::open_held_set(file, names, later, writable, password, reads.clone())?;
+    if let Some(out) = output.path() {
+        job.punch_beside(&std::path::absolute(out)?);
+    }
+    if let Some(lock) = run_lock {
+        job.storage.keep_run_lock(lock);
+    }
     let state = open_fresh(job, paths, output, only, writable)?;
     if writable && let State::Fresh(job, out) = &state {
         check_held_own_files(job, paths, out)?;
@@ -437,7 +517,7 @@ pub fn open_held(
 /// files in `paths`. Either would be moved aside as a file the run
 /// replaces and deleted at the end.
 pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Result<()> {
-    let archive = job.storage.identity();
+    let archive = job.storage.held_identities();
     let folded = |p: &Path| {
         let dir = p.parent().and_then(|d| fs::canonicalize(d).ok());
         let name = p
@@ -445,19 +525,32 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
             .map(|n| fsutil::fold_name(&n.to_string_lossy()));
         (dir, name)
     };
+    let lock = paths.identity.as_ref().map(|i| i.with_file_name("lock"));
     let progress: Vec<_> = [&paths.journal, &paths.tail, &paths.folders]
         .into_iter()
         .chain(&paths.stub)
+        .chain(&paths.identity)
+        .chain(&lock)
         .map(|p| folded(p))
         .collect();
     for item in job.units.iter().flat_map(|u| &u.items) {
         let dest = out.join(&item.path);
-        let is_archive = archive.is_some_and(|a| {
-            crate::platform::path_identity(&dest)
-                .is_ok_and(|d| (d.file, d.volume) == (a.file, a.volume))
-        });
+        let is_archive = !archive.is_empty()
+            && crate::platform::path_identity(&dest).is_ok_and(|d| {
+                archive
+                    .iter()
+                    .any(|a| (d.file, d.volume) == (a.file, a.volume))
+            });
+        // Each progress file is written through `<name>.tmp` first.
         let at = folded(&dest);
-        let is_progress = at.0.is_some() && progress.contains(&at);
+        let is_progress = at.0.is_some()
+            && progress.iter().any(|(dir, name)| {
+                *dir == at.0
+                    && name
+                        .as_ref()
+                        .zip(at.1.as_ref())
+                        .is_some_and(|(p, d)| *d == *p || *d == format!("{p}.tmp"))
+            });
         if is_archive || is_progress {
             bail!(
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
@@ -468,6 +561,198 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
         }
     }
     Ok(())
+}
+
+/// The half-done extraction in a held run's progress files, taken up for
+/// `file` once [`load_held`] says it is the archive the run began on.
+#[allow(clippy::too_many_arguments)]
+fn open_held_progress(
+    file: &fs::File,
+    later: Vec<Option<fs::File>>,
+    names: &[PathBuf],
+    paths: &Paths,
+    output: &Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    reads: &Arc<Reads>,
+    run_lock: Option<crate::platform::Exclusive>,
+) -> Result<State> {
+    let name = &names[0];
+    let (mut journal, tail) = load_held(file, later, name, paths, run_lock)?;
+    if journal.parts.iter().map(|p| &p.0).ne(names.iter()) {
+        bail!(
+            "the parts handed over are not the ones {} was extracted from. Nothing was modified",
+            name.display()
+        );
+    }
+    // The folder is the journal's; one named now must be the same. No
+    // record vouches for it: only the front end writes in `paths`.
+    if let Some(o) = output.path()
+        && !fsutil::same_path(&std::path::absolute(o)?, &journal.output)
+    {
+        bail!(
+            "{} is already partially extracted to {}. Complete or restore that extraction \
+             first. Nothing was modified",
+            name.display(),
+            journal.output.display()
+        );
+    }
+    if writable && !journal.done {
+        journal.check_folders(paths)?;
+    }
+    if writable {
+        check_recorded_case(&journal)?;
+    }
+    if journal.restoring.is_some() {
+        if !writable {
+            bail!(
+                "a restore of {} was interrupted. Restore it again to complete it, or extract it \
+                 to resume the extraction",
+                name.display()
+            );
+        }
+        crate::restore::recover(&mut journal, paths)?;
+    }
+    // Every unit is out: only the emptying, the links and the folders are
+    // left, and nothing is read from the archive again.
+    if journal.done {
+        return Ok(State::Orphan(journal));
+    }
+    if let Some(given) = only {
+        check_same_selection(&journal, given)?;
+    }
+    // A writable resume checks the file again once it holds it locked,
+    // before anything is cut (see `Journal::reopen_storage`).
+    let mut job = Job::resume(&journal, tail, writable, password, reads.clone())?;
+    job.punch_beside(&journal.output);
+    check_no_links_on_the_way(&job, &journal.output)?;
+    if writable {
+        check_held_own_files(&job, paths, &journal.output)?;
+    }
+    Ok(State::Resume(job, journal))
+}
+
+/// Loads a held run's journal and checks that `file` is the archive it was
+/// written for ([`crate::journal::HeldIdentity::check`]), which from then
+/// on is what the run works on.
+pub(crate) fn load_held(
+    file: &fs::File,
+    mut later: Vec<Option<fs::File>>,
+    name: &Path,
+    paths: &Paths,
+    run_lock: Option<crate::platform::Exclusive>,
+) -> Result<(Journal, Arc<storage::Tail>)> {
+    let (mut journal, tail) = Journal::load(paths)?;
+    // As in `open_any`: only the front end that started such a run goes on
+    // with it, restores it or finishes it.
+    if journal.leave_archive && !deletes_archives() {
+        bail!(
+            "{} is being extracted by the app that started it, which deletes the archive \
+             itself. Continue or finish the extraction in that app. Nothing was modified",
+            name.display()
+        );
+    }
+    let identity = HeldIdentity::load(paths)?;
+    if journal.shared || journal.selected_volumes() {
+        bail!(
+            "{} is not the journal of an archive handed over open. Nothing was modified",
+            paths.journal.display()
+        );
+    }
+    if journal.parts.len() != later.len() + 1 {
+        bail!(
+            "{} was extracted from {} parts, and {} were handed over. Nothing was modified",
+            name.display(),
+            journal.parts.len(),
+            later.len() + 1
+        );
+    }
+    identity.check(file, &journal)?;
+    identity.check_later(&mut later, &journal)?;
+    let file = file
+        .try_clone()
+        .with_context(|| format!("opening {}", name.display()))?;
+    held_test_change(&file, paths);
+    let identity_at = paths
+        .identity
+        .clone()
+        .context("an archive handed over open needs Paths::held")?;
+    journal.held = Some(crate::journal::Held {
+        file,
+        identity,
+        journal_at: paths.journal.clone(),
+        identity_at,
+        later,
+        _run_lock: run_lock,
+    });
+    Ok((journal, tail))
+}
+
+/// Lets the test suite change the held archive or its journal between the
+/// check made before the run takes its lock and the one made after:
+/// `HATCHZIP_HELD_CHANGE_AFTER_CHECK=<offset>` turns over the byte there,
+/// `=journal` moves the journal's cut on by one byte, as another run would.
+fn held_test_change(file: &fs::File, paths: &Paths) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Ok(what) = std::env::var("HATCHZIP_HELD_CHANGE_AFTER_CHECK") else {
+        return;
+    };
+    if what == "journal" {
+        let moved = fs::read(&paths.journal)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|mut j| {
+                let at = j["committed_len"].as_u64()?;
+                j["committed_len"] = at.saturating_sub(1).into();
+                serde_json::to_vec(&j).ok()
+            });
+        if let Some(bytes) = moved {
+            let _ = fs::write(&paths.journal, bytes);
+        }
+        return;
+    }
+    let Ok(at) = what.parse::<u64>() else {
+        return;
+    };
+    let mut b = [0u8; 1];
+    if crate::platform::read_exact_at(file, &mut b, at).is_ok() {
+        b[0] ^= 0xff;
+        let _ = crate::platform::write_all_at(file, &b, at);
+    }
+}
+
+/// Drops the progress of an extraction of an archive handed over open
+/// that can't be handed over again: its document was deleted, or the grant
+/// to it is gone. The files already extracted stay. A batch the run never
+/// committed may have left files half written, which nothing can tell
+/// without the archive; with the archive, [`crate::restore::restore_held`]
+/// clears them and gives back what is left of it.
+pub fn discard_held(paths: &Paths) -> Result<Discarded> {
+    if paths.identity.is_none() {
+        bail!(
+            "only the progress of an archive handed over open is discarded this way. Nothing \
+             was modified"
+        );
+    }
+    let _run = paths.lock_run()?;
+    crate::restore::discard_held(paths)
+}
+
+/// What [`discard_held`] left behind.
+#[derive(Debug, Default)]
+pub struct Discarded {
+    /// Files the extraction replaced that stay in the replaced files
+    /// folder, since a file extracted holds their path.
+    pub set_aside: usize,
+    /// Copies extracted at the paths of files the person chose to keep,
+    /// renamed so that those files could go back.
+    pub beside: Vec<crate::replace::Beside>,
+    /// Where the list of damaged entries was left in the output folder, if
+    /// there were any and it could be written.
+    pub damaged_list: Option<PathBuf>,
 }
 
 /// Whether a run by path could take any of `paths` for its own progress
@@ -531,8 +816,27 @@ fn open_any(
     reads: &Arc<Reads>,
     shared: bool,
 ) -> Result<State> {
+    // A held run's progress goes on only with the file it is handed:
+    // nothing here would check that file, or know not to open it by name.
+    if paths.identity.is_some() {
+        bail!(
+            "{} has the progress of an archive handed over open, which only goes on with the \
+             file it is handed again. Nothing was modified",
+            paths.journal.display()
+        );
+    }
     if paths.exists() {
         let (mut journal, tail) = Journal::load(paths)?;
+        // Only the front end that started it deletes the archive, so only it
+        // can go on with the run or finish it. Anything else would report a
+        // finished extraction with the archive and its progress files left.
+        if journal.leave_archive && !deletes_archives() {
+            bail!(
+                "{} is being extracted by the app that started it, which deletes the archive \
+                 itself. Continue or finish the extraction in that app. Nothing was modified",
+                primary.display()
+            );
+        }
         // Its rules are pack's: an extraction resumed by anything else
         // would not know to keep what it finds in the folder.
         if writable && journal.shared && !shared {
@@ -650,10 +954,9 @@ fn check_same_names(job: &Job, given: NameEncoding) -> Result<()> {
     }
 }
 
-/// Previews a paused RAR extraction at the locations picked for
+/// Previews a paused extraction of a split set at the locations picked for
 /// its missing volumes. The new paths are recorded only once the remaining
 /// archive opens successfully. Other runs use the ordinary preview.
-#[cfg(feature = "rar")]
 pub fn preview_relocated_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -665,7 +968,7 @@ pub fn preview_relocated_volumes(
     if !journal.can_locate_volumes() {
         return Ok(None);
     }
-    with_rar_password(password, ask, |password| {
+    with_password(password, ask, |password| {
         // A writable run holds the first volume while it updates the
         // archive. Take the same lock before changing its recorded paths.
         let _archive = crate::platform::open_exclusive(&paths.archive)
@@ -687,13 +990,24 @@ pub fn preview_relocated_volumes(
                 break;
             }
             needed = needed.saturating_sub(*len);
-            if let Some(picked) = selected.iter().find(|p| p.file_name() == path.file_name())
-                && picked != path
+            // Matched as the window and the engine match a picked part.
+            if let Some(picked) = selected.iter().find(|p| {
+                path.file_name()
+                    .is_some_and(|name| crate::fsutil::same_name(p, name))
+            }) && picked != path
                 && !path
                     .try_exists()
                     .with_context(|| format!("checking {}", path.display()))?
             {
-                let replacement = std::path::absolute(picked)
+                // Under the set's own spelling: a pick in another case was
+                // taken only in a folder that ignores case, where it is the
+                // same file, and the record of the run keeps names as the set
+                // has them.
+                let canonical = match path.file_name() {
+                    Some(name) => picked.with_file_name(name),
+                    None => picked.clone(),
+                };
+                let replacement = std::path::absolute(&canonical)
                     .with_context(|| format!("resolving {}", picked.display()))?;
                 crate::platform::open_read_no_follow(&replacement).with_context(|| {
                     format!("opening the picked volume {}", replacement.display())
@@ -720,8 +1034,7 @@ pub fn preview_relocated_volumes(
     })
 }
 
-/// How to open a set with explicitly selected RAR volumes.
-#[cfg(feature = "rar")]
+/// How to open a split set with explicitly selected volumes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VolumeOpenMode {
     /// Read-only, with a plan for each mode the filesystem can support.
@@ -730,9 +1043,8 @@ pub enum VolumeOpenMode {
     InPlace,
 }
 
-/// Opens a fresh extraction of selected RAR volumes. The files remain
+/// Opens a fresh extraction of selected volumes. The files remain
 /// intact. Reopen the first volume through [`open`] to resume a saved run.
-#[cfg(feature = "rar")]
 pub fn open_kept_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -748,13 +1060,13 @@ pub fn open_kept_volumes(
         only,
         VolumeOpenMode::Keep,
         password,
+        None,
         reads,
     )
 }
 
-/// Opens a fresh in-place extraction of a RAR set with explicitly located
+/// Opens a fresh in-place extraction of a split set with explicitly located
 /// volumes. Resume a started run from its first volume with [`open`].
-#[cfg(feature = "rar")]
 pub fn open_in_place_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -769,6 +1081,7 @@ pub fn open_in_place_volumes(
         None,
         VolumeOpenMode::InPlace,
         password,
+        None,
         reads,
     )?;
     if let State::Fresh(job, _) = &state {
@@ -777,9 +1090,10 @@ pub fn open_in_place_volumes(
     Ok(state)
 }
 
-/// Opens or previews a fresh extraction of selected RAR volumes, asking
+/// Opens or previews a fresh extraction of selected volumes, asking
 /// for a password as needed. Reopen the first volume through [`open`] to resume.
-#[cfg(feature = "rar")]
+/// `names` is how a ZIP's names that are not UTF-8 are read, detected when
+/// `None`.
 #[allow(clippy::too_many_arguments)]
 pub fn open_selected_volumes_encrypted(
     paths: &Paths,
@@ -788,12 +1102,21 @@ pub fn open_selected_volumes_encrypted(
     only: Option<&[PathBuf]>,
     mode: VolumeOpenMode,
     password: &mut Option<String>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
     ask: impl FnMut(bool) -> Option<String>,
 ) -> Result<State> {
-    with_rar_password(password, ask, |password| {
-        let state =
-            open_selected_volumes(paths, selected, output.clone(), only, mode, password, reads)?;
+    with_password(password, ask, |password| {
+        let state = open_selected_volumes(
+            paths,
+            selected,
+            output.clone(),
+            only,
+            mode,
+            password,
+            names,
+            reads,
+        )?;
         if let State::Fresh(job, _) = &state {
             job.check_password()?;
         }
@@ -801,7 +1124,7 @@ pub fn open_selected_volumes_encrypted(
     })
 }
 
-#[cfg(feature = "rar")]
+#[allow(clippy::too_many_arguments)]
 fn open_selected_volumes(
     paths: &Paths,
     selected: &[PathBuf],
@@ -809,6 +1132,7 @@ fn open_selected_volumes(
     only: Option<&[PathBuf]>,
     mode: VolumeOpenMode,
     password: Option<&str>,
+    names: Option<NameEncoding>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
     let writable = mode != VolumeOpenMode::Preview;
@@ -824,10 +1148,10 @@ fn open_selected_volumes(
         );
     }
     if paths.exists() {
-        bail!("Open the first RAR volume to continue its existing extraction");
+        bail!("Open the first part to continue its existing extraction");
     }
     if !paths.beside_archive() {
-        bail!("The progress files for this RAR set must be next to its first volume");
+        bail!("The progress files for this split archive must be next to its first part");
     }
     let job = Job::open_selected_volumes(
         &paths.archive,
@@ -835,7 +1159,7 @@ fn open_selected_volumes(
         writable,
         mode == VolumeOpenMode::Keep,
         password,
-        None,
+        names,
         reads.clone(),
     )?;
     if mode == VolumeOpenMode::InPlace {
@@ -872,8 +1196,10 @@ fn open_fresh(
             output
         }
         Output::Default => {
-            let output = default_output(job.storage.primary());
-            refuse_linked_default(&output)?;
+            let output = default_output_for(job.storage.primary(), job.format_name);
+            if !crate::archive::extracts_one_file(job.format_name) {
+                refuse_linked_default(&output)?;
+            }
             output
         }
     };
@@ -954,7 +1280,8 @@ fn check_same_selection(journal: &Journal, given: &[PathBuf]) -> Result<()> {
 /// record the journal is never followed, whatever its format says: a
 /// planted one can claim to come from a release that kept no record.
 pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result<()> {
-    let default = default_output(primary);
+    let one_file = crate::archive::extracts_one_file(&journal.format);
+    let default = default_output_for(primary, &journal.format);
     let in_default = fsutil::same_path(&default, &journal.output);
     if let Some(o) = given.path()
         && !fsutil::same_path(&std::path::absolute(o)?, &journal.output)
@@ -972,8 +1299,9 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
         crate::chosen::chose(primary, &journal.output)
     };
     if chosen {
-        // A folder the person names is theirs to choose, link or not.
-        if in_default && !named {
+        // A folder the person names is theirs to choose, link or not, and
+        // so is the folder the archive itself is in.
+        if in_default && !named && !one_file {
             refuse_linked_default(&default)?;
         }
         return Ok(());
@@ -1363,6 +1691,28 @@ pub fn retarget(job: &Job, out: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Where an archive of `format` at `primary` is extracted when nobody says:
+/// [`default_output`], except that one compressed file (`game.img.xz`) is
+/// written next to its archive, as `xz -d` writes it. A folder holding one
+/// file named almost like the folder would add nothing but a step. The
+/// file's own name is checked like any entry's: one already there is
+/// refused, or skipped, replaced or kept beside as asked.
+pub fn default_output_for(primary: &Path, format: &str) -> PathBuf {
+    if crate::archive::extracts_one_file(format) {
+        return match primary.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+    }
+    default_output(primary)
+}
+
+/// [`default_output_for`] with the format read from the file's signature,
+/// for a front end that names the folder before the archive is opened.
+pub fn default_output_detected(primary: &Path) -> PathBuf {
+    default_output_for(primary, crate::archive::detect(primary).unwrap_or_default())
+}
+
 /// `game.zip`, `game.7z.001`, `game.tar.gz`, `game.part1.rar` and `game.z01`
 /// all extract into `game`, next to them.
 pub fn default_output(primary: &Path) -> PathBuf {
@@ -1397,7 +1747,7 @@ pub fn default_output(primary: &Path) -> PathBuf {
     } else {
         for ext in [
             ".zip", ".7z", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst",
-            ".tar", ".tar.gz", ".tgz", ".rar", ".exe",
+            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe",
         ] {
             if lower.ends_with(ext) && name.len() > ext.len() {
                 name.truncate(name.len() - ext.len());
@@ -1541,9 +1891,105 @@ pub fn free_space(out: &Path) -> Result<u64> {
     fsutil::available_space(out)
 }
 
+/// How often free space is looked at while waiting for it.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How much more than at the stop to wait for when the stop did not say how
+/// much it was short.
+const WAIT_UNKNOWN: u64 = 64 << 20;
+
+/// How [`wait_for_space`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// Enough is free: running the extraction again resumes it.
+    Freed,
+    /// `stop` said to stop. The progress is saved, as after a pause.
+    Stopped,
+    /// The limit passed first.
+    GaveUp,
+}
+
+/// After a run stopped for want of space ([`crate::engine::no_room`]),
+/// waits until `more` bytes beyond what is free now are free on the disk
+/// holding `out`, or 64 MiB when the stop did not say. Every front end that
+/// waits goes through here, so they agree on what enough means. `stop` is
+/// looked at ten times a second; `missing` hears how much is still missing
+/// at the start and at every look at the disk. `limit`, if any, counts from
+/// the call, not from the start of the run.
+pub fn wait_for_space(
+    out: &Path,
+    more: Option<u64>,
+    limit: Option<std::time::Duration>,
+    stop: &dyn Fn() -> bool,
+    missing: &mut dyn FnMut(u64),
+) -> Result<Waited> {
+    use std::time::{Duration, Instant};
+    // Debug builds let a test poll fast.
+    let poll = std::env::var("HATCHZIP_WAIT_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(WAIT_POLL, Duration::from_millis);
+    let mut free = free_space(out)?;
+    let want = free.saturating_add(more.unwrap_or(WAIT_UNKNOWN));
+    let started = Instant::now();
+    loop {
+        missing(want.saturating_sub(free));
+        let slept = Instant::now();
+        while slept.elapsed() < poll {
+            if stop() {
+                return Ok(Waited::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(100).min(poll));
+        }
+        free = free_space(out)?;
+        if free >= want {
+            return Ok(Waited::Freed);
+        }
+        if limit.is_some_and(|l| started.elapsed() >= l) {
+            return Ok(Waited::GaveUp);
+        }
+    }
+}
+
 /// The space plan for extracting `job` into `out`, keeping the archive or
 /// not. For a half-extracted archive, `keep_archive` must be what its
 /// journal says; see [`keeps_archive`].
+/// Most file systems take names of up to 255 bytes (UTF-16 units on
+/// Windows), and the progress files are the archive's name plus a suffix,
+/// written first under that plus `.tmp`. A name with no room for them only
+/// failed once the run had started saving them, leaving the saved tail
+/// behind, and `check` never saw it.
+fn check_archive_name_length(job: &Job, out: &Path) -> Result<()> {
+    // An archive handed over open keeps its progress files under short
+    // names in a folder of the front end's own.
+    if job.storage.is_held() {
+        return Ok(());
+    }
+    let primary = job.storage.primary();
+    let Some(name) = primary.file_name() else {
+        return Ok(());
+    };
+    // The folder list is only saved when the run creates folders.
+    let longest = if crate::folders::of(&job.units, out).is_empty() {
+        ".hatchzip-tail.tmp"
+    } else {
+        ".hatchzip-folders.tmp"
+    };
+    let len = crate::platform::path_len(Path::new(name));
+    let most = 255 - longest.len();
+    // Counted in bytes here and UTF-16 units on Windows, but removing a
+    // character removes at least one of either, so "characters" holds on both.
+    if len > most {
+        bail!(
+            "the archive's name is too long: HatchZip needs room for its progress files next \
+             to it. Shorten the name by at least {} characters. Nothing was modified",
+            len - most
+        );
+    }
+    Ok(())
+}
+
 pub fn plan(
     job: &Job,
     out: &Path,
@@ -1559,14 +2005,22 @@ pub fn plan(
              extraction"
         );
     }
+    if !resuming && let Some(why) = job.extraction_refusal() {
+        bail!("{why}. The archive was not modified");
+    }
     job.check_case(out)?;
     check_destination(out, resuming)?;
+    if !resuming {
+        check_archive_name_length(job, out)?;
+    }
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
+    // Files are counted in the blocks the output's disk allocates.
+    let block = fsutil::allocation_unit(out);
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
-    let (normal_needs, normal_end) = job.space_needed(!resuming, false);
+    let (normal_needs, normal_end) = job.space_needed(!resuming, false, block);
     let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
         (
             (normal_needs, normal_end),
@@ -1576,7 +2030,7 @@ pub fn plan(
         job.selected_volumes_space(out, !resuming)
     } else {
         let reclaims = job.storage.on_filesystem_of(out);
-        (job.space_needed(!resuming, reclaims), reclaims)
+        (job.space_needed(!resuming, reclaims, block), reclaims)
     };
     // The saved index is deleted at the end, when the archive is kept too.
     let tail = job.storage.original_len().saturating_sub(job.tail_start) as i128;
@@ -1625,7 +2079,24 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, keep_archive, replace, false)
+    begin_with(job, paths, output, keep_archive, replace, false, false)
+}
+
+/// [`begin`] in place for a front end that deletes the archive itself, as
+/// an app holding only a descriptor to it must. The run ends with the
+/// archive emptied and the journal saying so ([`Journal::emptied`]); the
+/// front end then deletes the file and calls
+/// [`crate::engine::finish_emptied`]. A run stopped in between opens as
+/// [`State::Orphan`] with `emptied` set, which only that finishes;
+/// [`crate::engine::finish_orphaned`] refuses it. Needs
+/// [`front_end_deletes_archives`].
+pub fn begin_leaving_archive(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    replace: Option<&crate::replace::Choices>,
+) -> Result<Journal> {
+    begin_with(job, paths, output, false, replace, false, true)
 }
 
 /// [`begin`] for an extraction into a folder its person goes on using, as a
@@ -1636,7 +2107,7 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
     if !job.shared() {
         bail!("this extraction was not opened for a folder that is in use");
     }
-    begin_with(job, paths, output, false, None, true)
+    begin_with(job, paths, output, false, None, true, false)
 }
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
@@ -1772,19 +2243,37 @@ fn begin_with(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
     shared: bool,
+    leave_archive: bool,
 ) -> Result<Journal> {
-    // Nothing could continue it after a crash yet: see [`open_held`].
-    if job.storage.is_held() && !keep_archive {
+    // Before anything is written, the record in the profile included.
+    if let Some(why) = job.extraction_refusal() {
+        bail!("{why}. The archive was not modified");
+    }
+    if leave_archive {
+        if !deletes_archives() {
+            bail!(
+                "this front end has not said it deletes archives itself \
+                 (session::front_end_deletes_archives). Nothing was modified"
+            );
+        }
+        if keep_archive || shared || job.storage.parts().len() > 1 {
+            bail!(
+                "only a whole archive in one file, extracted in place, can be left for the \
+                 caller to delete. Nothing was modified"
+            );
+        }
+    }
+    // Only a writable open was checked for where its progress files go.
+    if job.storage.is_held() && (!job.storage.held_for_a_run() || paths.identity.is_none()) {
         bail!(
-            "{} was handed over open, and HatchZip can only extract such an archive while \
-             keeping it for now. Nothing was modified",
+            "{} was opened only to look at it; open it for reading and writing to extract it. \
+             Nothing was modified",
             job.storage.primary().display()
         );
     }
-    // Only a writable open was checked for where its progress files go.
-    if job.storage.is_held() && !job.storage.held_for_a_run() {
+    if job.storage.held_read_only() && !keep_archive {
         bail!(
-            "{} was opened only to look at it; open it for reading and writing to extract it. \
+            "{} can't be cut through a handle that only reads; extract it with the archive kept. \
              Nothing was modified",
             job.storage.primary().display()
         );
@@ -1882,7 +2371,23 @@ fn begin_with(
         only: job.selection().map(<[PathBuf]>::to_vec),
         shared,
         names: job.name_encoding(),
+        leave_archive,
+        renamed: job.renamed.pairs(),
     };
+    // Before the journal, while the archive is whole: a resume is handed
+    // a file, and this is what tells it whether that is the archive.
+    if job.storage.is_held() {
+        // Only an archive about to be cut is written to, with no change,
+        // to find out whether the handle may cut it. A kept one is never
+        // written to, which would change its times.
+        if !keep_archive {
+            job.storage.check_cuttable()?;
+        }
+        HeldIdentity::capture(&job.storage)?.save(paths)?;
+        if !keep_archive {
+            job.storage.release_held();
+        }
+    }
     Journal::create(paths, &job.storage, plan)
 }
 
@@ -1990,6 +2495,21 @@ fn clear_output(job: &Job, out: &Path, discard: bool) -> Result<()> {
     for (p, _) in &found {
         check_spelling(out, p, &mut listed)?;
     }
+    // The empty file a rename on FAT or exFAT takes the name with first,
+    // left beside its part file by a run that stopped before the rename.
+    // It goes with the part, or it would pass for the person's file.
+    if job.shared() {
+        for item in job.units.iter().flat_map(|u| &u.items) {
+            let path = out.join(&item.path);
+            if item.kind == crate::archive::Kind::File
+                && let Ok(meta) = fs::symlink_metadata(&path)
+                && crate::engine::empty_name_left(&path, &meta, item.size)
+                && let Ok(id) = crate::platform::meta_identity(&path, &meta)
+            {
+                removed_if_same(out, &item.path, &id);
+            }
+        }
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
@@ -2091,6 +2611,26 @@ mod tests {
         assert!(check_spelling(out, &out.join("Src/cafe\u{301}.txt"), &mut listed).is_ok());
     }
 
+    /// One compressed file goes next to its archive; a tar under the same
+    /// kind of name, and every other archive, gets a folder of its own.
+    #[test]
+    fn one_compressed_file_is_extracted_next_to_its_archive() {
+        let dl = Path::new("/home/me/dl");
+        let at = |n: &str, f: &str| default_output_for(&dl.join(n), f);
+        assert_eq!(at("game.img.xz", "xz"), dl);
+        assert_eq!(at("disk.iso.zst", "zst"), dl);
+        assert_eq!(at("dump.sql.gz", "gz"), dl);
+        assert_eq!(at("notes.bz2", "bz2"), dl);
+        assert_eq!(at("game.tar.gz", "tar.gz"), dl.join("game"));
+        assert_eq!(at("backup.xz", "tar.xz"), dl.join("backup.xz-extracted"));
+        assert_eq!(at("game.tar.xz", "tar.xz"), dl.join("game"));
+        assert_eq!(at("game.zip", "zip"), dl.join("game"));
+        assert_eq!(
+            default_output_for(Path::new("game.img.xz"), "xz"),
+            Path::new(".")
+        );
+    }
+
     #[test]
     fn output_folder_drops_the_volume_and_format_suffixes() {
         let name = |n: &str| default_output(Path::new(n));
@@ -2103,6 +2643,12 @@ mod tests {
         assert_eq!(name("game.txz"), Path::new("game"));
         assert_eq!(name("game.tar.zst"), Path::new("game"));
         assert_eq!(name("game.tzst"), Path::new("game"));
+        assert_eq!(name("game.tar.gz"), Path::new("game"));
+        assert_eq!(name("game.tgz"), Path::new("game"));
+        assert_eq!(name("game.TAZ"), Path::new("game"));
+        assert_eq!(name("game.tar.bz2"), Path::new("game"));
+        assert_eq!(name("game.tbz2"), Path::new("game"));
+        assert_eq!(name("game.tbz"), Path::new("game"));
         assert_eq!(name("game.part.rar"), Path::new("game.part"));
         assert_eq!(name("notes.txt"), Path::new("notes.txt-extracted"));
     }
@@ -2153,12 +2699,16 @@ mod tests {
         let archive = sample_zip(&dir);
         let out = dir.join("out");
         let job = Job::open(&archive, false, None, Default::default()).unwrap();
+        // Every file in whole blocks of the disk, with its record, and a
+        // block each for the output folder and `data` in it.
+        let block = fsutil::allocation_unit(&out);
         let files: u64 = job
             .units
             .iter()
             .flat_map(|u| &u.items)
-            .map(|i| i.size.next_multiple_of(4096))
-            .sum();
+            .map(|i| i.size.next_multiple_of(block) + crate::engine::ENTRY_RECORD)
+            .sum::<u64>()
+            + 2 * block;
         let tail = job.storage.original_len() - job.tail_start;
 
         let keep = plan(&job, &out, false, 0, true).unwrap();

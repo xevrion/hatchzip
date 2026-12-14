@@ -172,7 +172,9 @@ pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
 }
 
 /// Whether `file` was opened for reading and writing, asked of the handle's
-/// own access rights without writing anything.
+/// own access rights without writing anything. A handle opened for
+/// appending is refused, as `fcntl` refuses one on Unix: it can write only
+/// at the end, and must not pass for one that only reads.
 pub fn opened_for_writing(file: &File) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::HANDLE;
@@ -182,6 +184,7 @@ pub fn opened_for_writing(file: &File) -> io::Result<bool> {
     const FILE_ACCESS_INFORMATION: i32 = 8;
     const FILE_READ_DATA: u32 = 0x1;
     const FILE_WRITE_DATA: u32 = 0x2;
+    const FILE_APPEND_DATA: u32 = 0x4;
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn NtQueryInformationFile(
@@ -209,6 +212,12 @@ pub fn opened_for_writing(file: &File) -> io::Result<bool> {
         return Err(io::Error::other(format!(
             "could not read the handle's access rights (status {result:#x})"
         )));
+    }
+    if access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it was opened for appending; open it for reading and writing",
+        ));
     }
     Ok(access & (FILE_READ_DATA | FILE_WRITE_DATA) == FILE_READ_DATA | FILE_WRITE_DATA)
 }
@@ -404,6 +413,20 @@ pub fn names(path: &Path, _meta: &fs::Metadata) -> io::Result<u64> {
     Ok(info.nNumberOfLinks.into())
 }
 
+/// Whether a failed hard link may fall back to a copy. Every error but an
+/// existing name always has here: FAT and exFAT drives fail in more than
+/// one way.
+pub fn no_hard_links(_e: &io::Error) -> bool {
+    true
+}
+
+/// Makes `out/link` a hard link to `out/target`. The engine has already
+/// refused a link on either path; Windows has no call that links through
+/// folder handles.
+pub fn hard_link_beneath(out: &Path, target: &Path, link: &Path) -> io::Result<()> {
+    fs::hard_link(out.join(target), out.join(link))
+}
+
 /// Removes the file or link `name` (components joined by `/`) below `root`
 /// if it is still what `compared` describes. The handle whose identity is
 /// checked is the one the removal goes through, so nothing put at the path
@@ -498,11 +521,6 @@ const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 const FILE_ATTRIBUTE_ENCRYPTED: u32 = 0x4000;
 
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain([0]).collect()
-}
-
 /// An alternate data stream of the item at `path`, by name, if it has any:
 /// the one the system lists ahead of the others. Every file's own data is
 /// the stream `::$DATA`.
@@ -515,7 +533,7 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
         WIN32_FIND_STREAM_DATA,
     };
 
-    let name = wide(path);
+    let name = verbatim_wide(path)?;
     // SAFETY: all zeros is a valid `WIN32_FIND_STREAM_DATA`.
     let mut data: WIN32_FIND_STREAM_DATA = unsafe { std::mem::zeroed() };
     // SAFETY: `name` is NUL-terminated and `data` is a local the call fills.
@@ -567,7 +585,7 @@ fn own_permissions(path: &Path) -> io::Result<bool> {
     use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION};
 
-    let name = wide(path);
+    let name = verbatim_wide(path)?;
     let mut dacl: *mut ACL = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
     // SAFETY: `name` is NUL-terminated; the two pointers are locals the call
@@ -694,6 +712,40 @@ pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::
         lost.push(super::Lost::of("permissions of its own"));
     }
     Ok(lost)
+}
+
+/// Whether the file system `file` is on keeps a file's ID for as long as
+/// the file lives: NTFS and ReFS do. FAT and exFAT have none, and the ID
+/// they report can change when a file is moved or the volume remounted.
+/// `None` for any other, which may be either.
+pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+
+    let mut name = [0u16; 64];
+    // SAFETY: only the name buffer is asked for, with its length.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let fs = String::from_utf16_lossy(&name[..len]);
+    Ok(match fs.as_str() {
+        "NTFS" | "ReFS" => Some(true),
+        "FAT" | "FAT32" | "exFAT" => Some(false),
+        _ => None,
+    })
 }
 
 /// The name of the file system `dir` is on, such as `NTFS` or `FAT32`.
@@ -844,6 +896,11 @@ pub fn unlock_folder(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Windows refuses what [`name_problem`] refuses; it renames nothing.
+pub fn safe_name(_name: &str, _n: u32) -> Option<String> {
+    None
+}
+
 /// Why Windows can't create a file or folder with this name, if it can't.
 /// Checked for every entry before the archive is touched, so a name made on
 /// another system fails up front instead of halfway through a run.
@@ -899,9 +956,9 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     {
         return Some("it contains a character that Windows does not allow in names");
     }
-    // 255 UTF-16 units, including the `.hatchzip-part` a file is first
-    // written under.
-    if name.encode_utf16().count() > 255 - ".hatchzip-part".len() {
+    // A name too long for the `.hatchzip-part` a file is first written
+    // under gets a shorter part name; see `engine::working_path`.
+    if name.encode_utf16().count() > 255 {
         return Some("the name is longer than Windows allows");
     }
     None
@@ -910,6 +967,13 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
 /// Paths go through the `\\?\` form, which allows about 32,767 UTF-16 units.
 /// Kept below that, with room for the prefix and `.hatchzip-part`.
 pub const MAX_PATH_LEN: usize = 32_000;
+
+/// How long one name is, in the UTF-16 units Windows and [`name_problem`]
+/// count, up to 255.
+pub fn name_len(name: &std::ffi::OsStr) -> usize {
+    use std::os::windows::ffi::OsStrExt;
+    name.encode_wide().count()
+}
 
 /// How long `path` is, in UTF-16 units.
 pub fn path_len(path: &Path) -> usize {
@@ -935,6 +999,15 @@ pub fn shown_path(path: &Path) -> String {
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
+/// How much memory a compressed tar's walk may give to blocks decoded ahead
+/// on other threads: their output, their decoders' dictionaries and the
+/// block being handed out, all counted. A 32-bit build gets half.
+pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
+    192 << 20
+} else {
+    96 << 20
+};
+
 /// A batch's finished files are flushed together at its commit, on many
 /// threads, instead of one at a time as each is finished. Formats decoded
 /// on one thread (a compressed tar, a solid 7z block, RAR) otherwise wait
@@ -949,6 +1022,12 @@ pub const DEFER_FILE_SYNC: bool = true;
 /// measured gain here.
 pub fn parallel_writers(_out: &Path) -> Option<usize> {
     None
+}
+
+/// Not needed here: each file and folder is flushed on its own, whatever
+/// file system it is on.
+pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
+    Ok(Vec::new())
 }
 
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
@@ -1040,46 +1119,134 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
-/// Reads at `offset` from the disk, past the system's cache, and says
-/// whether it did. A decoding that fails is done a second time before
-/// HatchZip calls the entry damaged, and a second read answered from the
-/// cache would return whatever wrong bytes a bad read left there.
+/// How much one unbuffered read of [`Uncached`] takes in, at least.
+const UNCACHED_CHUNK: usize = 1 << 20;
+
+/// One pass of reads of one file from the disk, past the system's cache. A
+/// decoding that fails is done a second time before HatchZip calls the
+/// entry damaged, and a second read answered from the cache would return
+/// whatever wrong bytes a bad read left there.
 ///
 /// Windows has no call that drops one file's cached pages. Opening it with
 /// `FILE_FLAG_NO_BUFFERING` purges them only when no other handle reads it
 /// through the cache, and the run's own handle on the archive always does.
-/// So the read is made on a second handle that bypasses the cache, made with
-/// `ReOpenFile` from the one held, which works for an archive with no path
-/// and keeps its sharing. Such reads must start and end on a sector boundary
-/// and land in a buffer aligned to one; 4096 bytes is a multiple of every
-/// sector size Windows supports on a fixed disk, so the read covers whole
-/// 4096-byte blocks, into a buffer of its own.
-///
-/// The read is made through the cache instead, and returns `false`, for a
-/// file not on a disk of this computer ([`on_local_disk`]): a network share,
-/// whose server keeps a cache of its own that no flag here reaches, `\\wsl$`
-/// or a virtual machine's shared folder. Also where the file system refuses
-/// unbuffered reads. The
-/// engine then takes nothing that read for proof of damage. Any other
-/// error, a bad sector among them, is returned as `read_at` would return it.
-pub fn read_at_uncached(file: &File, buf: &mut [u8], offset: u64) -> io::Result<(usize, bool)> {
-    use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-    };
-    if !on_local_disk(file) {
-        return Ok((read_at(file, buf, offset)?, false));
-    }
-    match unbuffered_read_at(file, buf, offset) {
-        Ok(n) => Ok((n, true)),
-        Err(e)
-            if matches!(
-                e.raw_os_error().map(|c| c as u32),
-                Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
-            ) =>
-        {
-            Ok((read_at(file, buf, offset)?, false))
+/// So the reads are made on a second handle that bypasses the cache, made
+/// with `ReOpenFile` from the one held, which works for an archive with no
+/// path and keeps its sharing. It is made once for the pass, and closed with
+/// it. Such reads must start and end on a sector boundary and land in a
+/// buffer aligned to one; 4096 bytes is a multiple of every sector size
+/// Windows supports on a fixed disk, so each read covers whole 4096-byte
+/// blocks, into a buffer of its own. An unbuffered read gets no readahead
+/// from the system, so each one takes in at least [`UNCACHED_CHUNK`], and
+/// later reads inside it are answered from that buffer, which was read from
+/// the disk in this pass. Make a new one for each pass and each file.
+#[derive(Default)]
+pub struct Uncached {
+    /// Whether the file is on a disk of this computer, asked once.
+    local: Option<bool>,
+    direct: Option<File>,
+    /// What the last unbuffered read took in, and the offset it starts at.
+    chunk: Chunk,
+}
+
+#[derive(Default)]
+struct Chunk {
+    bounce: Vec<u8>,
+    /// Where the aligned part of `bounce` starts.
+    aligned: usize,
+    at: u64,
+    len: usize,
+    /// Whether the read stopped at the end of the file, short of what it
+    /// asked for, so nothing lies past `len`.
+    eof: bool,
+}
+
+impl Uncached {
+    /// Reads at `offset` and says whether the read went to the disk.
+    ///
+    /// The read is made through the cache instead, and returns `false`, for
+    /// a file not on a disk of this computer ([`on_local_disk`]): a network
+    /// share, whose server keeps a cache of its own that no flag here
+    /// reaches, `\\wsl$` or a virtual machine's shared folder. Also where the
+    /// file system refuses unbuffered reads. The engine then takes nothing
+    /// that read for proof of damage. Any other error, a bad sector among
+    /// them, is returned as `read_at` would return it.
+    pub fn read_at(
+        &mut self,
+        file: &File,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> io::Result<(usize, bool)> {
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        if !*self.local.get_or_insert_with(|| on_local_disk(file)) {
+            return Ok((read_at(file, buf, offset)?, false));
         }
-        Err(e) => Err(e),
+        match self.unbuffered_read_at(file, buf, offset) {
+            Ok(n) => Ok((n, true)),
+            Err(e)
+                if matches!(
+                    e.raw_os_error().map(|c| c as u32),
+                    Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+                ) =>
+            {
+                Ok((read_at(file, buf, offset)?, false))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn unbuffered_read_at(
+        &mut self,
+        file: &File,
+        buf: &mut [u8],
+        offset: u64,
+    ) -> io::Result<usize> {
+        use std::os::windows::fs::FileExt;
+        const ALIGN: usize = 4096;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let c = &self.chunk;
+        // Only a read the chunk holds all of is answered from it, or the
+        // part up to the end of the file. A short read anywhere else would
+        // look like a volume that ended early to a caller comparing it with
+        // a read through the cache, as `Storage::cache_agrees` does.
+        let end = offset.saturating_add(buf.len() as u64);
+        let inside =
+            offset >= c.at && offset - c.at < c.len as u64 && (c.eof || end <= c.at + c.len as u64);
+        if !inside {
+            if self.direct.is_none() {
+                self.direct = Some(reopen_unbuffered(file)?);
+            }
+            let Some(direct) = &self.direct else {
+                unreachable!("made above")
+            };
+            let skip = (offset % ALIGN as u64) as usize;
+            let len = (skip + buf.len())
+                .max(UNCACHED_CHUNK)
+                .next_multiple_of(ALIGN);
+            let c = &mut self.chunk;
+            if c.bounce.len() < len + ALIGN {
+                c.bounce = vec![0u8; len + ALIGN];
+                c.aligned = c.bounce.as_ptr().align_offset(ALIGN);
+            }
+            c.at = offset - skip as u64;
+            c.len = 0;
+            // At the end of the file the read stops there, wherever that is.
+            c.eof = false;
+            c.len = direct.seek_read(&mut c.bounce[c.aligned..c.aligned + len], c.at)?;
+            c.eof = c.len < len;
+            if c.len <= skip {
+                return Ok(0);
+            }
+        }
+        let c = &self.chunk;
+        let from = (offset - c.at) as usize;
+        let n = c.len.saturating_sub(from).min(buf.len());
+        buf[..n].copy_from_slice(&c.bounce[c.aligned + from..][..n]);
+        Ok(n)
     }
 }
 
@@ -1135,20 +1302,17 @@ fn on_local_disk(file: &File) -> bool {
     )
 }
 
-fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-    use std::os::windows::fs::FileExt;
+/// A second handle on `file` that reads past the system's cache: see
+/// [`Uncached`].
+fn reopen_unbuffered(file: &File) -> io::Result<File> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_NO_BUFFERING, FILE_SHARE_WRITE, ReOpenFile,
     };
-    const ALIGN: usize = 4096;
-    if buf.is_empty() {
-        return Ok(0);
-    }
     // SAFETY: `file` is an open handle for the whole call; the new one is
     // owned by the `File` made from it and closed when that drops.
-    let direct = unsafe {
+    unsafe {
         let h = ReOpenFile(
             file.as_raw_handle(),
             GENERIC_READ,
@@ -1158,18 +1322,8 @@ fn unbuffered_read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<us
         if h == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
-        File::from_raw_handle(h)
-    };
-    let skip = (offset % ALIGN as u64) as usize;
-    let len = (skip + buf.len()).next_multiple_of(ALIGN);
-    let mut bounce = vec![0u8; len + ALIGN];
-    let at = bounce.as_ptr().align_offset(ALIGN);
-    let window = &mut bounce[at..at + len];
-    // At the end of the file the read stops there, wherever that is.
-    let got = direct.seek_read(window, offset - skip as u64)?;
-    let n = got.saturating_sub(skip).min(buf.len());
-    buf[..n].copy_from_slice(&window[skip..skip + n]);
-    Ok(n)
+        Ok(File::from_raw_handle(h))
+    }
 }
 
 pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
@@ -1267,14 +1421,162 @@ pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
     Ok(())
 }
 
+/// The stream Windows keeps a downloaded file's origin in (the Mark of the
+/// Web), which SmartScreen and Office look at before opening the file.
+fn zone_stream(path: &Path) -> std::path::PathBuf {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    stream.into()
+}
+
+/// Browsers write a few hundred bytes. Anything far past that is not a mark
+/// a browser wrote.
+const MAX_DOWNLOAD_MARK: usize = 16 * 1024;
+
+/// What a mark too large to copy is replaced with: the Internet zone alone,
+/// which is what SmartScreen goes by, without the addresses.
+const INTERNET_ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// The download mark of the archive at `archive`, if it has one. Explorer
+/// and 7-Zip copy it to every file they extract, so Windows still asks
+/// before running a program that came out of a downloaded archive. An
+/// archive on a file system without streams, such as FAT32, has none.
+pub fn download_mark(archive: &Path) -> io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+
+    let stream = match File::open(zone_stream(archive)) {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == io::ErrorKind::NotFound || streams_unsupported(&e) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut mark = Vec::new();
+    stream
+        .take(MAX_DOWNLOAD_MARK as u64 + 1)
+        .read_to_end(&mut mark)?;
+    if mark.len() > MAX_DOWNLOAD_MARK {
+        return Ok(Some(INTERNET_ZONE.to_vec()));
+    }
+    Ok(Some(mark))
+}
+
+/// Gives `file`, open for writing, the download mark `mark`. The stream is
+/// opened relative to the file's own handle, never by name, so nothing put
+/// at the file's path in the meantime, such as a junction, can send it
+/// elsewhere. It is closed before this returns: the caller sets the file's
+/// modified time after it, since writing a stream changes the time. An
+/// output on a file system without streams can't take it, as with Explorer.
+pub fn mark_download(file: &File, mark: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: HANDLE,
+        object_name: *const UnicodeString,
+        attributes: u32,
+        security_descriptor: *const std::ffi::c_void,
+        security_quality_of_service: *const std::ffi::c_void,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtCreateFile(
+            handle: *mut HANDLE,
+            access: u32,
+            attributes: *const ObjectAttributes,
+            status: *mut IO_STATUS_BLOCK,
+            allocation: *const i64,
+            file_attributes: u32,
+            share: u32,
+            disposition: u32,
+            options: u32,
+            ea: *const std::ffi::c_void,
+            ea_len: u32,
+        ) -> i32;
+        fn RtlNtStatusToDosError(status: i32) -> u32;
+    }
+    const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const FILE_OVERWRITE_IF: u32 = 5;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+
+    let name: Vec<u16> = ":Zone.Identifier".encode_utf16().collect();
+    let name = UnicodeString {
+        length: (name.len() * 2) as u16,
+        maximum_length: (name.len() * 2) as u16,
+        buffer: name.as_ptr(),
+    };
+    let attributes = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: file.as_raw_handle(),
+        object_name: &name,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: std::ptr::null(),
+        security_quality_of_service: std::ptr::null(),
+    };
+    let mut stream: HANDLE = std::ptr::null_mut();
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: every pointer is to a value that outlives the call, `file`'s
+    // handle is open for as long as `file` is, and the handle written to
+    // `stream` on success is owned below and closed once.
+    let result = unsafe {
+        NtCreateFile(
+            &mut stream,
+            FILE_GENERIC_WRITE,
+            &attributes,
+            &mut status,
+            std::ptr::null(),
+            0,
+            0,
+            FILE_OVERWRITE_IF,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if result < 0 {
+        // SAFETY: only maps one number to another.
+        let e = io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32);
+        return if streams_unsupported(&e) {
+            Ok(())
+        } else {
+            Err(e)
+        };
+    }
+    // SAFETY: the call succeeded, so `stream` is a handle this owns alone.
+    let stream = File::from(unsafe { OwnedHandle::from_raw_handle(stream) });
+    (&stream).write_all(mark)
+}
+
+/// What opening a `file:stream` name answers on a file system without
+/// alternate data streams.
+fn streams_unsupported(e: &io::Error) -> bool {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_NAME: i32 = 123;
+    matches!(
+        e.raw_os_error(),
+        Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_NAME)
+    )
+}
+
 /// Windows symlinks need admin rights or developer mode, so the target is
 /// stored in a small text file instead, the way Git does it.
 pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     // Written under the part name and renamed, so a crash mid-write leaves
     // nothing a resume could mistake for the link.
-    let mut part = link.as_os_str().to_owned();
-    part.push(".hatchzip-part");
-    let part = std::path::PathBuf::from(part);
+    let part = crate::engine::part_path(link);
     let text = target.to_string_lossy();
     // What a crashed run left is a file holding the start of the text. Any
     // other file at the name can be one another extraction into this folder
@@ -1305,7 +1607,11 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         ),
         _ => e,
     })?;
-    let written = io::Write::write_all(&mut file, text.as_bytes());
+    // Flushed before the rename, as an extracted file is, so a power cut
+    // can't leave the link's name on text that never reached the disk. The
+    // name itself is flushed by the caller.
+    let written = io::Write::write_all(&mut file, text.as_bytes())
+        .and_then(|()| super::flush_link_copy(&file));
     drop(file);
     if let Err(e) = written {
         let _ = fs::remove_file(&part);
@@ -1512,6 +1818,64 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
         }
     }
     Ok((u64::from(high) << 32) | u64::from(low))
+}
+
+/// The cluster size of the volume holding `dir`: a file of one byte that
+/// NTFS doesn't keep inside its file record takes this much. It is the
+/// figure `GetDiskFreeSpaceW` gives, asked of an open handle instead of a
+/// volume root, which subst drives and mounted folders make hard to find.
+pub fn allocation_unit(dir: &Path) -> io::Result<u64> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // FILE_FS_SIZE_INFORMATION, which only the native call returns.
+    const FILE_FS_SIZE_INFORMATION: i32 = 3;
+    #[repr(C)]
+    #[derive(Default)]
+    struct FsSize {
+        total_units: i64,
+        available_units: i64,
+        sectors_per_unit: u32,
+        bytes_per_sector: u32,
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryVolumeInformationFile(
+            handle: HANDLE,
+            status: *mut IO_STATUS_BLOCK,
+            info: *mut std::ffi::c_void,
+            len: u32,
+            class: i32,
+        ) -> i32;
+    }
+    // No access rights are needed to ask about the volume, and a folder
+    // opens only with backup semantics.
+    let folder = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)?;
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut size = FsSize::default();
+    // SAFETY: the handle is open for as long as `folder` is, and `size` has
+    // the layout and length this information class writes.
+    let result = unsafe {
+        NtQueryVolumeInformationFile(
+            folder.as_raw_handle(),
+            &mut status,
+            (&raw mut size).cast(),
+            std::mem::size_of::<FsSize>() as u32,
+            FILE_FS_SIZE_INFORMATION,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::other(format!(
+            "could not read the volume's cluster size (status {result:#x})"
+        )));
+    }
+    Ok(u64::from(size.sectors_per_unit) * u64::from(size.bytes_per_sector))
 }
 
 /// Whether this system can treat different names as one file on a case-sensitive
@@ -1768,11 +2132,10 @@ pub fn special_file(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
 
 /// The reparse tag of the item at `path`, which the directory entry holds.
 fn reparse_tag(path: &Path) -> Option<u32> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
 
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wide = verbatim_wide(path).ok()?;
     // SAFETY: all zeros is a valid `WIN32_FIND_DATAW`.
     let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
     // SAFETY: `wide` is NUL-terminated and `data` is a local the call fills.
@@ -1791,11 +2154,9 @@ fn reparse_tag(path: &Path) -> Option<u32> {
 /// `MOVEFILE_REPLACE_EXISTING`, this does not. The new name is flushed
 /// before the call returns, like [`rename_flushed`].
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-    let (f, t) = (wide(from), wide(to));
+    let (f, t) = (verbatim_wide(from)?, verbatim_wide(to)?);
     // SAFETY: both strings are NUL-terminated and outlive the call.
     if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
@@ -1927,6 +2288,15 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A name's length as the 255 a name may have counts it: UTF-16 units.
+    #[test]
+    fn a_name_is_measured_as_this_system_counts_it() {
+        use std::ffi::OsStr;
+        assert_eq!(super::name_len(OsStr::new(&"\u{65e5}".repeat(100))), 100);
+        assert_eq!(super::name_len(OsStr::new(&"\u{e9}".repeat(200))), 200);
+        assert_eq!(super::name_len(OsStr::new(&"e".repeat(255))), 255);
+    }
     use std::fs::{self, File};
     use std::io::Write;
 
@@ -1934,9 +2304,9 @@ mod tests {
     /// bypasses the cache, in whole aligned blocks. Whatever the offset and
     /// length asked, the unbuffered read itself (no fallback) returns the
     /// bytes `read_at` does, on the archive's own handle, written or kept,
-    /// and `read_at_uncached` says it went to the disk. Windows offers no way
-    /// to ask which pages of a file are cached, so this cannot show the read
-    /// missed the cache; `FILE_FLAG_NO_BUFFERING` is what makes it.
+    /// and `Uncached` says it went to the disk. Windows offers no way to ask
+    /// which pages of a file are cached, so this cannot show the read missed
+    /// the cache; `FILE_FLAG_NO_BUFFERING` is what makes it.
     #[test]
     fn an_uncached_read_returns_what_a_cached_one_does() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1947,26 +2317,69 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
         let held = super::open_exclusive(&path).unwrap();
         let kept = File::open(&path).unwrap();
+        let cases = [
+            (0, 1),
+            (0, 4096),
+            (7, 4096),
+            (4095, 2),
+            (12_345, 300_000),
+            ((1 << 20) - 100, 4096),
+            (bytes.len() - 10, 4096),
+            (bytes.len(), 10),
+        ];
         for file in [&*held, &kept] {
-            for (from, len) in [
-                (0, 1),
-                (0, 4096),
-                (7, 4096),
-                (4095, 2),
-                (12_345, 300_000),
-                (bytes.len() - 10, 4096),
-                (bytes.len(), 10),
-            ] {
+            for (from, len) in cases {
                 let mut buf = vec![0xaa; len];
-                let n = super::unbuffered_read_at(file, &mut buf, from as u64).unwrap();
+                let mut pass = super::Uncached::default();
+                let n = pass
+                    .unbuffered_read_at(file, &mut buf, from as u64)
+                    .unwrap();
                 let mut want = vec![0xaa; len];
                 let m = super::read_at(file, &mut want, from as u64).unwrap();
                 assert_eq!((n, &buf[..n]), (m, &want[..m]), "{from} {len}");
                 assert_eq!(buf[..n], bytes[from..from + n]);
                 let mut again = vec![0xaa; len];
-                let read = super::read_at_uncached(file, &mut again, from as u64).unwrap();
+                let read = super::Uncached::default()
+                    .read_at(file, &mut again, from as u64)
+                    .unwrap();
                 assert_eq!((read, again), ((n, true), buf));
             }
+            // One pass reads the file in order, as a decoder does, across
+            // the end of the first chunk and on to the end of the file.
+            let mut pass = super::Uncached::default();
+            let mut got = Vec::new();
+            let mut buf = vec![0; 100_000];
+            loop {
+                match pass.read_at(file, &mut buf, got.len() as u64).unwrap() {
+                    (0, _) => break,
+                    (n, past) => {
+                        assert!(past);
+                        got.extend_from_slice(&buf[..n]);
+                    }
+                }
+            }
+            assert!(got == bytes, "a pass read other bytes than the file's");
+            // And answers a read back inside what it took in.
+            for (from, len) in cases {
+                let mut buf = vec![0xaa; len];
+                let (n, past) = pass.read_at(file, &mut buf, from as u64).unwrap();
+                assert!(past && n <= len);
+                assert_eq!(buf[..n], bytes[from..from + n], "{from} {len}");
+                assert!(n > 0 || from == bytes.len(), "{from} {len}");
+            }
+            // A read that starts in the chunk and ends past it is read in
+            // full, not cut at the chunk's end: `Storage::cache_agrees`
+            // takes a short read for a volume that ended early.
+            let mut pass = super::Uncached::default();
+            let mut buf = vec![0; 10];
+            assert_eq!(pass.read_at(file, &mut buf, 0).unwrap(), (10, true));
+            let from = super::UNCACHED_CHUNK - 100;
+            let mut buf = vec![0xaa; 1000];
+            assert_eq!(
+                pass.read_at(file, &mut buf, from as u64).unwrap(),
+                (1000, true)
+            );
+            assert_eq!(buf, bytes[from..from + 1000]);
         }
     }
 
@@ -2362,6 +2775,36 @@ mod tests {
                 "punching was off for an archive past MAX_PATH"
             );
         }
+
+        fs::remove_dir_all(verbatim(&dir)).unwrap();
+    }
+
+    #[test]
+    fn raw_win32_path_helpers_work_past_max_path() {
+        use std::path::{Path, PathBuf};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut dir = tmp.path().to_path_buf();
+        while super::path_len(&dir) <= 260 {
+            dir.push("long-path-section-0123456789");
+        }
+        let from = dir.join("from.bin");
+        let to = dir.join("to.bin");
+        let verbatim = |p: &Path| -> PathBuf { format!(r"\\?\{}", p.display()).into() };
+        fs::create_dir_all(verbatim(&dir)).unwrap();
+        fs::write(verbatim(&from), b"payload").unwrap();
+
+        super::rename_no_replace(&from, &to).unwrap();
+        assert_eq!(fs::read(verbatim(&to)).unwrap(), b"payload");
+        assert!(!verbatim(&from).exists());
+
+        fs::write(verbatim(&from), b"second").unwrap();
+        let err = super::rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        assert!(super::alternate_stream(&to).unwrap().is_none());
+        super::own_permissions(&to).unwrap();
+        assert!(super::reparse_tag(&to).is_some());
 
         fs::remove_dir_all(verbatim(&dir)).unwrap();
     }

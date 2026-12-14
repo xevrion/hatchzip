@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="500" viewBox="0 0 1024 500">
+  <title>HatchZip feature graphic</title>
+  <!-- Google Play's feature graphic, 1024 x 500. Rendered to
+       feature-graphic.png by make-feature-graphic.sh. The icon is
+       assets/icon/hatchzip.svg at 12x, so its edges stay on whole pixels. -->
+  <rect width="1024" height="500" fill="#fafafa"/>
+  <g transform="translate(96 154) scale(12)">
+    <path fill="#f2b705" d="M0 0h16v3h-1V2H1v1H0z"/>
+    <path fill="#1a1a1a" d="M1 4h14v12H1z"/>
+    <path fill="#ffffff" d="M2 6h2v3h2V6h2v8H6v-3H4v3H2zM9 6h5v2l-3 4h3v2H9v-2l3-4H9z"/>
+  </g>
+  <g font-family="Helvetica, Arial, Liberation Sans, sans-serif" fill="#1a1a1a">
+    <text x="336" y="250" font-size="104" font-weight="700">HatchZip</text>
+    <text x="340" y="314" font-size="32" fill="#4a4a4a">Extract archives in place, on your phone.</text>
+  </g>
+</svg>

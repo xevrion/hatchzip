@@ -74,6 +74,9 @@ pkg-fmt = "zip"
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
+# Writes the small .tar.bz2 archives the empty-archive tests need; already in
+# the tree through core.
+bzip2 = "0.6.1"
 # Writes the .tar.gz test archives and the RAR 4 volumes; already in the tree.
 crc32fast = "1.5.3"
 # Writes ZIP entry names in the code pages core reads them in.

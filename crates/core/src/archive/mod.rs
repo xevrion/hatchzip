@@ -7,6 +7,7 @@ pub mod lzma2;
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
+mod raw;
 pub mod resumable;
 mod sevenz;
 mod sevenz_walk;
@@ -135,19 +136,99 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// What to say in place of the general advice, where the check that
+    /// found the gap knows more about it.
+    why: Option<String>,
+}
+
+impl MissingVolume {
+    pub(crate) fn new(expected: PathBuf) -> Self {
+        Self {
+            expected,
+            why: None,
+        }
+    }
+
+    pub(crate) fn because(expected: PathBuf, why: String) -> Self {
+        Self {
+            expected,
+            why: Some(why),
+        }
+    }
 }
 
 impl std::fmt::Display for MissingVolume {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} is missing. Put every volume in one folder and try again. Nothing was modified",
-            self.expected.display()
-        )
+        match &self.why {
+            Some(why) => f.write_str(why),
+            None => write!(
+                f,
+                "{} is missing. Put every volume in one folder and try again. Nothing was modified",
+                self.expected.display()
+            ),
+        }
     }
 }
 
 impl std::error::Error for MissingVolume {}
+
+/// The archive's data ends before the index its headers point at, or
+/// before an end record that names it: a file cut short, or a split set
+/// whose later parts are not among those found. Its message is the format's
+/// own. Damage of any other kind is not this, so it gets no advice about
+/// parts kept elsewhere.
+#[derive(Debug)]
+pub struct CutShort(pub String);
+
+impl std::fmt::Display for CutShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CutShort {}
+
+/// Whether `error` says the archive's data ended early: a [`CutShort`],
+/// also inside a [`Damaged`] or [`DamagedData`], which hold their cause
+/// rather than chain it, or a read that met the end of the data before it
+/// was done.
+pub fn reads_cut_short(error: &anyhow::Error) -> bool {
+    error.is::<CutShort>()
+        || error
+            .downcast_ref::<DamagedData>()
+            .is_some_and(|d| reads_cut_short(&d.error))
+        || error
+            .downcast_ref::<Damaged>()
+            .is_some_and(|d| reads_cut_short(&d.0))
+        || error.chain().any(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+        })
+}
+
+/// A split set whose names don't say how many parts it has (`.7z.001`)
+/// did not read whole from the parts found, so it may go on in a part
+/// that is somewhere else. Added as context to the reason it did not read,
+/// which may be damage instead.
+#[derive(Debug)]
+pub struct PartsEndEarly {
+    /// The part after the last one found, by name, next to the first part.
+    pub next: PathBuf,
+}
+
+impl std::fmt::Display for PartsEndEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} was not found next to the first part or next to a part given. If the archive \
+             has more parts, give the path of the next one too. Nothing was modified",
+            match self.next.file_name() {
+                Some(name) => name.to_string_lossy(),
+                None => self.next.to_string_lossy(),
+            }
+        )
+    }
+}
 
 /// A file named like a part of the set starts where the archive's own data
 /// has already ended. The set is whole without it, so no advice about more
@@ -208,6 +289,38 @@ impl std::fmt::Display for Damaged {
 }
 
 impl std::error::Error for Damaged {}
+
+/// An entry's name, or the names together, can't be extracted here: a name
+/// outside the destination, one this system can't create, one listed twice,
+/// or a file where a folder must be. Found while opening, before anything
+/// was touched. With names read in another encoding, this is the reading
+/// that fails, so the app says so instead of showing the error. The second
+/// field is what a ZIP's names without the UTF-8 flag were read as, when it
+/// has any, so the app can offer another reading.
+#[derive(Debug)]
+pub struct NameRefused(pub anyhow::Error, pub Option<names::NameEncoding>);
+
+impl NameRefused {
+    /// `error` with `names` noted as the reading, if it is a refusal that
+    /// doesn't say one yet.
+    pub(crate) fn noting(
+        error: anyhow::Error,
+        names: Option<names::NameEncoding>,
+    ) -> anyhow::Error {
+        match error.downcast::<Self>() {
+            Ok(Self(error, read)) => Self(error, read.or(names)).into(),
+            Err(error) => error,
+        }
+    }
+}
+
+impl std::fmt::Display for NameRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NameRefused {}
 
 /// An entry's data does not decode, or decodes to something other than what
 /// the archive records for it. Unlike [`Damaged`], this is found while the
@@ -466,6 +579,12 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// Why the archive can't be extracted at all, kept or not, though it
+    /// can still be listed.
+    fn refuses_extraction(&self) -> Option<String> {
+        None
+    }
+
     /// What names the archive does not mark as UTF-8 were read as, if it
     /// has any. Only a ZIP can say nothing of its names' encoding.
     fn name_encoding(&self) -> Option<names::NameEncoding> {
@@ -628,22 +747,13 @@ pub fn open(
     password: Option<&str>,
     names: Option<names::NameEncoding>,
 ) -> Result<Opened> {
+    let fresh = resume.is_none();
     let (name, tail, point) = match resume {
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
         None => (sniff(storage)?.to_string(), None, None),
     };
-    // A set picked from several folders commits whole units, and its
-    // journal never holds a resume point inside one. A compressed tar is one
-    // stream that records such points as it goes, so it is refused here,
-    // before anything is touched, rather than left unable to resume.
-    if storage.selected_volumes()
-        && [targz::NAME, tarbz2::NAME, tarxz::NAME, tarzst::NAME].contains(&name.as_str())
-    {
-        bail!(
-            "{} is a compressed tar, whose parts can only be extracted from one folder. Put \
-             every part next to the first one and try again. Nothing was modified",
-            storage.primary().display()
-        );
+    if storage.selected_volumes() && parts_in_one_folder_only(&name) {
+        return Err(parts_in_one_folder(storage.primary(), &name));
     }
     // UnRAR opens archives only by name, which an archive handed over open
     // may not have, or may now be another file's.
@@ -663,10 +773,34 @@ pub fn open(
         #[cfg(not(feature = "rar"))]
         RAR => Err(no_rar()),
         targz::NAME => targz::open(storage, point),
+        targz::RAW => targz::open_raw(storage, point),
+        tarbz2::RAW => tarbz2::open_raw(storage, point),
         tarbz2::NAME => tarbz2::open(storage, point),
-        tarxz::NAME => tarxz::open(storage, point),
-        tarzst::NAME => tarzst::open(storage, point),
+        tarxz::NAME => tarxz::open(storage, point)
+            .map_err(|e| maybe_one_file(e, storage, fresh, &[".tar.xz", ".txz"])),
+        tarzst::NAME => tarzst::open(storage, point)
+            .map_err(|e| maybe_one_file(e, storage, fresh, &[".tar.zst", ".tzst"])),
+        tarxz::RAW => tarxz::open_raw(storage, point),
+        tarzst::RAW => tarzst::open_raw(storage, point),
         other => bail!("unknown archive format '{other}' in the journal"),
+    }
+}
+
+/// An `.xz` or `.zst` whose start could not be decoded opens as a tar, to
+/// say what is wrong with it, though nothing showed it is one. Unless its
+/// name says so, the advice must work for one file, as it also does for a
+/// tar: the tool's output to a file.
+fn maybe_one_file(
+    e: anyhow::Error,
+    storage: &Storage,
+    fresh: bool,
+    tar_names: &[&str],
+) -> anyhow::Error {
+    let name = storage.primary().file_name().unwrap_or_default();
+    if fresh && !named_with(&name.to_string_lossy(), tar_names) {
+        raw::for_one_file(e)
+    } else {
+        e
     }
 }
 
@@ -738,17 +872,27 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
     let mut w = solid.walk(from)?;
     let mut items = Vec::new();
     let mut p = Profile::default();
-    let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
+    let (mut out, mut last) = (0u64, 0u64);
+    // The open file's bytes so far, an earlier run's included. A tar walker
+    // ends a file at exactly its size; a raw file still being counted ends
+    // where the stream does, which is how its listed size is set.
+    let mut seen = 0u64;
     loop {
         match w.next(usize::MAX)? {
-            Event::Entry { item, .. } => {
-                if item.kind == Kind::File {
-                    size = item.size;
-                }
+            Event::Entry { item, done, .. } => {
+                seen = done;
                 items.push(item);
             }
-            Event::Data(d) => out += d.len() as u64,
-            Event::FileEnd => out += size.next_multiple_of(4096) - size,
+            Event::Data(d) => {
+                out += d.len() as u64;
+                seen += d.len() as u64;
+            }
+            Event::FileEnd => {
+                if let Some(file) = items.last_mut() {
+                    file.size = seen;
+                }
+                out += seen.next_multiple_of(4096) - seen;
+            }
             Event::Point => {
                 let consumed = w
                     .point_byte()
@@ -776,13 +920,15 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
 
 /// Builds the [`NewIndex`] for the entries that start below `keep`, from
 /// the tail an earlier run saved. `hard_links` are tar links already cut off
-/// whose targets are still in the archive.
+/// whose targets are still in the archive. `password` is only used for a
+/// RAR with encrypted file names, whose end header is encrypted too.
 pub fn rebuild_index(
     format: &str,
     storage: &Storage,
     tail: Arc<Tail>,
     keep: u64,
     hard_links: &[(&Path, &Path)],
+    password: Option<&str>,
 ) -> Result<NewIndex> {
     if format == zip::SPLIT {
         let (append, new_last) = zip::rebuild_split_index(storage.parts(), &tail, keep)?;
@@ -801,9 +947,12 @@ pub fn rebuild_index(
         }
         // No index: the last volume left only needs its end header back.
         #[cfg(feature = "rar")]
-        RAR => (rar::closing(storage, keep)?, Vec::new()),
+        RAR => (rar::closing(storage, keep, password)?, Vec::new()),
         #[cfg(not(feature = "rar"))]
-        RAR => return Err(no_rar()),
+        RAR => {
+            let _ = password;
+            return Err(no_rar());
+        }
         other => bail!("unknown archive format '{other}' in the journal"),
     };
     Ok(NewIndex {
@@ -814,6 +963,22 @@ pub fn rebuild_index(
 }
 
 fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
+    let name = storage
+        .primary()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // Nothing in any format is an empty file. Without this a 0-byte `.tar`
+    // "extracts" its no entries and removes the file, which hides a failed
+    // download behind a success.
+    if storage.original_len() == 0 {
+        return Err(Damaged(anyhow::anyhow!(
+            "{name} is empty (0 bytes), so there is nothing to extract; download it again. \
+             Nothing was modified"
+        ))
+        .into());
+    }
     // Named `.z01` and opened with its `.zip`: the first segment of a native
     // split ZIP. Its index is in the last segment, in a form only `zip`'s
     // split reader takes.
@@ -832,65 +997,33 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     if is_tar(head) {
         return Ok("tar");
     }
-    let name = storage
-        .primary()
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
     if starts(b"\x1F\x8B") {
-        // Look inside: a plain .gz of one file is not an archive.
-        let named = named_with(&name, &[".tar.gz", ".tgz", ".taz"]);
-        if gzip_holds_tar(storage)? || named {
+        if named_with(&name, &[".tar.gz", ".tgz", ".taz"]) {
             return Ok(targz::NAME);
         }
-        bail!(
-            "this is a gzip-compressed file that does not contain a tar archive. Only \
-             compressed tar archives (.tar.gz) can be extracted"
-        );
+        let head = surfaced(targz::head(storage, HEAD), &name)?;
+        return Ok(if looks_like_tar(&head) {
+            targz::NAME
+        } else {
+            targz::RAW
+        });
     }
     if starts(b"\xFD7zXZ\x00") {
-        // A .xz only ever comes as a compressed tar here; anything else is
-        // refused once the stream opens.
-        return Ok(tarxz::NAME);
+        if named_with(&name, &[".tar.xz", ".txz"]) || compressed_tar(tarxz::head(storage, HEAD)) {
+            return Ok(tarxz::NAME);
+        }
+        return Ok(tarxz::RAW);
     }
     if starts(b"BZh") {
-        let first = (|| -> Result<_> {
-            let mut bz = tarbz2::Bzip2::new(
-                storage.reader(None),
-                storage.original_len(),
-                &tarbz2::BzPoint::start(),
-            )?;
-            let mut first = [0; 512];
-            let mut n = 0;
-            while n < first.len() {
-                let k = bz.read(&mut first[n..])?;
-                if k == 0 {
-                    break;
-                }
-                n += k;
-            }
-            Ok((first, n))
-        })()
-        // A volume that can't be read is not damage in the stream.
-        .map_err(|e| {
-            if e.downcast_ref::<std::io::Error>().is_some() {
-                e
-            } else {
-                anyhow::Error::new(Damaged(e))
-            }
-        })
-        .context(
-            "checking the bzip2 archive (nothing was changed); if it is damaged, download it again",
-        )?;
-        // Like a .tar.gz, a stream that doesn't start with a ustar header is
-        // still taken as a tar when its own name says so.
-        let named = named_with(&name, &[".tar.bz2", ".tbz2", ".tbz"]);
-        if is_tar(&first.0[..first.1]) || named {
+        if named_with(&name, &[".tar.bz2", ".tbz2", ".tbz"]) {
             return Ok(tarbz2::NAME);
         }
-        bail!(
-            "this is a bzip2-compressed file that does not contain a tar archive; the file was not changed. Decompress it with bzip2, or use a .tar.bz2 archive"
-        );
+        let head = surfaced(tarbz2::head(storage, HEAD), &name)?;
+        return Ok(if looks_like_tar(&head) {
+            tarbz2::NAME
+        } else {
+            tarbz2::RAW
+        });
     }
     let zstd_magic = head.len() >= 4 && {
         let magic = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
@@ -900,19 +1033,29 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
         // Look inside, as for gzip: a plain .zst of one file is not an
         // archive. pzstd puts a skippable frame first, so the magic alone
         // does not say where the first real frame is.
-        if named_with(&name, &[".tar.zst", ".tzst"]) || tarzst::holds_tar(storage)? {
+        if named_with(&name, &[".tar.zst", ".tzst"]) || compressed_tar(tarzst::head(storage, HEAD))
+        {
             return Ok(tarzst::NAME);
         }
-        bail!(
-            "this is a zstd-compressed file that does not contain a tar archive. Only \
-             compressed tar archives (.tar.zst) can be extracted"
-        );
+        return Ok(tarzst::RAW);
     }
     if starts(b"Rar!\x1A\x07") {
         return Ok(RAR);
     }
     if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
         return Ok("zip");
+    }
+    // Before the name: a .tar.lz4 is LZ4 whatever its name says. A tar ends
+    // with zeros, never a koly block.
+    if let Some(why) = not_supported_yet(storage, head, &name)? {
+        return Err(Unsupported(why).into());
+    }
+    if let Some(what) = misnamed(storage, head, &name) {
+        return Err(Damaged(anyhow::anyhow!(
+            "{name} does not start like {what} archive, so it is damaged or not what its \
+             name says; download it again. Nothing was modified"
+        ))
+        .into());
     }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".tar") || lower.contains(".tar.") {
@@ -921,6 +1064,296 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     // Anything else gets a ZIP parse: self-extracting archives put an
     // executable in front, so the signature isn't at the start.
     Ok("zip")
+}
+
+/// A gzip or bzip2 head that could not be read, as the error the run stops
+/// with: damage in the stream, or a volume that can't be read, which is
+/// not damage. Its name does not say it is a tar, so the advice is for one
+/// file, which also gets a tar's bytes back.
+fn surfaced(head: Result<Vec<u8>>, name: &str) -> Result<Vec<u8>> {
+    head.map_err(|e| {
+        if e.downcast_ref::<std::io::Error>().is_some() {
+            e
+        } else {
+            anyhow::Error::new(Damaged(e))
+        }
+    })
+    .with_context(|| {
+        format!("checking {name} (nothing was changed); if it is damaged, download it again")
+    })
+    .map_err(raw::for_one_file)
+}
+
+/// How much of a compressed stream [`compressed_tar`] looks at: the first
+/// tar header block.
+const HEAD: usize = 512;
+
+/// Whether an xz or zstd stream whose name does not say holds a tar, from
+/// the first [`HEAD`] bytes it decodes to: one file otherwise, a disk
+/// image or a dump. Only what a tar header looks like decides, never
+/// whether the tar parser takes it: a tar whose first entry the parser
+/// refuses (a sparse file, an oversized header) must be refused as a tar,
+/// not extracted as one file and deleted. A stream of zeros is one file
+/// under a bare name, even one as short as an empty tar: taken as a tar it
+/// would extract nothing and the file and its length would be gone. A tar
+/// name still opens an empty tar as one. A stream that can't be read this
+/// far goes the tar way, as every xz and zstd stream did before, and its
+/// open says what is wrong.
+fn compressed_tar(head: Result<Vec<u8>>) -> bool {
+    head.map_or(true, |head| looks_like_tar(&head))
+}
+
+/// [`compressed_tar`]'s answer for a head that was read whole.
+fn looks_like_tar(head: &[u8]) -> bool {
+    let ustar = head.len() >= 263 && &head[257..262] == b"ustar";
+    ustar || tar_header_adds_up(head)
+}
+
+/// The format `name` promises when the signatures already looked for are not
+/// there, so the file would otherwise fall through to a ZIP parse that
+/// refuses it with "Could not find EOCD". A ZIP whose index is found still
+/// opens whatever it is named, as a self-extracting archive does, and a tar
+/// header that adds up still opens as a tar.
+fn misnamed(storage: &Storage, head: &[u8], name: &str) -> Option<&'static str> {
+    const NAMES: &[(&[&str], &str)] = &[
+        (&[".7z"], "a 7z"),
+        (&[".rar"], "a RAR"),
+        (&[".tar.gz", ".tgz", ".taz"], "a gzip-compressed tar"),
+        (&[".tar.bz2", ".tbz2", ".tbz"], "a bzip2-compressed tar"),
+        (&[".tar.xz", ".txz"], "an xz-compressed tar"),
+        (&[".tar.zst", ".tzst"], "a zstd-compressed tar"),
+    ];
+    let what = NAMES.iter().find(|(exts, _)| named_with(name, exts))?.1;
+    if tar_header_adds_up(head) || zip_has_an_index(storage.primary()) {
+        return None;
+    }
+    Some(what)
+}
+
+/// Whether `head` starts with a tar header block whose checksum adds up,
+/// which an old tar without the `ustar` mark still has.
+fn tar_header_adds_up(head: &[u8]) -> bool {
+    let Some(block) = head.get(..512) else {
+        return false;
+    };
+    let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
+        return false;
+    };
+    // The checksum counts its own 8 bytes as spaces.
+    let sum: u32 = block
+        .iter()
+        .enumerate()
+        .map(|(i, b)| u32::from(if (148..156).contains(&i) { b' ' } else { *b }))
+        .sum();
+    sum == stored
+}
+
+/// Why a file in a format people bring but HatchZip doesn't extract yet is
+/// refused, found by its signature. Without this, the ZIP parse that every
+/// unknown file falls through to refuses it with "Could not find EOCD",
+/// which reads like a damaged download.
+///
+/// Only small reads: the head already read, the last 512 bytes and three
+/// 5-byte fields. A file that also ends as a ZIP, such as an ISO with a ZIP
+/// appended, is left to the ZIP parse as before. Short magics also check a
+/// byte of structure after them, so a stray `1F 9D` or `60 EA` at the start
+/// of some other file still gets the ZIP message.
+fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Option<anyhow::Error>> {
+    let len = storage.original_len();
+    let mut r = storage.reader(None);
+    let mut at = |offset: u64, buf: &mut [u8]| -> Result<bool> {
+        if len < offset + buf.len() as u64 {
+            return Ok(false);
+        }
+        r.seek(SeekFrom::Start(offset))?;
+        Ok(read_up_to(&mut r, buf)? == buf.len())
+    };
+    let what = if head.starts_with(b"\x04\x22\x4D\x18") {
+        Some((
+            "is LZ4-compressed (.lz4)",
+            "Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that",
+        ))
+    } else if head.starts_with(b"MSCF\0\0\0\0") {
+        Some(("is a cabinet file (.cab)", "7-Zip can extract it"))
+    } else if let Some(what) = by_head(head) {
+        Some(what)
+    } else if is_udif(len, &mut at)? {
+        Some((
+            "is a disk image (.dmg)",
+            "7-Zip can extract it, and on macOS hdiutil attach opens it",
+        ))
+    } else if is_iso9660(&mut at)? {
+        Some(("is a disk image (.iso)", "7-Zip can extract it"))
+    } else {
+        None
+    };
+    let Some((is, tool)) = what else {
+        return Ok(None);
+    };
+    if ends_as_a_zip(storage) {
+        return Ok(None);
+    }
+    Ok(Some(anyhow::anyhow!(
+        "{name} {is}, which HatchZip doesn't extract yet. {tool}; see \
+         github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified"
+    )))
+}
+
+/// The formats `not_supported_yet` knows by the first 512 bytes alone,
+/// past the LZ4 and cabinet magics.
+fn by_head(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    let starts = |magic: &[u8]| head.starts_with(magic);
+    let all = |range: std::ops::Range<usize>, ok: fn(&u8) -> bool| {
+        head.get(range).is_some_and(|b| b.iter().all(ok))
+    };
+    let octal = |b: &u8| (b'0'..=b'7').contains(b);
+    if starts(b"MSWIM\0\0\0") {
+        return Some((
+            "is a Windows image (.wim)",
+            "7-Zip or wimlib can extract it",
+        ));
+    }
+    // Version 1 follows the magic and the header size.
+    if starts(b"xar!") && head.get(6..8) == Some(&[0, 1]) {
+        return Some((
+            "is a xar archive (.xar or .pkg)",
+            "xar -x extracts it, and on macOS pkgutil --expand opens a .pkg",
+        ));
+    }
+    // A .deb is an ar archive whose first member is debian-binary. Any
+    // other ar archive, a static library say, only gets the generic words.
+    if starts(b"!<arch>\n") {
+        if head.get(8..21) == Some(b"debian-binary") {
+            return Some((
+                "is a Debian package (.deb)",
+                "dpkg-deb -x extracts it, or ar x and then tar on the data.tar inside",
+            ));
+        }
+        return Some(("is an ar archive", "ar x extracts it"));
+    }
+    // The lead's major version, 3 or 4, follows the magic.
+    if starts(b"\xED\xAB\xEE\xDB") && matches!(head.get(4), Some(3 | 4)) {
+        return Some((
+            "is an RPM package (.rpm)",
+            "rpm2cpio piped into cpio -id extracts it, and so does 7-Zip",
+        ));
+    }
+    // The ASCII cpio headers are all digits up to the name.
+    let cpio = (starts(b"070701") || starts(b"070702")) && all(6..110, u8::is_ascii_hexdigit)
+        || starts(b"070707") && all(6..76, octal)
+        || is_binary_cpio(head);
+    if cpio {
+        return Some((
+            "is a cpio archive (.cpio)",
+            "cpio -id or bsdtar -xf extracts it",
+        ));
+    }
+    // compress(1): the third byte holds the code size, 9 to 16 bits, and two
+    // bits that are always zero.
+    if starts(b"\x1F\x9D")
+        && head
+            .get(2)
+            .is_some_and(|b| b & 0x60 == 0 && (9..=16).contains(&(b & 0x1F)))
+    {
+        return Some((
+            "is compress-compressed (.Z)",
+            "Decompress it with uncompress or gzip -d first; if it holds a tar, HatchZip can \
+             extract that",
+        ));
+    }
+    // LHA: the method, -lh0- to -lh7- or -lhd-, after the header size and
+    // checksum.
+    if head.get(2..5) == Some(b"-lh")
+        && head.get(5).is_some_and(|b| b"01234567d".contains(b))
+        && head.get(6) == Some(&b'-')
+    {
+        return Some((
+            "is an LHA archive (.lzh or .lha)",
+            "lha x or 7-Zip can extract it",
+        ));
+    }
+    // ARJ: the main header comes first, with file type 2 and a basic header
+    // of at most 2600 bytes.
+    if starts(b"\x60\xEA") && head.len() > 10 {
+        let size = u16::from_le_bytes([head[2], head[3]]);
+        if (1..=2600).contains(&size) && head[10] == 2 {
+            return Some(("is an ARJ archive (.arj)", "7-Zip or arj x can extract it"));
+        }
+    }
+    None
+}
+
+/// Whether `head` starts with an old binary cpio header, in either byte
+/// order: 26 bytes of fields, then a name whose size they give, ending in
+/// a zero byte.
+fn is_binary_cpio(head: &[u8]) -> bool {
+    let u16_at = |at: usize, le: bool| {
+        let b = [head[at], head[at + 1]];
+        if le {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        }
+    };
+    if head.len() < 28 {
+        return false;
+    }
+    let le = match head[..2] {
+        [0xC7, 0x71] => true,
+        [0x71, 0xC7] => false,
+        _ => return false,
+    };
+    let mode = u16_at(6, le);
+    let name = u16_at(20, le) as usize;
+    mode & 0o170000 != 0 && name >= 1 && head.get(26 + name - 1) == Some(&0)
+}
+
+/// Whether a file of `len` bytes ends with a UDIF koly block: its magic,
+/// version 4 and its own size of 512.
+fn is_udif(len: u64, at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
+    let mut koly = [0u8; 12];
+    Ok(len >= 512
+        && at(len - 512, &mut koly)?
+        && koly[..4] == *b"koly"
+        && koly[4..8] == 4u32.to_be_bytes()
+        && koly[8..] == 512u32.to_be_bytes())
+}
+
+/// Whether an ISO 9660 volume descriptor sits at sector 16 of 2048 bytes.
+/// Some images put another kind of descriptor first, so the next two
+/// sectors count too.
+fn is_iso9660(at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
+    for offset in [0x8001, 0x8801, 0x9001] {
+        let mut id = [0u8; 5];
+        if at(offset, &mut id)? && id == *b"CD001" {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the file ends with a ZIP end record whose comment runs exactly
+/// to the end, as a file made to be read as a ZIP does. A ZIP stored inside
+/// a disk image, with anything after it, doesn't count.
+fn ends_as_a_zip(storage: &Storage) -> bool {
+    const MAX: u64 = 22 + 0xFFFF;
+    let len = storage.original_len();
+    if len < 22 {
+        return false;
+    }
+    let start = len.saturating_sub(MAX);
+    let mut r = storage.reader(None);
+    if r.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut tail = Vec::with_capacity((len - start) as usize);
+    if r.take(len - start).read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    (0..=tail.len() - 22).any(|p| {
+        tail[p..p + 4] == *b"PK\x05\x06"
+            && p + 22 + u16::from_le_bytes([tail[p + 20], tail[p + 21]]) as usize == tail.len()
+    })
 }
 
 /// The file's own name ends with one of `exts`, alone or before a numeric
@@ -932,45 +1365,6 @@ fn named_with(name: &str, exts: &[&str]) -> bool {
         _ => &name,
     };
     exts.iter().any(|e| base.ends_with(e))
-}
-
-/// Whether the gzip stream `storage` opens with a tar header.
-fn gzip_holds_tar(storage: &Storage) -> Result<bool> {
-    let mut gz = resumable::Gzip::new(
-        storage.reader(None),
-        storage.original_len(),
-        &resumable::GzPoint::start(),
-    )?;
-    let mut first = [0u8; 512];
-    let mut n = 0;
-    while n < first.len() {
-        match gz
-            .read(&mut first[n..])
-            .context("reading the start of the compressed stream")?
-        {
-            0 => break,
-            k => n += k,
-        }
-    }
-    Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
-}
-
-/// Whether the bzip2 stream `storage` opens with a tar header.
-fn bzip2_holds_tar(storage: &Storage) -> Result<bool> {
-    let mut bz = tarbz2::Bzip2::new(
-        storage.reader(None),
-        storage.original_len(),
-        &tarbz2::BzPoint::start(),
-    )?;
-    let mut first = [0u8; 512];
-    let mut n = 0;
-    while n < first.len() {
-        match bz.read(&mut first[n..])? {
-            0 => break,
-            k => n += k,
-        }
-    }
-    Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
 }
 
 /// Whether a ZIP's end record sits in its last 64 KiB, which every archive
@@ -1014,20 +1408,37 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     if head.len() >= 263 && &head[257..262] == b"ustar" {
         return Some("tar");
     }
+    // The same decision `sniff` makes, except that a stream that can't be
+    // read is no archive to offer.
     if starts(b"\xFD7zXZ\x00") {
         let storage = Arc::new(Storage::open(path, false).ok()?);
-        return tarxz::holds_tar(&storage).then_some(tarxz::NAME);
+        let head = tarxz::head(&storage, HEAD).ok()?;
+        return Some(if looks_like_tar(&head) {
+            tarxz::NAME
+        } else {
+            tarxz::RAW
+        });
     }
     if starts(b"Rar!\x1A\x07") {
         return cfg!(feature = "rar").then_some(RAR);
     }
     if starts(b"\x1F\x8B") {
         let storage = Storage::open(path, false).ok()?;
-        return gzip_holds_tar(&storage).ok()?.then_some(targz::NAME);
+        let head = targz::head(&storage, HEAD).ok()?;
+        return Some(if looks_like_tar(&head) {
+            targz::NAME
+        } else {
+            targz::RAW
+        });
     }
     if starts(b"BZh") {
         let storage = Storage::open(path, false).ok()?;
-        return bzip2_holds_tar(&storage).ok()?.then_some(tarbz2::NAME);
+        let head = tarbz2::head(&storage, HEAD).ok()?;
+        return Some(if looks_like_tar(&head) {
+            tarbz2::NAME
+        } else {
+            tarbz2::RAW
+        });
     }
     let zstd = head.len() >= 4 && {
         let magic = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
@@ -1035,7 +1446,12 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     };
     if zstd {
         let storage = Arc::new(Storage::open(path, false).ok()?);
-        return tarzst::holds_tar(&storage).ok()?.then_some(tarzst::NAME);
+        let head = tarzst::head(&storage, HEAD).ok()?;
+        return Some(if looks_like_tar(&head) {
+            tarzst::NAME
+        } else {
+            tarzst::RAW
+        });
     }
     if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
         return zip_has_an_index(path).then_some("zip");
@@ -1043,9 +1459,65 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     None
 }
 
+/// Whether an archive in `format` extracts to one file and nothing else: a
+/// compressed file that is not a tar, such as `game.img.xz`.
+pub fn extracts_one_file(format: &str) -> bool {
+    [tarxz::RAW, tarzst::RAW, targz::RAW, tarbz2::RAW].contains(&format)
+}
+
+/// Whether the parts of an archive in `format` can only be extracted from
+/// one folder: a tar, plain or compressed. See [`parts_in_one_folder`].
+pub fn parts_in_one_folder_only(format: &str) -> bool {
+    [
+        "tar",
+        targz::NAME,
+        tarbz2::NAME,
+        tarxz::NAME,
+        tarzst::NAME,
+        tarxz::RAW,
+        tarzst::RAW,
+        targz::RAW,
+        tarbz2::RAW,
+    ]
+    .contains(&format)
+}
+
+/// Why the parts of the tar in `format` whose first part is `primary` can't
+/// be picked from several folders, refused before anything is touched.
+///
+/// A set picked so commits whole units, and its journal never holds a
+/// resume point inside one, which the one stream of a compressed tar
+/// records as it goes. A plain tar has no checksum of its data, so a part
+/// of another archive with the name and size of one of its own would be
+/// extracted as its own, and cut and deleted with the rest; parts found
+/// next to each other at least came together.
+pub fn parts_in_one_folder(primary: &Path, format: &str) -> anyhow::Error {
+    if format == "tar" {
+        return anyhow::anyhow!(
+            "{} is a tar archive, which has no checksums to tell its own parts from those of \
+             another archive, so its parts can only be extracted from one folder. Put every \
+             part next to the first one and try again. Nothing was modified",
+            primary.display()
+        );
+    }
+    let what = if [tarxz::RAW, tarzst::RAW, targz::RAW, tarbz2::RAW].contains(&format) {
+        "compressed file"
+    } else {
+        "compressed tar"
+    };
+    anyhow::anyhow!(
+        "{} is a {what}, whose parts can only be extracted from one folder. Put every part \
+         next to the first one and try again. Nothing was modified",
+        primary.display()
+    )
+}
+
 /// The format `path` holds if its name claims an archive format and its
 /// signature agrees. Both matter: `.jar`, `.docx`, `.pk3` and `.apk` are
 /// ZIPs, and `.ova` and `.gem` are tars, and none of them should be offered.
+/// Nor is a bare `.xz`, `.zst`, `.gz` or `.bz2`, which `extract` opens as
+/// one file: those are mostly logs, man pages and web assets, and gzip may
+/// not write one again byte for byte once an in-place run removed it.
 ///
 /// A `.z01` that starts like the first segment of a native split ZIP is
 /// [`SPLIT_ZIP`]. That says nothing about the rest of the set, which
@@ -1054,6 +1526,13 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     if storage::is_split_zip(path) {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
     }
+    let expected = named_format(path)?;
+    (detect(path)? == expected).then_some(expected)
+}
+
+/// The archive format the name of `path` claims, the first part of a
+/// numbered set (`game.7z.001`) included, without reading the file.
+pub fn named_format(path: &Path) -> Option<&'static str> {
     let base = match storage::split_suffix(path) {
         Some((base, _, 1)) => std::borrow::Cow::Owned(base),
         Some(_) => return None,
@@ -1085,7 +1564,7 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     } else {
         return None;
     };
-    (detect(path)? == expected).then_some(expected)
+    Some(expected)
 }
 
 /// Whether the file at `path` starts the way the split reader takes a first

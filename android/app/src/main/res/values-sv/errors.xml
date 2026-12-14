@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_not_in_place">HatchZip kan inte ändra den här filen där den ligger. Kopiera först arkivet till den här telefonen.</string>
+    <string name="error_refused">HatchZip kan inte göra det här med det här arkivet.</string>
+    <string name="error_no_space">Det finns inte tillräckligt med ledigt utrymme.</string>
+    <string name="error_no_space_more">Det finns inte tillräckligt med ledigt utrymme: %1$s till behövs.</string>
+    <string name="error_mismatch">Den här filen är inte längre arkivet som uppackningen började med.</string>
+    <string name="error_io">Det gick inte att läsa eller skriva en fil.</string>
+    <string name="error_internal">Något gick fel i HatchZip.</string>
+    <string name="error_password_needed">Det här arkivet är lösenordsskyddat.</string>
+    <string name="error_wrong_password">Fel lösenord.</string>
+    <string name="error_missing_part">%1$s saknas. Lägg alla arkivets volymer i en mapp och försök igen.</string>
+    <string name="error_damaged">Den här filen är skadad, eller så är den inget arkiv.</string>
+    <string name="error_refused_name">Ett namn i det här arkivet kan inte användas här.</string>
+    <string name="error_unsupported">Det här arkivet använder något som HatchZip inte kan packa upp.</string>
+    <string name="error_all_extracted">Allt är redan uppackat. Tryck på Fortsätt för att slutföra.</string>
+    <string name="open_failed">Arkivet kunde inte öppnas.</string>
+    <string name="open_not_archive">HatchZip kan inte öppna %1$s. Det packar upp zip-, 7z- och tar-arkiv, även .tar.gz, .tar.bz2, .tar.xz och .tar.zst.</string>
+    <string name="share_file_path">Appen lämnade över en filsökväg, som HatchZip inte kan öppna utan lagringsbehörighet. Använd Välj ett arkiv i stället.</string>
+    <string name="share_unreadable">HatchZip kan inte öppna det som appen lämnade över.</string>
+    <string name="open_read_only">Den här appen kan inte ändra den filen. Kopiera först arkivet till den här telefonen.</string>
+    <string name="home_restored">%1$s är ett vanligt arkiv igen</string>
+    <string name="home_only_progress_dropped">Bara förloppet för %1$s togs bort; den uppackade mappen ligger kvar i %2$s</string>
+    <string name="home_progress_dropped">Förloppet för %1$s togs bort; den uppackade mappen ligger kvar i %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip kan inte längre läsa %1$s, så förloppet togs bort; den uppackade mappen ligger kvar i %2$s</string>
+    <string name="home_unreachable_kept">HatchZip kommer inte åt %1$s. Om den ligger på ett SD-kort eller en USB-enhet sätter du tillbaka den och försöker igen. Uppackningen behålls.</string>
+    <string name="home_pick_again">HatchZip har inte längre åtkomst till %1$s, vilket händer om telefonen startas om direkt efter att den valdes. Välj den igen med Välj ett arkiv för att fortsätta uppackningen.</string>
+    <string name="home_closed_before_start">HatchZip stängdes innan uppackningen av %1$s började. Inget har ändrats.</string>
+    <string name="home_finished_while_closed">%1$s blev klart innan HatchZip stängdes. Om en tom %1$s fortfarande ligger i sin mapp, ta bort den själv.</string>
+    <string name="home_try_again_kept">Försök igen; uppackningen behålls.</string>
+    <string name="run_emptied_not_deleted">%1$s är tom nu men kunde inte tas bort. Ta bort den själv.</string>
+    <string name="run_emptied_left">Den tömda %1$s lämnades där den låg. Ta bort den själv.</string>
+    <string name="run_archive_left">%1$s packades upp, men den innehåller fortfarande byte som HatchZip inte kunde skilja från en annan fil, så den lämnades. Ta bort den själv.</string>
+    <string name="forget_title">%1$s kan inte återställas</string>
+    <string name="forget_text">Den packades upp på plats, så en del av den är redan borta, och den går inte att hitta som den lämnades. Att glömma uppackningen går inte att ångra: det som är kvar av arkivet kan inte längre återfås. Filerna som redan har packats upp ligger kvar där de är. Om du har flyttat arkivet, lägg tillbaka det i stället och återställ det sedan.</string>
+    <string name="action_forget">Glöm</string>
+    <string name="action_keep">Behåll</string>
+    <string name="run_part_not_deleted">En volym av %1$s är tom nu men kunde inte tas bort. Ta bort den själv.</string>
+    <string name="split_bad_zip_name">Den filen har inte namnet på en volym av en delad ZIP, vars volymer heter .z01, .z02 och så vidare och slutar med en .zip. Byt namn på volymerna så och välj en igen. Inget ändrades.</string>
+    <string name="split_move_parts">Android låter inte appar öppna mappen som %1$s ligger i. Flytta arkivets alla volymer till en egen mapp i Download, till exempel Download/%2$s, och välj en volym därifrån. Inget ändrades.</string>
+</resources>

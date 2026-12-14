@@ -22,7 +22,7 @@ be used in signature blocks recognized on devices running Android 16 or
 lower". The page lists three keys on Google's side for such an app.
 
 The release key and the upload key are separate too
-([release-checklist.md](release-checklist.md#6-app-signing)): the upload key
+([RELEASE.md](RELEASE.md#6-app-signing)): the upload key
 can be reset by Google, the release key can't be replaced without every user
 uninstalling. That is why only the upload key goes to CI.
 
@@ -148,7 +148,7 @@ Sources: [Use Play App Signing](https://support.google.com/googleplay/android-de
 (read 2026-12-12) and [Sign your app](https://developer.android.com/studio/publish/app-signing).
 Re-read both before doing this; the console changes.
 
-1. Create the app in Play Console ([release-checklist.md](release-checklist.md#3-create-the-app)).
+1. Create the app in Play Console ([RELEASE.md](RELEASE.md#3-create-the-app)).
    Google's page: "Create a new app. Your app will be automatically enrolled
    in quantum-ready, hybrid signing with Google-generated keys."
 2. Keep that default. Don't use **Change key**: providing an app signing key

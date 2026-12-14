@@ -24,14 +24,18 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::raw::{self, Body, Raw};
 use super::storage::{Reader, Storage};
-use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt, TarStream};
+use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
 use super::{
     Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Unsupported, Worker,
 };
 use crate::journal::Resume;
 
 pub const NAME: &str = "tar.zst";
+
+/// A `.zst` that holds one file, not a tar: see [`super::raw`].
+pub const RAW: &str = "zst";
 
 /// Decoded output is handed out in pieces of at most this much, as targz
 /// does.
@@ -62,6 +66,23 @@ struct Frame {
     window: u64,
     /// The dictionary the header names, if any.
     dictionary: Option<u32>,
+    /// The frame's decoded size, when its header gives it.
+    content: Option<u64>,
+}
+
+/// The next step for a damaged or truncated stream. `hatchzip check` can't
+/// say more, as it stops at the same structure error. The zstd tool decodes
+/// frame by frame and tar extracts each entry as it arrives, so from an
+/// untouched copy that pipe keeps the entries before the damage.
+const DAMAGED_NEXT: &str = "copy or download the archive again. From a copy HatchZip has \
+                            not extracted from, `zstd -dc ARCHIVE | tar -x` recovers the files \
+                            before the damage";
+
+/// An error about damage in the stream's structure, with [`DAMAGED_NEXT`].
+macro_rules! damaged {
+    ($($arg:tt)*) => {
+        anyhow::anyhow!("{}. To get the files, {}", format_args!($($arg)*), DAMAGED_NEXT)
+    };
 }
 
 /// Reads every frame from `from` (0 for the whole archive, or a resumed
@@ -71,7 +92,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
     fn taken<R: Read + Seek>(reader: &mut R, at: u64, buf: &mut [u8]) -> Result<()> {
         reader.seek(SeekFrom::Start(at))?;
         reader.read_exact(buf).map_err(|e| {
-            anyhow::anyhow!("the archive is shorter than its zstd frame says; it is damaged: {e}")
+            damaged!("the archive is shorter than its zstd frame says; it is damaged: {e}")
         })
     }
 
@@ -94,10 +115,10 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
     let mut frames = Vec::new();
     while at < len {
         if len - at < 4 {
-            bail!(
+            return Err(damaged!(
                 "the archive ends {} bytes into a zstd frame header; it is truncated",
                 len - at
-            );
+            ));
         }
         let magic = u32_at(reader, at)?;
         if magic & 0xFFFF_FFF0 == SKIPPABLE_MAGIC {
@@ -108,14 +129,16 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
                 );
             }
             if len - at < 8 {
-                bail!("the archive ends inside a skippable zstd frame; it is truncated");
+                return Err(damaged!(
+                    "the archive ends inside a skippable zstd frame; it is truncated"
+                ));
             }
             let size = u64::from(u32_at(reader, at + 4)?);
             at = at
                 .checked_add(8 + size)
                 .filter(|end| *end <= len)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    damaged!(
                         "a skippable zstd frame says it holds {size} bytes, more than the \
                          archive has; it is truncated"
                     )
@@ -129,10 +152,14 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
                      will not be modified"
                 );
             }
-            bail!("the bytes at offset {at} are not a zstd frame header; the archive is damaged");
+            return Err(damaged!(
+                "the bytes at offset {at} are not a zstd frame header; the archive is damaged"
+            ));
         }
         if len - at < 5 {
-            bail!("the archive ends inside a zstd frame header; it is truncated");
+            return Err(damaged!(
+                "the archive ends inside a zstd frame header; it is truncated"
+            ));
         }
 
         let mut header = [0u8; 14];
@@ -140,7 +167,9 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
         taken(reader, at + 4, &mut header[..n])?;
         let descriptor = header[0];
         if descriptor & 0x18 != 0 {
-            bail!("a zstd frame header sets a reserved bit; the archive is damaged");
+            return Err(damaged!(
+                "a zstd frame header sets a reserved bit; the archive is damaged"
+            ));
         }
         let single = descriptor & 0x20 != 0;
         let checksum = descriptor & 0x04 != 0;
@@ -158,7 +187,9 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
             0 // Filled in from the content size below.
         } else {
             if n < 2 {
-                bail!("the archive ends inside a zstd frame header; it is truncated");
+                return Err(damaged!(
+                    "the archive ends inside a zstd frame header; it is truncated"
+                ));
             }
             let wd = header[1];
             pos += 1;
@@ -184,7 +215,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
         };
         let window = if single {
             content.ok_or_else(|| {
-                anyhow::anyhow!("a zstd frame declares a single segment but no content size")
+                damaged!("a zstd frame declares a single segment but no content size")
             })?
         } else {
             window
@@ -192,7 +223,9 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
 
         loop {
             if pos + 3 > len {
-                bail!("the archive ends inside a zstd frame; it is truncated");
+                return Err(damaged!(
+                    "the archive ends inside a zstd frame; it is truncated"
+                ));
             }
             let mut h = [0u8; 3];
             taken(reader, pos, &mut h)?;
@@ -204,13 +237,17 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
             let data = match kind {
                 0 | 2 => size,
                 1 => 1,
-                _ => bail!("a zstd frame uses a reserved block type; the archive is damaged"),
+                _ => {
+                    return Err(damaged!(
+                        "a zstd frame uses a reserved block type; the archive is damaged"
+                    ));
+                }
             };
             pos = pos
                 .checked_add(data)
                 .filter(|end| *end <= len)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
+                    damaged!(
                         "a zstd block says it holds {data} bytes, more than the archive has; it is \
                      truncated"
                     )
@@ -224,9 +261,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
                 .checked_add(4)
                 .filter(|end| *end <= len)
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "the archive ends before a zstd frame's checksum; it is truncated"
-                    )
+                    damaged!("the archive ends before a zstd frame's checksum; it is truncated")
                 })?;
         }
         frames.push(Frame {
@@ -235,6 +270,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
             checksum,
             window,
             dictionary,
+            content,
         });
         at = pos;
     }
@@ -249,6 +285,75 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
         );
     }
     Ok(frames)
+}
+
+/// Serves the frame walk's small reads from large ones. The walk reads a
+/// 3-byte header for every block, at most 128 KiB apart; from a disk that
+/// had none of the archive cached, one read each cost about a tenth of a
+/// run (pzstd, 2,800 files). Read in 1 MiB pieces, the archive goes by in
+/// order, and the scan that decodes it next finds it cached.
+struct Window<R> {
+    inner: R,
+    buf: Vec<u8>,
+    /// Where `buf` starts in `inner`, and how much of it is filled.
+    start: u64,
+    filled: usize,
+    pos: u64,
+}
+
+impl<R: Read + Seek> Window<R> {
+    fn new(inner: R) -> Self {
+        Self::sized(inner, 1 << 20)
+    }
+
+    fn sized(inner: R, size: usize) -> Self {
+        Self {
+            inner,
+            buf: vec![0; size],
+            start: 0,
+            filled: 0,
+            pos: 0,
+        }
+    }
+}
+
+impl<R: Read + Seek> Read for Window<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.start || self.pos >= self.start + self.filled as u64 {
+            self.inner.seek(SeekFrom::Start(self.pos))?;
+            self.start = self.pos;
+            self.filled = 0;
+            while self.filled < self.buf.len() {
+                match self.inner.read(&mut self.buf[self.filled..])? {
+                    0 => break,
+                    n => self.filled += n,
+                }
+            }
+        }
+        let at = (self.pos - self.start) as usize;
+        let n = (self.filled - at.min(self.filled)).min(out.len());
+        out[..n].copy_from_slice(&self.buf[at..at + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Read + Seek> Seek for Window<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(p) => p,
+            SeekFrom::Current(d) => self
+                .pos
+                .checked_add_signed(d)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?,
+            SeekFrom::End(_) => {
+                // Not used by the walk; kept exact rather than cached.
+                self.filled = 0;
+                self.inner.seek(to)?
+            }
+        };
+        Ok(self.pos)
+    }
 }
 
 /// What the format refuses about a parsed stream before anything is
@@ -288,6 +393,8 @@ pub struct Solid {
     from_index: u64,
     from: Option<Resume>,
     profile: Profile,
+    /// The one file a `.zst` that is not a tar holds, `None` for a tar.
+    raw: Option<Raw>,
 }
 
 impl Solid {
@@ -320,7 +427,7 @@ impl Solid {
             }
         };
         let frames = {
-            let mut reader = storage.reader(None);
+            let mut reader = Window::new(storage.reader(None));
             parse_frames(&mut reader, storage.original_len(), from_byte)
                 .context("reading the zstd stream's structure")?
         };
@@ -334,7 +441,41 @@ impl Solid {
             from_index,
             from: from.cloned(),
             profile: Profile::default(),
+            raw: None,
         })
+    }
+
+    /// The same frames read as one file. Its size is the sum of the frames'
+    /// content sizes when every header gives one. When one does not (the
+    /// `zstd` CLI leaves it out when it compresses a pipe), the scan counts
+    /// it as it decodes the frames, every checksum verified (see
+    /// [`raw::counted`]): the size has to be known before the file's first
+    /// byte is written, since the space check, the part file and every
+    /// resume point carry it. A resumed run takes it from its journal, and
+    /// the frames left have to add up to what is left.
+    fn new_raw(storage: Arc<Storage>, from: Option<&Resume>) -> Result<Self> {
+        let mut solid = Self::new(storage, from)?;
+        let declared = solid
+            .frames
+            .iter()
+            .try_fold(0u64, |sum, f| sum.checked_add(f.content?));
+        solid.raw = Some(match from {
+            Some(r) => {
+                let raw = raw::resumed(r, None)?;
+                if declared.is_some_and(|left| r.written.checked_add(left) != raw.size) {
+                    bail!(
+                        "the journal's resume point is inconsistent; the archive will not be \
+                         modified"
+                    );
+                }
+                raw
+            }
+            None => Raw {
+                path: raw::output_name(solid.storage.primary(), &[".zst", ".zstd"]),
+                size: declared,
+            },
+        });
+        Ok(solid)
     }
 
     /// Walks the whole of what `from` leaves, or the whole archive.
@@ -343,41 +484,49 @@ impl Solid {
     }
 }
 
-/// Whether the zstd stream opens with a tar header, reading only as far as
-/// the first one. Used to tell a plain `.zst` of one file from a compressed
-/// tar before either is offered.
-pub(crate) fn holds_tar(storage: &Arc<Storage>) -> Result<bool> {
+/// Up to `max` bytes from the start of the decoded stream, each frame's
+/// checksum verified as it completes. What tells a tar from one compressed
+/// file; see `super::sniff`.
+pub(super) fn head(storage: &Arc<Storage>, max: usize) -> Result<Vec<u8>> {
     let solid = Solid::new(storage.clone(), None)?;
     let mut feed = ZstdFeed::new(storage.clone(), solid.frames.clone(), 0, 0);
-    let mut first = [0u8; 512];
-    let mut n = 0;
-    while n < first.len() {
-        match feed.fill(&mut first[n..])? {
-            0 => break,
-            k => n += k,
-        }
-    }
-    Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
+    super::tarxz::fill_head(&mut feed, max)
 }
 
 /// Walks the archive from `from`, or from its start, listing what is left
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, false)
+}
+
+/// [`open`] for a `.zst` that holds one file instead of a tar.
+pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, true).map_err(super::raw::for_one_file)
+}
+
+fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
     let name = storage
         .primary()
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    storage.expect_reads(
-        storage
-            .original_len()
-            .saturating_sub(from.map_or(0, |r| r.bit / 8)),
-    );
+    let total = storage
+        .original_len()
+        .saturating_sub(from.map_or(0, |r| r.bit / 8));
+    storage.expect_reads(total);
     let read = (|| -> Result<(Solid, Vec<Item>, Profile)> {
-        let solid = Solid::new(storage.clone(), from)?;
+        let mut solid = if is_raw {
+            Solid::new_raw(storage.clone(), from)?
+        } else {
+            Solid::new(storage.clone(), from)?
+        };
+        // The frame walk read the archive through once already, in large
+        // reads; the progress shown is the scan's.
+        storage.expect_reads(total);
         let (items, profile) = super::scan(storage, &solid, from)?;
+        raw::counted(&mut solid.raw, &items)?;
         Ok((solid, items, profile))
     })();
     // Unsupported is not damage: the archive is valid, this build just does
@@ -395,9 +544,10 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
         })
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
+    let empty = items.iter().all(|i| i.size == 0);
     Ok(Opened {
-        name: NAME,
-        format: Box::new(TarZst { solid }),
+        name: if is_raw { RAW } else { NAME },
+        format: Box::new(TarZst { solid, empty }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.
         units: vec![Unit {
@@ -413,6 +563,9 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
 
 struct TarZst {
     solid: Solid,
+    /// No entry carries data, only folders and 0-byte files, so a single
+    /// frame frees nothing because there is nothing to free.
+    empty: bool,
 }
 
 impl Format for TarZst {
@@ -430,14 +583,20 @@ impl Format for TarZst {
         // count they contributed is in the journal.
         let whole = self.solid.from_index + (frames.len() as u64) < 2;
         let unchecked = frames.iter().any(|f| !f.checksum);
+        let what = if self.solid.raw.is_some() {
+            "file"
+        } else {
+            "tar"
+        };
         Some(match (whole, unchecked) {
-            (true, true) => String::from(
-                "the archive's whole tar is inside one zstd frame and its frames carry no \
-                 checksum, so nothing of it can be freed as it is extracted",
+            (true, false) if self.empty => return None,
+            (true, true) => format!(
+                "the archive's whole {what} is inside one zstd frame and its frames carry no \
+                 checksum, so nothing of it can be freed as it is extracted"
             ),
-            (true, false) => String::from(
-                "the archive's whole tar is inside one zstd frame, so nothing of the archive \
-                 can be freed as it is extracted",
+            (true, false) => format!(
+                "the archive's whole {what} is inside one zstd frame, so nothing of the archive \
+                 can be freed as it is extracted"
             ),
             (false, true) => String::from(
                 "the archive's zstd frames do not all carry a checksum, so damage inside them \
@@ -678,7 +837,7 @@ impl Feed for ZstdFeed {
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub struct Walker {
-    inner: TarStream<ZstdFeed>,
+    inner: Body<ZstdFeed>,
 }
 
 impl Walker {
@@ -717,7 +876,7 @@ impl Walker {
             }
         };
         Ok(Self {
-            inner: TarStream::new(feed, from)?,
+            inner: Body::new(feed, solid.raw.as_ref(), from)?,
         })
     }
 
@@ -835,6 +994,41 @@ mod tests {
     fn frames(name: &str) -> Vec<Frame> {
         let b = bytes(name);
         parse_frames(&mut Cursor::new(b), b.len() as u64, 0).unwrap()
+    }
+
+    #[test]
+    fn the_frame_walk_reads_the_same_through_a_window() {
+        let names = [
+            "one",
+            "two",
+            "skip",
+            "seekable",
+            "pzstd",
+            "nocheck_two",
+            "dict",
+            "bad_check",
+            "truncated",
+            "bad_magic",
+        ];
+        for name in names {
+            let b = bytes(name);
+            // Cut anywhere, so every refusal of a short archive is met too.
+            let cuts: Vec<usize> = (0..=b.len())
+                .step_by(b.len() / 97 + 1)
+                .chain([b.len()])
+                .collect();
+            for cut in cuts {
+                let b = &b[..cut];
+                let direct =
+                    parse_frames(&mut Cursor::new(b), cut as u64, 0).map_err(|e| format!("{e:#}"));
+                for size in [1, 3, 7, 64, 1 << 20] {
+                    let mut w = Window::sized(Cursor::new(b), size);
+                    let windowed =
+                        parse_frames(&mut w, cut as u64, 0).map_err(|e| format!("{e:#}"));
+                    assert_eq!(windowed, direct, "{name} cut at {cut}, window {size}");
+                }
+            }
+        }
     }
 
     fn refused(name: &str) -> String {
@@ -1061,6 +1255,57 @@ mod tests {
         assert!(why.contains("one zstd frame"), "got: {why}");
     }
 
+    /// One checked frame holding `tar`, as `zstd` writes it by default.
+    fn opened_tar(tar: &[u8]) -> (tempfile::TempDir, super::super::Opened) {
+        let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        enc.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
+            .unwrap();
+        std::io::Write::write_all(&mut enc, tar).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.zst");
+        std::fs::write(&path, enc.finish().unwrap()).unwrap();
+        let storage =
+            std::sync::Arc::new(super::super::storage::Storage::open(&path, false).unwrap());
+        let opened = open(&storage, None).unwrap();
+        (dir, opened)
+    }
+
+    #[test]
+    fn a_single_frame_with_no_file_data_is_extracted_in_place() {
+        let empty = tar::Builder::new(Vec::new()).into_inner().unwrap();
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_entry_type(tar::EntryType::Directory);
+        h.set_size(0);
+        h.set_mode(0o755);
+        b.append_data(&mut h, "folder/", std::io::empty()).unwrap();
+        let mut h = tar::Header::new_ustar();
+        h.set_size(0);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "folder/zero", std::io::empty())
+            .unwrap();
+        let folders = b.into_inner().unwrap();
+
+        for (name, tar, count) in [("empty", empty, 0), ("folders", folders, 2)] {
+            let (_dir, o) = opened_tar(&tar);
+            assert_eq!(o.units[0].items.len(), count, "{name}");
+            assert_eq!(
+                o.format.refuses_in_place(),
+                None,
+                "{name}: nothing to free is nothing to refuse"
+            );
+        }
+
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_ustar();
+        h.set_size(1);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "one", &b"x"[..]).unwrap();
+        let (_dir, o) = opened_tar(&b.into_inner().unwrap());
+        let why = o.format.refuses_in_place().expect("one byte is file data");
+        assert!(why.contains("one zstd frame"), "got: {why}");
+    }
+
     #[test]
     fn several_checked_frames_free_space() {
         for name in ["two", "skip", "seekable", "pzstd"] {
@@ -1106,14 +1351,26 @@ mod tests {
         }
     }
 
+    /// A zstd file that is not a tar opens as the one file it holds, named
+    /// after the archive. One frame frees nothing, so it is kept.
     #[test]
-    fn a_bare_zstd_file_is_not_an_archive() {
+    fn a_bare_zstd_file_opens_as_one_file() {
         let (_dir, storage) = storage_of("notar", "notar.zst");
-        let err = match super::super::open(&storage, None, None, None) {
-            Ok(_) => panic!("a plain zstd file opened as an archive"),
-            Err(e) => format!("{e:#}"),
+        let o = super::super::open(&storage, None, None, None).unwrap();
+        assert_eq!(o.name, RAW);
+        let [unit] = o.units.as_slice() else {
+            panic!("one unit");
         };
-        assert!(err.contains("does not contain a tar archive"), "got: {err}");
+        let [item] = unit.items.as_slice() else {
+            panic!("one item");
+        };
+        assert_eq!(item.path, std::path::Path::new("notar"));
+        assert_eq!(item.kind, Kind::File);
+        let refusal = o.format.refuses_in_place().unwrap_or_default();
+        assert!(
+            refusal.contains("whole file is inside one zstd frame"),
+            "{refusal}"
+        );
     }
 
     #[test]
@@ -1167,9 +1424,14 @@ mod tests {
     fn bad_magic_and_truncation_are_refused() {
         let err = refused("bad_magic");
         assert!(err.contains("zstd frame"), "got: {err}");
+        assert!(err.contains("`zstd -dc ARCHIVE | tar -x`"), "got: {err}");
         let err = refused("truncated");
         assert!(
             err.contains("shorter") || err.contains("truncated") || err.contains("ends"),
+            "got: {err}"
+        );
+        assert!(
+            err.contains("copy or download the archive again"),
             "got: {err}"
         );
     }

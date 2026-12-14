@@ -192,7 +192,12 @@ fn check_untouched(archive: &Path, out: &Path, flags: &[&str]) -> Output {
 fn check_describes_the_existing_file_policy() {
     for count in [0, 1, 3] {
         let (_tmp, archive, out) = check_setup(count);
-        for flag in [None, Some("--replace"), Some("--skip-existing")] {
+        for flag in [
+            None,
+            Some("--replace"),
+            Some("--skip-existing"),
+            Some("--keep-both"),
+        ] {
             let flags: Vec<_> = flag.into_iter().collect();
             let checked = check_untouched(&archive, &out, &flags);
             let said = String::from_utf8_lossy(&checked.stdout);
@@ -210,6 +215,17 @@ fn check_describes_the_existing_file_policy() {
                     "note: {count} existing {noun} will be kept instead of the archive's copies"
                 ),
                 Some("--replace") => format!("note: {count} existing {noun} will be replaced"),
+                Some("--keep-both") => {
+                    let (copies, them) = if count == 1 {
+                        ("copy", "it")
+                    } else {
+                        ("copies", "them")
+                    };
+                    format!(
+                        "note: {count} existing {noun} will be kept, and the archive's {copies} \
+                         added beside {them} under a new name such as name (2).ext"
+                    )
+                }
                 _ => {
                     let verb = if count == 1 { "exists" } else { "exist" };
                     format!(
@@ -716,4 +732,443 @@ fn a_skipped_file_at_a_link_path_resumes() {
     assert_eq!(fs::read(out.join("d")).unwrap(), b"the person's d\n");
     assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"the archive's a\n");
     assert_consumed(&archive);
+}
+
+fn keep_both(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
+    run(
+        &["extract", "--keep-both", "--keep-free", "0", "--yes"],
+        archive,
+        out,
+        env,
+    )
+}
+
+/// Every file of the archive, with the ones that were in the way under
+/// `name (2).ext`, and the person's files under their own names.
+fn expected_both() -> Files {
+    let old = old();
+    let mut all = Files::new();
+    for (name, data) in files() {
+        if old.contains_key(&name) {
+            let path = Path::new(&name);
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            let beside = match path.extension() {
+                Some(ext) => format!("{stem} (2).{}", ext.to_str().unwrap()),
+                None => format!("{stem} (2)"),
+            };
+            let beside = path.with_file_name(beside);
+            all.insert(beside.to_str().unwrap().replace('\\', "/"), data);
+        } else {
+            all.insert(name, data);
+        }
+    }
+    all.extend(old);
+    all
+}
+
+#[test]
+fn keeping_both_adds_the_archives_copies_beside_existing_files() {
+    let (_tmp, archive, out) = setup();
+    let run = keep_both(&archive, &out, &[]);
+    assert_ok(&run);
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        said.contains(
+            "3 existing files will be kept, and the archive's copies added beside them under \
+             a new name such as name (2).ext"
+        ),
+        "{said}"
+    );
+    let expected = expected_both();
+    assert_eq!(expected["game/readme (2).txt"], b"new readme\n");
+    assert_eq!(expected["game/many/f3 (2)"], b"file 3\n");
+    assert_tree(&out, &expected);
+    assert!(!out.join(ASIDE).exists());
+    assert_consumed(&archive);
+}
+
+#[test]
+fn keeping_both_takes_the_first_free_number() {
+    let (_tmp, archive, out) = setup();
+    fs::write(out.join("game/readme (2).txt"), b"taken\n").unwrap();
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(
+        fs::read(out.join("game/readme.txt")).unwrap(),
+        b"old readme\n"
+    );
+    assert_eq!(
+        fs::read(out.join("game/readme (2).txt")).unwrap(),
+        b"taken\n"
+    );
+    assert_eq!(
+        fs::read(out.join("game/readme (3).txt")).unwrap(),
+        b"new readme\n"
+    );
+    assert_consumed(&archive);
+}
+
+/// Killed at both commit points and between the two renames that put each
+/// kept file back, a run resumes to the same files.
+#[test]
+fn a_crashed_keep_both_run_resumes() {
+    let points = [
+        ("set-aside", 1),
+        ("after-extract", 0),
+        ("after-extract", 3),
+        ("after-journal", 0),
+        ("after-journal", 3),
+        ("settle", 0),
+        ("settle", 1),
+    ];
+    for (point, after) in points {
+        let (_tmp, archive, out) = setup();
+        let after_s = after.to_string();
+        let crashed = keep_both(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ],
+        );
+        assert!(!crashed.status.success(), "{point}#{after} should crash");
+        // The journal remembers the choice; the option is not needed again.
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_tree(&out, &expected_both());
+        assert!(!out.join(ASIDE).exists(), "{point}#{after}");
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn keep_both_cannot_be_combined_with_the_other_choices() {
+    let (_tmp, archive, out) = setup();
+    let before = fs::read(&archive).unwrap();
+    for other in ["--replace", "--skip-existing", "--skip-damaged"] {
+        let run = run(
+            &["extract", "--keep-both", other, "--yes"],
+            &archive,
+            &out,
+            &[],
+        );
+        assert!(!run.status.success(), "{other}");
+        assert!(
+            stderr(&run).contains("cannot be used with"),
+            "{}",
+            stderr(&run)
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert_no_side_files(&archive);
+    }
+}
+
+/// Whether `dir` finds a file by a name spelt in another case, as APFS and
+/// NTFS do by default.
+fn ignores_case(dir: &Path) -> bool {
+    let probe = dir.join("case-probe");
+    fs::write(&probe, b"").unwrap();
+    let found = dir.join("CASE-PROBE").exists();
+    fs::remove_file(probe).unwrap();
+    found
+}
+
+/// The names in `dir`, as they are on disk.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// On a volume that ignores case, the archive's `docs/b.txt` finds the
+/// person's `docs/B.TXT`. The refusal names the file that is there, and a
+/// file kept by "Skip" or "Keep both" keeps the name it had, also when the
+/// run is killed while moving it aside or putting it back and resumed.
+#[test]
+fn a_kept_file_keeps_its_name_as_it_is_on_disk() {
+    let tmp = TempDir::new().unwrap();
+    if !ignores_case(tmp.path()) {
+        eprintln!("SKIPPED: the temporary folder keeps case apart");
+        return;
+    }
+    let files = Files::from([
+        ("docs/b.txt".to_string(), b"the archive's b\n".to_vec()),
+        ("docs/c.txt".to_string(), b"the archive's c\n".to_vec()),
+    ]);
+    let setup = |tmp: &TempDir| {
+        let archive = zip_of(tmp.path(), "case.zip", &files);
+        let out = tmp.path().join("out");
+        put(
+            &out,
+            &Files::from([("docs/B.TXT".to_string(), b"mine\n".to_vec())]),
+        );
+        (archive, out)
+    };
+
+    let (archive, out) = setup(&tmp);
+    let before = fs::read(&archive).unwrap();
+    let refused = extract(&archive, &out, &[]);
+    assert_refused_untouched(
+        &refused,
+        &archive,
+        &before,
+        &out,
+        "docs/B.TXT already exists",
+    );
+
+    for flag in ["--skip-existing", "--keep-both"] {
+        let mut want = vec!["B.TXT", "c.txt"];
+        if flag == "--keep-both" {
+            want.insert(1, "b (2).txt");
+        }
+        for (point, after) in [("", 0), ("set-aside", 0), ("settle", 0)] {
+            let tmp = TempDir::new().unwrap();
+            let (archive, out) = setup(&tmp);
+            let args = ["extract", flag, "--keep-free", "0", "--yes"];
+            if point.is_empty() {
+                assert_ok(&run(&args, &archive, &out, &[]));
+            } else {
+                let after = after.to_string();
+                let crashed = run(
+                    &args,
+                    &archive,
+                    &out,
+                    &[
+                        ("HATCHZIP_CRASH_AT", point),
+                        ("HATCHZIP_CRASH_AFTER", &after),
+                    ],
+                );
+                assert!(!crashed.status.success(), "{flag} {point} should crash");
+                assert_ok(&extract(&archive, &out, &[]));
+            }
+            let docs = out.join("docs");
+            assert_eq!(names_in(&docs), want, "{flag} {point}");
+            assert_eq!(fs::read(docs.join("B.TXT")).unwrap(), b"mine\n");
+            assert_eq!(fs::read(docs.join("c.txt")).unwrap(), b"the archive's c\n");
+            if flag == "--keep-both" {
+                assert_eq!(
+                    fs::read(docs.join("b (2).txt")).unwrap(),
+                    b"the archive's b\n"
+                );
+            }
+            assert!(!out.join(ASIDE).exists(), "{flag} {point}");
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// The files of the person's that "Skip" or "Keep both" set aside go back
+/// to their paths when the extraction is restored. A file extracted in
+/// place is the only copy of its entry once committed, so it stays, beside
+/// the person's under `name (2).ext`. Killed while it puts them back, the
+/// restore runs again, or the extraction resumes, to the same files.
+#[test]
+fn restore_puts_back_the_files_kept_aside() {
+    for flag in ["--keep-both", "--skip-existing"] {
+        for (point, after) in [("", 0), ("put-back", 0), ("put-back", 1)] {
+            for then_extract in [false, true] {
+                if point.is_empty() && then_extract {
+                    continue;
+                }
+                let at = format!("{flag} {point}#{after} then_extract={then_extract}");
+                let (_tmp, archive, out) = setup();
+                let crashed = run(
+                    &["extract", flag, "--keep-free", "0", "--yes"],
+                    &archive,
+                    &out,
+                    &[
+                        ("HATCHZIP_BATCH_ENTRIES", "1"),
+                        ("HATCHZIP_CRASH_AT", "after-journal"),
+                    ],
+                );
+                assert!(!crashed.status.success(), "{at}");
+
+                let restored = if point.is_empty() {
+                    restore(&archive, &out)
+                } else {
+                    let after = after.to_string();
+                    let crashed = run(
+                        &["restore"],
+                        &archive,
+                        &out,
+                        &[
+                            ("HATCHZIP_CRASH_AT", point),
+                            ("HATCHZIP_CRASH_AFTER", &after),
+                        ],
+                    );
+                    assert!(!crashed.status.success(), "{at}");
+                    if then_extract {
+                        // The journal still has the choice, so the run
+                        // finishes as one that was never restored.
+                        assert_ok(&extract(&archive, &out, &[]));
+                        let mut want = match flag {
+                            "--keep-both" => expected_both(),
+                            _ => expected_skipping(),
+                        };
+                        if flag == "--skip-existing" {
+                            // Committed before the restore, which kept it.
+                            want.insert("game/readme (2).txt".into(), b"new readme\n".to_vec());
+                        }
+                        assert_tree(&out, &want);
+                        assert!(!out.join(ASIDE).exists(), "{at}");
+                        assert_consumed(&archive);
+                        continue;
+                    }
+                    restore(&archive, &out)
+                };
+                assert_ok(&restored);
+                for (name, data) in old() {
+                    assert_eq!(fs::read(out.join(&name)).unwrap(), data, "{at}: {name}");
+                }
+                assert_eq!(
+                    fs::read(out.join("game/readme (2).txt")).unwrap(),
+                    b"new readme\n",
+                    "{at}"
+                );
+                assert!(!out.join(ASIDE).exists(), "{at}");
+                let said = String::from_utf8_lossy(&restored.stdout).replace('\\', "/");
+                if point.is_empty() {
+                    assert!(said.contains("readme (2).txt"), "{at}: {said}");
+                }
+                assert!(!said.contains("replaced file"), "{at}: {said}");
+                assert_no_side_files(&archive);
+
+                // What the restored archive holds extracts beside them.
+                assert_ok(&keep_both(&archive, &out, &[]));
+                let mut want = expected_both();
+                want.insert("mine.txt".into(), old()["mine.txt"].clone());
+                assert_tree(&out, &want);
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// An archive's copy moved aside by a restore takes no name of an entry
+/// still in the archive, which a later run extracts there.
+#[test]
+fn restore_moves_no_copy_to_the_name_of_an_entry_left() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([
+        (
+            "docs/b (2).txt".to_string(),
+            b"the archive's b (2)\n".to_vec(),
+        ),
+        // Last, so the first one committed.
+        ("docs/b.txt".to_string(), b"the archive's b\n".to_vec()),
+    ]);
+    let archive = zip_of(tmp.path(), "names.zip", &files);
+    let out = tmp.path().join("out");
+    put(
+        &out,
+        &Files::from([("docs/b.txt".to_string(), b"mine\n".to_vec())]),
+    );
+    let crashed = keep_both(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&restore(&archive, &out));
+    let docs = out.join("docs");
+    assert_eq!(names_in(&docs), ["b (3).txt", "b.txt"]);
+    assert_eq!(fs::read(docs.join("b.txt")).unwrap(), b"mine\n");
+    assert_eq!(
+        fs::read(docs.join("b (3).txt")).unwrap(),
+        b"the archive's b\n"
+    );
+    assert!(!out.join(ASIDE).exists());
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        fs::read(docs.join("b (2).txt")).unwrap(),
+        b"the archive's b (2)\n"
+    );
+    assert_consumed(&archive);
+}
+
+/// On a volume that ignores case, a restore puts the person's `B.TXT` back
+/// under that name, over the archive's `b.txt` or beside it, whether the
+/// archive was kept or extracted in place, also when killed while doing so
+/// and run again.
+#[test]
+fn restore_gives_a_kept_file_back_its_own_name() {
+    let tmp = TempDir::new().unwrap();
+    if !ignores_case(tmp.path()) {
+        eprintln!("SKIPPED: the temporary folder keeps case apart");
+        return;
+    }
+    let files = Files::from([
+        ("docs/a.txt".to_string(), b"the archive's a\n".to_vec()),
+        // Last, so the first one committed.
+        ("docs/b.txt".to_string(), b"the archive's b\n".to_vec()),
+    ]);
+    for flag in ["--keep-both", "--skip-existing"] {
+        for kept in [false, true] {
+            for (point, after) in [("", 0), ("put-back", 0), ("put-back", 1)] {
+                let at = format!("{flag} kept={kept} {point}#{after}");
+                let tmp = TempDir::new().unwrap();
+                let archive = zip_of(tmp.path(), "case.zip", &files);
+                let before = fs::read(&archive).unwrap();
+                let out = tmp.path().join("out");
+                put(
+                    &out,
+                    &Files::from([("docs/B.TXT".to_string(), b"mine\n".to_vec())]),
+                );
+                let mut args = vec!["extract", flag, "--keep-free", "0", "--yes"];
+                if kept {
+                    args.push("--keep-archive");
+                }
+                let crashed = run(
+                    &args,
+                    &archive,
+                    &out,
+                    &[
+                        ("HATCHZIP_BATCH_ENTRIES", "1"),
+                        ("HATCHZIP_CRASH_AT", "after-journal"),
+                    ],
+                );
+                assert!(!crashed.status.success(), "{at}");
+                if !point.is_empty() {
+                    let after = after.to_string();
+                    let crashed = run(
+                        &["restore"],
+                        &archive,
+                        &out,
+                        &[
+                            ("HATCHZIP_CRASH_AT", point),
+                            ("HATCHZIP_CRASH_AFTER", &after),
+                        ],
+                    );
+                    assert!(!crashed.status.success(), "{at}");
+                }
+                assert_ok(&restore(&archive, &out));
+                let docs = out.join("docs");
+                let want: &[&str] = match kept {
+                    // The archive holds the copy that was extracted.
+                    true => &["B.TXT"],
+                    false => &["B.TXT", "b (2).txt"],
+                };
+                assert_eq!(names_in(&docs), want, "{at}");
+                assert_eq!(fs::read(docs.join("B.TXT")).unwrap(), b"mine\n", "{at}");
+                if !kept {
+                    assert_eq!(
+                        fs::read(docs.join("b (2).txt")).unwrap(),
+                        b"the archive's b\n",
+                        "{at}"
+                    );
+                } else {
+                    assert_eq!(fs::read(&archive).unwrap(), before, "{at}");
+                }
+                assert!(!out.join(ASIDE).exists(), "{at}");
+                assert_no_side_files(&archive);
+            }
+        }
+    }
 }

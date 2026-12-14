@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Themed icons (Android 13 and later) use only this layer's alpha, so the
+  letters are holes in the box rather than white on it. Same placement as
+  ic_launcher_foreground.xml.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="32"
+        android:translateY="32"
+        android:scaleX="2.75"
+        android:scaleY="2.75">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M0 0h16v3h-1V2H1v1H0z" />
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M1 4h14v12H1zM2 6h2v3h2V6h2v8H6v-3H4v3H2zM9 6h5v2l-3 4h3v2H9v-2l3-4H9z" />
+    </group>
+</vector>

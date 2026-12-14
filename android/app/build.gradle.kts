@@ -21,21 +21,27 @@ android {
         minSdk = 30
         // Play's current requirement.
         targetSdk = 36
-        // CI passes both from the tag (ci/version.sh); a local build keeps
-        // these.
+        // CI passes both from the tag (ci/version.sh). Any other build
+        // takes the workspace version from Cargo.toml, as version.sh does
+        // off a tag, so About never shows a made-up number.
         versionCode = (findProperty("hatchzip.versionCode") as String?)?.toInt() ?: 1
-        versionName = findProperty("hatchzip.versionName") as String? ?: "0.1.0"
+        versionName = findProperty("hatchzip.versionName") as String? ?: workspaceVersion()
 
         // The emulator job runs these with `am instrument`; see ci/emulator.sh.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // The two ABIs milestone 1 ships, the ones cargoNdk below builds.
+        // The ABIs the app ships, the ones cargoNdk below builds. armeabi-v7a
+        // is for older and Android Go phones.
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
     buildTypes {
+        // A debug build runs the fake engine; About says so.
+        debug {
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -64,7 +70,7 @@ android {
 // The engine bridge, crates/android, built by cargo-ndk into src/main/jniLibs
 // (ignored by git), where the APK picks it up. It needs cargo-ndk and an NDK
 // r28 or later in ANDROID_NDK_HOME; the unit and screenshot tests don't.
-val abis = listOf("arm64-v8a", "x86_64")
+val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 val cargoNdk by tasks.registering(Exec::class) {
     description = "Builds libhatchzip_android.so for each ABI"
     workingDir = rootDir.resolve("../..")
@@ -100,6 +106,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-savedstate:2.10.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
@@ -114,4 +121,17 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    // AboutTest drives the Compose tree inside the app instead.
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+}
+
+/** The `[workspace.package]` version in the repository's Cargo.toml. */
+fun workspaceVersion(): String {
+    val cargo = rootDir.resolve("../../Cargo.toml").readLines()
+    return cargo.dropWhile { it.trim() != "[workspace.package]" }
+        .drop(1)
+        .takeWhile { !it.startsWith("[") }
+        .firstNotNullOfOrNull { Regex("""^version\s*=\s*"([^"]+)"""").find(it.trim())?.groupValues?.get(1) }
+        ?: error("no [workspace.package] version in Cargo.toml")
 }

@@ -51,6 +51,8 @@ instrument() {
 status=0
 
 instrument LaunchTest launch || status=1
+instrument AboutTest about || status=1
+instrument TalkBackTest talkback || status=1
 
 adb logcat -c
 instrument GrantRoutesTest grant-routes || status=1
@@ -81,6 +83,20 @@ adb logcat -c
 instrument NativeExtractTest native-extract || status=1
 lines native_extract | tee "$out/native-extract.jsonl"
 adb logcat -d >"$out/logcat-native-extract.txt"
+
+# In place, the plan counts what is cut from the archive as free, for a
+# document from MediaStore, Downloads and the phone's own storage, and again
+# after a cut and a pause.
+adb logcat -c
+instrument InPlaceCreditTest in-place-credit || status=1
+lines in_place_credit | tee "$out/in-place-credit.jsonl"
+adb logcat -d >"$out/logcat-in-place-credit.txt"
+
+# Deleting an emptied archive through the check the app runs (same file
+# number through two descriptors, and empty).
+adb logcat -c
+instrument DeleteEmptiedTest delete-emptied || status=1
+lines delete_emptied | tee "$out/delete-emptied.jsonl"
 
 adb logcat -c
 instrument CheckTest check || status=1
@@ -141,6 +157,25 @@ instrument 'ServiceTest#continueAfterDeath' service-continue || status=1
 instrument 'ServiceTest#timeoutPauses' service-timeout || status=1
 lines service | tee "$out/service.jsonl"
 adb logcat -d >"$out/logcat-service.txt"
+
+# The notification after a restart. BOOT_COMPLETED is a protected broadcast
+# the shell may not send, so it goes out as root, which google_apis images
+# allow, once with no paused run and once with one.
+adb logcat -c
+adb root >/dev/null 2>&1 || true
+adb wait-for-device
+boot() {
+    adb shell am broadcast -a android.intent.action.BOOT_COMPLETED -n dev.hatchzip.app/.BootReceiver 2>&1 |
+        tr -d '\r' | tee -a "$out/boot-broadcast.txt"
+}
+instrument 'BootTest#arrangeNoRun' boot-arrange-none || status=1
+boot
+instrument 'BootTest#nothingWithoutRun' boot-none || status=1
+instrument 'BootTest#arrangeRun' boot-arrange-run || status=1
+boot
+instrument 'BootTest#notifiedThenHome' boot-notified || status=1
+lines boot | tee "$out/boot.jsonl"
+adb logcat -d >"$out/logcat-boot.txt"
 
 # The driver, once, on archives it generates. FakeEngine writes nothing, so
 # the fake comparison checks that and that the archive is untouched.

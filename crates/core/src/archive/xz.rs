@@ -39,6 +39,29 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+/// The file stops where a stream's end should be, which is what an archive
+/// cut off in a download or copy looks like. Still damage, `InvalidData`,
+/// but marked so the caller can say what to do about it.
+#[derive(Debug)]
+pub struct EndsEarly(&'static str);
+
+impl std::fmt::Display for EndsEarly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for EndsEarly {}
+
+fn ends_early(msg: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, EndsEarly(msg))
+}
+
+/// Whether `e` is an [`EndsEarly`].
+pub fn is_ends_early(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<EndsEarly>())
+}
+
 /// A valid container this build refuses to read, as opposed to damage.
 fn unsupported(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, msg)
@@ -243,7 +266,9 @@ fn skip_padding_tail<R: Read + Seek>(reader: &mut R, end: u64) -> io::Result<u64
         pos -= 1;
     }
     if !(end - pos).is_multiple_of(4) {
-        return Err(invalid("the file ends in a partial run of stream padding"));
+        return Err(ends_early(
+            "the file ends in a partial run of stream padding",
+        ));
     }
     Ok(pos)
 }
@@ -262,13 +287,13 @@ fn parse_stream_end<R: Read + Seek>(
     skip: u64,
 ) -> io::Result<(Stream, u64)> {
     if end < 32 || end > len {
-        return Err(invalid("the file ends before a whole stream"));
+        return Err(ends_early("the file ends before a whole stream"));
     }
     // The footer (spec 2.1.2): CRC32 of the six bytes that follow it,
     // backward size, a copy of the stream flags, and the 'YZ' magic.
     let foot = read_at(reader, end - 12, 12)?;
     if foot[10..12] != FOOTER_MAGIC {
-        return Err(invalid("missing the footer magic bytes"));
+        return Err(ends_early("missing the footer magic bytes"));
     }
     if crc32(&foot[4..10]) != le_u32(&foot[0..4]) {
         return Err(invalid("the stream footer CRC32 does not match"));
@@ -325,7 +350,10 @@ fn parse_stream_end<R: Read + Seek>(
         if *unpadded < cs {
             return Err(invalid("an index record is smaller than the check"));
         }
-        let total = (unpadded - cs).div_ceil(4) * 4 + cs;
+        let total = (unpadded - cs)
+            .checked_next_multiple_of(4)
+            .and_then(|n| n.checked_add(cs))
+            .ok_or_else(|| invalid("an index record overflows"))?;
         if total > pos {
             return Err(invalid(
                 "the index records do not fit the space of the stream",
@@ -583,7 +611,7 @@ impl<'a> Cur<'a> {
                 return Ok(v);
             }
             shift += 7;
-            if shift > 63 {
+            if shift >= 63 {
                 return Err(invalid("a multibyte integer overflows 63 bits"));
             }
         }
@@ -775,5 +803,44 @@ mod tests {
     #[test]
     fn crc32_matches_the_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn ten_byte_varint_and_overflowing_index_are_refused() {
+        for bad in [[0x80; 9], [0xFF; 9]] {
+            let mut bytes = bad.to_vec();
+            bytes.push(if bad[0] == 0x80 { 0x02 } else { 0x01 });
+            let err = Cur::new(&bytes).varint().unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+
+        // Minimal stream with Check::None whose index puts a 10-byte u64::MAX
+        // varint in unpadded: must return InvalidData instead of panicking.
+        let mut index = vec![0x00, 0x01];
+        index.extend_from_slice(&[0xFF; 9]);
+        index.extend_from_slice(&[0x01, 0x00]);
+        while index.len() % 4 != 0 {
+            index.push(0);
+        }
+        let index_crc = crc32(&index);
+        index.extend_from_slice(&index_crc.to_le_bytes());
+
+        let backward_size = ((index.len() / 4) - 1) as u32;
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&[0xFD, b'7', b'z', b'X', b'Z', 0x00, 0x00, 0x00]);
+        let head_crc = crc32(&stream[6..8]);
+        stream.extend_from_slice(&head_crc.to_le_bytes());
+        stream.extend_from_slice(&index);
+
+        let mut foot_body = Vec::new();
+        foot_body.extend_from_slice(&backward_size.to_le_bytes());
+        foot_body.extend_from_slice(&[0x00, 0x00]);
+        let foot_crc = crc32(&foot_body);
+        stream.extend_from_slice(&foot_crc.to_le_bytes());
+        stream.extend_from_slice(&foot_body);
+        stream.extend_from_slice(b"YZ");
+
+        let err = Xz::parse(&mut Cursor::new(&stream), stream.len() as u64).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }

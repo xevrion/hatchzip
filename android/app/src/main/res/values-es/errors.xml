@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="error_not_in_place">HatchZip no puede cambiar este fichero donde está. Copia primero el archivo a este teléfono.</string>
+    <string name="error_refused">HatchZip no puede hacer esto con este archivo.</string>
+    <string name="error_no_space">No hay suficiente espacio disponible.</string>
+    <string name="error_no_space_more">No hay suficiente espacio disponible: se necesitan %1$s más.</string>
+    <string name="error_mismatch">Este fichero ya no es el archivo con el que empezó la extracción.</string>
+    <string name="error_io">No se ha podido leer o escribir un fichero.</string>
+    <string name="error_internal">Algo ha fallado dentro de HatchZip.</string>
+    <string name="error_password_needed">Este archivo está protegido con contraseña.</string>
+    <string name="error_wrong_password">Contraseña incorrecta.</string>
+    <string name="error_missing_part">Falta %1$s. Pon todos los volúmenes del archivo en una carpeta y vuelve a intentarlo.</string>
+    <string name="error_damaged">Este fichero está dañado o no es un archivo.</string>
+    <string name="error_refused_name">Un nombre de este archivo no se puede usar aquí.</string>
+    <string name="error_unsupported">Este archivo usa algo que HatchZip no puede extraer.</string>
+    <string name="error_all_extracted">Ya se ha extraído todo. Toca Continuar para terminar.</string>
+    <string name="open_failed">No se ha podido abrir el archivo.</string>
+    <string name="open_not_archive">HatchZip no puede abrir %1$s. Extrae archivos zip, 7z y tar, incluidos .tar.gz, .tar.bz2, .tar.xz y .tar.zst.</string>
+    <string name="share_file_path">Esa app entregó una ruta de archivo, que HatchZip no puede abrir sin un permiso de almacenamiento. Usa Elegir un archivo.</string>
+    <string name="share_unreadable">HatchZip no puede abrir lo que entregó esa app.</string>
+    <string name="open_read_only">Esta aplicación no puede cambiar ese fichero. Copia primero el archivo a este teléfono.</string>
+    <string name="home_restored">%1$s vuelve a ser un archivo normal</string>
+    <string name="home_only_progress_dropped">Solo se ha descartado el progreso de %1$s; la carpeta extraída se queda en %2$s</string>
+    <string name="home_progress_dropped">Se ha descartado el progreso de %1$s; la carpeta extraída se queda en %2$s</string>
+    <string name="home_unreadable_dropped">HatchZip ya no puede leer %1$s, así que se ha descartado su progreso; la carpeta extraída se queda en %2$s</string>
+    <string name="home_unreachable_kept">HatchZip no puede acceder a %1$s. Si está en una tarjeta SD o una unidad USB, vuelve a conectarla e inténtalo de nuevo. La extracción se conserva.</string>
+    <string name="home_pick_again">HatchZip ya no tiene acceso a %1$s, algo que pasa si el teléfono se reinicia justo después de elegirlo. Vuelve a elegirlo con Elegir un archivo para continuar la extracción.</string>
+    <string name="home_closed_before_start">HatchZip se cerró antes de que empezara la extracción de %1$s. No se ha cambiado nada.</string>
+    <string name="home_finished_while_closed">%1$s terminó antes de que HatchZip se cerrara. Si todavía hay un %1$s vacío en su carpeta, bórralo tú.</string>
+    <string name="home_try_again_kept">Vuelve a intentarlo; la extracción se conserva.</string>
+    <string name="run_emptied_not_deleted">%1$s está vacío ahora, pero no se ha podido borrar. Bórralo tú.</string>
+    <string name="run_emptied_left">El %1$s vaciado se ha quedado donde estaba. Bórralo tú.</string>
+    <string name="run_archive_left">%1$s se ha extraído, pero todavía contiene bytes que HatchZip no puede distinguir de otro fichero, así que se ha dejado. Bórralo tú.</string>
+    <string name="forget_title">No se puede restaurar %1$s</string>
+    <string name="forget_text">Se estaba extrayendo en su sitio, así que parte de él ya no está, y no se encuentra tal como quedó. Olvidar la extracción no se puede deshacer: lo que queda del archivo ya no se podrá recuperar. Los ficheros ya extraídos se quedan donde están. Si has movido el archivo, vuelve a ponerlo en su sitio y restáuralo.</string>
+    <string name="action_forget">Olvidar</string>
+    <string name="action_keep">Conservar</string>
+    <string name="run_part_not_deleted">Un volumen de %1$s está vacío ahora, pero no se ha podido borrar. Bórralo tú.</string>
+    <string name="split_bad_zip_name">Ese fichero no tiene el nombre de un volumen de un ZIP dividido, cuyos volúmenes son .z01, .z02, etc., y terminan con un .zip. Cambia así los nombres de los volúmenes y vuelve a elegir uno. No se ha modificado nada.</string>
+    <string name="split_move_parts">Android no deja que las apps abran la carpeta en la que está %1$s. Mueve todos los volúmenes del archivo a una carpeta propia dentro de Download, como Download/%2$s, y elige un volumen desde allí. No se ha modificado nada.</string>
+</resources>

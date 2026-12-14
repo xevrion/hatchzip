@@ -412,6 +412,67 @@ fn korean(names: &[&[u8]]) -> bool {
     syllables >= 3 && common * 2 >= syllables
 }
 
+/// What the `names` fuzz target drives: `data` split at NUL bytes into the
+/// names of one archive, of which those that are not UTF-8 go to
+/// [`detect`], as `zip::units` passes them. Then every name is read in each
+/// encoding, as detection or `--name-encoding` can choose. Not an API: a
+/// broken invariant panics so the fuzzer sees it.
+#[doc(hidden)]
+pub fn fuzz(data: &[u8]) {
+    let names: Vec<&[u8]> = data
+        .split(|&b| b == 0)
+        .filter(|n| std::str::from_utf8(n).is_err())
+        .collect();
+    let chosen = detect(&names);
+    assert_eq!(chosen, detect(&names), "detection is not deterministic");
+    let reversed: Vec<&[u8]> = names.iter().rev().copied().collect();
+    assert_eq!(
+        chosen,
+        detect(&reversed),
+        "detection depends on the order of names"
+    );
+    assert!(
+        chosen == Cp437 || CANDIDATES.contains(&chosen),
+        "detection chose {chosen}, which it never picks"
+    );
+    let count = |bytes: &[u8], b: u8| bytes.iter().filter(|&&x| x == b).count();
+    for name in &names {
+        for decoder in NameEncoding::ALL.iter().filter_map(|e| e.decoder()) {
+            let text = decoder.decode_without_bom_handling(name).0;
+            let text = text.as_bytes();
+            // `zip::units` tells a folder by a trailing 0x2F in the raw
+            // bytes, and `safe_path` splits the reading at `/` and refuses
+            // `..` and NUL: none of these bytes may be part of a character,
+            // or come out of one, in any encoding. 0x5C is the second byte
+            // of characters such as `表`, so a reading may have fewer `\`
+            // than the name has 0x5C bytes, never more.
+            for b in [b'/', b'.', b':', 0] {
+                assert_eq!(
+                    count(text, b),
+                    count(name, b),
+                    "{} reads {:?} with another number of {:?}",
+                    decoder.name(),
+                    name,
+                    char::from(b)
+                );
+            }
+            assert!(
+                count(text, b'\\') <= count(name, b'\\'),
+                "{} reads {name:?} with a backslash it does not have",
+                decoder.name()
+            );
+            let text = std::str::from_utf8(text).expect("a decoder wrote UTF-8");
+            if let Some(path) = super::safe_path(text) {
+                assert!(
+                    path.components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_))),
+                    "safe_path let {text:?} through as {path:?}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +552,9 @@ mod tests {
                 })
                 .collect();
             assert_eq!(decoded, names);
+            // The fuzz target's invariants hold on real names, so a panic
+            // there is the input's doing, never the target's.
+            fuzz(&raw.join(&0));
         }
     }
 
@@ -518,5 +582,76 @@ mod tests {
         let ambiguous = encode(encoding_rs::EUC_KR, "가나");
         assert_eq!(detect(&[&ambiguous]), Cp437);
         assert_eq!(detect(&[]), Cp437);
+    }
+
+    /// Detection reads every name of an archive together, so the order the
+    /// central directory lists them in never changes the answer.
+    fn detect_both_ways(names: &[&[u8]]) -> NameEncoding {
+        let found = detect(names);
+        let mut reversed = names.to_vec();
+        reversed.reverse();
+        assert_eq!(detect(&reversed), found, "order changed the answer");
+        assert_eq!(detect(names), found, "a second look changed the answer");
+        found
+    }
+
+    #[test]
+    fn empty_names_stay_cp437() {
+        assert_eq!(detect_both_ways(&[]), Cp437);
+        assert_eq!(detect_both_ways(&[b""]), Cp437);
+        assert_eq!(detect_both_ways(&[b"", b"", b""]), Cp437);
+    }
+
+    #[test]
+    fn ascii_names_stay_cp437() {
+        // Every candidate decodes ASCII as itself, and with nothing outside
+        // it there is nothing to go on.
+        assert_eq!(
+            detect_both_ways(&[b"readme.txt", b"src/main.rs", b"Docs/Guide v2 (final).pdf"]),
+            Cp437
+        );
+        assert_eq!(detect_both_ways(&[b"~$tmp\\a b.txt"]), Cp437);
+    }
+
+    #[test]
+    fn utf8_names_without_the_flag_stay_cp437() {
+        // UTF-8 is not one of the candidates. Its bytes are invalid in the
+        // double-byte encodings or read as unlikely characters there, so
+        // none of them is chosen, alone or beside a name really in CP932.
+        let jp = "日本語ファイル.txt".as_bytes();
+        let zh = "中文文件.txt".as_bytes();
+        assert_eq!(detect_both_ways(&[jp, "資料/説明書.pdf".as_bytes()]), Cp437);
+        assert_eq!(detect_both_ways(&[zh]), Cp437);
+        let sjis = encode(encoding_rs::SHIFT_JIS, "資料/説明書.pdf");
+        assert_eq!(detect_both_ways(&[jp, &sjis]), Cp437);
+        assert_eq!(detect_both_ways(&[zh, b"readme.txt", &sjis]), Cp437);
+    }
+
+    #[test]
+    fn shift_jis_and_gbk_close_together_stay_cp437() {
+        // Lead bytes 0xE4 to 0xE6 with trail bytes from 0xA1 are level 2
+        // kanji in Shift-JIS and GB2312 hanzi in GBK; 0x88A0 is a level 1
+        // kanji in Shift-JIS and one of GBK's additions. The ASCII between
+        // them keeps CP866 from reading the bytes as Russian words.
+        // GBK scores 0.75 and Shift-JIS 0.625, inside the lead GBK needs.
+        let near = b"x\xe4\xa1x\xe5\xa2x\xe6\xa3x\x88\xa0x.txt";
+        assert_eq!(
+            score(Gbk, &[near]).unwrap().score(),
+            0.75,
+            "GBK must be strong on its own for this to test the tie"
+        );
+        assert!(
+            score(Gbk, &[near]).unwrap().score() - score(Cp932, &[near]).unwrap().score()
+                < LEAD_OVER_OTHERS
+        );
+        assert_eq!(detect_both_ways(&[near]), Cp437);
+        // Without the Shift-JIS kanji GBK leads by 0.5 and is chosen.
+        let clear = b"x\xe4\xa1x\xe5\xa2x\xe6\xa3x.txt";
+        assert_eq!(detect_both_ways(&[clear]), Gbk);
+        // And split over two names the tie is the same.
+        assert_eq!(
+            detect_both_ways(&[&b"x\xe4\xa1x\xe5\xa2x.txt"[..], b"x\xe6\xa3x\x88\xa0x.txt"]),
+            Cp437
+        );
     }
 }

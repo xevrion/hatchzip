@@ -120,28 +120,65 @@ pub fn open(
     let resuming = tail.as_ref().map(|t| t.start);
     let mut reader = storage.reader(tail);
     let password = password.map_or_else(Password::empty, Password::new);
-    let archive = Archive::read(&mut reader, &password).map_err(|e| match e {
-        Error::PasswordRequired => anyhow::Error::new(PasswordNeeded),
-        Error::BadSignature(_) | Error::UnsupportedVersion { .. } => {
-            anyhow!("not a readable 7z archive: {e}")
-        }
-        // sevenz-rust2 0.24.2 refuses a block with no packed stream while
-        // reading the header; 0.24.1 let it through to our own checks. Both
-        // are the same damage, so they read the same.
-        Error::Other(m)
-            if m == "Block has no packed streams"
-                || m == "no packed streams, can't read encoded header" =>
-        {
-            inconsistent()
-        }
-        // An encrypted header that won't parse is almost always the wrong
-        // password; damage can't be told apart from it.
-        _ if !password.is_empty() => anyhow::Error::new(WrongPassword),
-        e => anyhow!("not a readable 7z archive: {e}"),
-    })?;
+    // The header is read before anything is extracted or cut, so a fresh run
+    // that fails here has not touched the archive. A resumed one has.
+    let unreadable = |e: &Error| {
+        let untouched = if resuming.is_none() {
+            ". Nothing was modified"
+        } else {
+            ""
+        };
+        format!("this 7z archive cannot be read: {}{untouched}", describe(e))
+    };
+    let cut_short = || {
+        let (untouched, next) = if resuming.is_none() {
+            (". Nothing was modified", "; download")
+        } else {
+            ("", ". Download")
+        };
+        format!(
+            "this 7z archive cannot be read: it was cut short, like a download that stopped \
+             early or a split set missing its later parts{untouched}{next} it again, or put \
+             every part of the set next to it"
+        )
+    };
+    let empty = holds_nothing(&mut reader);
+    let archive = if empty {
+        Archive::default()
+    } else {
+        Archive::read(&mut reader, &password).map_err(|e| match e {
+            Error::PasswordRequired => anyhow::Error::new(PasswordNeeded),
+            // The header the start header points at lies past the end of the
+            // data: the file is cut short, or a set is missing its later parts.
+            // Matched by sevenz-rust2's own words; should they change, this is
+            // read as damage instead, and the app asks for no part.
+            // Damage, so front ends report it as such (exit 4); the engine
+            // and the app still read it as cut short to ask for a later part.
+            Error::Other(ref m) if m == NEXT_HEADER_OUT_OF_RANGE => {
+                super::Damaged(anyhow::Error::new(super::CutShort(cut_short()))).into()
+            }
+            Error::BadSignature(_) | Error::UnsupportedVersion { .. } => anyhow!(unreadable(&e)),
+            // sevenz-rust2 0.24.2 refuses a block with no packed stream while
+            // reading the header; 0.24.1 let it through to our own checks. Both
+            // are the same damage, so they read the same.
+            Error::Other(m)
+                if m == "Block has no packed streams"
+                    || m == "no packed streams, can't read encoded header" =>
+            {
+                inconsistent()
+            }
+            // An encrypted header that won't parse is almost always the wrong
+            // password; damage can't be told apart from it.
+            _ if !password.is_empty() => anyhow::Error::new(WrongPassword),
+            e => anyhow!(unreadable(&e)),
+        })?
+    };
 
     if archive.files.iter().any(|f| f.is_anti_item()) {
-        bail!("this 7z archive contains deletion records (anti-items), which are not supported");
+        bail!(
+            "this 7z archive contains deletion records (anti-items), which HatchZip cannot \
+             extract. The archive was not modified; 7-Zip can extract it"
+        );
     }
 
     // Decoding finds an unknown method only when its block is reached, after
@@ -151,7 +188,9 @@ pub fn open(
 
     let (starts, data_end) = block_starts(&archive)?;
     if resuming.is_none() {
-        check_layout(&archive, &mut reader, data_end)?;
+        if !empty {
+            check_layout(&archive, &mut reader, data_end)?;
+        }
         storage.refuse_parts_past(archive_end(&mut reader)?)?;
     }
     let tail_start = resuming.unwrap_or(data_end);
@@ -434,7 +473,101 @@ impl Read for Checked<'_> {
 }
 
 fn inconsistent() -> anyhow::Error {
-    anyhow!("this 7z archive's header is inconsistent")
+    anyhow!(
+        "this 7z archive's header is inconsistent, so the archive is damaged. Copy or download \
+         it again; 7-Zip may still extract the entries it can read"
+    )
+}
+
+/// Whether the start header is whole and points at no header at all, as
+/// 7-Zip writes an archive of nothing: 32 bytes, its signature and start
+/// header. sevenz-rust2 then reads past the end for a header and calls the
+/// file cut off.
+fn holds_nothing(reader: &mut Reader) -> bool {
+    const SIGNATURE: [u8; 6] = *b"7z\xBC\xAF\x27\x1C";
+    let mut start = [0u8; SIGNATURE_HEADER_SIZE as usize];
+    if reader.seek(SeekFrom::Start(0)).is_err() || reader.read_exact(&mut start).is_err() {
+        return false;
+    }
+    let crc = u32::from_le_bytes(start[8..12].try_into().expect("4 bytes"));
+    start[..6] == SIGNATURE
+        && start[6] == 0
+        && crc32fast::hash(&start[12..]) == crc
+        && start[12..28].iter().all(|&b| b == 0)
+}
+
+/// sevenz-rust2's words for a start header that points past the end of the
+/// data.
+const NEXT_HEADER_OUT_OF_RANGE: &str = "next header offset out of range";
+
+/// A sevenz-rust2 error in plain words. Its `Display` prints the variant as
+/// `Debug` does, brackets, bytes and all.
+fn describe(e: &sevenz_rust2::Error) -> String {
+    use sevenz_rust2::Error as E;
+    match e {
+        E::BadSignature(_) => "not a 7z archive".into(),
+        E::UnsupportedVersion { major, minor } => {
+            format!("it uses 7z format version {major}.{minor}, which this build does not read")
+        }
+        E::UnsupportedCompressionMethod(method) => {
+            // sevenz-rust2 names a method it knows, and gives the bytes of
+            // one it doesn't in brackets.
+            let known = !method.is_empty() && !method.starts_with('[');
+            let tool = extractor(known.then_some(method.as_str()));
+            format!(
+                "it uses compression method {method}, which this build does not decode; {tool} \
+                 can extract it"
+            )
+        }
+        E::ChecksumVerificationFailed | E::NextHeaderCrcMismatch | E::MaybeBadPassword(_) => {
+            "damaged or the password is wrong".into()
+        }
+        E::Other(m) if m == NEXT_HEADER_OUT_OF_RANGE => "cut off".into(),
+        E::Io(io, _) | E::FileOpen(io, _) if io.kind() == io::ErrorKind::UnexpectedEof => {
+            "cut off".into()
+        }
+        E::Io(io, context) => with_context(context, io),
+        E::FileOpen(io, name) => with_context(name, io),
+        E::Other(m) | E::Unsupported(m) => m.to_string(),
+        E::BadTerminatedStreamsInfo(_)
+        | E::BadTerminatedUnpackInfo
+        | E::BadTerminatedPackInfo(_)
+        | E::BadTerminatedSubStreamsInfo
+        | E::BadTerminatedHeader(_) => "its header is damaged".into(),
+        E::ExternalUnsupported => {
+            "its header is stored apart from it, which this build does not read".into()
+        }
+        E::MaxMemLimited { max_kb, actaul_kb } => {
+            format!(
+                "it needs {actaul_kb} KiB of memory to decode, more than the {max_kb} KiB allowed"
+            )
+        }
+        E::PasswordRequired => "it needs a password".into(),
+        E::FileNotFound => "a file it names was not found".into(),
+        E::EntryLimitExceeded { max, actual } => {
+            format!("it lists {actual} entries, more than the {max} allowed")
+        }
+        E::TotalSizeLimitExceeded { max, actual } => {
+            format!("it holds {actual} bytes, more than the {max} allowed")
+        }
+    }
+}
+
+/// The OS error under a sevenz-rust2 I/O error, after what it was doing.
+fn with_context(context: &str, io: &io::Error) -> String {
+    // An error of sevenz-rust2's own, carried by a reader.
+    let os = match io
+        .get_ref()
+        .and_then(|i| i.downcast_ref::<sevenz_rust2::Error>())
+    {
+        Some(inner) => describe(inner),
+        None => io.to_string(),
+    };
+    if context.is_empty() {
+        os
+    } else {
+        format!("{context}: {os}")
+    }
 }
 
 /// Refuses a coder this build cannot decode, naming it. `fresh` says the
@@ -461,10 +594,28 @@ fn unsupported_method(id: &[u8], fresh: bool) -> anyhow::Error {
                 .join(" ")
         ),
     };
+    let tool = extractor(sevenz_rust2::EncoderMethod::by_id(id).map(|m| m.name()));
     // A resumed run already freed what it extracted, so only a fresh one can
-    // say nothing was modified.
-    let untouched = if fresh { " Nothing was modified" } else { "" };
-    anyhow!("this 7z archive uses {what}, which this build does not decode.{untouched}")
+    // say nothing was modified. What is left opens in other tools once
+    // `restore` gives it a header.
+    let next = if fresh {
+        format!("Nothing was modified; {tool} can extract it")
+    } else {
+        format!("Run `hatchzip restore` on it, then {tool} can extract what is left")
+    };
+    anyhow!("this 7z archive uses {what}, which this build does not decode. {next}")
+}
+
+/// The program that decodes a method, by sevenz-rust2's name for it. The
+/// `04 F7 11` methods (Zstandard, Brotli, LZ4, LZ5, which sevenz-rust2
+/// calls LZS, and Lizard) are 7-Zip ZS's, which 7-Zip itself does not
+/// decode, and a method sevenz-rust2 has no name for may be any program's.
+fn extractor(method: Option<&str>) -> &'static str {
+    match method {
+        Some("ZSTD" | "BROTLI" | "LZ4" | "LZS" | "LIZARD") => "7-Zip ZS",
+        Some(_) => "7-Zip",
+        None => "7-Zip, or the program that created it,",
+    }
 }
 
 /// The methods sevenz-rust2's decoder builds with the features this crate
@@ -1029,7 +1180,7 @@ impl Worker for SevenZWorker<'_> {
                     }
                 }
             })
-            .map_err(|e| anyhow!("{e}"))
+            .map_err(|e| anyhow!(describe(&e)))
             .context("decoding a 7z block")?;
         match failed {
             Some(e) => Err(e),
@@ -1055,7 +1206,7 @@ pub fn rebuild_header(storage: &Storage, tail: Arc<Tail>, keep: u64) -> Result<(
     };
     let mut reader = storage.reader(Some(tail));
     let archive = Archive::read(&mut reader, &Password::empty())
-        .map_err(|e| anyhow!("reading the saved 7z header: {e}"))?;
+        .map_err(|e| anyhow!("reading the saved 7z header: {}", describe(&e)))?;
     // 7-Zip always starts the packed data right after the start header.
     // Anything else would leave a gap the writer doesn't know about.
     if archive.pack_pos() != 0 {
@@ -1072,7 +1223,7 @@ pub fn rebuild_header(storage: &Storage, tail: Arc<Tail>, keep: u64) -> Result<(
         .filter(|&b| starts[b] < starts.get(b + 1).copied().unwrap_or(data_end))
         .collect();
 
-    let encode = |e: sevenz_rust2::Error| anyhow!("writing the new 7z header: {e}");
+    let encode = |e: sevenz_rust2::Error| anyhow!("writing the new 7z header: {}", describe(&e));
     let mut w = ArchiveWriter::new(Sieve::new(keep)).map_err(encode)?;
     for &block in &kept {
         w.push_raw_block(&archive, block, &mut Nothing, |e| e.name().to_string())
@@ -1798,11 +1949,106 @@ mod tests {
         assert!(fresh.contains("the LZS compression method"), "{fresh}");
         assert!(fresh.contains("Nothing was modified"), "{fresh}");
 
+        assert!(fresh.contains("7-Zip ZS can extract it"), "{fresh}");
+
         let resumed = format!("{:#}", unsupported_method(lzs, false));
         assert!(!resumed.contains("Nothing was modified"), "{resumed}");
+        assert!(
+            resumed
+                .contains("Run `hatchzip restore` on it, then 7-Zip ZS can extract what is left"),
+            "{resumed}"
+        );
+
+        let deflate64 = format!("{:#}", unsupported_method(&[0x04, 0x01, 0x09], true));
+        assert!(deflate64.contains("; 7-Zip can extract it"), "{deflate64}");
 
         let unknown = format!("{:#}", unsupported_method(&[0x1F, 0x2E], true));
         assert!(unknown.contains("1F 2E"), "{unknown}");
+        assert!(
+            unknown.contains("7-Zip, or the program that created it, can extract it"),
+            "{unknown}"
+        );
+    }
+
+    /// What a fresh run says when it cannot read the header, in plain words.
+    fn refusal(bytes: &[u8]) -> anyhow::Error {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a.7z");
+        fs::write(&path, bytes).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let Err(e) = open(&storage, None, None, None) else {
+            panic!("opened");
+        };
+        e
+    }
+
+    fn assert_plain(message: &str) {
+        for debug in ["(", "{", "[", "..", "\"\""] {
+            assert!(!message.contains(debug), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_the_7z_signature_says_so_plainly() {
+        let mut bytes = b"PK\x03\x04 not a 7z archive".to_vec();
+        bytes.resize(64, 0);
+        let e = format!("{:#}", refusal(&bytes));
+        assert!(e.contains("not a 7z archive"), "{e}");
+        assert!(e.contains("Nothing was modified"), "{e}");
+        assert_plain(&e);
+    }
+
+    #[test]
+    fn a_truncated_archive_says_it_was_cut_short_and_what_to_do() {
+        let whole = fixture("dense");
+        let e = refusal(&whole[..whole.len() / 2]);
+        assert!(super::super::reads_cut_short(&e), "{e:#}");
+        assert!(e.is::<super::super::Damaged>(), "{e:#}");
+        let e = format!("{e:#}");
+        assert!(
+            e.contains(
+                "it was cut short, like a download that stopped early or a split set missing \
+                 its later parts. Nothing was modified; download it again, or put every part \
+                 of the set next to it"
+            ),
+            "{e}"
+        );
+        assert_plain(&e);
+    }
+
+    #[test]
+    fn sevenz_errors_are_described_without_their_debug_form() {
+        use sevenz_rust2::Error as E;
+        let method = describe(&E::UnsupportedCompressionMethod("LZS".into()));
+        assert!(method.contains("compression method LZS"), "{method}");
+        assert!(method.contains("7-Zip ZS can extract it"), "{method}");
+        assert_plain(&method);
+        let method = describe(&E::UnsupportedCompressionMethod("DEFLATE64".into()));
+        assert!(method.contains("; 7-Zip can extract it"), "{method}");
+        let method = describe(&E::UnsupportedCompressionMethod("[31, 46]".into()));
+        assert!(
+            method.contains("7-Zip, or the program that created it, can extract it"),
+            "{method}"
+        );
+
+        for e in [
+            E::ChecksumVerificationFailed,
+            E::NextHeaderCrcMismatch,
+            E::MaybeBadPassword(io::Error::from(io::ErrorKind::InvalidData)),
+            E::Io(io::Error::other(E::ChecksumVerificationFailed), "".into()),
+        ] {
+            assert_eq!(describe(&e), "damaged or the password is wrong");
+        }
+        let eof = E::Io(io::Error::from(io::ErrorKind::UnexpectedEof), "".into());
+        assert_eq!(describe(&eof), "cut off");
+        assert_eq!(
+            describe(&E::BadSignature(*b"PK\x03\x04\0\0")),
+            "not a 7z archive"
+        );
+
+        let os = io::Error::from_raw_os_error(2);
+        let text = os.to_string();
+        assert_eq!(describe(&E::Io(os, "".into())), text);
     }
 
     /// sevenz-rust2 finds the header of an archive with a blank start header
@@ -1820,6 +2066,35 @@ mod tests {
         let err = header_starts(&mut storage.reader(None)).unwrap_err();
         assert!(err.to_string().contains("start header"), "{err:#}");
         drop(storage);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 7-Zip's archive of nothing holds nothing; the same bytes with a
+    /// start header that fails its CRC, or that points at a header, are
+    /// not taken for one.
+    #[test]
+    fn only_a_whole_start_header_pointing_nowhere_holds_nothing() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-empty-7z-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut empty = b"7z\xBC\xAF\x27\x1C\x00\x04\x8D\x9B\xD5\x0F".to_vec();
+        empty.resize(32, 0);
+        let mut bad_crc = empty.clone();
+        bad_crc[8] ^= 1;
+        let mut pointing = empty.clone();
+        pointing[20] = 1;
+        let crc = crc32fast::hash(&pointing[12..]).to_le_bytes();
+        pointing[8..12].copy_from_slice(&crc);
+        for (name, bytes, want) in [
+            ("empty", &empty, true),
+            ("bad-crc", &bad_crc, false),
+            ("pointing", &pointing, false),
+            ("short", &empty[..31].to_vec(), false),
+        ] {
+            let path = dir.join(format!("{name}.7z"));
+            fs::write(&path, bytes).unwrap();
+            let storage = Storage::open(&path, false).unwrap();
+            assert_eq!(holds_nothing(&mut storage.reader(None)), want, "{name}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }

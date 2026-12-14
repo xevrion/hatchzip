@@ -119,6 +119,13 @@ is built from a release that has them.
 
 ### Known gaps in the Store build
 
+- **No Pack with HatchZip on folders.** A package can only add a
+  right-click entry on folders through `desktop4:FileExplorerContextMenus`,
+  which needs a COM `IExplorerCommand` handler; file type associations
+  cover files only. The free build's registry entry for folders
+  (`crates/shell`) is not written either, since the Settings switch is
+  hidden. File, Pack a folder… in the app works as in the free build.
+  [Add a File Explorer context menu command to a packaged desktop app](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer)
 - **AppData.** New files the app creates under `%APPDATA%` and
   `%LOCALAPPDATA%` go to a per-package folder that is deleted on uninstall;
   files the free build already wrote there are read and changed in place.

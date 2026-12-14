@@ -99,7 +99,9 @@ class GrantRoutesTest {
 
     @Test
     fun systemPicker() {
-        val name = "route-c.bin"
+        // Named like an archive: a pick the app can't extract by name is
+        // refused and its grant given back before anything could check it.
+        val name = "route-c.zip"
         val sha = Device.makeShared(name, 64)
         Device.launchApp()
         Device.shell("logcat -c")

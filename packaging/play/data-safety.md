@@ -8,7 +8,8 @@ notice.
 
 The answers rest on what milestone 1 does (see [docs/android.md](../../docs/android.md)):
 it opens only the archive the person picks through the system picker, writes
-only to `Download/HatchZip/`, keeps its journal in app-private storage, and its
+only to `Download/HatchZip/` or a folder the person chooses in the system
+folder picker, keeps its journal in app-private storage, and its
 manifest has no `INTERNET` permission (the planned `android.yml` fails the
 build if it ever appears). Check the merged manifest of the release build
 before answering: `aapt2 dump permissions` on the APK, or the

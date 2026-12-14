@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::sha256::Sha256Sum;
@@ -38,7 +38,9 @@ unchanged; free space is then required for all extracted files.
 
 Supported: ZIP (including ZIP64 and self-extracting .exe), 7z, uncompressed tar, \
 gzip-compressed tar (.tar.gz, .tgz), bzip2-compressed tar (.tar.bz2, .tbz2, .tbz), \
-xz-compressed tar (.tar.xz, .txz), zstd-compressed tar (.tar.zst, .tzst), split archives (.001, .002, ...) of any of those",
+xz-compressed tar (.tar.xz, .txz), zstd-compressed tar (.tar.zst, .tzst), a single file \
+compressed with xz, zstd, gzip or bzip2 (.img.xz, .iso.zst, .sql.gz, .bz2), split archives (.001, .002, ...) of any of those, \
+native split ZIP (.z01, .z02, ..., .zip)",
             $formats
         )
     };
@@ -76,6 +78,8 @@ Examples:
                                        archive is never stored on disk
   hatchzip extract game.zip --only docs --only bin/tool.exe
                                        Extract only those entries, keeping game.zip
+  hatchzip extract game.zip --only '**/*.txt' --exclude 'docs/**'
+                                       Extract the .txt files outside docs, keeping game.zip
   hatchzip extract big.zip --verify-first --keep-free 10GB
   hatchzip extract old.zip --skip-damaged
                                        Save what decodes of damaged entries as NAME.damaged
@@ -108,13 +112,17 @@ lists what was extracted and what was not. check, test and list process every ar
 
 Exit status:
   0    success
-  1    failure (progress, if any, is saved)
+  1    failure (progress, if any, is saved), including a disk that fills or a damaged
+       entry found during an extraction
   2    invalid command line
-  3    insufficient disk space; the archive was not modified. With pack
-       --remove-sources, a disk that fills during the run leaves the batches before it
-       packed and their files removed from the folder: that progress is saved, and the
-       same command goes on once space is free
-  4    the archive is damaged; no files were removed
+  3    not enough free space. This run changed nothing; a resumed extraction keeps
+       its saved progress. With pack --remove-sources, a disk that fills during the
+       run leaves the batches before it packed and their files removed from the
+       folder: that progress is saved, and the same command goes on once space is free.
+       extract - keeps the files it wrote before the one that did not fit
+  4    the archive is damaged, found by check, test or the checks before an extraction
+       starts; nothing was removed. extract - also exits 4 when the stream ends early
+       or does not decode, keeping the files before that point
   5    the archive is password protected and no correct password was provided
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
        which are listed and were not extracted whole; with --salvage, entries were lost
@@ -130,6 +138,66 @@ verified on one file before the archive is modified. With several archives, a pa
 typed at the prompt is tried first on each next encrypted archive, and the prompt comes \
 back only if it does not open one. It is kept in memory only and never stored, so \
 resuming an interrupted extraction prompts again.";
+
+// Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
+// the command, then what it does from column 40, or on the next line when
+// the command is longer.
+const EXTRACT_EXAMPLES: &str = "\
+Examples:
+  hatchzip extract game.zip            Extract to ./game, removing game.zip during extraction
+  hatchzip extract game.zip -o Games --keep-archive
+                                       Extract into Games and keep game.zip unchanged
+  hatchzip extract game.zip --yes --wait-for-space=30m
+                                       Do not ask, and if the disk fills, wait up to 30
+                                       minutes for space before giving up";
+
+const CHECK_EXAMPLES: &str = "\
+Examples:
+  hatchzip check game.zip              Show the space plan without modifying anything
+  hatchzip check game.zip --keep-archive
+                                       Show whether a standard extraction fits
+  hatchzip check game.zip --json --keep-free 500MB
+                                       Print the plan as JSON, keeping 500 MB free";
+
+const LIST_EXAMPLES: &str = "\
+Examples:
+  hatchzip list game.zip               List the entries, with their sizes
+  hatchzip list game.zip --json        Print the entries as JSON
+  hatchzip list old.zip --name-encoding cp932
+                                       Read names not marked as UTF-8 as Shift-JIS";
+
+const TEST_EXAMPLES: &str = "\
+Examples:
+  hatchzip test game.7z                Verify every entry without writing files
+  hatchzip test a.zip b.7z c.tar.gz    Verify several archives, one after another
+  hatchzip test secret.zip --password-file pw.txt
+                                       Take the password from the first line of pw.txt";
+
+const RESTORE_EXAMPLES: &str = "\
+Examples:
+  hatchzip restore game.zip            Make a partially extracted game.zip a standard
+                                       archive again
+  hatchzip restore game.zip -o Games   The same, for an extraction started with -o Games";
+
+const PACK_EXAMPLES: &str = "\
+Examples:
+  hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
+  hatchzip pack old-site --keep-source --level 9 -o site.zip
+                                       Pack it into site.zip, compressing as much as possible
+  hatchzip pack old-site --remove-sources --check
+                                       Show what packing in place would do and need";
+
+const COMPLETIONS_EXAMPLES: &str = "\
+Examples:
+  hatchzip completions zsh > _hatchzip Write the zsh completion script to _hatchzip
+  hatchzip completions bash > hatchzip.bash
+                                       Write the bash completion script to hatchzip.bash";
+
+const MAN_EXAMPLES: &str = "\
+Examples:
+  hatchzip man > hatchzip.1            Write the man page to hatchzip.1
+  hatchzip man > ~/.local/share/man/man1/hatchzip.1
+                                       Install it for the current user";
 
 #[derive(Parser)]
 #[command(
@@ -154,6 +222,7 @@ pub enum Command {
     /// Extract an archive, removing it progressively
     #[command(
         visible_alias = "x",
+        after_long_help = EXTRACT_EXAMPLES,
         long_about = "Extract an archive, removing it progressively.\n\n\
             Prints the space plan and asks for confirmation before starting. After an \
             interruption by Ctrl+C, a crash or a full disk, run the same command to resume.\n\n\
@@ -187,7 +256,8 @@ pub enum Command {
             checked by name and signature for archives, and those are extracted too, each in \
             its own folder next to it. One level only: archives inside those are not scanned. \
             A split set counts once, by its first volume, and only names with an archive \
-            extension are considered, so a .jar or a .docx is left alone.\n\n\
+            extension are considered, so a .jar or a .docx is left alone. A bare .xz, .zst, .gz or \
+            .bz2 is left alone; a .tar.xz and the like must hold a tar.\n\n\
             With --sha256, the archive is read once in full before anything is modified, and \
             the run stops with nothing changed if its SHA-256 differs from the one given, \
             which usually means a partial or different download. For a single file it is the \
@@ -196,18 +266,36 @@ pub enum Command {
             already cut the archive, so its hash can no longer match: the check is skipped \
             with a note.\n\n\
             Without --sha256, a checksum file next to the archive is used the same way when \
-            it lists the archive by name: ARCHIVE.sha256, SHA256SUMS or sha256sums.txt, the \
-            first of them that does, with lines as sha256sum writes them (`HEX  NAME` or \
-            `HEX *NAME`; ARCHIVE.sha256 may hold the hash alone). For a split set, a line \
-            for a volume is that volume's hash, and a line for the name without the volume \
-            number (game.7z for game.7z.001) is the hash of all volumes joined. Volumes the \
-            file does not list are not checked. The file can only stop a run: nothing else \
-            is skipped because it matched. --no-checksum-file turns this off.\n\n\
+            it lists the archive by name. These are looked for in order, and the first that \
+            lists the archive is used: ARCHIVE.sha256, ARCHIVE.sha512, then SHA256SUMS, \
+            sha256sums.txt, SHA256SUMS.txt and sha256sums, then SHA512SUMS, sha512sums.txt, \
+            SHA512SUMS.txt and sha512sums. Lines are as sha256sum or sha512sum writes them \
+            (`HEX  NAME` or `HEX *NAME`; ARCHIVE.sha256 and ARCHIVE.sha512 may hold the hash \
+            alone), and each hash is read as SHA-256 or SHA-512 by its length. For a split \
+            set, a line for a volume is that volume's hash, and a line for the name without \
+            the volume number (game.7z for game.7z.001) is the hash of all volumes joined, \
+            which game.7z.sha256 or game.7z.sha512 may also hold, each looked for right after \
+            the first volume's file of the same kind. Volumes the file does not list are not \
+            checked. The file can only stop a run: nothing else is skipped because it \
+            matched. --no-checksum-file turns this off.\n\n\
+            Whatever the options, a new extraction also checks an .sfv file next to the \
+            archive, named after it (ARCHIVE.sfv, or its name with the last one or two \
+            extensions replaced by .sfv, as game.sfv for game.part1.rar) and listing one of \
+            its volumes. The run stops with nothing modified if a volume of the set it lists \
+            is missing, if one of the archive's volumes is not in it, or if a volume's CRC-32 \
+            differs.\n\n\
             With --only, only the entries given, and everything inside the folders among \
-            them, are extracted, with paths as list shows them. The archive is kept, as with \
-            --keep-archive, which --only implies: the entries left out remain in it. A hard \
-            link given brings its target along. An interrupted extraction resumes with the \
-            same entries.\n\n\
+            them, are extracted, with paths as list shows them. A path may hold wildcards: * \
+            and ? match within one name, and ** matches any number of folders, so '*.txt' is \
+            the .txt files at the top and '**/*.txt' those in every folder. Folders are \
+            separated by /, matching is case-sensitive, [ and ] are plain characters, and * \
+            and ? cannot be escaped. --exclude leaves out what its paths match, from \
+            everything or from what --only picks. Quote patterns so the shell does not expand \
+            them. An --only pattern that matches nothing is refused before anything is \
+            written; an --exclude that matches nothing is noted. The archive is kept, as with --keep-archive, \
+            which --only and --exclude imply: the entries left out remain in it. A hard link \
+            given brings its target along. An interrupted extraction resumes with the same \
+            entries.\n\n\
             An entry whose data does not decode stops the extraction where it is. With \
             --skip-damaged it does not: what decoded of the entry is saved under its name plus \
             .damaged, never under its own name, the extraction continues, and the end of the \
@@ -224,15 +312,18 @@ pub enum Command {
             nothing is removed, so nothing is lost by it.\n\n\
             Before an entry is given up on, it is decoded a second time and has to fail at the \
             same byte in the same way. That rules out a fault that does not repeat on a second \
-            read. It does not rule out one that does: the second pass reads through the \
-            operating system's cache, so a misread kept there is read again, and a failing \
-            drive can return the same wrong bytes every time.\n\n\
+            read, including a misread the operating system's cache kept: on a local drive \
+            the second pass reads the archive from the disk, past the cache. On a network \
+            share, a FUSE or overlay file system, or where the system refuses to read past \
+            its cache, it cannot, so an entry that fails there stops the run with nothing \
+            cut. It does not rule out a failing drive that returns the same wrong bytes \
+            every time.\n\n\
             It covers ZIP entries that are stored or deflated, and 7z blocks that are stored \
             or in LZMA, LZMA2, bzip2, Deflate or PPMd, with or without a BCJ or Delta filter. \
             Other methods are never taken for damaged, and stop the extraction as without it. \
             A tar has no checksums to find damage with. A compressed tar, a RAR archive and an \
-            encrypted archive refuse it, and it cannot be combined with --replace or \
-            --skip-existing. Damage to the archive's index or headers is refused before \
+            encrypted archive refuse it, and it cannot be combined with --replace, \
+            --skip-existing or --keep-both. Damage to the archive's index or headers is refused before \
             anything is extracted, as without it.\n\n\
             With --salvage, a ZIP whose index (central directory) is missing or damaged, such \
             as a download that stopped early, is read from the front, entry by entry, instead \
@@ -263,8 +354,8 @@ pub enum Command {
             status 3 at the first file that does not fit, or when the disk fills while one is \
             written, keeping the files before it. A stream that ends before the tar's end \
             marker, or whose compression does not decode to its end, exits with status 4. It \
-            takes no other archive and none of --keep-archive, --replace, --only, --nested, \
-            --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, a \
+            takes no other archive and none of --keep-archive, --replace, --only, --exclude, \
+            --nested, --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, a \
             password or --name-encoding."
     )]
     Extract {
@@ -282,9 +373,10 @@ pub enum Command {
         /// order. Skipped when resuming. Takes one archive
         #[arg(long, value_name = "HEX")]
         sha256: Option<Sha256Sum>,
-        /// Do not look for SHA256SUMS, sha256sums.txt or ARCHIVE.sha256 next to
-        /// the archive, which is otherwise checked like --sha256 when it lists
-        /// the archive
+        /// Do not look for ARCHIVE.sha256, ARCHIVE.sha512, SHA256SUMS,
+        /// sha256sums.txt, SHA512SUMS, sha512sums.txt and the like next to the
+        /// archive, which is otherwise checked like --sha256 when it lists the
+        /// archive. An .sfv file is still checked
         #[arg(long)]
         no_checksum_file: bool,
         #[command(flatten)]
@@ -298,20 +390,41 @@ pub enum Command {
         #[arg(long)]
         nested: bool,
         /// Extract only this entry, or everything inside this folder, as list
-        /// shows it. Repeat for several. Implies --keep-archive
+        /// shows it. Takes wildcards: * and ? within one name, ** for any
+        /// number of folders. Repeat for several. Implies --keep-archive
         #[arg(long, value_name = "PATH", conflicts_with = "nested")]
         only: Vec<PathBuf>,
+        /// Leave out the entries this path or pattern matches, as --only
+        /// takes them. Repeat for several. Implies --keep-archive
+        #[arg(long, value_name = "PATTERN", conflicts_with = "nested")]
+        exclude: Vec<PathBuf>,
         /// Go past damaged entries instead of stopping: save what decodes of
         /// each as NAME.damaged and continue. Their bytes are removed from the
         /// archive like the rest, so no other program can try them again
-        #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
+        #[arg(long, conflicts_with_all = ["replace", "skip_existing", "keep_both"])]
         skip_damaged: bool,
         /// Recover the complete entries of a ZIP whose end is missing or
         /// whose index is damaged, such as a download that stopped early.
         /// The archive is only read, as with --keep-archive
         #[arg(
             long,
-            conflicts_with_all = ["replace", "skip_existing", "skip_damaged", "only", "nested", "verify_first", "wait_for_space", "name_encoding"]
+            conflicts_with_all = [
+                "replace",
+                "skip_existing",
+                "keep_both",
+                "skip_damaged",
+                "only",
+                "exclude",
+                "nested",
+                "verify_first",
+                "sha256",
+                "no_checksum_file",
+                "wait_for_space",
+                "password",
+                "password_file",
+                "password_stdin",
+                "name_encoding",
+            ]
         )]
         salvage: bool,
         /// When the disk fills during a run, wait for free space and resume
@@ -327,14 +440,38 @@ pub enum Command {
         )]
         wait_for_space: Option<std::time::Duration>,
         /// Threads that write files of 1 MiB or more when one decoder hands
-        /// them over in turn, as in a solid 7z block or a RAR: auto, off, or
+        /// them over in turn, as in a solid 7z block, a compressed tar or a
+        /// RAR: auto, off, or
         /// 2 to 16. auto, the default, is 4 on Android's primary shared
         /// storage and off elsewhere
         #[arg(long, value_name = "N")]
         writers: Option<Writers>,
     },
     /// Show the space plan for an archive without modifying it
-    #[command(visible_alias = "c")]
+    #[command(
+        visible_alias = "c",
+        after_long_help = CHECK_EXAMPLES,
+        long_about = "Show the space plan for an archive without modifying it.\n\n\
+            available is the free space on the destination drive. standard extraction needs \
+            is what any other extractor needs: room for every extracted file while the whole \
+            archive stays.\n\n\
+            required is the peak: the most free space the extraction needs at any one moment. \
+            In place, space is released from the archive as entries are extracted, so the peak \
+            is usually close to the largest entry or solid block, not the whole archive. The \
+            reserved amount in brackets is --keep-free (2GB by default), space left free on top \
+            of the peak so the disk never fills completely.\n\n\
+            When the peak plus the reserve fits in the available space, the plan ends with \
+            available after, the free space once the extraction is finished, and the exit status \
+            is 0. When it does not fit, it ends with \"Insufficient disk space\", how much more \
+            is required, and exit status 3. Free up space or lower --keep-free.\n\n\
+            --keep-archive shows the plan for an extraction that keeps the archive: required is \
+            then room for every extracted file, as for any other extractor. Without it, a note \
+            says when there is also enough space to keep the archive.\n\n\
+            Some archives are refused in place: check stops with an error that names the reason, \
+            for example a solid RAR, a .tar.xz or .tar.zst compressed as one block, or an archive \
+            with another hard link. Nothing is modified. Such an archive can still be extracted with \
+            --keep-archive, and check --keep-archive shows its plan."
+    )]
     Check {
         #[command(flatten)]
         target: Target,
@@ -349,10 +486,10 @@ pub enum Command {
         json: bool,
     },
     /// List the entries of an archive
-    #[command(visible_alias = "l")]
+    #[command(visible_alias = "l", after_long_help = LIST_EXAMPLES)]
     List {
         /// The archive, or any part of a split archive. Several can be given
-        #[arg(required = true, value_name = "ARCHIVE")]
+        #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
@@ -361,16 +498,17 @@ pub enum Command {
         json: bool,
     },
     /// Verify every entry of an archive without writing files
-    #[command(visible_alias = "t")]
+    #[command(visible_alias = "t", after_long_help = TEST_EXAMPLES)]
     Test {
         /// The archive, or any part of a split archive. Several can be given
-        #[arg(required = true, value_name = "ARCHIVE")]
+        #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
     },
     /// Restore a partially extracted archive to a standard archive
     #[command(
+        after_long_help = RESTORE_EXAMPLES,
         long_about = "Restore a partially extracted archive to a standard archive.\n\n\
             An interrupted extraction leaves the archive containing only the entries not yet \
             extracted, with its index saved alongside, so only HatchZip can open it. restore \
@@ -379,18 +517,43 @@ pub enum Command {
             already extracted remain in the destination folder. If restore is interrupted, run \
             it again, or run extract to resume the extraction instead.\n\n\
             An extraction started with --keep-archive never modified the archive, so restore \
-            only discards its progress."
+            only discards its progress.\n\n\
+            A RAR archive made with encrypted file names needs its password, taken as extract \
+            takes it, to list what is left and to encrypt the new end header like its other \
+            headers. The password is checked before anything is written and is never stored."
     )]
     Restore {
         /// The partially extracted archive, or any part of a split archive
+        #[arg(value_hint = ValueHint::FilePath)]
         archive: PathBuf,
         /// The destination folder the extraction was started with, if it was
         /// not the default one
-        #[arg(short, long, value_name = "DIR")]
+        #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
         output: Option<PathBuf>,
+        /// Password of a RAR archive with encrypted file names. If omitted,
+        /// HatchZip prompts for it with hidden input, which is preferred: this
+        /// value is visible to other programs. The HATCHZIP_PASSWORD
+        /// environment variable is read when no password option is given
+        #[arg(
+            short,
+            long,
+            value_name = "PASSWORD",
+            conflicts_with_all = ["password_file", "password_stdin"]
+        )]
+        password: Option<String>,
+        /// Read the password from the first line of this file. On Linux and
+        /// macOS a file that every user can read is refused (chmod 600 it)
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, conflicts_with = "password_stdin")]
+        password_file: Option<PathBuf>,
+        /// Read the password from the first line of standard input. HatchZip
+        /// then never prompts for one, so a wrong password ends the run with
+        /// status 5
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
     #[command(
+        after_long_help = PACK_EXAMPLES,
         group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
         long_about = "Pack a folder into a new ZIP archive. One of --keep-source and \
             --remove-sources is required.\n\n\
@@ -475,10 +638,10 @@ pub enum Command {
     Pack {
         /// The folder to pack. With --restore or --finish, the archive of
         /// the pack to stop
-        #[arg(value_name = "FOLDER")]
+        #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
         /// The archive to create [default: the folder's name plus .zip, next to it]
-        #[arg(short, long, value_name = "ARCHIVE")]
+        #[arg(short, long, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=9))]
@@ -503,19 +666,23 @@ pub enum Command {
         /// while --restore extracts
         #[arg(long, value_name = "SIZE", default_value = "2GB", value_parser = parse_size)]
         keep_free: u64,
+        // `requires` alone lets these through with --keep-source: clap
+        // counts a missing argument as fine when it conflicts with one
+        // that is present, and --keep-source conflicts with
+        // --remove-sources. The conflict has to be named on its own.
         /// With --remove-sources: pack files that have other hard links,
         /// and keep them in the folder
-        #[arg(long, requires = "remove_sources")]
+        #[arg(long, requires = "remove_sources", conflicts_with = "keep_source")]
         keep_hard_links: bool,
         /// With --remove-sources: pack items whose extended attributes,
         /// access control lists, flags or alternate data streams a ZIP
         /// does not hold, losing those. What is lost is counted by kind
         /// before anything is removed
-        #[arg(long, requires = "remove_sources")]
+        #[arg(long, requires = "remove_sources", conflicts_with = "keep_source")]
         drop_metadata: bool,
         /// With --remove-sources: pack files that take much less room on
         /// disk than they hold, which extract back in full
-        #[arg(long, requires = "remove_sources")]
+        #[arg(long, requires = "remove_sources", conflicts_with = "keep_source")]
         allow_sparse: bool,
         /// Stop a pack that removes its sources for good and put the files
         /// back in the folder. Takes the archive's name
@@ -528,7 +695,7 @@ pub enum Command {
         /// starting: the folder to put the files back into. With --finish,
         /// for a pack whose folder was moved: where that folder is now,
         /// which is only looked at
-        #[arg(long, value_name = "FOLDER", requires = "restore_or_finish")]
+        #[arg(long, value_name = "FOLDER", value_hint = ValueHint::DirPath, requires = "restore_or_finish")]
         into: Option<PathBuf>,
         /// Stop a pack that removes its sources where it is: the archive
         /// becomes a normal ZIP of the files packed so far, and nothing
@@ -540,14 +707,14 @@ pub enum Command {
         finish: bool,
     },
     /// Print a shell completion script
-    #[command(long_about = "Print a shell completion script.\n\n\
+    #[command(after_long_help = COMPLETIONS_EXAMPLES, long_about = "Print a shell completion script.\n\n\
         bash:        hatchzip completions bash > ~/.local/share/bash-completion/completions/hatchzip\n\
         zsh:         hatchzip completions zsh > \"${fpath[1]}/_hatchzip\"\n\
         fish:        hatchzip completions fish > ~/.config/fish/completions/hatchzip.fish\n\
         PowerShell:  hatchzip completions powershell >> $PROFILE")]
     Completions { shell: Shell },
     /// Print the man page (roff)
-    #[command(long_about = "Print the man page in roff format.\n\n\
+    #[command(after_long_help = MAN_EXAMPLES, long_about = "Print the man page in roff format.\n\n\
         hatchzip man > ~/.local/share/man/man1/hatchzip.1")]
     Man,
 }
@@ -556,11 +723,11 @@ pub enum Command {
 pub struct Target {
     /// The archive, or any part of a split archive. Several can be given.
     /// For extract, - reads a tar or compressed tar from standard input
-    #[arg(required = true, value_name = "ARCHIVE")]
+    #[arg(required = true, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
     pub archives: Vec<PathBuf>,
-    /// Destination folder [default: a folder named after the archive, next to it].
+    /// Destination folder [default: a folder named after the archive, next to it; for a single compressed file such as game.img.xz, the archive's own folder].
     /// With several archives, each one is extracted into this folder
-    #[arg(short, long, value_name = "DIR")]
+    #[arg(short, long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
     /// The ARCHIVE arguments are the parts of one split archive, kept in
     /// different folders or on different drives, in any order. Parts not
@@ -591,6 +758,11 @@ pub struct Replace {
     /// the archive is removed, they are not kept anywhere
     #[arg(long, conflicts_with = "replace")]
     pub skip_existing: bool,
+    /// Keep files that already exist in the destination folder, and put the
+    /// archive's copies beside them with a number added, as name (2).ext or
+    /// the first such name not taken
+    #[arg(long, conflicts_with_all = ["replace", "skip_existing"])]
+    pub keep_both: bool,
 }
 
 #[derive(Args, Clone)]
@@ -608,7 +780,7 @@ pub struct Secret {
     pub password: Option<String>,
     /// Read the password from the first line of this file. On Linux and
     /// macOS a file that every user can read is refused (chmod 600 it)
-    #[arg(long, value_name = "PATH", conflicts_with = "password_stdin")]
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, conflicts_with = "password_stdin")]
     pub password_file: Option<PathBuf>,
     /// Read the password from the first line of standard input. HatchZip
     /// then never prompts for one, so a wrong password ends the run with
@@ -640,7 +812,7 @@ pub struct Space {
 }
 
 /// Sizes like `500MB`, `2GB` or `1.5TB`, in powers of 1000 to match what
-/// HatchZip prints.
+/// HatchZip prints, or `500MiB` and `2GiB` in powers of 1024.
 pub fn parse_size(s: &str) -> Result<u64, String> {
     let s = s.trim();
     let split = s
@@ -656,7 +828,15 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
         "M" | "MB" => 1e6,
         "G" | "GB" => 1e9,
         "T" | "TB" => 1e12,
-        _ => return Err(format!("unknown unit in '{s}'. Use B, KB, MB, GB or TB")),
+        "KIB" => 1024.0,
+        "MIB" => 1024.0 * 1024.0,
+        "GIB" => 1024.0 * 1024.0 * 1024.0,
+        "TIB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => {
+            return Err(format!(
+                "unknown unit in '{s}'. Use B, KB, MB, GB, TB, KiB, MiB, GiB or TiB"
+            ));
+        }
     };
     let bytes = num * mult;
     // Saturating to u64::MAX would overflow every space check that adds
@@ -716,6 +896,12 @@ mod tests {
         assert_eq!(parse_size("500MB"), Ok(500_000_000));
         assert_eq!(parse_size("2gb"), Ok(2_000_000_000));
         assert_eq!(parse_size("1.5 TB"), Ok(1_500_000_000_000));
+        assert_eq!(parse_size("1KiB"), Ok(1024));
+        assert_eq!(parse_size("500MiB"), Ok(500 << 20));
+        assert_eq!(parse_size("2GiB"), Ok(2 << 30));
+        assert_eq!(parse_size("2gib"), Ok(2 << 30));
+        assert_eq!(parse_size("1.5 TiB"), Ok(3 << 39));
+        assert!(parse_size("2GI").is_err());
         assert!(parse_size("ten").is_err());
         assert!(parse_size("5PB").is_err());
         // A value that saturates would overflow every space check that

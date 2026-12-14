@@ -1,5 +1,6 @@
 package dev.hatchzip.app
 
+import android.os.Build
 import android.view.KeyEvent
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
@@ -17,11 +18,16 @@ import java.util.regex.Pattern
 object SystemPicker {
     private val PICKER: BySelector = By.pkg(Pattern.compile(".*documentsui"))
 
-    /** Returns how the file was picked: "tap" or "keyboard". Throws when it could not be. */
-    fun pick(name: String): String {
+    /**
+     * Returns how the file was picked: "tap" or "keyboard". Throws when it
+     * could not be. [fromDeviceRoot]: through the phone's own storage in the
+     * list of places, which hands over an ExternalStorageProvider document,
+     * not a Downloads one.
+     */
+    fun pick(name: String, fromDeviceRoot: Boolean = false): String {
         val ui = Device.ui
         checkNotNull(ui.wait(Until.findObject(PICKER), 15_000)) { "The system picker did not open" }
-        if (!showFile(name)) {
+        if (!(if (fromDeviceRoot) showFromDeviceRoot(name) else showFile(name))) {
             Device.dumpScreen("picker-no-file")
             error("$name is not in the picker")
         }
@@ -57,6 +63,17 @@ object SystemPicker {
         if (!Device.click(DOWNLOADS_ROOT, 5_000)) return false
         // From Downloads the breadcrumb does not name the folder yet.
         if (!Device.click(By.text(Device.FOLDER), 10_000)) return false
+        return ui.wait(Until.hasObject(By.text(name)), 10_000)
+    }
+
+    /** Download/hatchzip-verify reached from the device's own root, named after the model. */
+    private fun showFromDeviceRoot(name: String): Boolean {
+        val ui = Device.ui
+        val root = By.res("android:id/title").text(Build.MODEL)
+        if (!ui.hasObject(root)) Device.click(By.desc("Show roots"), 3_000)
+        if (!Device.click(root, 5_000)) return false
+        if (!Device.click(By.res("android:id/title").text("Download"), 10_000)) return false
+        if (!Device.click(FOLDER_ROW, 10_000)) return false
         return ui.wait(Until.hasObject(By.text(name)), 10_000)
     }
 

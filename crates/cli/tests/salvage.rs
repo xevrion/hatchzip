@@ -531,6 +531,12 @@ fn a_cut_zip_without_salvage_says_salvage_may_help() {
     );
     assert!(!o.status.success());
     assert!(text(&o).contains("--salvage"), "{}", text(&o));
+    // The plain explanation is the whole message, without the zip crate's.
+    assert!(
+        text(&o).contains("without modifying it\n") && !text(&o).contains("EOCD"),
+        "{}",
+        text(&o)
+    );
     assert_eq!(fs::read(&archive).unwrap(), &full[..full.len() / 2]);
 }
 
@@ -538,6 +544,7 @@ fn a_cut_zip_without_salvage_says_salvage_may_help() {
 fn salvage_takes_no_flag_that_would_change_or_select_entries() {
     let tmp = TempDir::new().unwrap();
     let archive = write(tmp.path(), "a.zip", &zip_bytes(&sample(), false));
+    let pw = write(tmp.path(), "pw.txt", b"pw");
     let a = archive.to_str().unwrap();
     for other in [
         &["--only", "four.txt"][..],
@@ -546,10 +553,323 @@ fn salvage_takes_no_flag_that_would_change_or_select_entries() {
         &["--skip-existing"],
         &["--verify-first"],
         &["--nested"],
+        &[
+            "--sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ],
+        &["--no-checksum-file"],
+        &["--password", "pw"],
+        &["--password-file", pw.to_str().unwrap()],
+        &["--password-stdin"],
     ] {
         let mut args = vec!["extract", a, "--salvage"];
         args.extend(other);
         let o = hatchzip(&args, &[]);
         assert_eq!(o.status.code(), Some(2), "{other:?}\n{}", text(&o));
     }
+}
+
+/// Salvages the split set whose first volume is `first` and checks that
+/// no volume changed.
+fn run_set(first: &Path, out: &Path) -> Output {
+    let before = snapshot(first);
+    let o = salvage(first, out);
+    assert_unchanged(&before);
+    assert!(
+        text(&o).contains("The archive was not modified."),
+        "{}",
+        text(&o)
+    );
+    o
+}
+
+#[test]
+fn a_numbered_split_set_is_read_through_every_volume() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (_, cd) = layout(&full);
+    // The index is cut, so only salvage reads the set; every entry is
+    // before the cut, spread over all three volumes.
+    let cut = &full[..cd as usize + 30];
+    let first = split(cut, &tmp.path().join("set.zip"), 3).remove(0);
+    let out = tmp.path().join("out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+    assert_eq!(files_in(&out), expected(&entries, &names), "{}", text(&o));
+    assert!(out.join("dir").is_dir());
+
+    // Cut before the index, the end the message names is the set's.
+    let cut = &full[..cd as usize];
+    let first = split(cut, &tmp.path().join("short.zip"), 3).remove(0);
+    let out = tmp.path().join("short-out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &names),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        text(&o).contains(&format!("ends at byte {cd} without its index")),
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
+fn a_later_volume_is_not_where_salvage_starts() {
+    let tmp = TempDir::new().unwrap();
+    let full = zip_bytes(&sample(), false);
+    let parts = split(&full, &tmp.path().join("set.zip"), 3);
+    let out = tmp.path().join("out");
+    let o = salvage(&parts[1], &out);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("set.zip.001"), "{}", text(&o));
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_native_split_zip_is_read_through_every_segment() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (spans, _) = layout(&full);
+    let s = Split {
+        size: 80_000,
+        ..Split::default()
+    };
+    let segments = split_zip_segments(&full, &s);
+    assert!(segments.len() >= 4, "{}", segments.len());
+    let names: Vec<&str> = entries.iter().map(|e| e.name).collect();
+
+    let whole = tmp.path().join("whole");
+    fs::create_dir(&whole).unwrap();
+    let first = write_split_zip(&whole, "game", &segments, false);
+    let out = tmp.path().join("whole-out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(files_in(&out), expected(&entries, &names), "{}", text(&o));
+
+    // The `.zip`, with the index, never arrived: what the `.zNN` parts
+    // hold whole is salvaged.
+    let cut = tmp.path().join("cut");
+    fs::create_dir(&cut).unwrap();
+    let first = write_split_zip(&cut, "game", &segments, false);
+    fs::remove_file(cut.join("game.zip")).unwrap();
+    let there: usize = segments[..segments.len() - 1].iter().map(Vec::len).sum();
+    let marker = s.marker.len() as u64;
+    let whole_ones: Vec<&str> = spans
+        .iter()
+        .filter(|sp| sp.2 + marker <= there as u64)
+        .map(|sp| sp.0.as_str())
+        .collect();
+    assert!(whole_ones.len() >= 2, "{whole_ones:?}");
+    let out = tmp.path().join("cut-out");
+    let o = run_set(&first, &out);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &whole_ones),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        text(&o).contains(&format!("ends at byte {there} without its index")),
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
+fn a_second_salvage_into_the_same_folder_finds_its_files_there() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let (spans, cd) = layout(&full);
+    let cut = &full[..(cd - 10) as usize];
+    let (first, out) = run(tmp.path(), "cut.zip", cut);
+    assert_eq!(first.status.code(), Some(INCOMPLETE), "{}", text(&first));
+    let list = fs::read_to_string(out.join(LIST)).unwrap();
+    let files = files_in(&out);
+
+    let (again, _) = run(tmp.path(), "cut.zip", cut);
+    assert_eq!(again.status.code(), Some(INCOMPLETE), "{}", text(&again));
+    let t = text(&again);
+    let whole = expected(
+        &entries,
+        &spans.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(),
+    );
+    let salvaged = whole.keys().filter(|k| files.contains_key(*k)).count();
+    assert!(salvaged >= 3, "{files:?}");
+    assert!(
+        t.contains(&format!(
+            "{salvaged} files were already there from an earlier salvage"
+        )),
+        "{t}"
+    );
+    assert!(t.contains("Salvaged 0 files"), "{t}");
+    assert!(!t.contains("already at its path"), "{t}");
+    // The same entries are lost, so the same list stands: no second one.
+    assert_eq!(fs::read_to_string(out.join(LIST)).unwrap(), list);
+    assert!(!out.join("hatchzip-damaged-entries-2.txt").exists(), "{t}");
+    assert_eq!(files_in(&out), files);
+}
+
+#[test]
+fn a_different_file_of_the_same_name_is_still_never_replaced() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let out = tmp.path().join("full.zip-out");
+    fs::create_dir_all(&out).unwrap();
+    // The same size as four.txt, other bytes.
+    fs::write(out.join("four.txt"), b"FOUR").unwrap();
+    let (o, out) = run(tmp.path(), "full.zip", &full);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(fs::read(out.join("four.txt")).unwrap(), b"FOUR");
+    assert!(text(&o).contains("four.txt (at byte"), "{}", text(&o));
+    assert!(text(&o).contains("already at its path"), "{}", text(&o));
+}
+
+#[test]
+fn a_part_file_left_behind_is_named_and_kept() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    let full = zip_bytes(&entries, false);
+    let out = tmp.path().join("full.zip-out");
+    fs::create_dir_all(out.join("a")).unwrap();
+    // What a salvage killed while writing a/two.txt leaves.
+    let part = out.join("a/two.txt.hatchzip-part");
+    fs::write(&part, b"two two ").unwrap();
+    let archive = write(tmp.path(), "full.zip", &full);
+    let o = salvage(&archive, &out);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    let t = text(&o);
+    assert!(
+        t.contains("a/two.txt (at byte")
+            && t.contains("a part file left by an interrupted salvage is at")
+            && t.contains("two.txt.hatchzip-part: delete it and run again"),
+        "{t}"
+    );
+    assert!(!t.contains("already at its path"), "{t}");
+    assert_eq!(fs::read(&part).unwrap(), b"two two ");
+    assert!(!out.join("a/two.txt").exists());
+    assert_eq!(fs::read(out.join("three.bin")).unwrap(), entries[3].data);
+
+    // Once it is deleted, the next run salvages the entry.
+    fs::remove_file(&part).unwrap();
+    let o = salvage(&archive, &out);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(fs::read(out.join("a/two.txt")).unwrap(), entries[1].data);
+}
+
+/// A ZIP as macOS's `ditto` and Info-ZIP write one: Unix modes in the
+/// central directory, a symbolic link stored as its target. Returns its
+/// bytes and where each central directory record starts.
+fn unix_zip(link_target: &str) -> (Vec<u8>, Vec<u64>) {
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default().compression_method(STORED);
+    w.start_file("sub/t.txt", opts.unix_permissions(0o644))
+        .unwrap();
+    w.write_all(b"the target").unwrap();
+    w.add_symlink("link", link_target, opts).unwrap();
+    w.start_file("run.sh", opts.unix_permissions(0o755))
+        .unwrap();
+    w.write_all(b"#!/bin/sh\necho hi\n").unwrap();
+    w.start_file("plain.txt", opts.unix_permissions(0o600))
+        .unwrap();
+    w.write_all(b"plain").unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+    let (_, cd) = layout(&bytes);
+    let records = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(i, b)| *i as u64 >= cd && *b == b"PK\x01\x02")
+        .map(|(i, _)| i as u64)
+        .collect();
+    (bytes, records)
+}
+
+/// The permission bits of `path`, or `None` where the system has none.
+fn mode(path: &Path) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(fs::metadata(path).unwrap().permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// What reads as the link's target: the link itself on Unix, the text file
+/// that stands for it on Windows.
+fn link_text(path: &Path) -> String {
+    match fs::read_link(path) {
+        Ok(t) => t.to_string_lossy().into_owned(),
+        Err(_) => fs::read_to_string(path).unwrap(),
+    }
+}
+
+#[test]
+fn links_and_modes_come_from_the_index_where_it_is_there() {
+    let tmp = TempDir::new().unwrap();
+    let (full, records) = unix_zip("sub/t.txt");
+    assert_eq!(records.len(), 4);
+
+    let (o, out) = run(tmp.path(), "whole.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("Salvaged 3 files"), "{t}");
+    assert!(t.contains("Made 1 symbolic link"), "{t}");
+    assert_eq!(link_text(&out.join("link")), "sub/t.txt");
+    if mode(&out.join("run.sh")).is_some() {
+        assert!(fs::symlink_metadata(out.join("link")).unwrap().is_symlink());
+        assert_eq!(fs::read(out.join("link")).unwrap(), b"the target");
+        assert_eq!(mode(&out.join("run.sh")), Some(0o755));
+        assert_eq!(mode(&out.join("plain.txt")), Some(0o600));
+    }
+
+    // Cut inside the index after the link's record: what the records
+    // there say is applied, the rest keeps what the system gives.
+    let cut = &full[..records[2] as usize + 10];
+    let (o, out) = run(tmp.path(), "part.zip", cut);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(link_text(&out.join("link")), "sub/t.txt");
+    if mode(&out.join("run.sh")).is_some() {
+        assert!(fs::symlink_metadata(out.join("link")).unwrap().is_symlink());
+        assert_ne!(mode(&out.join("run.sh")), Some(0o755));
+    }
+
+    // Without the index nothing says it is a link: a small file holding
+    // the target, as the docs say, and the run is not complete.
+    let (_, cd) = layout(&full);
+    let (o, out) = run(tmp.path(), "cut.zip", &full[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert!(fs::symlink_metadata(out.join("link")).unwrap().is_file());
+    assert_eq!(fs::read(out.join("link")).unwrap(), b"sub/t.txt");
+}
+
+#[test]
+fn a_link_extraction_would_refuse_is_listed_not_written() {
+    let tmp = TempDir::new().unwrap();
+    let (full, _) = unix_zip("bad\0target");
+    let (o, out) = run(tmp.path(), "bad.zip", &full);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    let t = text(&o);
+    assert!(
+        t.contains("link (at byte") && t.contains("it is a symbolic link, and"),
+        "{t}"
+    );
+    assert!(fs::symlink_metadata(out.join("link")).is_err(), "{t}");
+    assert!(t.contains("Salvaged 3 files"), "{t}");
+    assert_eq!(
+        fs::read(out.join("run.sh")).unwrap(),
+        b"#!/bin/sh\necho hi\n"
+    );
 }

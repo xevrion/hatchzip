@@ -58,6 +58,59 @@ pub struct Storage {
     held: bool,
     /// For an archive handed over open for writing: see [`HeldClaim`].
     _claim: Option<HeldClaim>,
+    /// For a split set handed over open ([`Self::open_held_parts`]), a
+    /// descriptor of each volume after the first, `None` for one already
+    /// emptied and deleted. Empty for an archive opened by path, whose
+    /// other volumes are opened by their paths.
+    later: Arc<[Option<File>]>,
+    /// The claims on those volumes, as `_claim` is on the first.
+    _later_claims: Vec<HeldClaim>,
+    /// The volumes after the first this storage has emptied: see
+    /// [`EmptiedVolumes`].
+    emptied: Arc<EmptiedVolumes>,
+    /// The front end says the archive handed over open is on storage whose
+    /// file numbers last, where the file system can't tell: see
+    /// [`Self::vouch_file_numbers`].
+    numbers_vouched: AtomicBool,
+    /// For a fresh run on an archive handed over open, the lock on its
+    /// progress folder (`Paths::lock_run`), held for as long as the run.
+    run_lock: Mutex<Option<platform::Exclusive>>,
+    /// Handed over open for a run through a descriptor that only reads, as
+    /// another app shares a document. Such a run only ever keeps the
+    /// archive: [`Self::release_held`] leaves it protected.
+    read_only: bool,
+}
+
+/// The volumes after the first of a split set handed over open that a run
+/// emptied through descriptors the journal's identity check accepted, by
+/// index in the set and file number. Only these are the run's to delete:
+/// a descriptor the check turned away is never emptied or listed. Shared,
+/// so a front end can read it while the run owns the storage.
+#[derive(Debug, Default)]
+pub struct EmptiedVolumes(Mutex<Vec<(usize, u64)>>);
+
+impl From<Vec<(usize, u64)>> for EmptiedVolumes {
+    fn from(list: Vec<(usize, u64)>) -> Self {
+        Self(Mutex::new(list))
+    }
+}
+
+impl EmptiedVolumes {
+    fn note(&self, index: usize, file: u64) {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !list.contains(&(index, file)) {
+            list.push((index, file));
+        }
+    }
+
+    /// Each emptied volume's index in the set (1 for the second volume)
+    /// and file number, in the order they were emptied.
+    pub fn list(&self) -> Vec<(usize, u64)> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// The files this process holds open for writing as handed-over archives,
@@ -114,6 +167,9 @@ pub struct Reads {
     /// While above zero, every read goes to the disk rather than the
     /// system's cache: see [`Self::from_disk`].
     from_disk: AtomicUsize,
+    /// How many times [`Self::from_disk`] was called, so a reader starts
+    /// each pass from the disk afresh.
+    passes: AtomicU64,
     /// Reads made while [`Self::from_disk`] held that the cache may have
     /// answered all the same: see [`Self::cache_answered`].
     cache_answered: AtomicU64,
@@ -160,12 +216,13 @@ impl Reads {
     /// that time, which is slower but the same bytes.
     pub fn from_disk(self: &Arc<Self>) -> FromDisk {
         self.from_disk.fetch_add(1, Ordering::Relaxed);
+        self.passes.fetch_add(1, Ordering::Relaxed);
         FromDisk(self.clone())
     }
 
     /// How many reads asked to go to the disk could not be made past the
     /// cache, on a network share or a FUSE file system, say (see
-    /// `platform::read_at_uncached`). A decoding that made any of them is no
+    /// `platform::Uncached`). A decoding that made any of them is no
     /// proof that the failure before it was not a misread the cache kept.
     pub fn cache_answered(&self) -> u64 {
         self.cache_answered.load(Ordering::Relaxed)
@@ -211,7 +268,14 @@ fn too_large(volume: &Path) -> String {
 impl Storage {
     /// Opens `path`, plus its sibling volumes if it is part of a split set.
     pub fn open(path: &Path, writable: bool) -> Result<Self> {
-        Self::open_paths(volume_set(path)?, writable)
+        Self::open_paths(volume_set(path, true)?, writable)
+    }
+
+    /// Opens `path` and the volumes of its split set that are there, for
+    /// reading only: a split ZIP whose `.zip` never arrived is read as far
+    /// as its `.zNN` parts go, for salvage.
+    pub(crate) fn open_present(path: &Path) -> Result<Self> {
+        Self::open_paths(volume_set(path, false)?, false)
     }
 
     /// An archive of one file that the caller already opened, called `name`
@@ -221,17 +285,221 @@ impl Storage {
     /// run by path takes; split sets are only opened by path.
     pub fn open_held(file: &File, name: &Path, writable: bool) -> Result<Self> {
         held_len(file, name)?;
-        Self::held(file, name, writable)
+        Self::held(file, &[name.to_path_buf()], Vec::new(), writable, None)
     }
 
-    fn held(file: &File, name: &Path, writable: bool) -> Result<Self> {
+    /// [`Self::open_held`] for a split set: `first` is its first volume and
+    /// `later` the others in order, each called by its entry in `names`.
+    /// The caller worked out the order from the names ([`held_volume_names`]);
+    /// nothing is opened by them.
+    pub fn open_held_parts(
+        first: &File,
+        names: &[PathBuf],
+        later: Vec<File>,
+        writable: bool,
+    ) -> Result<Self> {
+        if names.len() != later.len() + 1 {
+            bail!("each volume handed over needs a name. Nothing was modified");
+        }
+        held_len(first, &names[0])?;
+        for (file, name) in later.iter().zip(&names[1..]) {
+            held_len(file, name)?;
+        }
+        Self::held(
+            first,
+            names,
+            later.into_iter().map(Some).collect(),
+            writable,
+            None,
+        )
+    }
+
+    /// [`Self::open_held`] for an extraction that already began on `file`,
+    /// whose length was `original` then. The caller has checked that it is
+    /// the same file ([`crate::journal::HeldIdentity`]).
+    /// For a split set, `later` holds the volumes after the first as
+    /// [`Self::open_held_parts`] does, `None` for one emptied and deleted
+    /// already; `recorded` is every volume's name and original length.
+    pub(crate) fn reopen_held(
+        file: &File,
+        recorded: &[(PathBuf, u64)],
+        later: Vec<Option<File>>,
+        writable: bool,
+    ) -> Result<Self> {
+        held_len(file, &recorded[0].0)?;
+        let names: Vec<PathBuf> = recorded.iter().map(|(n, _)| n.clone()).collect();
+        let lens = recorded.iter().map(|(_, l)| *l).collect();
+        Self::held(file, &names, later, writable, Some(lens))
+    }
+
+    /// The file number and a binding of the first bytes of each volume
+    /// after the first, as [`Self::held_identity`] gives the first's.
+    pub(crate) fn held_later_identities(&self) -> Result<Vec<(platform::Identity, VolumeBinding)>> {
+        self.later
+            .iter()
+            .zip(self.parts.iter().skip(1))
+            .map(|(file, part)| {
+                let file = file.as_ref().context("a volume is missing")?;
+                platform::file_identity(file)
+                    .and_then(|id| Ok((id, VolumeBinding::capture(file)?)))
+                    .with_context(|| format!("identifying {}", part.path.display()))
+            })
+            .collect()
+    }
+
+    /// The file and volume numbers of every volume handed over open, which
+    /// no entry may be extracted onto.
+    pub(crate) fn held_identities(&self) -> Vec<platform::Identity> {
+        let first = platform::file_identity(&self.first()).ok();
+        first
+            .into_iter()
+            .chain(
+                self.later
+                    .iter()
+                    .flatten()
+                    .filter_map(|f| platform::file_identity(f).ok()),
+            )
+            .collect()
+    }
+
+    /// Copies of the descriptors of the volumes after the first, for a
+    /// split set handed over open.
+    pub(crate) fn held_later(&self) -> io::Result<Vec<Option<File>>> {
+        self.later
+            .iter()
+            .map(|f| f.as_ref().map(File::try_clone).transpose())
+            .collect()
+    }
+
+    /// The volumes after the first this storage empties, for a front end
+    /// that deletes them ([`EmptiedVolumes`]).
+    pub fn emptied_volumes(&self) -> Arc<EmptiedVolumes> {
+        self.emptied.clone()
+    }
+
+    /// The descriptor of volume `i`, for a split set handed over open.
+    /// `None` when volumes are opened by path, or for the first volume.
+    fn later_file(&self, i: usize) -> Option<io::Result<File>> {
+        let file = self.later.get(i.checked_sub(1)?)?;
+        Some(match file {
+            Some(f) => f.try_clone(),
+            None => Err(io::ErrorKind::NotFound.into()),
+        })
+    }
+
+    /// What tells this file from another later: its file and volume
+    /// numbers and a binding of its first bytes. Taken before anything is
+    /// cut.
+    pub(crate) fn held_identity(&self) -> Result<(platform::Identity, VolumeBinding)> {
+        let first = self.first();
+        let id = platform::file_identity(&first)
+            .and_then(|id| Ok((id, VolumeBinding::capture(&first)?)))
+            .with_context(|| format!("identifying {}", self.primary().display()))?;
+        Ok(id)
+    }
+
+    /// The first volume's length now.
+    pub(crate) fn first_len(&self) -> Result<u64> {
+        Ok(self
+            .first()
+            .metadata()
+            .with_context(|| format!("reading {}", self.primary().display()))?
+            .len())
+    }
+
+    /// Reads `buf.len()` bytes of the first volume at `offset`, as they are
+    /// on disk, with no saved tail in the way.
+    pub(crate) fn read_first_at(&self, buf: &mut [u8], offset: u64) -> Result<()> {
+        platform::read_exact_at(&self.first(), buf, offset)
+            .with_context(|| format!("reading {}", self.primary().display()))
+    }
+
+    /// Whether the file system holding the first volume keeps its file
+    /// number for as long as the file lives (see
+    /// `platform::keeps_file_numbers`), `None` where it can't tell and the
+    /// front end did not vouch for it ([`Self::vouch_file_numbers`]).
+    pub(crate) fn keeps_file_numbers(&self) -> Result<Option<bool>> {
+        // The test suite stands in for the file systems it has no disk of:
+        // `HATCHZIP_HELD_FILE_NUMBERS=lost|unknown`.
+        let knob = cfg!(debug_assertions)
+            .then(|| std::env::var("HATCHZIP_HELD_FILE_NUMBERS").ok())
+            .flatten();
+        let found = match knob.as_deref() {
+            Some("lost") => Some(false),
+            Some("unknown") => None,
+            _ => platform::keeps_file_numbers(&self.first())
+                .with_context(|| format!("reading {}", self.primary().display()))?,
+        };
+        Ok(match found {
+            None if self.numbers_vouched.load(Ordering::Relaxed) => Some(true),
+            found => found,
+        })
+    }
+
+    /// Says that this archive, handed over open, is on storage that keeps a
+    /// file's number for as long as the file lives, where the file system
+    /// can't tell: Android's own shared storage, which is served through
+    /// FUSE as SD cards are. Only the front end knows which a document is
+    /// on (`StorageVolume.isPrimary`). Without it an extraction in place is
+    /// refused there.
+    pub fn vouch_file_numbers(&self) {
+        self.numbers_vouched.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps the lock on a held run's progress folder for as long as this
+    /// storage lives.
+    pub(crate) fn keep_run_lock(&self, lock: platform::Exclusive) {
+        *self.run_lock.lock().unwrap_or_else(PoisonError::into_inner) = Some(lock);
+    }
+
+    /// Truncates the first volume to the length it has, which changes no
+    /// byte. For an archive handed over open that is about to be cut: a
+    /// handle opened for writing may still be refused a cut by what serves
+    /// it, and this finds out before anything is recorded or written.
+    pub(crate) fn check_cuttable(&self) -> Result<()> {
+        let first = self.first_alone();
+        // The test suite stands in for a provider that refuses the cut:
+        // `HATCHZIP_HELD_CUT_FAILS`.
+        let refused =
+            cfg!(debug_assertions) && std::env::var_os("HATCHZIP_HELD_CUT_FAILS").is_some();
+        let cut = |file: &File, name: &Path| {
+            file.metadata()
+                .and_then(|m| match refused {
+                    true => Err(io::ErrorKind::PermissionDenied.into()),
+                    false => platform::set_len_now(file, m.len()),
+                })
+                .with_context(|| {
+                    format!(
+                        "{} cannot be shortened through the file it was handed over as. Extract \
+                         it while keeping it. Nothing was modified",
+                        name.display()
+                    )
+                })
+        };
+        cut(&first, self.primary())?;
+        for (file, part) in self.later.iter().zip(self.parts.iter().skip(1)) {
+            if let Some(file) = file {
+                cut(file, &part.path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn held(
+        file: &File,
+        names: &[PathBuf],
+        later: Vec<Option<File>>,
+        writable: bool,
+        original: Option<Vec<u64>>,
+    ) -> Result<Self> {
+        let name = &names[0];
         // The run gets its own descriptor of the same open file, so the
         // caller's stays theirs to close, and a lock taken on one is held
         // by both.
         let own = file
             .try_clone()
             .with_context(|| format!("opening {}", name.display()))?;
-        let (first, claim) = if writable {
+        let (first, claim, read_only) = if writable {
             // Another descriptor of one open file shares its `flock`, so two
             // runs handed the same file in this process are told apart here.
             let claim = HeldClaim::take(&own).map_err(|e| in_use(e, name))?;
@@ -242,29 +510,66 @@ impl Storage {
             // program still downloading it wrote meanwhile.
             let rw = platform::opened_for_writing(&first)
                 .with_context(|| format!("reading how {} was opened", name.display()))?;
-            if !rw {
-                bail!(
-                    "{} was not opened for reading and writing. Nothing was modified",
-                    name.display()
-                );
-            }
-            (first, Some(claim))
+            (first, Some(claim), !rw)
         } else {
-            (own.into(), None)
+            (own.into(), None, false)
         };
+        let mut later_claims = Vec::new();
+        if writable {
+            for (file, name) in later.iter().zip(&names[1..]) {
+                let Some(file) = file else { continue };
+                later_claims.push(HeldClaim::take(file).map_err(|e| in_use(e, name))?);
+                let rw = platform::opened_for_writing(file)
+                    .with_context(|| format!("reading how {} was opened", name.display()))?;
+                if !rw {
+                    bail!(
+                        "{} was not opened for reading and writing. Nothing was modified",
+                        name.display()
+                    );
+                }
+            }
+        }
         // Read once locked: until then another run may have been cutting it.
-        let len = held_len(&first, name)?;
-        let parts = vec![Part {
-            path: name.to_path_buf(),
-            start: 0,
-            len,
-        }];
+        let now = held_len(&first, name)?;
+        let mut lens = Vec::with_capacity(names.len());
+        lens.push(now);
+        for (file, name) in later.iter().zip(&names[1..]) {
+            lens.push(match file {
+                Some(f) => held_len(f, name)?,
+                None => 0,
+            });
+        }
+        let lens = original.unwrap_or(lens);
+        let mut parts = Vec::with_capacity(names.len());
+        let mut start = 0u64;
+        for (name, len) in names.iter().zip(lens) {
+            let next = start.checked_add(len).with_context(|| too_large(name))?;
+            parts.push(Part {
+                path: name.clone(),
+                start,
+                len,
+            });
+            start = next;
+        }
         let mut storage = Self::assemble(parts, first, true);
         storage._claim = claim;
-        // Kept whole whatever the run: nothing can continue a held run that
-        // changed it yet (see `session::open_held`).
+        storage.read_only = read_only;
+        storage.later = later.into();
+        storage._later_claims = later_claims;
+        // Kept whole until a run can tell this file from another one later:
+        // see [`Self::release_held`].
         storage.protect();
         Ok(storage)
+    }
+
+    /// Lets a run change an archive handed over open for writing, which
+    /// [`Self::held`] protects. Only once a later run can tell it is the
+    /// same file: after `session::begin` recorded its identity, or after
+    /// [`crate::journal::HeldIdentity::check`] accepted it for a resume.
+    pub(crate) fn release_held(&self) {
+        if self.held_for_a_run() && !self.read_only {
+            self.whole.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Opens a split set whose volumes need not all be next to the first
@@ -292,18 +597,31 @@ impl Storage {
         let mut choices = HashMap::with_capacity(selected.len());
         for path in selected {
             let path = std::path::absolute(path)?;
-            let name = path.file_name().context("Select a volume file")?;
-            if naming.continuation(&path).is_none() {
+            path.file_name().context("Select a volume file")?;
+            // Keyed by the name the volume has in the set, which a file
+            // given in another case stands for where names ignore case.
+            let name = naming
+                .continuation(&path)
+                .and_then(|i| match i {
+                    usize::MAX => naming.last(),
+                    i => naming.volume(i),
+                })
+                .and_then(|v| v.file_name().map(std::ffi::OsStr::to_os_string));
+            let Some(name) = name else {
                 bail!(
                     "{} is not a later volume of {}",
                     path.display(),
                     primary.display()
                 );
-            }
+            };
             if !path.is_file() {
                 bail!("{} is not an available volume file", path.display());
             }
-            if let Some(earlier) = choices.insert(name.to_os_string(), path.clone())
+            // Recorded under the set's own spelling, as the run's journal and
+            // record keep it: a file given in another case was taken only in
+            // a folder that ignores case, where this names the same file.
+            let path = path.with_file_name(&name);
+            if let Some(earlier) = choices.insert(name, path.clone())
                 && !crate::fsutil::same_path(&earlier, &path)
             {
                 bail!(
@@ -364,7 +682,7 @@ impl Storage {
                 .keys()
                 .any(|name| Some(name.as_os_str()) != last_name);
             if given_later {
-                return Err(super::MissingVolume { expected: next }.into());
+                return Err(super::MissingVolume::new(next).into());
             }
             break;
         }
@@ -372,7 +690,7 @@ impl Storage {
         if let Some(last) = last {
             match find(&last, &mut choices, &dirs)? {
                 Some(path) => paths.push(path),
-                None => return Err(super::MissingVolume { expected: last }.into()),
+                None => return Err(super::MissingVolume::new(last).into()),
             }
         }
         if !choices.is_empty() {
@@ -588,7 +906,19 @@ impl Storage {
             identity,
             held,
             _claim: None,
+            later: Arc::new([]),
+            _later_claims: Vec::new(),
+            emptied: Arc::default(),
+            numbers_vouched: AtomicBool::new(false),
+            run_lock: Mutex::new(None),
+            read_only: false,
         }
+    }
+
+    /// Whether an archive handed over open for a run may only be read, and
+    /// so is only ever kept.
+    pub fn held_read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Whether the archive was handed over open ([`Self::open_held`]).
@@ -701,6 +1031,14 @@ impl Storage {
         Ok(())
     }
 
+    /// Flushes the first volume through the handle this storage holds, for
+    /// a front end that has no name to open it by again.
+    pub(crate) fn sync_first(&self) -> Result<()> {
+        self.first()
+            .sync_all()
+            .with_context(|| format!("flushing {}", self.primary().display()))
+    }
+
     /// The first volume that has another name, if any. Shrinking a file
     /// shrinks it under every name it has, so extracting in place would
     /// empty a hard link that may be the only copy someone meant to keep.
@@ -709,9 +1047,11 @@ impl Storage {
             .iter()
             .enumerate()
             .find(|(i, p)| {
-                let count = match i {
-                    0 => platform::file_link_count(&self.first()),
-                    _ => platform::link_count(&p.path),
+                let count = match (i, self.later_file(*i)) {
+                    (0, _) => platform::file_link_count(&self.first()),
+                    (_, Some(Ok(f))) => platform::file_link_count(&f),
+                    (_, Some(Err(_))) => return false,
+                    (_, None) => platform::link_count(&p.path),
                 };
                 count.is_ok_and(|n| n > 1)
             })
@@ -751,7 +1091,11 @@ impl Storage {
                     .with_context(|| format!("reading {}", p.path.display()))?
                     .len()
             } else {
-                match fs::metadata(&p.path) {
+                let meta = match self.later_file(i) {
+                    Some(f) => f.and_then(|f| f.metadata()),
+                    None => fs::metadata(&p.path),
+                };
+                match meta {
                     Ok(m) => m.len(),
                     Err(e) if e.kind() == io::ErrorKind::NotFound && i > 0 => 0,
                     Err(e) => {
@@ -832,9 +1176,8 @@ impl Storage {
             let punched = if i == 0 {
                 platform::punch_hole(&self.first_alone(), offset, len)
             } else {
-                OpenOptions::new()
-                    .write(true)
-                    .open(&p.path)
+                self.later_file(i)
+                    .unwrap_or_else(|| OpenOptions::new().write(true).open(&p.path))
                     .and_then(|f| platform::punch_hole(&f, offset, len))
             };
             if !punched.with_context(|| format!("freeing space in {}", p.path.display()))? {
@@ -939,6 +1282,9 @@ impl Storage {
     }
 
     fn open_part_for_write(&self, i: usize, stable: u64) -> io::Result<File> {
+        if let Some(file) = self.later_file(i) {
+            return file;
+        }
         let path = &self.parts[i].path;
         if let Some(ids) = self.volume_bindings() {
             let file = platform::open_existing_no_follow(path)?;
@@ -951,6 +1297,24 @@ impl Storage {
 
     fn remove_part(&self, i: usize) -> Result<()> {
         let part = &self.parts[i];
+        // A volume handed over open is emptied through its handle, never
+        // deleted by a name, which may now be another file's. Whoever handed
+        // it over deletes the document (see `docs/android.md`).
+        if let Some(file) = self.later_file(i) {
+            return match file {
+                Ok(f) => {
+                    platform::set_len_now(&f, 0)
+                        .and_then(|()| f.sync_all())
+                        .with_context(|| format!("emptying {}", part.path.display()))?;
+                    let id = platform::file_identity(&f)
+                        .with_context(|| format!("identifying {}", part.path.display()))?;
+                    self.emptied.note(i, id.file);
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e).with_context(|| format!("emptying {}", part.path.display())),
+            };
+        }
         remove_part(
             &part.path,
             self.volume_bindings().map(|ids| (&ids[i], part.len)),
@@ -962,13 +1326,35 @@ impl Storage {
     /// be another file's, and whoever handed it over deletes it.
     pub fn remove(self) -> Result<()> {
         self.may_change()?;
-        // Never by its name, which may now be another file's, and not
-        // through the handle either until a held run can be continued.
+        // Never by its name, which may now be another file's.
         if self.held {
-            bail!(
-                "refusing to remove {}: it was handed over open",
-                self.primary().display()
-            );
+            // Emptying through the handle empties every name the file has,
+            // where deleting a name would leave the others. One made since
+            // the run began is someone's copy.
+            //
+            // The check and the truncation below are two calls, so a link
+            // made between them is still emptied. Nothing closes that: no
+            // system truncates only while the link count is one. It takes
+            // another program linking the archive in that instant, while
+            // the run holds it locked, and what is left by then is at most
+            // the stub in front of the first entry; every entry is already
+            // out, and the cuts before this one shrank every name alike.
+            if let Some(other) = self.hard_linked() {
+                bail!(
+                    "{} has another hard link now, which emptying it would empty as well, so it \
+                     was left as it is. Delete it yourself if you no longer need it",
+                    other.display()
+                );
+            }
+            // As in a batch, the first volume last.
+            for i in (1..self.parts.len()).rev() {
+                self.remove_part(i)?;
+            }
+            let first = self.first_alone();
+            platform::set_len_now(&first, 0)
+                .and_then(|()| first.sync_all())
+                .with_context(|| format!("emptying {}", self.primary().display()))?;
+            return Ok(());
         }
         if let Some(ids) = self.volume_bindings.clone() {
             let recorded = self.record();
@@ -997,7 +1383,9 @@ impl Storage {
                 offset: 0,
             })
         } else {
-            File::open(&self.parts[index].path).map(VolumeReader::Later)
+            self.later_file(index)
+                .unwrap_or_else(|| File::open(&self.parts[index].path))
+                .map(VolumeReader::Later)
         }
     }
 
@@ -1011,12 +1399,26 @@ impl Storage {
             .map_or(self.original_len(), |t| t.start + t.bytes.len() as u64);
         Reader {
             parts: self.parts.clone(),
+            later: self.later.clone(),
             first: Arc::downgrade(&self.first),
             open: None,
             tail,
             len,
             pos: 0,
             reads: self.reads.clone(),
+            uncached: None,
+        }
+    }
+
+    /// A reader of the whole archive that counts into `reads` instead of
+    /// the run's own counts: not in the progress, and not as
+    /// [`Reads::gaps`]. For decoding ahead of a walk, which counts the bytes
+    /// itself as the walk takes them, so that work thrown away or a read
+    /// that failed ahead of the walk never shows.
+    pub fn reader_apart(&self, reads: Arc<Reads>) -> Reader {
+        Reader {
+            reads,
+            ..self.reader(None)
         }
     }
 
@@ -1172,10 +1574,33 @@ pub(crate) fn remove_bound_volumes(
         original_volume_len(path, binding, u64::MAX, Some(*len))?;
     }
     // As in a batch, remove the first volume last.
-    for ((path, len), binding) in parts.iter().zip(bindings).rev() {
+    for (i, ((path, len), binding)) in parts.iter().zip(bindings).enumerate().rev() {
+        if i == 0 && first_emptied(path, binding)? {
+            fs::remove_file(path).with_context(|| format!("deleting {}", path.display()))?;
+            crate::fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
+            continue;
+        }
         remove_part(path, Some((binding, *len)))?;
     }
     Ok(())
+}
+
+/// Whether the first volume is there, cut to nothing by the run: one whose
+/// data starts at its first byte, like the first part of a `.zip.001` set,
+/// is emptied before it is removed, and has no bytes left to compare. Only
+/// the first volume: it is shortened and never removed before the end, so
+/// no other file can have taken its identity, as a new file can take that
+/// of a later volume the run removed.
+fn first_emptied(path: &Path, binding: &VolumeBinding) -> Result<bool> {
+    match platform::open_read_no_follow(path) {
+        Ok(file) => binding
+            .emptied(&file)
+            .with_context(|| format!("checking the original volume {}", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => {
+            Err(e).with_context(|| format!("checking the original volume {}", path.display()))
+        }
+    }
 }
 
 /// The path of the first volume, if `path` names any volume of a split set.
@@ -1231,6 +1656,28 @@ pub fn names_first_volume(path: &Path) -> bool {
     VolumeNaming::of_first(path).is_some()
 }
 
+/// Whether the file at `picked` stands for the part named `expected`, as
+/// the engine matches the parts given to it: in any case in a folder that
+/// ignores case, as written elsewhere.
+pub fn same_part_name(picked: &Path, expected: &std::ffi::OsStr) -> bool {
+    crate::fsutil::same_name(picked, expected)
+}
+
+/// The name of the part after the last one found next to `primary`, for a
+/// split set whose names don't say how many parts it has (`.7z.001`). Such
+/// a set that does not read whole may go on in a part kept somewhere else.
+/// `None` for any other archive. RAR volumes say themselves whether more
+/// follow, and name the next one as a [`super::MissingVolume`].
+pub fn part_after_found(primary: &Path) -> Option<PathBuf> {
+    if !matches!(
+        VolumeNaming::of_first(primary)?,
+        VolumeNaming::Numbered { .. }
+    ) {
+        return None;
+    }
+    Storage::open(primary, false).ok()?.volume_after_last()
+}
+
 /// Whether the name alone says `path` is a volume of a split set, any of
 /// them: `.001`, `.002`, `.z01`, `.part2.rar`, `.r00`. Nothing on disk is
 /// looked at, so it holds for a name that is all a caller has. A plain
@@ -1240,6 +1687,74 @@ pub fn names_a_volume(path: &Path) -> bool {
     split_suffix(path).is_some()
         || zip_naming(path).is_some_and(|z| z.disk.is_some())
         || rar_spelling(path).is_some_and(|r| !(matches!(r.style, RarStyle::Old) && r.index == 0))
+}
+
+/// The parts of the split set `picked` belongs to, first to last, found by
+/// name among `names`, the names of every file in its folder. For a set
+/// handed over open ([`Storage::open_held_parts`]), whose files have no
+/// paths to look for: nothing on disk is looked at.
+///
+/// `Ok(None)` when `picked` is a whole archive: not a numbered volume
+/// (`.7z.001`, `.zip.001`) or a split ZIP segment. A `.zip` counts only when
+/// its `.z01` is among `names`. RAR volumes are not looked for. A part
+/// missing before the last one found, or a split ZIP's `.zip`, is refused
+/// with the desktop's wording.
+pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<String>>> {
+    let has = |n: &Path| names.iter().any(|x| Path::new(x) == n);
+    let named = |p: &Path| p.to_string_lossy().into_owned();
+    let picked = Path::new(picked);
+    if let Some(zip) = zip_naming(picked) {
+        let first = zip.segment(0);
+        if zip.disk.is_none() && !has(&first) {
+            return Ok(None);
+        }
+        if !has(&first) {
+            return Err(super::MissingVolume::new(first).into());
+        }
+        let mut parts = vec![first];
+        while has(&zip.segment(parts.len())) {
+            parts.push(zip.segment(parts.len()));
+        }
+        let beyond = names.iter().any(|n| {
+            zip_naming(Path::new(n))
+                .is_some_and(|z| z.stem == zip.stem && z.disk.is_some_and(|d| d > parts.len()))
+        });
+        if beyond {
+            let expected = zip.segment(parts.len());
+            return Err(super::MissingVolume::new(expected).into());
+        }
+        let last = zip.last();
+        if !has(&last) {
+            bail!(
+                "{} is missing. It is the last part of this split ZIP and holds its index, so put \
+                 it next to {} and try again. Nothing was modified",
+                last.display(),
+                parts[0].display()
+            );
+        }
+        parts.push(last);
+        return Ok(Some(parts.iter().map(|p| named(p)).collect()));
+    }
+    let Some((base, width, _)) = split_suffix(picked) else {
+        return Ok(None);
+    };
+    let first = numbered(&base, width, 1);
+    if !has(&first) {
+        return Err(super::MissingVolume::new(first).into());
+    }
+    let mut parts = vec![first];
+    while has(&numbered(&base, width, parts.len() as u64 + 1)) {
+        parts.push(numbered(&base, width, parts.len() as u64 + 1));
+    }
+    let beyond = names.iter().any(|n| {
+        split_suffix(Path::new(n))
+            .is_some_and(|(b, w, i)| b == base && w == width && i > parts.len() as u64)
+    });
+    if beyond {
+        let expected = numbered(&base, width, parts.len() as u64 + 1);
+        return Err(super::MissingVolume::new(expected).into());
+    }
+    Ok(Some(parts.iter().map(|p| named(p)).collect()))
 }
 
 /// Whether `primary` is the first segment of a native split ZIP by its name,
@@ -1277,7 +1792,9 @@ fn split_zip_naming(primary: &Path) -> Option<ZipSet> {
     zip_naming(primary).filter(|z| z.disk == Some(0))
 }
 
-fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
+/// The volumes of the set `path` starts. `need_last` refuses a split ZIP
+/// without its `.zip`, which holds the index.
+fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
     if rar_volume(path).is_none()
         && let Some(zip) = zip_volume(path)
     {
@@ -1293,13 +1810,17 @@ fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
             parts.push(zip.segment(parts.len()));
         }
         let last = zip.last();
+        if !last.exists() && !need_last {
+            return Ok(parts);
+        }
         if !last.exists() {
-            bail!(
+            let why = format!(
                 "{} is missing. It is the last part of this split ZIP and holds its index, so put \
                  it next to {} and try again. Nothing was modified",
                 last.display(),
                 path.display()
             );
+            return Err(super::MissingVolume::because(last, why).into());
         }
         parts.push(last);
         return Ok(parts);
@@ -1332,11 +1853,24 @@ fn volume_set(path: &Path) -> Result<Vec<PathBuf>> {
     loop {
         let next = numbered(&base, width, parts.len() as u64 + 1);
         if !next.exists() {
+            // A later part on disk means this one is missing from the middle
+            // of the set, not that the set ends here. Without this the
+            // archive reads as cut short, and the format's message points
+            // at its later parts or at salvage instead of the gap.
+            let resumes = (1..=GAP_LOOKAHEAD)
+                .any(|k| numbered(&base, width, parts.len() as u64 + 1 + k).exists());
+            if resumes {
+                return Err(super::MissingVolume::new(next).into());
+            }
             return Ok(parts);
         }
         parts.push(next);
     }
 }
+
+/// How many numbers past a missing part to look for a later one. A few
+/// covers a part or two lost from a set without listing the folder.
+const GAP_LOOKAHEAD: u64 = 4;
 
 /// `game.7z.001` is `("game.7z", 3, 1)`. Only names with a real extension
 /// before the number count, so a file that just happens to end in digits
@@ -1368,6 +1902,9 @@ pub struct Reader {
     /// Weak, so a reader left over never keeps the archive open or locked
     /// after its storage is gone.
     first: Weak<RwLock<platform::Exclusive>>,
+    /// The other volumes of a split set handed over open: see
+    /// [`Storage::later`].
+    later: Arc<[Option<File>]>,
     /// The other volumes are still opened by path, one at a time, so a set
     /// of hundreds of volumes doesn't need hundreds of handles.
     open: Option<(usize, File)>,
@@ -1375,6 +1912,10 @@ pub struct Reader {
     len: u64,
     pos: u64,
     reads: Arc<Reads>,
+    /// The pass from the disk this reader is in ([`Reads::from_disk`]), the
+    /// part it reads, and what that pass knows of it. Dropped with the pass,
+    /// at the first read after it.
+    uncached: Option<(u64, usize, platform::Uncached)>,
 }
 
 impl Read for Reader {
@@ -1467,13 +2008,19 @@ impl Reader {
             Some(t) => t.start,
             None => self.len,
         };
-        let read_at = |f: &File, buf: &mut [u8], at| match disk {
-            true => {
-                platform::read_at_uncached(f, buf, at).map(|(n, past)| (n, !past || cache_kept()))
-            }
-            false => platform::read_at(f, buf, at).map(|n| (n, true)),
-        };
         let i = self.parts.partition_point(|p| p.start <= self.pos) - 1;
+        let pass = self.reads.passes.load(Ordering::Relaxed);
+        match &self.uncached {
+            _ if !disk => self.uncached = None,
+            Some((p, j, _)) if (*p, *j) == (pass, i) => {}
+            _ => self.uncached = Some((pass, i, platform::Uncached::default())),
+        }
+        let mut read_at = |f: &File, buf: &mut [u8], at| match &mut self.uncached {
+            Some((_, _, u)) => u
+                .read_at(f, buf, at)
+                .map(|(n, past)| (n, !past || cache_kept())),
+            None => platform::read_at(f, buf, at).map(|n| (n, true)),
+        };
         let part = &self.parts[i];
         let room = (part.start + part.len).min(live_end) - self.pos;
         let room = room.min(buf.len() as u64) as usize;
@@ -1487,7 +2034,11 @@ impl Reader {
             read_at(&first, &mut buf[..room], at)?
         } else {
             if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
-                self.open = File::open(&part.path).ok().map(|f| (i, f));
+                let file = match self.later.get(i - 1) {
+                    Some(held) => held.as_ref().and_then(|f| f.try_clone().ok()),
+                    None => File::open(&part.path).ok(),
+                };
+                self.open = file.map(|f| (i, f));
             }
             match &self.open {
                 Some((_, f)) => read_at(f, &mut buf[..room], at)?,
@@ -1685,7 +2236,7 @@ impl VolumeNaming {
     /// The index of the volume after the first that `path` is named as, in
     /// whatever folder it is. A split ZIP's `.zip` counts as one too.
     fn continuation(&self, path: &Path) -> Option<usize> {
-        let name = path.file_name()?;
+        path.file_name()?;
         let index = match self {
             Self::Rar(_) => rar_spelling(path)?.index,
             Self::Numbered { .. } => usize::try_from(split_suffix(path)?.2.checked_sub(1)?).ok()?,
@@ -1693,12 +2244,19 @@ impl VolumeNaming {
                 Some(disk) => disk,
                 None => {
                     let last = self.last()?;
-                    return (last.file_name() == Some(name)).then_some(usize::MAX);
+                    let same = last
+                        .file_name()
+                        .is_some_and(|l| crate::fsutil::same_name(path, l));
+                    return same.then_some(usize::MAX);
                 }
             },
         };
-        (index > 0 && self.volume(index).as_deref().and_then(Path::file_name) == Some(name))
-            .then_some(index)
+        let same = self
+            .volume(index)
+            .as_deref()
+            .and_then(Path::file_name)
+            .is_some_and(|v| crate::fsutil::same_name(path, v));
+        (index > 0 && same).then_some(index)
     }
 }
 
@@ -1994,6 +2552,43 @@ mod tests {
         assert_eq!(zip.continuation(&there.join("game.7z.002")), None);
         assert!(VolumeNaming::of_first(&here.join("game.z02")).is_none());
         assert!(split.last().is_none() && rar.last().is_none());
+    }
+
+    /// The part after the last one found is named for RAR and `.001` sets,
+    /// for the advice that goes with a set that does not read whole, and not
+    /// for a split ZIP, which ends with its `.zip`. The app's guess at a part
+    /// kept elsewhere is for `.001` sets alone: RAR volumes say themselves
+    /// whether more follow.
+    #[test]
+    fn the_part_after_the_last_one_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for name in [
+            "set.part1.rar",
+            "set.part2.rar",
+            "game.7z.001",
+            "game.7z.002",
+        ] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        for name in ["pack.z01", "pack.zip"] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        let after = |first: &str| {
+            Storage::open(&d.join(first), false)
+                .unwrap()
+                .volume_after_last()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        assert_eq!(after("set.part1.rar").as_deref(), Some("set.part3.rar"));
+        assert_eq!(after("game.7z.001").as_deref(), Some("game.7z.003"));
+        assert_eq!(after("pack.z01"), None);
+        assert_eq!(
+            part_after_found(&d.join("game.7z.001")),
+            Some(d.join("game.7z.003"))
+        );
+        assert_eq!(part_after_found(&d.join("set.part1.rar")), None);
+        assert_eq!(part_after_found(&d.join("pack.z01")), None);
     }
 
     /// Volumes given from other folders are found by name, the ones not

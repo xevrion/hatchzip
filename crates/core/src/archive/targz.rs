@@ -35,6 +35,9 @@ use crate::journal::Resume;
 
 pub const NAME: &str = "tar.gz";
 
+/// A `.gz` that holds one file, not a tar: see [`super::raw`].
+pub const RAW: &str = "gz";
+
 /// Decoded output is handed out in pieces of at most this much.
 pub(super) const BUF: usize = 1024 * 1024;
 
@@ -162,12 +165,14 @@ pub struct Solid {
     /// The point the scan began at: a resumed run's, or the start.
     from: Option<Resume>,
     profile: Profile,
+    /// The one file a stream that is not a tar holds, `None` for a tar.
+    raw: Option<super::raw::Raw>,
 }
 
 impl Solid {
     /// Decodes from `from`, or from the start of the archive.
     pub fn walk(&self, from: Option<&Resume>) -> Result<Walker> {
-        Walker::new(&self.storage, from)
+        Walker::new(&self.storage, from, self.raw.as_ref())
     }
 }
 
@@ -453,13 +458,17 @@ impl<F: Feed> TarStream<F> {
 
 /// An entry's long-name, long-link and pax records together are over
 /// [`MAX_HEADER`]. A refusal rather than damage: the records may well be
-/// whole, there is just more of them than HatchZip holds in memory.
-#[derive(Debug)]
-pub(crate) struct HeaderTooLarge;
+/// whole, there is just more of them than HatchZip holds in memory. `after`
+/// is said after the reason, such as what a pipe run extracted before it.
+#[derive(Debug, Default)]
+pub(crate) struct HeaderTooLarge {
+    pub(crate) after: String,
+}
 
 impl std::fmt::Display for HeaderTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("reading the tar headers: an entry's header records exceed 1 MiB")
+        f.write_str("reading the tar headers: an entry's header records exceed 1 MiB")?;
+        f.write_str(&self.after)
     }
 }
 
@@ -497,7 +506,7 @@ pub(crate) fn group(held: &[u8]) -> Result<Group> {
                     .context("reading the tar headers")?;
                 let next = (at as u64 + 512).saturating_add(size.saturating_add(511) & !511);
                 if next > MAX_HEADER {
-                    return Err(HeaderTooLarge.into());
+                    return Err(HeaderTooLarge::default().into());
                 }
                 at = next as usize;
             }
@@ -568,11 +577,18 @@ pub(super) fn begin_entry(
 /// Whether the stream can end with the parser in `state`: it takes the
 /// end-of-archive marker, a final entry that GNU tar allows to have no
 /// marker, or the trailer after it. Anything else ends the tar early.
+///
+/// The error says nothing about the archive's state: the scan that meets it
+/// first runs before anything is touched and says so in its context, while
+/// a walk during the run may already have freed the bytes behind it.
 pub(super) fn end_state(state: &State) -> Result<Event<'static>> {
     match state {
         State::Trailer => Ok(Event::End),
         State::Header(held) if held.iter().all(|b| *b == 0) => Ok(Event::End),
-        _ => bail!("the tar archive inside the compressed stream ends early"),
+        _ => bail!(
+            "the tar archive inside the compressed stream ends early, so the archive is \
+             incomplete; download or create it again"
+        ),
     }
 }
 
@@ -625,11 +641,15 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub struct Walker {
-    inner: TarStream<Gzip>,
+    inner: super::raw::Body<Gzip>,
 }
 
 impl Walker {
-    fn new(storage: &Storage, from: Option<&Resume>) -> Result<Self> {
+    fn new(
+        storage: &Storage,
+        from: Option<&Resume>,
+        raw: Option<&super::raw::Raw>,
+    ) -> Result<Self> {
         let reader = storage.reader(None);
         let end = storage.original_len();
         let gz = match from {
@@ -665,7 +685,7 @@ impl Walker {
             }
         };
         Ok(Self {
-            inner: TarStream::new(gz, from)?,
+            inner: super::raw::Body::new(gz, raw, from)?,
         })
     }
 
@@ -700,10 +720,48 @@ impl SolidWalker for Walker {
 /// and measuring it. Damage anywhere is found here, before anything is
 /// touched.
 pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, false)
+}
+
+/// [`open`] for a `.gz` that holds one file instead of a tar.
+pub fn open_raw(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
+    open_as(storage, from, true).map_err(super::raw::for_one_file)
+}
+
+/// Up to `max` bytes from the start of the decoded stream, every check met
+/// on the way verified. What tells a tar from one compressed file; see
+/// `super::sniff`.
+pub(super) fn head(storage: &Storage, max: usize) -> Result<Vec<u8>> {
+    let mut feed = Gzip::new(
+        storage.reader(None),
+        storage.original_len(),
+        &GzPoint::start(),
+    )?;
+    super::tarxz::fill_head(&mut feed, max)
+}
+
+/// The one file a stream that is not a tar holds. The gzip container
+/// does not say how long it is (a member's ISIZE is its length modulo 4
+/// GiB), so a fresh run leaves the size to the scan,
+/// which counts it as it decodes the stream with every check verified (see
+/// [`super::raw::counted`]). A resumed run takes the size from its journal,
+/// and the walk stops as damage if the stream ends anywhere else.
+fn raw_of(storage: &Storage, from: Option<&Resume>) -> Result<super::raw::Raw> {
+    match from {
+        Some(r) => super::raw::resumed(r, None),
+        None => Ok(super::raw::Raw {
+            path: super::raw::output_name(storage.primary(), &[".gz"]),
+            size: None,
+        }),
+    }
+}
+
+fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Result<Opened> {
     let mut solid = Solid {
         storage: storage.clone(),
         from: from.cloned(),
         profile: Profile::default(),
+        raw: None,
     };
     let name = storage
         .primary()
@@ -716,12 +774,20 @@ pub fn open(storage: &Arc<Storage>, from: Option<&Resume>) -> Result<Opened> {
             .original_len()
             .saturating_sub(from.map_or(0, |r| r.bit / 8)),
     );
-    let (items, profile) = super::scan(storage, &solid, from)
+    let read = (|| -> Result<_> {
+        if is_raw {
+            solid.raw = Some(raw_of(storage, from)?);
+        }
+        let scanned = super::scan(storage, &solid, from)?;
+        super::raw::counted(&mut solid.raw, &scanned.0)?;
+        Ok(scanned)
+    })();
+    let (items, profile) = read
         .map_err(|e| anyhow::Error::new(super::Damaged(e)))
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
     Ok(Opened {
-        name: NAME,
+        name: if is_raw { RAW } else { NAME },
         format: Box::new(TarGz { solid }),
         // Even with no entries left there is one unit, so that a resume point
         // past the last entry still belongs to something.
@@ -881,6 +947,36 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&tar).unwrap();
         gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_tar_cut_off_inside_the_gzip_says_it_was_not_changed() {
+        use std::io::{Read, Write};
+        let whole = tar_gz(&[("a.txt", b"hello"), ("b.txt", b"world")]);
+        let mut tar = Vec::new();
+        flate2::read::GzDecoder::new(whole.as_slice())
+            .read_to_end(&mut tar)
+            .unwrap();
+        // A whole gzip stream holding a tar that stops inside the second
+        // entry's header.
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gz.write_all(&tar[..1024 + 100]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.tar.gz");
+        std::fs::write(&path, gz.finish().unwrap()).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let Err(error) = open(&storage, None) else {
+            panic!("the cut-off tar was accepted");
+        };
+        let error = format!("{error:#}");
+        assert!(error.contains("(nothing was changed)"), "{error}");
+        assert!(
+            error.contains(
+                "the tar archive inside the compressed stream ends early, so the archive is \
+                 incomplete; download or create it again"
+            ),
+            "{error}"
+        );
     }
 
     fn names(job: &crate::engine::Job) -> Vec<String> {

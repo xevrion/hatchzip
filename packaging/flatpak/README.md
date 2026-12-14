@@ -21,13 +21,13 @@ Wayland app ID already use. The desktop entry and the icons come from
   and the desktop entry drops the RAR types (`desktop-file-edit` in the
   manifest). `cargo-sources.json` still lists `unrar-ng-sys`, because it
   covers the whole `Cargo.lock`; it is downloaded but not compiled.
-- **The right-click menu switch does nothing.** Settings, "Show in the file
-  manager's context menu" writes its entries under `$XDG_DATA_HOME`, which
-  inside the sandbox is `~/.var/app/io.github.xevrion.hatchzip/data`, and
-  points them at `/app/bin/hatchzip-gui`, which does not exist outside the
-  sandbox. "Open with" from the file manager works through the desktop
-  entry. Hiding the switch when `FLATPAK_ID` is set would need a change in
-  `crates/gui`.
+- **No right-click menu.** Inside the sandbox the entries would land under
+  `~/.var/app/io.github.xevrion.hatchzip/data`, which no file manager reads,
+  and point at `/app/bin/hatchzip-gui`, which does not exist outside it. So
+  when `FLATPAK_ID` is set, Settings, "Show in the file manager's context
+  menu" turns itself back off and says to use "Open with" instead, and
+  `--register-shell` fails with the same message. "Open with"
+  from the file manager works through the desktop entry.
 - **The CLI is not on the host PATH.** It runs with
   `flatpak run --command=hatchzip io.github.xevrion.hatchzip`. No man page
   or completions are installed, since Flatpak exports neither.

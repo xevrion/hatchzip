@@ -61,6 +61,12 @@ fn lock(file: &File) -> io::Result<()> {
 
 pub use super::unix::android_name_problem as name_problem;
 
+/// Shared storage refuses names other systems take, so an entry with one is
+/// extracted under a name it takes ([`crate::renames::Renames`]).
+pub fn safe_name(name: &str, n: u32) -> Option<String> {
+    Some(super::unix::android_safe_name(name, n))
+}
+
 /// Never known to keep apart names that differ only in case. Samsung's
 /// `Download` folder treats `a.txt` and `A.TXT` as one file, and the FUSE
 /// layer in front of shared storage hides the casefold flag `linux.rs` reads.
@@ -75,6 +81,38 @@ pub use super::unix::android_name_problem as name_problem;
 /// keeps case, `a.zip` and `A.zip` are two archives.
 pub fn case_sensitive(_dir: &Path) -> bool {
     false
+}
+
+/// Whether `file` is on the file system `path` is on. A document picked
+/// through the system picker comes opened on the file system under shared
+/// storage (`/data/media`), while the output path goes through the FUSE
+/// mount over it (`/storage/emulated`), so their device numbers differ on
+/// one and the same disk, and nothing cut from the archive would count as
+/// freed for the output. Where they differ, the file is looked up again on
+/// that mount by the path its descriptor names
+/// ([`super::unix::android_fuse_path`]): when that is a file with the
+/// descriptor's inode number (the FUSE daemon passes them through) and is on
+/// the device of `path`, both are on that one mount and so on the one volume
+/// behind it. An SD card or USB drive is a mount of its own, with its own
+/// device number. The length is not compared: the daemon keeps a file's
+/// attributes for as long as it likes, and a cut made through the descriptor
+/// leaves the old length showing on the mount. FUSE gives no `f_fsid` to
+/// compare instead: it is 0 on every mount.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if super::unix::file_on_filesystem_of(file, path) {
+        return true;
+    }
+    let (Ok(held), Ok(out)) = (file.metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    let named = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let Some(on_mount) = named.ok().and_then(|p| super::unix::android_fuse_path(&p)) else {
+        return false;
+    };
+    std::fs::metadata(on_mount).is_ok_and(|m| {
+        m.is_file() && held.is_file() && m.ino() == held.ino() && m.dev() == out.dev()
+    })
 }
 
 /// Shared storage is a FUSE file system that refuses symbolic links, and
@@ -116,6 +154,12 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
 /// Shared storage is a FUSE file system, where `syncfs` does not reach the
 /// disk, so each file is flushed on its own.
 pub const SYNC_EACH_FILE: bool = true;
+
+/// A phone shares its memory with every other app, and the system ends a
+/// background app that takes too much, so blocks decoded ahead get half
+/// of what a desktop gives them: three xz `-6` blocks (24 MiB of output and
+/// an 8 MiB dictionary each), the one being handed out included.
+pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
 
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())

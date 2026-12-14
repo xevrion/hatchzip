@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Terms from crates/gui/translations; values/strings.xml has the notes. -->
+<resources>
+    <string name="locale_tag">sv</string>
+    <string name="home_intro">Packa upp ett arkiv på plats: det krymper medan filerna kommer ut, så det behövs bara utrymme för filerna.</string>
+    <string name="home_pick">Välj ett arkiv</string>
+    <string name="home_about">Om</string>
+    <string name="home_unfinished">Inte klara</string>
+    <string name="run_out">%1$s av %2$s uppackat (%3$s)</string>
+    <string name="action_continue">Fortsätt</string>
+    <string name="action_restore">Återställ</string>
+    <string name="run_continue">Fortsätt %1$s</string>
+    <string name="run_restore">Återställ %1$s</string>
+    <string name="check_title">Kontroll</string>
+    <string name="check_nothing_changed">Inget har ändrats.</string>
+    <string name="action_back">Tillbaka</string>
+    <string name="check_size">Storlek</string>
+    <string name="check_output">Mål</string>
+    <string name="check_needed">Utrymme som behövs</string>
+    <string name="check_free">Tillgängligt</string>
+    <string name="check_refused_names">Android tillåter inte de här namnen, så inget har ändrats:</string>
+    <plurals name="check_renamed_names">
+        <item quantity="one">%d namn ändras</item>
+        <item quantity="other">%d namn ändras</item>
+    </plurals>
+    <string name="check_renamed_name">%1$s till %2$s</string>
+    <string name="check_solid_block">Ett stort block i det här arkivet kan frigöras först när hela blocket har packats upp.</string>
+    <string name="check_kept_whole">Det här arkivet förblir helt till slutet.</string>
+    <string name="check_kept_shared">Appen som delade det här arkivet låter inte HatchZip behålla åtkomsten, så en stoppad uppackning skulle inte kunna fortsätta. Arkivet behålls.</string>
+    <string name="check_choose_folder">Välj en annan mapp</string>
+    <string name="check_default_folder">Använd Download/HatchZip</string>
+    <string name="check_folder_unwritable">HatchZip kan inte skapa filer i den mappen, så målet ändras inte. Välj en mapp på telefonen eller dess SD-kort, till exempel en i Download eller Documents.</string>
+    <string name="check_kept_other_volume">Målmappen ligger på en annan lagring än arkivet, där det inte frigör något att korta arkivet. Därför behålls arkivet, och utrymmet som behövs räcker till alla filer.</string>
+    <string name="check_kept_not_in_place">Det här arkivet kan inte packas upp på plats, så det behålls, och utrymmet som behövs räcker för alla filer.</string>
+    <string name="check_output_grant_lost">HatchZip har inte längre åtkomst till mappen som den här uppackningen skriver till. Välj den mappen igen för att fortsätta, eller gå tillbaka och återställ arkivet.</string>
+    <string name="check_choose_that_folder">Den här uppackningen skriver till %1$s. Välj den mappen för att fortsätta.</string>
+    <string name="action_extract">Packa upp</string>
+    <string name="check_fits">Får plats</string>
+    <string name="check_needs_more">Behöver %1$s till</string>
+    <string name="check_cannot">Kan inte packas upp</string>
+    <string name="check_password">Lösenord</string>
+    <string name="check_password_needed">Lösenord krävs</string>
+    <string name="check_password_wrong">Fel lösenord.</string>
+    <string name="progress_title">Packar upp</string>
+    <string name="progress_bytes">%1$s, %2$s av %3$s</string>
+    <string name="progress_amount">%1$s av %2$s</string>
+    <plurals name="progress_files">
+        <item quantity="one">%1$d av %2$d fil</item>
+        <item quantity="other">%1$d av %2$d filer</item>
+    </plurals>
+    <string name="progress_freed">%1$s frigjort</string>
+    <string name="progress_into">Till %1$s</string>
+    <string name="action_pausing">Pausar</string>
+    <string name="action_pause">Pausa</string>
+    <string name="progress_paused">Pausad. Fortsätt från startskärmen. Om du avinstallerar appen nu försvinner uppgifterna om den här uppackningen.</string>
+    <string name="action_done">Klar</string>
+    <string name="progress_finished">Klart</string>
+    <string name="progress_stopped">Stoppad</string>
+    <string name="progress_failed_hint">Det som redan har packats upp behålls. Fortsätt eller återställ arkivet från startskärmen.</string>
+    <string name="notification_paused">Pausad. Öppna HatchZip för att fortsätta.</string>
+    <string name="notification_channel">Uppackning</string>
+    <string name="boot_paused">En uppackning är pausad. Tryck för att fortsätta</string>
+    <string name="channel_paused">Pausade uppackningar</string>
+    <string name="about_title">Om</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_summary">Packar upp arkiv på plats.</string>
+    <string name="about_permissions">Ingen internetbehörighet, ingen lagringsbehörighet.</string>
+    <string name="about_license">Licensierat under MIT eller Apache-2.0.</string>
+    <string name="about_thanks">Tack</string>
+    <string name="about_credits">Hatch, en inofficiell Android-version av HatchZip av %1$s, visade tidigt att motorn fungerar på Android. %1$s körde också de lagringstester på två telefoner som den här appen bygger på.</string>
+    <string name="about_licenses">Licenser för öppen källkod</string>
+    <string name="about_licenses_intro">Appen innehåller de här biblioteken, vart och ett under licensen som anges.</string>
+    <string name="about_rust">Rust-crates</string>
+    <string name="about_android_libs">Android- och Kotlin-bibliotek</string>
+    <string name="about_license_texts">Licenstexter</string>
+
+    <string name="split_folder_title">%1$s är en volym av ett arkiv</string>
+    <string name="split_folder_text">Välj mappen som innehåller alla dess volymer. HatchZip öppnar dem genom den mappen, packar upp dem på plats och tar bort varje volym när den är tömd. Åtkomsten till mappen lämnas tillbaka när uppackningen är klar.</string>
+    <string name="split_folder_choose">Välj mapp</string>
+    <string name="split_folder_cancel">Avbryt</string>
+
+    <!-- Redesigned screens. -->
+    <string name="home_hero_title">Packa upp utan extra utrymme</string>
+    <string name="home_hero_description">Filerna flyttas från arkivet till en mapp medan arkivet krymper, så det använda utrymmet förblir ungefär detsamma.</string>
+    <string name="home_how">Så fungerar det</string>
+    <string name="home_step_pick">Välj ett zip-, 7z- eller tar-arkiv.</string>
+    <string name="home_step_check">Se hur mycket utrymme som behövs innan något ändras.</string>
+    <string name="home_step_extract">Filerna kommer ut en i taget medan arkivet krymper, tills inget finns kvar av det.</string>
+    <string name="check_compare_hatchzip">HatchZip behöver</string>
+    <string name="check_compare_other">En annan app skulle behöva</string>
+    <string name="check_free_up">Frigör utrymme</string>
+    <string name="details">Detaljer</string>
+    <string name="progress_paused_title">Pausad</string>
+    <string name="label_archive">Kvar av arkivet</string>
+    <string name="label_files">Uppackade filer</string>
+    <string name="progress_got_back">Utrymme du fick tillbaka</string>
+    <string name="action_open_folder">Öppna mappen</string>
+    <string name="check_archive_removed">Arkivet tas bort medan det töms, så dess utrymme kommer tillbaka.</string>
+    <string name="check_archive_kept">Arkivet behålls som det är.</string>
+    <string name="progress_archive_removed">Arkivet togs bort.</string>
+    <string name="progress_archive_kept">Arkivet behölls.</string>
+    <plurals name="progress_files_out">
+        <item quantity="one">%d fil</item>
+        <item quantity="other">%d filer</item>
+    </plurals>
+</resources>

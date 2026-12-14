@@ -1,18 +1,25 @@
 //! The small window behind "Extract here", "Extract to a folder", "Extract
 //! files" and "Test". The right-click was the confirmation, so it starts as
 //! soon as it shows, unless the space check says no. Several archives run one
-//! after another, each checked just before it starts; one that doesn't
-//! finish stops the rest until it is resumed.
+//! after another, each checked just before it starts; one that fails or is
+//! refused makes way for the next, and the end names what didn't complete.
+//! A pause holds the rest until it is resumed. Archives the same menu entry
+//! sends from other processes join the queue while it runs (see `gather`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use anyhow::Result;
+use hatchzip_core::archive;
 use hatchzip_core::session::{self, Output};
-use slint::{CloseRequestResponse, ComponentHandle};
+use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 
 use crate::args::{TaskArgs, TaskKind};
+use crate::gather::Owner;
+use crate::progress::{self, Progress};
 use crate::runner::Runner;
 use crate::settings::{AfterExtracting, Appearance, Existing, Settings};
 use crate::task::Task;
@@ -25,19 +32,54 @@ use crate::{Messages, Palette, TaskWindow};
 pub fn output_for(kind: &TaskKind, primary: &Path, settings: &Settings) -> Option<PathBuf> {
     match kind {
         TaskKind::ExtractHere => Some(primary.parent().unwrap_or(Path::new(".")).to_path_buf()),
-        TaskKind::ExtractTo => Some(settings.output_for(&session::default_output(primary))),
+        TaskKind::ExtractTo => {
+            let one_file = archive::detect(primary).is_some_and(archive::extracts_one_file);
+            let next_to = session::default_output_detected(primary);
+            Some(settings.output_for_archive(&next_to, one_file))
+        }
         TaskKind::ExtractFiles(folder) => folder.clone(),
         TaskKind::Test => None,
     }
 }
 
-pub fn run(mut args: TaskArgs) -> Result<()> {
+/// The saved destination folder "Extract to a folder" would use, when it is
+/// gone. The run is refused then: going next to the archive instead is not
+/// what the person set up, and this window has nowhere to ask.
+pub fn missing_destination<'a>(kind: &TaskKind, settings: &'a Settings) -> Option<&'a Path> {
+    match kind {
+        TaskKind::ExtractTo => settings.missing_folder(),
+        _ => None,
+    }
+}
+
+/// How often a running queue takes archives other processes handed over.
+const TAKE_EVERY: Duration = Duration::from_millis(250);
+
+/// `queue` is the queue this process owns, which later right-clicks on the
+/// same menu entry add to while it runs.
+pub fn run(mut args: TaskArgs, queue: Option<Owner>) -> Result<()> {
     // The window exists before the picker so its title comes from the same
     // translated messages as the rest, and the picker still runs on the
     // thread that will show it.
     let settings = Settings::saved();
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
+    // Refused before anything runs, in a dialog: this window has nowhere
+    // to ask for another folder, and the main() error path shows English
+    // or, with a console, nothing on screen at all.
+    if let Some(dir) = missing_destination(&args.kind, &settings) {
+        let text = ui
+            .global::<Messages>()
+            .invoke_destination_missing_settings(dir.display().to_string().into());
+        eprintln!("hatchzip-gui: {text}");
+        rfd::MessageDialog::new()
+            .set_title("HatchZip")
+            .set_description(text.as_str())
+            .set_level(rfd::MessageLevel::Error)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        return Ok(());
+    }
     if args.kind == TaskKind::ExtractFiles(None) {
         let title = ui.global::<Messages>().invoke_destination_title();
         let mut dialog = rfd::FileDialog::new().set_title(title.as_str());
@@ -55,9 +97,38 @@ pub fn run(mut args: TaskArgs) -> Result<()> {
         };
         args.kind = TaskKind::ExtractFiles(Some(folder));
     }
-    let (ui, start) = build_in(ui, args, settings)?;
+    let (ui, start) = build_in(ui, args, settings, queue)?;
     crate::backend::when_drawn(ui.window(), start);
     ui.run()?;
+    Ok(())
+}
+
+/// Tells the person their archives were neither handed to the window
+/// already open nor taken back to run here, so a right-click that did
+/// nothing visible is never silent.
+pub fn not_handed_over(archives: &[PathBuf]) -> Result<()> {
+    let settings = Settings::saved();
+    let ui = TaskWindow::new()?;
+    crate::locale::apply(settings.language.as_deref());
+    let names: Vec<String> = archives
+        .iter()
+        .map(|a| {
+            a.file_name()
+                .unwrap_or(a.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let text = ui
+        .global::<Messages>()
+        .invoke_queue_not_handed_over(names.join(", ").into());
+    eprintln!("hatchzip-gui: {text}");
+    rfd::MessageDialog::new()
+        .set_title("HatchZip")
+        .set_description(text.as_str())
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::Ok)
+        .show();
     Ok(())
 }
 
@@ -99,8 +170,9 @@ pub(crate) fn job_for(
                 existing: settings.existing_files,
                 only: None,
                 nested: None,
-                selected_rar: Vec::new(),
+                selected_parts: Vec::new(),
                 skip_damaged: false,
+                names: None,
             },
         ),
         None => (
@@ -108,6 +180,7 @@ pub(crate) fn job_for(
             Request::Test {
                 archive,
                 password: None,
+                names: None,
             },
         ),
     }
@@ -130,7 +203,7 @@ pub(crate) fn nested_job(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let out = session::default_output(&primary);
+    let out = session::default_output_detected(&primary);
     (
         Task::extract(&name, Some(&out), keep_archive),
         Request::Extract {
@@ -144,8 +217,9 @@ pub(crate) fn nested_job(
             existing: Existing::Ask,
             only: None,
             nested: Some(written),
-            selected_rar: Vec::new(),
+            selected_parts: Vec::new(),
             skip_damaged: false,
+            names: None,
         },
     )
 }
@@ -155,7 +229,26 @@ pub(crate) fn nested_job(
 pub fn build(args: TaskArgs, settings: Settings) -> Result<(TaskWindow, impl FnOnce() + 'static)> {
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
-    build_in(ui, args, settings)
+    build_in(ui, args, settings, None)
+}
+
+/// The first volume of a split set stands for all of it, so selecting every
+/// volume queues the set once.
+fn primary(archive: &Path) -> PathBuf {
+    session::locate(archive).map_or_else(
+        |_| std::path::absolute(archive).unwrap_or_else(|_| archive.to_path_buf()),
+        |(p, _)| p,
+    )
+}
+
+/// `archives` without the ones named twice or already `pending`. An archive
+/// that ran before and failed is not pending, so asking again runs it again.
+fn new_archives<'a>(archives: &'a [PathBuf], pending: &[PathBuf]) -> Vec<&'a PathBuf> {
+    let mut seen: HashSet<PathBuf> = pending.iter().map(|a| primary(a)).collect();
+    archives
+        .iter()
+        .filter(|a| seen.insert(primary(a)))
+        .collect()
 }
 
 /// Fills a window made outside, so `run` can reach the picker's title through
@@ -164,6 +257,7 @@ fn build_in(
     ui: TaskWindow,
     args: TaskArgs,
     settings: Settings,
+    queue: Option<Owner>,
 ) -> Result<(TaskWindow, impl FnOnce() + 'static)> {
     if args.kind == TaskKind::ExtractFiles(None) {
         anyhow::bail!("no destination folder was chosen");
@@ -173,25 +267,47 @@ fn build_in(
         ui.global::<Palette>()
             .set_color_scheme(crate::settings_window::color_scheme(settings.appearance));
     }
-    let jobs: Vec<(Task, Request)> = args
-        .archives
-        .iter()
-        .map(|a| {
-            let keep = args.keep_archive || settings.keep_archive;
-            job_for(&args.kind, a, keep, &settings)
-        })
-        .collect();
+    let keep = args.keep_archive || settings.keep_archive;
+    // Each archive once, and never one already queued or running.
+    let jobs_for = {
+        let (kind, settings) = (args.kind.clone(), settings.clone());
+        move |archives: &[PathBuf], pending: &[PathBuf]| -> Vec<(Task, Request)> {
+            new_archives(archives, pending)
+                .into_iter()
+                .map(|a| job_for(&kind, a, keep, &settings))
+                .collect()
+        }
+    };
+    let jobs = jobs_for(&args.archives, &[]);
     let Some((task, _)) = jobs.first() else {
         anyhow::bail!("no archive given");
     };
 
     let weak = ui.as_weak();
+    let icon = Progress::install(ui.window());
     let runner = Runner::install(move |task: &Task| {
         if let Some(ui) = weak.upgrade() {
             ui.set_task(crate::text::localize(task, &ui.global::<Messages>()));
             ui.set_plan(task.plan.clone());
+            icon.show(ui.window(), task);
         }
     });
+    runner.go_on_after_failure();
+    let queue = Rc::new(RefCell::new(queue));
+    let taking = Rc::new(Timer::default());
+    let weak = ui.as_weak();
+    {
+        let (queue, taking) = (queue.clone(), taking.clone());
+        runner.when_ended(move || {
+            // The queue stopped, finished or paused: a later right-click
+            // gets a window of its own instead of waiting behind this one.
+            taking.stop();
+            queue.borrow_mut().take();
+            if let Some(ui) = weak.upgrade() {
+                progress::ask_attention(ui.window());
+            }
+        });
+    }
     ui.set_task(crate::text::localize(task, &ui.global::<Messages>()));
     let open_folder = settings.after_extracting == AfterExtracting::OpenFolder;
     // The folder this window's run wrote to, recorded when "Extract inside"
@@ -216,21 +332,14 @@ fn build_in(
                 && let Some(out) = out
                 && !folder_opened.replace(true)
             {
-                let _ = open::that_detached(out);
+                crate::main_window::open_folder_or_parent(&out);
             }
-            // The list of damaged entries is what the person has to read, so
-            // a run that went past damage stays open. Hiding the only window
-            // ends the app, as the close button does.
-            let damaged = r.upgrade().is_some_and(|r| {
-                r.task
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|t| !t.damaged.is_empty())
-            });
-            if close
-                && !damaged
-                && let Some(ui) = weak.upgrade()
-            {
+            // Hiding the only window ends the app, as the close button does.
+            let closes = match r.upgrade() {
+                Some(r) => closes_when_done(close, r.task.borrow().as_ref()),
+                None => close,
+            };
+            if closes && let Some(ui) = weak.upgrade() {
                 let _ = ui.hide();
             }
         });
@@ -252,7 +361,7 @@ fn build_in(
     ui.on_open_folder(move || {
         let task = r.task.borrow();
         if let Some(out) = task.as_ref().and_then(|t| t.output.clone()) {
-            let _ = open::that_detached(out);
+            crate::main_window::open_folder_or_parent(&out);
         }
     });
     let r = runner.clone();
@@ -316,7 +425,29 @@ fn build_in(
     });
 
     ui.show()?;
-    Ok((ui, move || runner.start_queue(jobs)))
+    Ok((ui, move || {
+        runner.start_queue(jobs);
+        if queue.borrow().is_none() {
+            return;
+        }
+        let r = Rc::downgrade(&runner);
+        taking.start(TimerMode::Repeated, TAKE_EVERY, move || {
+            let Some(arrived) = queue.borrow().as_ref().map(Owner::take) else {
+                return;
+            };
+            if let Some(r) = r.upgrade() {
+                r.extend_queue(jobs_for(&arrived, &r.pending_archives()));
+            }
+        });
+    }))
+}
+
+/// Whether "close when done" hides the window after a finished run. A run
+/// that left something to read (the damaged entries, a warning) or to act on
+/// (the "Extract inside" offer) stays open, or nobody would ever see it.
+fn closes_when_done(close_when_done: bool, task: Option<&Task>) -> bool {
+    close_when_done
+        && task.is_none_or(|t| t.damaged.is_empty() && t.warning.is_none() && t.nested.is_empty())
 }
 
 #[cfg(test)]
@@ -361,5 +492,67 @@ mod tests {
             output_for(&TaskKind::ExtractFiles(Some(chosen.clone())), primary, &s),
             Some(chosen)
         );
+    }
+
+    #[test]
+    fn an_archive_joins_once_and_again_after_it_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        assert_eq!(
+            new_archives(&[a.clone(), b.clone(), a.clone()], &[]),
+            [&a, &b]
+        );
+        // Still queued or running: left out.
+        assert_eq!(
+            new_archives(&[a.clone(), b.clone()], std::slice::from_ref(&a)),
+            [&b]
+        );
+        // Done or failed, so no longer pending: it runs again.
+        assert_eq!(
+            new_archives(std::slice::from_ref(&a), std::slice::from_ref(&b)),
+            [&a]
+        );
+    }
+
+    #[test]
+    fn a_removed_default_folder_refuses_extract_to_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings {
+            destination: crate::settings::Destination::Folder,
+            destination_folder: Some(dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        assert_eq!(missing_destination(&TaskKind::ExtractTo, &s), None);
+        let gone = dir.path().to_path_buf();
+        drop(dir);
+        assert_eq!(
+            missing_destination(&TaskKind::ExtractTo, &s),
+            Some(gone.as_path())
+        );
+        assert_eq!(missing_destination(&TaskKind::ExtractHere, &s), None);
+        assert_eq!(missing_destination(&TaskKind::Test, &s), None);
+        let chosen = TaskKind::ExtractFiles(Some(PathBuf::from("/media/usb")));
+        assert_eq!(missing_destination(&chosen, &s), None);
+        // Nothing saved: next to the archive, as before.
+        assert_eq!(
+            missing_destination(&TaskKind::ExtractTo, &Settings::default()),
+            None
+        );
+    }
+
+    #[test]
+    fn close_when_done_waits_for_what_the_person_has_to_see() {
+        let clean = Task::extract("game.zip", Some(Path::new("/games")), false);
+        assert!(closes_when_done(true, Some(&clean)));
+        assert!(!closes_when_done(false, Some(&clean)));
+
+        let mut warned = Task::extract("game.zip", Some(Path::new("/games")), false);
+        warned.warning = Some("could not keep the dates".into());
+        assert!(!closes_when_done(true, Some(&warned)));
+
+        let mut nested = Task::extract("game.zip", Some(Path::new("/games")), false);
+        nested.nested = vec![PathBuf::from("/games/data.zip")];
+        assert!(!closes_when_done(true, Some(&nested)));
     }
 }

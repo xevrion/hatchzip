@@ -76,6 +76,48 @@ msgstr "Tüm öğeler çıkarıldı."
 msgid "This archive is empty."
 msgstr "Bu arşiv boş."
 
+msgid "Filter by name"
+msgstr "İsme göre filtrele"
+
+msgid "No entries match the filter."
+msgstr "Filtreyle eşleşen öğe yok."
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Dosya adları başka bir kodlamayla farklı okunabilir. Arşivi onunla açmak için birini seçin."
+
+msgid "File name encoding"
+msgstr "Dosya adı kodlaması"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Bu arşiv kısmen çıkarıldı, bu yüzden adları çıkarmanın başladığı kodlamada kalır."
+
+msgid "Western, DOS (CP437)"
+msgstr "Batı, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japonca (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Basitleştirilmiş Çince (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Geleneksel Çince (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Korece (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Kiril, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Kiril, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Dosya adları bu kodlamayla okunamıyor, bu yüzden önceki gibi gösterilmeye devam ediyor."
+
 msgid "Extract to"
 msgstr "Şuraya çıkar"
 
@@ -346,6 +388,9 @@ msgstr "Arşiv kalanı: {}"
 msgid "Waiting for disk"
 msgstr "Disk bekleniyor"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Boş alan bekleniyor: devam etmek için {} daha yer açın. İlerleme kaydedildi."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} kaldı"
 
@@ -515,6 +560,9 @@ msgstr "Var olan dosyalar değiştirilir. Eski kopyalar çıkarma bitene kadar t
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "Var olan dosyalar tutulur, arşivdeki kopyaları tutulmaz."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Var olan dosyalar tutulur, arşivdeki kopyalar adlarının sonuna bir sayı eklenerek yanlarına eklenir."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "Hedefte zaten olan her dosya gösterilir, değiştirmeyi, atlamayı ya da ikisini de tutmayı seçebilirsiniz."
 
@@ -613,11 +661,34 @@ msgstr "Yalnızca bu çalıştırmanın yazdığı dosyalarda arşiv arandı."
 msgid "Not started: {}."
 msgstr "Başlatılmadı: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{0}/{1} arşiv tamamlandı."
+msgstr[1] "{0}/{1} arşiv tamamlandı."
+
+# Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{} zaten açık olan HatchZip penceresine aktarılamadı, bu yüzden oraya eklenmeyebilir. Eklenmezse, o pencere işini bitirince aynı menü öğesini yeniden seçin."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Tamamlanmadı: {}. Biri için aynı menü öğesini yeniden seçmek onu sürdürür ya da neden durduğunu gösterir."
+
 msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
 msgstr "HatchZip'i Uygulamalar klasörüne taşıyın, oradan açın ve bu seçeneği yeniden etkinleştirin."
 
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "Tek seferde en fazla {} dışarı sürüklenebilir. Daha fazlası için Seçimi çıkar… seçeneğini kullanın."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "Geçici kopya {} konumunun bulunduğu sürücüye yazılır. Seçimi çıkar… ise geçici kopya olmadan doğrudan hedefe yazar."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "Varsayılan hedef klasör {} kullanılamıyor. Sürücüsünü bağlayın veya başka bir klasör seçin."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "Varsayılan hedef klasör {} kullanılamıyor. Sürücüsünü bağlayın veya Ayarlar'dan başka bir klasör seçin."
 
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Arşivden dışarı sürüklenen öğeler hâlâ çıkarılıyor. Bittiğinde tekrar deneyin."
@@ -629,11 +700,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Görmek için Finder'da Hızlı Eylemler, Özelleştir… altında bunları bir kez işaretleyin."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "{} adlı RAR parçasını seçin"
+msgid "Select part {}"
+msgstr "{} adlı parçayı seçin"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "{} RAR parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "{} parçası hâlâ eksik. Yeniden denemek için arşivi tekrar açın."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "{0} dosyası {1} parçası değil. Arşivi yeniden açıp o parçayı seçin."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Arşiv, {} parçası olmadan tam okunamıyor. Bu parça varsa arşivi yeniden açıp seçin."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "Çıkarma, hasarlı öğeler dışında tamamlandı."
@@ -810,3 +887,12 @@ msgstr "Büyük bir çıkarmadan sonra destek iste"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "Bir çıkarma 5 GB veya daha fazla yer açtığında sonucun altında tek bir satır, 30 günde en fazla bir kez. Destek sayfası yalnızca tıklandığında açılır."
+
+msgid "Open from archive…"
+msgstr "Arşivden aç…"
+
+msgid "Preparing a temporary copy…"
+msgstr "Geçici bir kopya hazırlanıyor…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "Geçici kopya açılamadı. Arşiv değiştirilmedi."

@@ -76,6 +76,48 @@ msgstr "Todas las entradas se han extraído."
 msgid "This archive is empty."
 msgstr "Este archivo está vacío."
 
+msgid "Filter by name"
+msgstr "Filtrar por nombre"
+
+msgid "No entries match the filter."
+msgstr "Ninguna entrada coincide con el filtro."
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Los nombres de archivo pueden leerse de otra forma con otra codificación. Elige una para abrir el archivo con ella."
+
+msgid "File name encoding"
+msgstr "Codificación de los nombres de archivo"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Este archivo se ha extraído parcialmente, así que sus nombres conservan la codificación con la que empezó la extracción."
+
+msgid "Western, DOS (CP437)"
+msgstr "Occidental, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Japonés (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Chino simplificado (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Chino tradicional (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Coreano (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Cirílico, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Cirílico, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Los nombres de archivo no se pueden leer con esa codificación, así que se siguen mostrando como antes."
+
 msgid "Extract to"
 msgstr "Extraer en"
 
@@ -349,6 +391,9 @@ msgstr "Restante del archivo: {}"
 msgid "Waiting for disk"
 msgstr "Esperando al disco"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Esperando espacio libre: libera {} más para continuar. El progreso está guardado."
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, quedan {}"
 
@@ -518,6 +563,9 @@ msgstr "Los ficheros existentes se reemplazan. Las copias anteriores se guardan 
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "Los ficheros existentes se conservan, y las copias del archivo no."
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Los ficheros existentes se conservan, y las copias del archivo se añaden junto a ellos con un número después del nombre."
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "Se muestra cada fichero que ya está en el destino, con la opción de reemplazarlo, omitirlo o conservar ambos."
 
@@ -574,6 +622,20 @@ msgstr[1] "Archivo {0} de {1}. Quedan {2} archivos por empezar."
 msgid "Not started: {}."
 msgstr "Pendientes: {}."
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{0} de {1} archivo completado."
+msgstr[1] "{0} de {1} archivos completados."
+
+# Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "No se pudo pasar {} a la ventana de HatchZip que ya está abierta, así que puede que no se añada allí. Si no se añade, elige de nuevo la misma opción del menú cuando esa ventana termine."
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Sin completar: {}. Elegir de nuevo la misma opción del menú en uno lo reanuda o muestra por qué se detuvo."
+
 msgid "Required: {}. Available: {}."
 msgstr "Necesario: {}. Disponible: {}."
 
@@ -619,6 +681,15 @@ msgstr "Solo se comprobaron los archivos que escribió esta ejecución."
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "Se pueden arrastrar hasta {} a la vez. Usa Extraer selección… para más."
 
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "La copia temporal va en la unidad de {}. Extraer selección… escribe directamente en el destino sin ella."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "La carpeta de destino predeterminada {} no está disponible. Conecta su unidad o elige otra carpeta."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "La carpeta de destino predeterminada {} no está disponible. Conecta su unidad o elige otra carpeta en Ajustes."
+
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "Las entradas arrastradas fuera del archivo todavía se están extrayendo. Inténtalo de nuevo cuando terminen."
 
@@ -629,11 +700,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "Para verlas, márcalas una vez en Acciones rápidas, Personalizar… en el Finder."
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "Seleccionar el volumen RAR {}"
+msgid "Select part {}"
+msgstr "Seleccionar el volumen {}"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "Sigue faltando el volumen RAR {}. Vuelve a abrir el archivo para intentarlo de nuevo."
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "Sigue faltando el volumen {}. Vuelve a abrir el archivo para intentarlo de nuevo."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "El fichero {0} no es el volumen {1}. Vuelve a abrir el archivo y selecciona ese volumen."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "El archivo no se lee completo sin el volumen {}. Si tiene ese volumen, vuelve a abrir el archivo y selecciónalo."
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "Extracción completada, salvo las entradas dañadas."
@@ -810,3 +887,12 @@ msgstr "Pedir apoyo después de una extracción grande"
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "Una línea bajo el resultado cuando una extracción libera 5 GB o más, como mucho una vez cada 30 días. Solo abre la página de patrocinio al hacer clic."
+
+msgid "Open from archive…"
+msgstr "Abrir desde el archivo comprimido…"
+
+msgid "Preparing a temporary copy…"
+msgstr "Preparando una copia temporal…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "No se pudo abrir una copia temporal. El archivo no se modificó."

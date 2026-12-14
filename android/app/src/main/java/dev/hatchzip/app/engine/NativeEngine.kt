@@ -22,15 +22,18 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
     /** The functions of [Native], as an interface tests can stand in for. */
     internal interface Calls {
         fun init(stateDir: String): String
-        fun open(fd: Int, documentUri: String, displayName: String): String
-        fun plan(handle: Long, outputDir: String): String
-        fun start(handle: Long, outputDir: String): String
+        fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean): String
+        fun plan(handle: Long, outputDir: String, password: String, otherVolume: Boolean): String
+        fun start(handle: Long, outputDir: String, password: String, outputTree: String, otherVolume: Boolean): String
         fun progress(run: String): String
         fun cancel(run: String): String
         fun finish(run: String): String
         fun listRuns(): String
         fun restore(run: String): String
+        fun forget(run: String): String
         fun release(handle: Long): String
+        fun openSet(parts: String, treeUri: String, onPrimaryStorage: Boolean): String = error("unused")
+        fun volumeNames(picked: String, names: String): String = error("unused")
 
         /** Closes a descriptor the library never received. */
         fun closeUnopened(fd: Int)
@@ -38,22 +41,33 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
 
     private object LibraryCalls : Calls {
         override fun init(stateDir: String) = Native.init(stateDir)
-        override fun open(fd: Int, documentUri: String, displayName: String) = Native.open(fd, documentUri, displayName)
-        override fun plan(handle: Long, outputDir: String) = Native.plan(handle, outputDir)
-        override fun start(handle: Long, outputDir: String) = Native.start(handle, outputDir)
+        override fun open(fd: Int, documentUri: String, displayName: String, onPrimaryStorage: Boolean) =
+            Native.open(fd, documentUri, displayName, onPrimaryStorage)
+        override fun plan(handle: Long, outputDir: String, password: String, otherVolume: Boolean) = Native.plan(handle, outputDir, password, otherVolume)
+        override fun start(handle: Long, outputDir: String, password: String, outputTree: String, otherVolume: Boolean) =
+            Native.start(handle, outputDir, password, outputTree, otherVolume)
         override fun progress(run: String) = Native.progress(run)
         override fun cancel(run: String) = Native.cancel(run)
         override fun finish(run: String) = Native.finish(run)
         override fun listRuns() = Native.listRuns()
         override fun restore(run: String) = Native.restore(run)
+        override fun forget(run: String) = Native.forget(run)
         override fun release(handle: Long) = Native.release(handle)
+        override fun openSet(parts: String, treeUri: String, onPrimaryStorage: Boolean) =
+            Native.openSet(parts, treeUri, onPrimaryStorage)
+        override fun volumeNames(picked: String, names: String) = Native.volumeNames(picked, names)
         override fun closeUnopened(fd: Int) = ParcelFileDescriptor.adoptFd(fd).close()
     }
 
-    override fun open(fd: Int, documentUri: String, displayName: String): EngineResult<OpenedArchive> =
+    override fun open(
+        fd: Int,
+        documentUri: String,
+        displayName: String,
+        onPrimaryStorage: Boolean,
+    ): EngineResult<OpenedArchive> =
         call({
             try {
-                calls.open(fd, documentUri, displayName)
+                calls.open(fd, documentUri, displayName, onPrimaryStorage)
             } catch (e: LinkageError) {
                 // The library never ran, so the descriptor is still ours to close.
                 calls.closeUnopened(fd)
@@ -64,21 +78,48 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             OpenedArchive(ArchiveHandle(o.getLong("handle")), displayName, o.getLong("size"))
         }
 
-    override fun plan(archive: ArchiveHandle, outputDir: String): EngineResult<SpacePlan> =
-        call({ calls.plan(archive.id, outputDir) }) { ok ->
+    override fun openSet(parts: List<SetPart>, treeUri: String, onPrimaryStorage: Boolean): EngineResult<OpenedArchive> {
+        val json = JSONArray(parts.map { JSONObject().put("fd", it.fd).put("uri", it.uri).put("name", it.name) }).toString()
+        return call({
+            try {
+                calls.openSet(json, treeUri, onPrimaryStorage)
+            } catch (e: LinkageError) {
+                parts.filter { it.fd >= 0 }.forEach { calls.closeUnopened(it.fd) }
+                throw e
+            }
+        }) { ok ->
+            val o = ok as JSONObject
+            OpenedArchive(ArchiveHandle(o.getLong("handle")), parts.first().name, o.getLong("size"))
+        }
+    }
+
+    override fun volumeNames(picked: String, names: List<String>): EngineResult<List<String>?> =
+        call({ calls.volumeNames(picked, JSONArray(names).toString()) }) { ok ->
+            if (ok == JSONObject.NULL) null else (ok as JSONArray).strings()
+        }
+
+    override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> =
+        call({ calls.plan(archive.id, outputDir, password.orEmpty(), otherVolume) }) { ok ->
             val o = ok as JSONObject
             SpacePlan(
                 outputDir = o.getString("outputDir"),
                 neededBytes = o.getLong("needed"),
+                normalNeedsBytes = o.optLong("normalNeeds", 0),
                 freeBytes = o.getLong("free"),
                 solidBlockBound = o.getBoolean("solidBlockBound"),
                 archiveKeptWhole = o.getBoolean("archiveKeptWhole"),
                 refusedNames = o.getJSONArray("refusedNames").strings(),
+                keptForOtherVolume = o.optBoolean("keptForOtherVolume", false),
+                keptNotInPlace = o.optBoolean("keptNotInPlace", false),
+                renamedCount = o.getInt("renamedCount"),
+                renamedNames = o.getJSONArray("renamedNames").objects().map {
+                    RenamedName(it.getString("from"), it.getString("to"))
+                },
             )
         }
 
-    override fun start(archive: ArchiveHandle, outputDir: String): EngineResult<RunId> =
-        call({ calls.start(archive.id, outputDir) }) { ok -> RunId(ok as String) }
+    override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> =
+        call({ calls.start(archive.id, outputDir, password.orEmpty(), outputTreeUri.orEmpty(), otherVolume) }) { ok -> RunId(ok as String) }
 
     override fun progress(run: RunId): Progress =
         when (val r = call({ calls.progress(run.id) }) { ok -> progressOf(ok as JSONObject) }) {
@@ -98,7 +139,10 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
             is EngineResult.Err -> emptyList()
         }
 
-    override fun restore(run: RunId): EngineResult<Unit> = call({ calls.restore(run.id) }) { }
+    override fun restore(run: RunId): EngineResult<Restored> =
+        call({ calls.restore(run.id) }) { ok -> Restored.valueOf(ok as String) }
+
+    override fun forget(run: RunId): EngineResult<Unit> = call({ calls.forget(run.id) }) { }
 
     override fun release(archive: ArchiveHandle) {
         call({ calls.release(archive.id) }) { }
@@ -121,8 +165,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         return try {
             val o = JSONObject(text)
             if (o.has("err")) {
-                val e = o.getJSONObject("err")
-                EngineResult.Err(EngineError(kindOf(e.getString("kind")), e.getString("message")))
+                EngineResult.Err(errorOf(o.getJSONObject("err")))
             } else {
                 EngineResult.Ok(read(o.get("ok")))
             }
@@ -136,8 +179,25 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
 
     private fun kindOf(name: String) = ErrorKind.entries.firstOrNull { it.name == name } ?: ErrorKind.Internal
 
-    private fun errorOf(o: JSONObject?) =
-        o?.let { EngineError(kindOf(it.getString("kind")), it.getString("message")) }
+    private fun errorOf(o: JSONObject) =
+        o.getString("kind").let { kind ->
+            val known = ErrorKind.entries.any { it.name == kind }
+            val detail = if (known) o.optJSONObject("detail")?.let(::detailOf) else ErrorDetail.UnknownKind
+            EngineError(kindOf(kind), o.getString("message"), detail)
+        }
+
+    /** A code this app doesn't know gives no detail: the English message is shown alone. */
+    private fun detailOf(o: JSONObject): ErrorDetail? = when (o.optString("code")) {
+        "noSpace" -> ErrorDetail.NoSpace(if (o.isNull("more")) null else o.getLong("more"))
+        "passwordNeeded" -> ErrorDetail.PasswordNeeded
+        "wrongPassword" -> ErrorDetail.WrongPassword
+        "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
+        "damaged" -> ErrorDetail.Damaged
+        "refusedName" -> ErrorDetail.RefusedName
+        "unsupported" -> ErrorDetail.Unsupported
+        "allExtracted" -> ErrorDetail.AllExtracted
+        else -> null
+    }
 
     private fun progressOf(o: JSONObject) = Progress(
         // A state this app doesn't know is treated as an end it can't use.
@@ -148,6 +208,11 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         filesTotal = o.getLong("filesTotal"),
         bytesFreed = o.getLong("bytesFreed"),
         error = if (o.isNull("error")) null else errorOf(o.getJSONObject("error")),
+        archiveEmptied = o.optBoolean("archiveEmptied", false),
+        archiveInode = o.optLong("archiveInode", 0),
+        archiveLeft = o.optBoolean("archiveLeft", false),
+        partsEmptied = o.optJSONArray("partsEmptied")?.objects()?.map { EmptiedPart(it.getString("uri"), it.getLong("inode")) }
+            ?: emptyList(),
     )
 
     private fun unfinishedOf(o: JSONObject) = UnfinishedRun(
@@ -157,6 +222,12 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         outputDir = o.getString("outputDir"),
         bytesDone = o.getLong("bytesDone"),
         bytesTotal = o.getLong("bytesTotal"),
+        finished = o.optBoolean("finished", false),
+        started = o.optBoolean("started", true),
+        inPlace = o.optBoolean("inPlace", false),
+        treeUri = if (o.isNull("treeUri")) null else o.optString("treeUri"),
+        partNames = o.optJSONArray("partNames")?.strings() ?: emptyList(),
+        outputTreeUri = if (o.isNull("outputTreeUri")) null else o.optString("outputTreeUri"),
     )
 
     private fun JSONArray.strings() = List(length()) { getString(it) }

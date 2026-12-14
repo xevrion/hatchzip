@@ -76,6 +76,48 @@ msgstr "सभी प्रविष्टियाँ एक्सट्रै�
 msgid "This archive is empty."
 msgstr "यह आर्काइव खाली है।"
 
+msgid "Filter by name"
+msgstr "नाम से फ़िल्टर करें"
+
+msgid "No entries match the filter."
+msgstr "कोई भी प्रविष्टि फ़िल्टर से मेल नहीं खाती।"
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "किसी दूसरी एन्कोडिंग में फ़ाइल नाम अलग तरह से पढ़े जा सकते हैं। आर्काइव को उसके साथ खोलने के लिए एक चुनें।"
+
+msgid "File name encoding"
+msgstr "फ़ाइल नामों की एन्कोडिंग"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "यह आर्काइव आंशिक रूप से एक्सट्रैक्ट हुआ है, इसलिए इसके नाम उसी एन्कोडिंग में रहते हैं जिससे एक्सट्रैक्शन शुरू हुआ था।"
+
+msgid "Western, DOS (CP437)"
+msgstr "पश्चिमी, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "जापानी (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "सरलीकृत चीनी (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "पारंपरिक चीनी (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "कोरियाई (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "सिरिलिक, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "सिरिलिक, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "यूनिकोड (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "फ़ाइल नाम उस एन्कोडिंग में नहीं पढ़े जा सकते, इसलिए वे पहले की तरह ही दिखाए जा रहे हैं।"
+
 msgid "Extract to"
 msgstr "एक्सट्रैक्ट करने का स्थान"
 
@@ -349,6 +391,9 @@ msgstr "आर्काइव शेष: {}"
 msgid "Waiting for disk"
 msgstr "डिस्क की प्रतीक्षा हो रही है"
 
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "खाली जगह की प्रतीक्षा हो रही है: जारी रखने के लिए {} और जगह खाली करें। प्रगति सहेज ली गई है।"
+
 msgid "{}/s, {} remaining"
 msgstr "{}/s, {} शेष"
 
@@ -518,6 +563,9 @@ msgstr "मौजूदा फ़ाइलें बदल दी जाती �
 msgid "Existing files are kept, and the archive's copies of them are not."
 msgstr "मौजूदा फ़ाइलें रखी जाती हैं, और आर्काइव में उनकी प्रतियाँ नहीं रखी जातीं।"
 
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "मौजूदा फ़ाइलें रखी जाती हैं, और आर्काइव की प्रतियाँ नाम के बाद एक संख्या के साथ उनके पास जोड़ी जाती हैं।"
+
 msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
 msgstr "गंतव्य में पहले से मौजूद हर फ़ाइल दिखाई जाती है, और उसे बदलने, छोड़ने या दोनों रखने का विकल्प मिलता है।"
 
@@ -574,6 +622,20 @@ msgstr[1] "{1} में से आर्काइव {0}। {2} और आर�
 msgid "Not started: {}."
 msgstr "शुरू नहीं हुए: {}।"
 
+# Draft: needs a native speaker's check.
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{1} में से {0} आर्काइव पूरा हुआ।"
+msgstr[1] "{1} में से {0} आर्काइव पूरे हुए।"
+
+# Draft: needs a native speaker's check.
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{} को पहले से खुली HatchZip विंडो को नहीं सौंपा जा सका, इसलिए हो सकता है वह वहाँ न जुड़े। अगर न जुड़े, तो वह विंडो पूरी होने पर वही मेनू विकल्प फिर से चुनें।"
+
+# Draft: needs a native speaker's check.
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "पूरे नहीं हुए: {}। किसी एक पर वही मेनू विकल्प फिर से चुनने पर वह वहीं से जारी होता है या रुकने का कारण दिखाता है।"
+
 msgid "Required: {}. Available: {}."
 msgstr "ज़रूरी: {}। उपलब्ध: {}।"
 
@@ -619,6 +681,15 @@ msgstr "इस रन में लिखी गई फ़ाइलों मे
 msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
 msgstr "एक बार में अधिकतम {} बाहर खींचा जा सकता है। इससे अधिक के लिए चयनित एक्सट्रैक्ट करें… का उपयोग करें।"
 
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "अस्थायी कॉपी {} वाली ड्राइव पर बनती है। चयनित एक्सट्रैक्ट करें… इसके बिना सीधे गंतव्य में लिखता है।"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "डिफ़ॉल्ट गंतव्य फ़ोल्डर {} उपलब्ध नहीं है। उसकी ड्राइव कनेक्ट करें या कोई दूसरा फ़ोल्डर चुनें।"
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "डिफ़ॉल्ट गंतव्य फ़ोल्डर {} उपलब्ध नहीं है। उसकी ड्राइव कनेक्ट करें या सेटिंग्स में कोई दूसरा फ़ोल्डर चुनें।"
+
 msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
 msgstr "आर्काइव से बाहर खींची गई प्रविष्टियाँ अभी एक्सट्रैक्ट हो रही हैं। उनके पूरा होने पर फिर से प्रयास करें।"
 
@@ -629,11 +700,17 @@ msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
 msgstr "इन्हें देखने के लिए Finder में Quick Actions, Customize… में इन पर एक बार टिक लगाएँ।"
 
 #: ui/messages.slint
-msgid "Select RAR volume {}"
-msgstr "RAR वॉल्यूम {} चुनें"
+msgid "Select part {}"
+msgstr "वॉल्यूम {} चुनें"
 
-msgid "RAR volume {} is still missing. Reopen the archive to try again."
-msgstr "RAR वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "वॉल्यूम {} अभी भी नहीं मिला। फिर से कोशिश करने के लिए आर्काइव दोबारा खोलें।"
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "फ़ाइल {0} वॉल्यूम {1} नहीं है। आर्काइव दोबारा खोलें और वह वॉल्यूम चुनें।"
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "वॉल्यूम {} के बिना आर्काइव पूरा नहीं पढ़ा जा सकता। अगर यह वॉल्यूम मौजूद है, तो आर्काइव दोबारा खोलें और इसे चुनें।"
 
 msgid "Extraction complete except for the damaged entries."
 msgstr "एक्सट्रैक्शन पूरा हुआ, सिवाय क्षतिग्रस्त प्रविष्टियों के।"
@@ -810,3 +887,12 @@ msgstr "बड़े एक्सट्रैक्शन के बाद स�
 
 msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
 msgstr "जब कोई एक्सट्रैक्शन 5 GB या उससे ज़्यादा जगह खाली करता है, तो परिणाम के नीचे एक पंक्ति, 30 दिनों में ज़्यादा से ज़्यादा एक बार। क्लिक करने पर ही यह प्रायोजन पेज खोलती है।"
+
+msgid "Open from archive…"
+msgstr "आर्काइव से खोलें…"
+
+msgid "Preparing a temporary copy…"
+msgstr "अस्थायी प्रति तैयार हो रही है…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "अस्थायी प्रति नहीं खोली जा सकी। आर्काइव में कोई बदलाव नहीं हुआ।"

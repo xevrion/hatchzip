@@ -257,3 +257,126 @@ fn volumes_of_one_split_archive_count_once() {
         assert!(!v.exists());
     }
 }
+
+/// [`hatchzip`] run from `dir`, so archives can be named relative to it.
+fn hatchzip_in(dir: &Path, args: &[&str]) -> Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+        .current_dir(dir)
+        .args(args)
+        .env("HATCHZIP_STATE_DIR", state_dir())
+        .env("HATCHZIP_RESTART_READS", "4000000000")
+        .output()
+        .unwrap()
+}
+
+/// One archive named three ways is extracted once, not refused as missing
+/// the second time.
+#[test]
+fn an_archive_named_three_ways_is_extracted_once() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    // macOS's temporary folder is under /var, a symbolic link; see
+    // `an_archive_named_through_a_linked_folder_is_extracted_once`.
+    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let x = zip_of(&dir, "x.zip", &files);
+    let run = hatchzip_in(
+        &dir,
+        &[
+            "extract",
+            "-y",
+            "x.zip",
+            "./x.zip",
+            arg(&x),
+            "--keep-free",
+            "0",
+        ],
+    );
+    assert_ok(&run);
+    let out = text(&run);
+    assert!(!out.contains("Archive 1 of"), "{out}");
+    assert_eq!(out.matches("Extraction complete").count(), 1, "{out}");
+    assert_tree(&dir.join("x"), &files);
+    assert_consumed(&x);
+}
+
+/// Repeats are told apart by the file, not the absolute path: a folder
+/// reached through a symbolic link names the archive a second time, which
+/// used to be extracted, then read again and not found.
+#[cfg(unix)]
+#[test]
+fn an_archive_named_through_a_linked_folder_is_extracted_once() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let real = tmp.path().join("real");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, tmp.path().join("via")).unwrap();
+    let x = zip_of(&real, "x.zip", &files);
+    let run = hatchzip(
+        &[
+            "extract",
+            "-y",
+            arg(&x),
+            arg(&tmp.path().join("via/x.zip")),
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    );
+    assert_ok(&run);
+    let out = text(&run);
+    assert!(!out.contains("Archive 1 of"), "{out}");
+    assert_eq!(out.matches("Extraction complete").count(), 1, "{out}");
+    assert_tree(&real.join("x"), &files);
+    assert_consumed(&x);
+}
+
+#[test]
+fn check_test_and_list_show_an_archive_named_twice_once() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let a = zip_of(tmp.path(), "a.zip", &files);
+    let before = snapshot(&a);
+    for command in ["list", "test", "check"] {
+        let run = hatchzip(&[command, arg(&a), arg(&a)], &[]);
+        assert_ok(&run);
+        let out = text(&run);
+        assert!(!out.contains("Archive 1 of"), "{command}: {out}");
+        let once = match command {
+            "list" => "game/data/big.pak",
+            "test" => "Test passed:",
+            _ => "a.zip  ",
+        };
+        assert_eq!(
+            out.replace('\\', "/").matches(once).count(),
+            1,
+            "{command}: {out}"
+        );
+    }
+    assert_unchanged(&before);
+}
+
+/// Two names of one file are one archive, which emptying through either
+/// name would take from the other: both are refused in place.
+#[test]
+fn a_hard_linked_archive_is_refused_in_place_under_either_name() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let a = zip_of(tmp.path(), "a.zip", &files);
+    let b = tmp.path().join("b.zip");
+    fs::hard_link(&a, &b).unwrap();
+    let before = snapshot(&a);
+    for args in [vec![arg(&a)], vec![arg(&b)], vec![arg(&a), arg(&b)]] {
+        let mut all = vec!["extract", "-y", "--keep-free", "0"];
+        all.extend(args);
+        let run = hatchzip(&all, &[]);
+        assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+        assert!(
+            text(&run).contains("has another hard link"),
+            "{}",
+            text(&run)
+        );
+        assert_unchanged(&before);
+        assert_eq!(fs::read(&b).unwrap(), before[0].1);
+        assert!(!tmp.path().join("a").exists() && !tmp.path().join("b").exists());
+    }
+}

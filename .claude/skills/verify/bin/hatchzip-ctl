@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import random
+import select
 import shutil
 import subprocess
 import sys
@@ -39,13 +40,17 @@ FEATURES = [
     "split-across-dirs",
     "tar-stdin",
     "gui-pack-resume",
+    "gui-split-parts",
+    "gui-name-encoding",
     "7z-solid-single-block",
     "rar-skip-damaged",
     "tar-links-and-stray-part",
     "held-extract",
+    "rar-extract",
+    "tar-compressed-extract",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
-GUI_FEATURES = {"gui-pack-resume"}
+GUI_FEATURES = {"gui-pack-resume", "gui-split-parts", "gui-name-encoding"}
 # Driven through crates/core/examples/held_drive.rs, an archive handed over open.
 HELD_FEATURES = {"held-extract"}
 
@@ -66,10 +71,18 @@ def binary() -> Path:
     return target_dir() / "debug" / "hatchzip"
 
 
-def gui_driver() -> Path:
-    """crates/gui/examples/pack_drive.rs: the main window on Slint's testing backend."""
-    name = "pack_drive.exe" if os.name == "nt" else "pack_drive"
+def gui_driver(example: str = "pack_drive") -> Path:
+    """crates/gui/examples/<example>.rs: the main window on Slint's testing backend."""
+    name = f"{example}.exe" if os.name == "nt" else example
     return target_dir() / "debug" / "examples" / name
+
+
+# Every headless driver `launch --gui` builds, by the feature it serves.
+GUI_DRIVERS = {
+    "gui-pack-resume": "pack_drive",
+    "gui-split-parts": "parts_drive",
+    "gui-name-encoding": "names_drive",
+}
 
 
 def held_driver() -> Path:
@@ -147,7 +160,9 @@ def tool_version(argv: list) -> str | None:
 
 def cmd_launch(args) -> None:
     if args.gui:
-        cmd = ["cargo", "build", "-p", "hatchzip-gui", "--example", "pack_drive", f"-j{args.jobs}"]
+        cmd = ["cargo", "build", "-p", "hatchzip-gui", f"-j{args.jobs}"]
+        for example in GUI_DRIVERS.values():
+            cmd += ["--example", example]
         built = gui_driver()
     elif args.held:
         cmd = ["cargo", "build", "-p", "hatchzip-core", "--example", "held_drive", f"-j{args.jobs}"]
@@ -368,7 +383,9 @@ class Run:
         env["HATCHZIP_STATE_DIR"] = str(self.state)  # keep the extraction record out of the real profile
         env.update(env_extra or {})
         started = time.time()
-        proc = subprocess.run(argv, env=env, cwd=cwd or self.work, capture_output=True, text=True)
+        # The binaries print UTF-8 whatever the locale, and names such as
+        # `あ.txt` don't survive a decode in Windows' ANSI code page.
+        proc = subprocess.run(argv, env=env, cwd=cwd or self.work, capture_output=True, text=True, encoding="utf-8", errors="replace")
         rec = {
             "step": name,
             "argv": [str(a) for a in argv],
@@ -392,7 +409,7 @@ class Run:
         return bool(ok)
 
     def save(self, rel: str, text: str) -> None:
-        (self.evidence / rel).write_text(text)
+        (self.evidence / rel).write_text(text, encoding="utf-8")
 
     def finish(self, extra: dict) -> dict:
         ok = all(c["ok"] for c in self.checks)
@@ -441,8 +458,8 @@ def require_held_driver() -> None:
         fail(f"{d} is older than the sources", "run: hatchzip-ctl launch --held")
 
 
-def require_gui_driver() -> None:
-    d = gui_driver()
+def require_gui_driver(feature: str) -> None:
+    d = gui_driver(GUI_DRIVERS[feature])
     if not d.exists():
         fail(f"no GUI driver at {d}", "run: hatchzip-ctl launch --gui")
     if d.stat().st_mtime < newest_source_mtime():
@@ -950,7 +967,7 @@ def make_tar_packed(src: Path, archive: Path, mode: str) -> str:
 
 
 def oversized_record_stream(kind: bytes, size: int):
-    """A tar whose first record (`L`, `K` or `x`) claims `size` bytes of data,
+    """A tar whose first record (`L`, `K`, `x` or `g`) claims `size` bytes of data,
     then a file f.txt, yielded in 1 MiB pieces so it is never on disk."""
     info = tarfile.TarInfo("././@LongLink")
     info.type = kind
@@ -970,29 +987,47 @@ def oversized_record_stream(kind: bytes, size: int):
 
 def feed_measured(r: Run, argv: list, chunks) -> dict:
     """Runs `argv` with `chunks` on its standard input and returns its exit,
-    output, the bytes it took before closing the pipe, and its peak RSS from
-    wait4, which counts only this process."""
+    output, the bytes it read from the pipe, and its peak RSS from wait4,
+    which counts only this process.
+
+    Bytes written into a pipe are not bytes read: up to the pipe's buffer
+    can sit unread when the process exits. So this keeps its own copy of the
+    read end and, once the process is gone, counts what it left there."""
     env = dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))
     started = time.time()
     errfile = r.dir / "measured-stderr.txt"
+    rfd, wfd = os.pipe()
     with open(errfile, "wb") as err:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=r.work)
-        fed = 0
-        try:
-            for c in chunks:
-                proc.stdin.write(c)
-                fed += len(c)
-        except BrokenPipeError:
-            pass
-        try:
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        _, status, usage = os.wait4(proc.pid, 0)
-        proc.returncode = os.waitstatus_to_exitcode(status)
+        proc = subprocess.Popen(argv, stdin=rfd, stdout=subprocess.DEVNULL, stderr=err, env=env, cwd=r.work)
+    # With a read end still open here a write never fails once the process
+    # exits, so writes don't block and the loop asks whether it has ended.
+    os.set_blocking(wfd, False)
+    fed, ended = 0, None
+    for c in chunks:
+        view = memoryview(c)
+        while view and ended is None:
+            try:
+                n = os.write(wfd, view)
+                fed += n
+                view = view[n:]
+            except BlockingIOError:
+                pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+                if pid:
+                    ended = (status, usage)
+                else:
+                    select.select([], [wfd], [], 0.05)
+        if ended is not None:
+            break
+    os.close(wfd)
+    status, usage = ended if ended is not None else os.wait4(proc.pid, 0)[1:]
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    left = 0
+    while chunk := os.read(rfd, 1 << 16):
+        left += len(chunk)
+    os.close(rfd)
     # ru_maxrss is in bytes on macOS and in KiB on Linux.
     rss = usage.ru_maxrss if sys.platform == "darwin" else usage.ru_maxrss * 1024
-    return {"exit": proc.returncode, "stderr": errfile.read_text(errors="replace"), "fed": fed, "peak_rss": rss, "seconds": round(time.time() - started, 2)}
+    return {"exit": proc.returncode, "stderr": errfile.read_text(errors="replace"), "fed": fed, "consumed": fed - left, "peak_rss": rss, "seconds": round(time.time() - started, 2)}
 
 
 def drive_tar_stdin(r: Run) -> dict:
@@ -1098,7 +1133,7 @@ def drive_tar_stdin(r: Run) -> dict:
     # before its data is read, so the run's memory stays small.
     oversized = {}
     claimed = 1 << 30
-    for kind, label in [(tarfile.GNUTYPE_LONGNAME, "long-name"), (tarfile.GNUTYPE_LONGLINK, "long-link"), (tarfile.XHDTYPE, "pax")]:
+    for kind, label in [(tarfile.GNUTYPE_LONGNAME, "long-name"), (tarfile.GNUTYPE_LONGLINK, "long-link"), (tarfile.XHDTYPE, "pax"), (tarfile.XGLTYPE, "global-pax")]:
         oout = r.dir / f"out-oversized-{label}"
         argv = [hz, "extract", "-", "-o", str(oout), "--keep-free", "1MB"]
         m = feed_measured(r, argv, oversized_record_stream(kind, claimed))
@@ -1107,7 +1142,7 @@ def drive_tar_stdin(r: Run) -> dict:
                 "step": f"a {label} record claiming {claimed} bytes | hatchzip extract - (refused)",
                 "argv": argv,
                 "env": {},
-                "stdin": f"generated: a {label} record of {claimed} bytes, then f.txt; {m['fed']} bytes written before the pipe closed",
+                "stdin": f"generated: a {label} record of {claimed} bytes, then f.txt; {m['fed']} bytes written into the pipe, {m['consumed']} read from it",
                 "exit": m["exit"],
                 "expected_exit": [1],
                 "seconds": m["seconds"],
@@ -1118,9 +1153,9 @@ def drive_tar_stdin(r: Run) -> dict:
         )
         r.check(f"{label}: refused with exit 1 and a message naming the 1 MiB limit", m["exit"] == 1 and "exceed 1 MiB" in m["stderr"], m["stderr"].strip())
         r.check(f"{label}: peak RSS under 64 MiB", m["peak_rss"] < 64 << 20, m["peak_rss"])
-        r.check(f"{label}: stopped reading within the first 16 MiB of the record", m["fed"] < 16 << 20, m["fed"])
+        r.check(f"{label}: read under 64 KiB of the stream, so not the record's data", m["consumed"] < 64 << 10, m["consumed"])
         r.check(f"{label}: nothing written", not (oout / "f.txt").exists() and pipe_parts(oout) == [])
-        oversized[label] = {"peak_rss_bytes": m["peak_rss"], "fed_bytes": m["fed"]}
+        oversized[label] = {"peak_rss_bytes": m["peak_rss"], "fed_bytes": m["fed"], "consumed_bytes": m["consumed"]}
     return {"bytes_compared_per_format": compared, "kill": {"fed_bytes": fed, "part_files": part_sizes, "whole_files_after_kill": len(after_kill)}, "oversized_records": oversized}
 
 
@@ -1170,6 +1205,246 @@ def drive_gui_pack(r: Run) -> dict:
     r.check("archive content equals the removed files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
     r.save("output-manifest.txt", manifest(r.out))
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
+
+
+def parts_drive(r: Run, step: str, first: Path, answer, action: str, env_extra: dict | None = None, expect=(0,)) -> dict:
+    """One run of the app's window on `first`; `answer` is the folder the
+    prompt is answered from, or None to cancel it. Returns its last screen."""
+    shot = r.evidence / f"screen-{len(r.commands) + 1:02}-{step.split(':')[0].replace(' ', '-')}.png"
+    proc = r.run(step, [str(gui_driver("parts_drive")), first, answer or "-", action, shot], env_extra=env_extra, expect=expect)
+    try:
+        screen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    screen["shot"] = str(shot) if shot.exists() else None
+    return screen
+
+
+def size_bytes(text: str) -> float | None:
+    """'3.4 MB' as the app shows it, in bytes."""
+    units = {"B": 1, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+    try:
+        n, unit = text.split()
+        return float(n) * units[unit]
+    except (ValueError, KeyError):
+        return None
+
+
+def drive_gui_split_parts(r: Run) -> dict:
+    """The app opens the first part of a 7z `.001` set and of a split ZIP
+    whose later half is on a second drive: it asks for the part it can't
+    find, uses the one picked, frees every part where it is. A cancelled
+    prompt and a stray part leave every file as it was, and a run killed
+    partway resumes from the first part alone."""
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    drive_b = SecondDrive(r)
+    a_root = r.work / "drive-a"
+    extra = {"second_drive_is_a_separate_filesystem": drive_b.real, "screens": {}}
+    try:
+        for kind, writer in (("7z", make_7z_split), ("split-zip", make_split_zip)):
+            folder_a, folder_b = a_root / f"{kind}-a", drive_b.mount / f"{kind}-b"
+            parts, how = writer(r.src, folder_a, "512k")
+            r.notes.append(f"{kind}: {len(parts)} parts written by {how}")
+            parts = move_second_half(parts, folder_b)
+            first = parts[0]
+            # A 7z set ends early at its first part on drive B; a split ZIP
+            # is missing its `.zip`, which holds the index.
+            wanted = parts[(len(parts) + 1) // 2].name if kind == "7z" else parts[-1].name
+            before = {p: sha256_file(p) for p in parts}
+            r.save(f"{kind}-parts-before.txt", parts_manifest(parts))
+
+            s = parts_drive(r, f"{kind} cancel: open the first part, cancel the prompt", first, None, "extract")
+            extra["screens"][f"{kind}-cancel"] = s
+            r.check(f"{kind} cancel: the app asked for {wanted}", s.get("asked") == [wanted], s.get("asked"))
+            r.check(f"{kind} cancel: it ends on the error screen naming {wanted}", s.get("screen") == "Error" and wanted.lower() in s.get("error", "").lower(), s.get("error"))
+            if kind == "7z":
+                # Only guessed: the engine's reason it did not read whole goes under the advice.
+                r.check("7z cancel: the engine's reason is shown under the advice", "7z archive" in s.get("error_detail", ""), s.get("error_detail"))
+            r.check(f"{kind} cancel: every part is byte for byte as before", all(p.exists() and sha256_file(p) == h for p, h in before.items()), parts_manifest(parts))
+            r.check(f"{kind} cancel: no progress files were written", side_files_of(first) == [], side_files_of(first))
+            r.check(f"{kind} cancel: no output folder was made", not (folder_a / "sample").exists())
+
+            s = parts_drive(r, f"{kind} pick: open the first part, pick the part on drive B, Extract", first, folder_b, "extract")
+            extra["screens"][f"{kind}-pick"] = s
+            r.check(f"{kind} pick: the app asked only for {wanted}", s.get("asked") == [wanted], s.get("asked"))
+            r.check(f"{kind} pick: the set opened as a fresh run on picked parts", s.get("opened_mode") == "Fresh" and s.get("relocated_parts") is True, {k: s.get(k) for k in ("opened_mode", "relocated_parts", "error")})
+            r.check(f"{kind} pick: the extraction finished", s.get("phase") == "Done", {k: s.get(k) for k in ("phase", "message", "reason")})
+            left = [str(p) for p in parts if p.exists()]
+            r.check(f"{kind} pick: every part is gone from both drives", left == [], left)
+            r.check(f"{kind} pick: no progress files left", side_files_of(first) == [], side_files_of(first))
+            out = Path(s.get("output") or folder_a / "sample")
+            cmp = compare_trees(r.src, out)
+            r.check(f"{kind} pick: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ", "bytes_compared")})
+            r.save(f"{kind}-output-manifest.txt", manifest(out))
+
+        # ---- space: the plan the app shows counts only the output's drive
+        parts, _ = make_7z_split(r.src, a_root / "space-a", "512k")
+        half = (len(parts) + 1) // 2
+        same = []
+        for i, p in enumerate(parts):
+            dest = a_root / ("same-a" if i < half else "same-b") / p.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, dest)
+            same.append(dest)
+        parts = move_second_half(parts, drive_b.mount / "space-b")
+        cross = parts_drive(r, "space two drives: open, pick the part on drive B", parts[0], drive_b.mount / "space-b", "open")
+        one = parts_drive(r, "space one drive: open, pick the part in another folder of drive A", same[0], same[half].parent, "open")
+        extra["screens"]["space-two-drives"], extra["screens"]["space-one-drive"] = cross, one
+        need_cross, need_one = size_bytes(cross.get("plan_in_place", "")), size_bytes(one.get("plan_in_place", ""))
+        extra["app_in_place_two_drives"], extra["app_in_place_one_drive"] = cross.get("plan_in_place"), one.get("plan_in_place")
+        if drive_b.real:
+            r.check("space: the app counts the space freed on drive B for nothing on drive A", need_cross is not None and need_one is not None and need_cross > need_one, {"two_drives": cross.get("plan_in_place"), "one_drive": one.get("plan_in_place")})
+        for p in parts + same:
+            p.unlink()
+
+        # ---- a stray part past the end on drive B is refused
+        parts, _ = make_7z_split(r.src, a_root / "stray-a", "512k")
+        parts = move_second_half(parts, drive_b.mount / "stray-b")
+        last = parts[-1]
+        stray = last.with_name(f"sample.7z.{int(last.suffix[1:]) + 1:03}")
+        stray.write_bytes(b"stale-data")
+        before = {p: sha256_file(p) for p in parts + [stray]}
+        s = parts_drive(r, "stray: open, pick the part on drive B, which has a stray part past the end", parts[0], stray.parent, "extract")
+        extra["screens"]["stray"] = s
+        r.check("stray: refused on the error screen", s.get("screen") == "Error" and f"{stray.name} is named as a part of" in s.get("error", ""), s.get("error"))
+        r.check("stray: every part and the stray file are byte for byte as before", all(p.exists() and sha256_file(p) == h for p, h in before.items()))
+        r.check("stray: no progress files were written", side_files_of(parts[0]) == [], side_files_of(parts[0]))
+
+        # ---- killed partway, then opened again from the first part alone
+        folder_b = drive_b.mount / "crash-b"
+        parts, _ = make_7z_split(r.src, a_root / "crash-a", "512k")
+        parts = move_second_half(parts, folder_b)
+        first = parts[0]
+        crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-extract", "HATCHZIP_CRASH_AFTER": "2"}
+        parts_drive(r, "crash: pick the part on drive B, Extract; killed in the 3rd batch", first, folder_b, "extract", env_extra=crash, expect="nonzero")
+        journal = first.parent / f"{first.name}.hatchzip"
+        r.check("crash: the journal survives next to the first part", journal.exists(), side_files_of(first))
+        if journal.exists():
+            recorded = [Path(p) for p, _ in json.loads(journal.read_text())["parts"]]
+            r.check("crash: the journal records the parts where they are, on both drives", recorded == parts, [str(p) for p in recorded])
+        r.save("crash-parts-after-crash.txt", parts_manifest(parts))
+        s = parts_drive(r, "crash: open the first part again, cancel any prompt, Resume extraction", first, None, "extract", env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+        extra["screens"]["resume"] = s
+        r.check("crash: nothing was asked, the run resumed and finished", s.get("asked") == [] and s.get("opened_mode") == "Resume" and s.get("phase") == "Done", {k: s.get(k) for k in ("asked", "opened_mode", "phase", "error")})
+        left = [str(p) for p in parts if p.exists()]
+        r.check("crash: every part is gone from both drives after the resume", left == [], left)
+        r.check("crash: no progress files left", side_files_of(first) == [], side_files_of(first))
+        out = Path(s.get("output") or first.parent / "sample")
+        cmp = compare_trees(r.src, out)
+        r.check("crash: resumed output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ", "bytes_compared")})
+    finally:
+        drive_b.detach()
+    return extra
+
+
+def raw_name_zip(path: Path, entries: list) -> None:
+    """A stored ZIP written byte by byte from (raw name, data) pairs, without
+    the UTF-8 flag, as Windows Explorer writes names in the system code page.
+    Python's zipfile would set the flag for any name that isn't ASCII."""
+    import struct
+    import zlib
+
+    out = bytearray()
+    central = bytearray()
+    for name, data in entries:
+        offset = len(out)
+        fixed = struct.pack("<HHHHHIIIHH", 20, 0, 0, 0, 0x21, zlib.crc32(data), len(data), len(data), len(name), 0)
+        out += b"PK\x03\x04" + fixed + name + data
+        central += b"PK\x01\x02" + struct.pack("<H", 20) + fixed + struct.pack("<HHHII", 0, 0, 0, 0x20, offset) + name
+    start = len(out)
+    out += central + b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, len(entries), len(entries), len(central), start, 0)
+    path.write_bytes(bytes(out))
+
+
+def files_under(root: Path) -> dict:
+    """Every file under `root` by its relative path with `/`, and its bytes."""
+    if not root.exists():
+        return {}
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def drive_gui_names(r: Run) -> dict:
+    """The app's contents view for ZIP names without the UTF-8 flag: the
+    encoding they were read as is shown, a pick reads them again, and the
+    extraction writes the names the tree showed."""
+    drv = str(gui_driver("names_drive"))
+    shots = r.evidence / "screens"
+    shots.mkdir()
+    japanese = ["日本語ファイル.txt", "資料/説明書.txt", "表示.txt", "写真.txt"]
+    western = ["café.txt", "Größe.txt", "résumé français.doc"]
+    cases = [
+        # (archive, raw entries, name in the list on open, pick, names written)
+        ("japanese.zip", [(n.encode("cp932"), f"jp {i}\n".encode() * 500) for i, n in enumerate(japanese)],
+         "Japanese (Shift JIS / CP932)", None, japanese),
+        ("western.zip", [(n.encode("cp437"), f"w {i}\n".encode() * 500) for i, n in enumerate(western)],
+         "Western, DOS (CP437)", None, western),
+        # One hiragana: too little to go on, so read as CP437 until the
+        # person says it's Japanese.
+        ("hint.zip", [("あ.txt".encode("cp932"), b"hint\n" * 500)],
+         "Western, DOS (CP437)", "Japanese (Shift JIS / CP932)", ["あ.txt"]),
+    ]
+    summary = {}
+    for archive_name, entries, shown, pick, written in cases:
+        archive = r.work / archive_name
+        raw_name_zip(archive, entries)
+        expected = {w: data for w, (_, data) in zip(written, entries)}
+        argv = [drv, archive, shots] + ([pick] if pick else [])
+        what = f"app: open {archive_name}" + (f", pick {pick}" if pick else "") + ", Extract"
+        proc = r.run(what, argv)
+        try:
+            screen = json.loads(proc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            screen = {}
+        r.check(f"{archive_name}: the contents view shows {shown}", screen.get("detected") == shown, screen.get("detected"))
+        if pick:
+            r.check(f"{archive_name}: after the pick the list shows {pick}", screen.get("picked") == pick, screen.get("picked"))
+            r.check(f"{archive_name}: the tree's names were read again", screen.get("before") != screen.get("after") and screen.get("after") == written,
+                    {"before": screen.get("before"), "after": screen.get("after")})
+        r.check(f"{archive_name}: the extraction finished", screen.get("phase") == "Done", screen.get("message"))
+        out = files_under(r.work / archive_name.removesuffix(".zip"))
+        r.check(f"{archive_name}: extracted names are {written}", sorted(out) == sorted(expected), sorted(out))
+        r.check(f"{archive_name}: every file equals its entry byte for byte", out == expected)
+        r.check(f"{archive_name}: the archive is gone", not archive.exists())
+        summary[archive_name] = screen
+
+    # A pick, then a drag and Extract selected… of the first row: both take
+    # the names as the tree shows them after the pick, and the archive is
+    # kept.
+    chosen = r.work / "chosen.zip"
+    data = b"chosen\n" * 500
+    raw_name_zip(chosen, [("あ.txt".encode("cp932"), data)])
+    sha_before = sha256_file(chosen)
+    folder = r.work / "selected-out"
+    proc = r.run("app: open chosen.zip, pick Japanese, drag the row, Extract selected… into a folder",
+                 [drv, chosen, shots, "Japanese (Shift JIS / CP932)", folder])
+    try:
+        screen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    r.check("chosen.zip: after the pick the tree reads あ.txt", screen.get("after") == ["あ.txt"], screen.get("after"))
+    r.check("chosen.zip: a drag takes the row as picked", screen.get("dragged") == ["あ.txt"], screen.get("dragged"))
+    r.check("chosen.zip: Extract selected… finished", screen.get("phase") == "Done", screen.get("message"))
+    r.check("chosen.zip: the selection is written with the picked name, byte for byte", files_under(folder) == {"あ.txt": data}, sorted(files_under(folder)))
+    r.check("chosen.zip: the archive is kept unchanged", chosen.exists() and sha256_file(chosen) == sha_before)
+    summary["chosen.zip"] = screen
+
+    # Names flagged as UTF-8 say their encoding: no list to show.
+    flagged = r.work / "flagged.zip"
+    with zipfile.ZipFile(flagged, "w") as z:  # sets the UTF-8 flag for these names
+        z.writestr("日本語ファイル.txt", b"flagged\n" * 500)
+    proc = r.run("app: open flagged.zip, Extract", [drv, flagged, shots])
+    try:
+        screen = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        screen = {}
+    r.check("flagged.zip: no encoding list in the contents view", "detected" in screen and screen["detected"] is None, screen.get("detected"))
+    out = files_under(r.work / "flagged")
+    r.check("flagged.zip: extracted as named", out == {"日本語ファイル.txt": b"flagged\n" * 500}, sorted(out))
+    summary["flagged.zip"] = screen
+    r.notes.append(f"screenshots of the contents view: {shots}")
+    r.save("screens.json", json.dumps(summary, indent=2, ensure_ascii=False))
+    return {"screens": sorted(p.name for p in shots.iterdir())}
 
 
 # ---------------------------------------------------------------- rar
@@ -1361,6 +1636,93 @@ def drive_rar_skip_damaged(r: Run) -> dict:
     return {"batches": batches, "comparison": results}
 
 
+def volumes_flow(r: Run, label: str, volumes: list) -> dict:
+    """list/check/test a generated archive (or volume set) without touching it,
+    extract it in place from its first volume, then prove every volume is gone
+    and the output equals the source byte for byte."""
+    hz = str(binary())
+    first = volumes[0]
+    shas = {v.name: sha256_file(v) for v in volumes}
+    sizes = {v.name: v.stat().st_size for v in volumes}
+    r.notes.append(f"{label}: {len(volumes)} file(s), {sum(sizes.values())} bytes, sha256 {shas}")
+    out = r.work / f"out-{label}"
+    listed = r.run(f"{label}: list", [hz, "list", "--json", first])
+    r.save(f"{label}-list.json", listed.stdout)
+    r.run(f"{label}: check", [hz, "check", "--json", "--keep-free", "1MB", "-o", out, first])
+    r.save(f"{label}-check.json", r.commands[-1]["stdout"])
+    r.run(f"{label}: test (read-only)", [hz, "test", first])
+    r.check(f"{label}: untouched by list, check and test", all(v.exists() and sha256_file(v) == shas[v.name] for v in volumes))
+    r.run(f"{label}: extract in place", [hz, "extract", first, "-o", out, "-y", "--keep-free", "1MB"])
+    left = [v.name for v in volumes if v.exists()]
+    r.check(f"{label}: every archive file is gone", left == [], left)
+    r.check(f"{label}: no progress files left", progress_files(first) == [], progress_files(first))
+    cmp = compare_trees(r.src, out)
+    r.check(f"{label}: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save(f"{label}-output-manifest.txt", manifest(out))
+    return {"volumes": len(volumes), "archive_bytes_before": sum(sizes.values()), "comparison": cmp}
+
+
+def drive_rar_extract(r: Run) -> dict:
+    """A stored RAR 5 written by make_rar5, as one file and as a set of 1 MB
+    volumes, each extracted in place."""
+    hz = str(binary())
+    tree = make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    results = {}
+    single_dir = r.work / "single"
+    single_dir.mkdir()
+    single = make_rar5(r.src, single_dir, "sample", None)
+    probe = r.run("list (does this build read RAR?)", [hz, "list", single[0]], expect=(0, 1))
+    if "does not include RAR support" in probe.stdout + probe.stderr:
+        raise Blocked("the binary was built without RAR support: run hatchzip-ctl launch --features rar")
+    results["single"] = volumes_flow(r, "single", single)
+    set_dir = r.work / "set"
+    set_dir.mkdir()
+    volumes = make_rar5(r.src, set_dir, "sample", 1 << 20)
+    r.check("the set has several volumes", len(volumes) > 1, [v.name for v in volumes])
+    results["set"] = volumes_flow(r, "set", volumes)
+    return {"files_generated": len(tree), "comparison": results}
+
+
+def drive_tar_compressed_extract(r: Run) -> dict:
+    """.tar.gz and .tar.bz2 from Python's tarfile; .tar.xz and .tar.zst from a
+    plain tarfile tar compressed by the system xz and zstd in 1 MiB blocks and
+    frames, since a single xz block or zstd frame can't be freed early and is
+    refused in place. Each extracted in place."""
+    tree = make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    plain = r.dir / "plain.tar"
+    make_tar(r.src, plain)
+    results = {}
+    for ext, mode, tool in [("tar.gz", "w:gz", None), ("tar.bz2", "w:bz2", None), ("tar.xz", None, "xz"), ("tar.zst", None, "zstd")]:
+        folder = r.work / ext
+        folder.mkdir()
+        archive = folder / f"sample.{ext}"
+        if mode:
+            how = make_tar_packed(r.src, archive, mode)
+        else:
+            exe = shutil.which(tool)
+            if exe is None:
+                r.notes.append(f"{ext} skipped: no {tool} on PATH, so not verified")
+                results[ext] = f"skipped: no {tool} on PATH"
+                continue
+            data = plain.read_bytes()
+            if tool == "xz":
+                packed = subprocess.run([exe, "-q", "-c", "--block-size=1MiB"], input=data, check=True, capture_output=True).stdout
+                how = "python tarfile, then xz --block-size=1MiB"
+            else:
+                # The zstd CLI writes one frame per input, so each 1 MiB of
+                # the tar is compressed alone and the frames are concatenated.
+                frames = [subprocess.run([exe, "-q", "-c", "--check"], input=data[i : i + (1 << 20)], check=True, capture_output=True).stdout for i in range(0, len(data), 1 << 20)]
+                packed = b"".join(frames)
+                how = f"python tarfile, then zstd --check per 1 MiB ({len(frames)} frames)"
+            archive.write_bytes(packed)
+            how += f" ({tool_version([exe, '--version']) or tool})"
+        r.notes.append(f"{ext} written by {how}")
+        results[ext] = volumes_flow(r, ext, [archive])
+    plain.unlink()
+    return {"files_generated": len(tree), "comparison": results}
+
 def drive_tar_links_and_stray_part(r: Run) -> dict:
     """A hard link made as a copy (the FAT32 and exFAT path) next to a file of
     another run's at its part name, then a `.tar.001` set with a stray part."""
@@ -1445,9 +1807,10 @@ def drive_tar_links_and_stray_part(r: Run) -> dict:
 
 def drive_held_extract(r: Run) -> dict:
     """An archive opened and renamed away at once, then extracted through the
-    open handle while it is kept. A run killed mid-way is refused when run
-    again, with nothing touched and a stranger's file at the old name; an
-    extraction in place is refused. Nothing may read or delete by the name."""
+    open handle: kept, and in place (cut and emptied through the handle). A
+    run killed mid-way is taken up when handed the same file, with a
+    stranger's file at the old name, and refused with nothing touched when
+    handed a copy. Nothing may read or delete by the name."""
     drv = str(held_driver())
     make_tree(r.src)
     r.save("source-manifest.txt", manifest(r.src))
@@ -1463,50 +1826,84 @@ def drive_held_extract(r: Run) -> dict:
     def side_files(archive: Path) -> list:
         return progress_files(archive)
 
+    def no_progress(progress: Path) -> bool:
+        return not any((progress / n).exists() for n in ("journal", "tail", "folders", "identity"))
+
+    def state(proc) -> str:
+        try:
+            return json.loads(proc.stdout.strip().splitlines()[-1]).get("state", "")
+        except (ValueError, IndexError):
+            return ""
+
+    comparisons = {}
+
     # A clean run, keeping the archive.
     archive, moved, progress, out, how, sha = setup("clean")
     r.notes.append(f"archives written by {how}")
     r.run("open, rename away, extract held, keep it", [drv, archive, moved, progress, out], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
     r.check("nothing recreated the archive's old name", not archive.exists())
     r.check("the held archive is kept byte for byte", moved.exists() and sha256_file(moved) == sha)
-    r.check("no progress files left, none next to the name", not (progress / "journal").exists() and side_files(archive) == [], side_files(archive))
+    r.check("no progress files left, none next to the name", no_progress(progress) and side_files(archive) == [], side_files(archive))
     cmp = compare_trees(r.src, out)
-    r.check("output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    comparisons["keep"] = cmp
+    r.check("kept: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
     r.save("output-manifest.txt", manifest(out))
 
-    # Killed mid-way, then run again with a decoy at the old name.
+    # A clean run in place: the held file is cut and emptied, not deleted.
+    archive, moved, progress, out, _, sha = setup("in-place")
+    r.run("open, rename away, extract held in place", [drv, archive, moved, progress, out, "--in-place"], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
+    r.check("in place: nothing recreated the archive's old name", not archive.exists())
+    r.check("in place: the held file is emptied through its handle", moved.exists() and moved.stat().st_size == 0, moved.stat().st_size if moved.exists() else None)
+    r.check("in place: no progress files left, none next to the name", no_progress(progress) and side_files(archive) == [])
+    cmp = compare_trees(r.src, out)
+    comparisons["in-place"] = cmp
+    r.check("in place: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+
+    # Killed mid-way in place, then taken up with a decoy at the old name.
     archive, moved, progress, out, _, sha = setup("crash")
+    size = archive.stat().st_size
     crash = {"HATCHZIP_BATCH_ENTRIES": "2", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "2"}
-    first = r.run("held run killed after the 3rd journal write", [drv, archive, moved, progress, out], env_extra=crash, expect="nonzero")
+    first = r.run("held in-place run killed after the 3rd journal write", [drv, archive, moved, progress, out, "--in-place"], env_extra=crash, expect="nonzero")
     r.check("the run was killed, not finished", first.returncode != 0, first.returncode)
-    r.check("the journal is in the run's own progress folder", (progress / "journal").exists())
+    r.check("the journal and identity are in the run's own progress folder", (progress / "journal").exists() and (progress / "identity").exists())
     r.check("nothing next to the old name", side_files(archive) == [], side_files(archive))
-    r.check("the held archive is unchanged after the crash", sha256_file(moved) == sha)
+    cut = moved.stat().st_size
+    r.check("the held archive was cut through its handle", 0 < cut < size, {"before": size, "after": cut})
     if (progress / "journal").exists():
         r.save("journal-after-crash.json", (progress / "journal").read_text())
+        r.save("identity-after-crash.json", (progress / "identity").read_text())
     decoy = b"a stranger's file at the archive's old name\n"
     archive.write_bytes(decoy)
-    before = {p: sha256_file(p) for p in (moved, archive, progress / "journal", progress / "tail") if p.exists()}
-    before_out = manifest(out) if out.exists() else ""
-    second = r.run("run again: refused, a held run is not continued yet", [drv, archive, moved, progress, out], expect="nonzero")
-    r.check("the refusal says why", "cannot yet continue" in second.stdout, second.stdout.strip()[-300:])
-    after = {p: sha256_file(p) for p in before}
-    r.check("the refusal touched nothing: archive, decoy, journal", after == before)
-    r.check("the refusal touched no output", (manifest(out) if out.exists() else "") == before_out)
 
-    # In place is refused before anything is written.
-    archive, moved, progress, out, _, sha = setup("in-place")
-    third = r.run("ask for an extraction in place: refused", [drv, archive, moved, progress, out, "--in-place"], expect="nonzero")
-    r.check("the refusal says why", "while keeping it" in third.stdout, third.stdout.strip()[-300:])
-    r.check("the held archive is unchanged", sha256_file(moved) == sha)
-    r.check("no journal was written", not (progress / "journal").exists())
-    return {"comparison": cmp}
+    # Handed a copy: another file number, refused with nothing touched.
+    copy = r.work / "copy-of-the-cut-archive.bin"
+    shutil.copyfile(moved, copy)
+    before = {p: sha256_file(p) for p in (moved, copy, archive, progress / "journal", progress / "tail", progress / "identity") if p.exists()}
+    before_out = manifest(out) if out.exists() else ""
+    refused = r.run("handed a copy of the archive: refused", [drv, archive, copy, progress, out], expect="nonzero")
+    r.check("the refusal names the file number", "is not the file this extraction began on" in refused.stdout and "file number" in refused.stdout, refused.stdout.strip()[-300:])
+    r.check("the refusal touched nothing: archive, copy, decoy, journal", {p: sha256_file(p) for p in before} == before)
+    r.check("the refusal touched no output", (manifest(out) if out.exists() else "") == before_out)
+    copy.unlink()
+
+    # Handed the file it began on: resumed and finished in place.
+    second = r.run("handed the same file: resumed", [drv, archive, moved, progress, out])
+    r.check("the run says it resumed", state(second) == "resumed", second.stdout.strip()[-300:])
+    r.check("resumed: the held file is emptied through its handle", moved.stat().st_size == 0, moved.stat().st_size)
+    r.check("resumed: the decoy at the old name is untouched", archive.read_bytes() == decoy)
+    r.check("resumed: no progress files left, none next to the name", no_progress(progress) and side_files(archive) == [])
+    cmp = compare_trees(r.src, out)
+    comparisons["crash-resume"] = cmp
+    r.check("resumed: output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    return {"comparison": comparisons}
 
 
 DRIVERS = {
+    "gui-split-parts": drive_gui_split_parts,
     "held-extract": drive_held_extract,
     "split-across-dirs": drive_split_across_dirs,
     "gui-pack-resume": drive_gui_pack,
+    "gui-name-encoding": drive_gui_names,
     "zip-extract": drive_zip,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,
@@ -1516,6 +1913,8 @@ DRIVERS = {
     "7z-solid-single-block": drive_7z_single_block,
     "rar-skip-damaged": drive_rar_skip_damaged,
     "tar-links-and-stray-part": drive_tar_links_and_stray_part,
+    "rar-extract": drive_rar_extract,
+    "tar-compressed-extract": drive_tar_compressed_extract,
 }
 
 
@@ -1535,7 +1934,7 @@ def cmd_drive(args) -> None:
             }
         )
     if args.feature in GUI_FEATURES:
-        require_gui_driver()
+        require_gui_driver(args.feature)
     elif args.feature in HELD_FEATURES:
         require_held_driver()
     else:

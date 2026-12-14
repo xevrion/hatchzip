@@ -7,8 +7,10 @@ export global Messages {
     public function shell-files() -> string { return @tr("Show in the file manager's context menu"); }
     public function shell-finder() -> string { return @tr("Show in the Finder context menu"); }
     public function open-archive-title() -> string { return @tr("Open archive"); }
-    public function select-rar-volume(name: string) -> string { return @tr("Select RAR volume {}", name); }
-    public function rar-volume-needed(name: string) -> string { return @tr("RAR volume {} is still missing. Reopen the archive to try again.", name); }
+    public function select-part(name: string) -> string { return @tr("Select part {}", name); }
+    public function part-needed(name: string) -> string { return @tr("Part {} is still missing. Reopen the archive to try again.", name); }
+    public function part-wrong-file(picked: string, name: string) -> string { return @tr("The file {} is not part {}. Reopen the archive and select that part.", picked, name); }
+    public function part-not-found(name: string) -> string { return @tr("The archive does not read whole without part {}. If it has that part, reopen the archive and select it.", name); }
     public function archives-filter() -> string { return @tr("Archives"); }
     public function all-files-filter() -> string { return @tr("All files"); }
     public function destination-title() -> string { return @tr("Select destination folder"); }
@@ -31,7 +33,11 @@ export global Messages {
     public function inside-count-remove(n: int, count: string) -> string { return @tr("Extract and remove {} archive inside" | "Extract and remove {} archives inside" % n, count); }
     public function inside-partial() -> string { return @tr("Only the files this run wrote were checked for archives."); }
     public function waiting-disk() -> string { return @tr("Waiting for disk"); }
+    public function waiting-space(more: string) -> string { return @tr("Waiting for free space: free {} more to continue. Progress is saved.", more); }
     public function drag-too-large(size: string) -> string { return @tr("Up to {} can be dragged out at once. Use Extract selected… for more.", size); }
+    public function drag-no-space-where(folder: string) -> string { return @tr("The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one.", folder); }
+    public function destination-missing(path: string) -> string { return @tr("The default destination folder {} is not available. Connect its drive or choose another folder.", path); }
+    public function destination-missing-settings(path: string) -> string { return @tr("The default destination folder {} is not available. Connect its drive or choose another folder in Settings.", path); }
     public function pack-folder-title() -> string { return @tr("Select a folder to pack"); }
     public function pack-save-title() -> string { return @tr("Save the archive as"); }
     public function pack-folder-changed() -> string { return @tr("The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."); }
@@ -39,7 +45,10 @@ export global Messages {
     public function pack-files(size: string, number: string, n: int) -> string { return @tr("{} in {} file" | "{} in {} files" % n, size, number); }
     public function pack-left(number: string, n: int) -> string { return @tr("{} file is still in the folder." | "{} files are still in the folder." % n, number); }
     public function pack-both(number: string, n: int) -> string { return @tr("{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name." | "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names." % n, number); }
+    public function names-unreadable() -> string { return @tr("The file names can't be read in that encoding, so they are still shown as before."); }
     public function drag-busy() -> string { return @tr("Entries dragged out of the archive are still being extracted. Try again when they are done."); }
+    public function open-entry-failed() -> string { return @tr("Could not open a temporary copy. The archive was not changed."); }
+    public pure function open-entry-preparing() -> string { return @tr("Preparing a temporary copy…"); }
 
     public function reading-archive(percent: int) -> string { return @tr("Reading archive… {}%", percent); }
     public function archive-kind(name: string) -> string { return @tr("{} archive", name); }
@@ -90,6 +99,9 @@ export global Messages {
     public function queue-all(of: int) -> string { return @tr("All {} archives completed.", of); }
     public function queue-waiting(at: int, of: int, left: int) -> string { return @tr("Archive {} of {}. 1 more archive has not started." | "Archive {} of {}. {} more archives have not started." % left, at, of, left); }
     public function queue-rest(names: string) -> string { return @tr("Not started: {}.", names); }
+    public function queue-ended(done: int, of: int) -> string { return @tr("{} of {} archive completed." | "{} of {} archives completed." % of, done, of); }
+    public function queue-not-handed-over(names: string) -> string { return @tr("{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done.", names); }
+    public function queue-stopped(names: string) -> string { return @tr("Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped.", names); }
 
     public function replace-question(file: string, folder: string) -> string { return @tr("'{}' already exists in {}.", file, folder); }
     public function replace-instructions(removing: bool) -> string { return removing ? @tr("Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name.") : @tr("Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."); }

@@ -2439,10 +2439,17 @@ pub fn restore(
             mtime: own.mtime.map(|secs| (secs, 0)),
         }))
         .collect();
-    if !journal.adopted
-        && let Err(e) = crate::folders::apply(&folders, &places.source)
-    {
-        warning.get_or_insert(format!("{e:#}"));
+    if !journal.adopted {
+        match crate::folders::apply(&folders, &places.source) {
+            Ok(kept) => {
+                if let Some(w) = crate::folders::refused_warning(&kept, &places.source) {
+                    warning.get_or_insert(w);
+                }
+            }
+            Err(e) => {
+                warning.get_or_insert(format!("{e:#}"));
+            }
+        }
     }
     forget(&places)?;
     Ok(RestoreOutcome::Finished(Restored {

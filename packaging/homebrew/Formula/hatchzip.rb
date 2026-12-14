@@ -1,5 +1,10 @@
 # The command line tool from the prebuilt release tarballs, for the tap
 # xevrion/homebrew-tap. The desktop app is the cask in ../Casks.
+#
+# The release build includes UnRAR's C++ source for RAR support, under its
+# own license, so LICENSE-UNRAR goes into the keg next to the MIT and Apache
+# texts. No libstdc++ dependency: on Linux the binary is static (musl, with
+# libstdc++ linked in), and on macOS it uses the system's libc++.
 class Hatchzip < Formula
   desc "Extract huge archives in place, needing free space only for the contents"
   homepage "https://hatchzip.dev"
@@ -34,6 +39,7 @@ class Hatchzip < Formula
 
   def install
     bin.install "hatchzip"
+    prefix.install "LICENSE-MIT", "LICENSE-APACHE", "LICENSE-UNRAR"
     bin.install_symlink "hatchzip" => "hz"
     man1.install "man/hatchzip.1"
     man1.install_symlink "hatchzip.1" => "hz.1"

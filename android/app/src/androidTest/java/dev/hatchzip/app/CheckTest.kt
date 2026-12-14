@@ -79,7 +79,7 @@ class CheckTest {
             Device.screenshot(shot)
 
             step = "back"
-            assertTrue("No Back button", Device.click(By.text("Back")))
+            assertTrue("No back arrow", Device.click(By.desc("Back")))
             assertNotNull(ui.wait(Until.findObject(By.text("Pick an archive")), 10_000))
             // Leaving without a run gives back the grant the pick took.
             val deadline = System.currentTimeMillis() + 5_000
