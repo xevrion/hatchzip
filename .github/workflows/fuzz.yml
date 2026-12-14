@@ -63,13 +63,16 @@ jobs:
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       # cc-rs reads these for UnRAR's C++ build; the other targets keep the
-      # default compiler for their C code.
+      # default compiler for their C code. unrar-ng-sys asks for libc++
+      # whenever the compiler accepts the flag, which clang does even where
+      # libc++ isn't installed; the flags here come last, so libstdc++, which
+      # the release builds use, wins.
       - if: matrix.target == 'rar'
         run: |
           {
             echo "CC=clang"
             echo "CXX=clang++"
-            echo "CXXFLAGS=-fsanitize=address -fsanitize=fuzzer-no-link"
+            echo "CXXFLAGS=-stdlib=libstdc++ -fsanitize=address -fsanitize=fuzzer-no-link"
           } >> "$GITHUB_ENV"
       # -max_len matches MAX_INPUT in fuzz/src/lib.rs. An input that takes
       # over a minute is a hang. Decoders allocate the dictionary an archive
