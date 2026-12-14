@@ -961,18 +961,7 @@ impl Format for SevenZ {
 
     fn restarts(&self, unit: &Unit, budget: &mut lzma2::Budget) -> Option<BlockRestarts> {
         let block = self.archive.blocks.get(unit.key)?;
-        let index = *self
-            .archive
-            .stream_map
-            .block_first_pack_stream_index()
-            .get(unit.key)?;
-        let packed = self
-            .archive
-            .pack_sizes()
-            .iter()
-            .skip(index)
-            .take(packed_streams(block))
-            .fold(0u64, |sum, &size| sum.saturating_add(size));
+        let packed = self.packed_len(unit.key)?;
         // A block a run is half way through may have lost its start, so it
         // is followed from where the run stopped, and that point counts as
         // one of its restart points.
@@ -1019,6 +1008,24 @@ impl Format for SevenZ {
 }
 
 impl SevenZ {
+    /// The packed bytes of block `key`, all its packed streams together.
+    fn packed_len(&self, key: usize) -> Option<u64> {
+        let block = self.archive.blocks.get(key)?;
+        let index = *self
+            .archive
+            .stream_map
+            .block_first_pack_stream_index()
+            .get(key)?;
+        Some(
+            self.archive
+                .pack_sizes()
+                .iter()
+                .skip(index)
+                .take(packed_streams(block))
+                .fold(0u64, |sum, &size| sum.saturating_add(size)),
+        )
+    }
+
     /// Where in `s`, the LZMA2 data of `unit`'s block, a resumed run stopped
     /// (`Some(None)` if it did not stop in this block), or `None` if the
     /// journal's point does not lie in it.
@@ -1122,12 +1129,40 @@ struct SevenZWorker<'a> {
     threads: u32,
 }
 
+impl SevenZWorker<'_> {
+    /// The threads `unit`'s block is decoded on. lzma-rust2's LZMA2 decoder
+    /// on several threads reads on and decodes ahead of what it hands out
+    /// for as long as its threads keep up, and holds all of it: a block of
+    /// 256 MiB of zeros, written by 7-Zip on 4 threads with a dictionary
+    /// reset every 4 MiB, took 415 MB, and a run of output between two
+    /// resets, all of a block written on one thread, is decoded whole into
+    /// memory before any of it is handed out. So only a block whose packed and decoded bytes,
+    /// times the blocks decoded at once, fit in
+    /// `platform::DECODE_AHEAD_BYTES` gets several; a larger one is decoded
+    /// on one thread, which holds its dictionary and a buffer.
+    fn threads_for(&self, unit: &Unit) -> u32 {
+        if self.threads < 2 {
+            return self.threads;
+        }
+        let at_once = (crate::engine::cores() / self.threads as usize).max(1) as u64;
+        let held = unit
+            .size()
+            .saturating_add(self.fmt.packed_len(unit.key).unwrap_or(u64::MAX))
+            .saturating_mul(at_once);
+        if held <= crate::platform::DECODE_AHEAD_BYTES {
+            self.threads
+        } else {
+            1
+        }
+    }
+}
+
 impl Worker for SevenZWorker<'_> {
     /// sevenz-rust2 decodes LZMA2 on several threads when it is given more
     /// than one, and lzma-rust2 then reads the chunk headers ahead of the
     /// output, failing as soon as it meets one that is not valid.
     fn decodes_ahead(&self, unit: &Unit) -> bool {
-        self.threads >= 2
+        self.threads_for(unit) >= 2
             && self.fmt.archive.blocks.get(unit.key).is_some_and(|b| {
                 b.coders
                     .iter()
@@ -1146,7 +1181,7 @@ impl Worker for SevenZWorker<'_> {
             return Err(PasswordNeeded.into());
         }
         let decoder = BlockDecoder::new(
-            self.threads,
+            self.threads_for(unit),
             unit.key,
             &self.fmt.archive,
             &self.fmt.password,

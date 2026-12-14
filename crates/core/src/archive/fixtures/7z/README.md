@@ -37,6 +37,18 @@ the bytes from that point on, and compare. If a fixture is regenerated with
 another 7-Zip version, the offsets the tests assert may move; the table is
 what 26.05 wrote.
 
+## Blocks too large to decode ahead
+
+`crates/core/tests/sevenz_memory.rs` decodes these two with a worker given
+four threads and counts the memory taken. Each holds `game/zeros.bin`,
+268,435,456 zero bytes, in one LZMA2 block with a 1 MiB dictionary. They
+were made with `7zz` 26.06 (arm64).
+
+| File | 7-Zip switches | Size | Restart points |
+|---|---|---|---|
+| `zeros-one-piece.7z` | `-m0=lzma2:d=1m -mmt=1` | 39,329 B | None |
+| `zeros-blocks.7z` | `-m0=lzma2:d=1m:c=4m -mmt=4` | 44,143 B | One every 4 MiB of output |
+
 ## Blocks to damage
 
 `solid-lzma2.7z`, `solid-copy.7z` and `solid-deflate.7z` hold the same six
