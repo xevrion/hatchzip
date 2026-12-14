@@ -814,6 +814,13 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
+      # The release notes are the tag's own section of CHANGELOG.md.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: notes
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
       - name: publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -836,8 +843,21 @@ jobs:
               fi
             done
           else
-            # The support line goes first; gh puts the generated notes after it.
-            gh release create "$TAG" dist/* --generate-notes --notes "$SUPPORT" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
+            # The version's section of CHANGELOG.md, from its `## [x.y.z]`
+            # heading to the next one, with the support line first. A tag
+            # with no section gets GitHub's generated list of pull requests
+            # after the support line instead.
+            notes="$RUNNER_TEMP/notes.md"
+            awk -v head="## [${TAG#v}]" '
+              index($0, "## [") == 1 { if (on) exit; on = (index($0, head) == 1); next }
+              on
+            ' notes/CHANGELOG.md > "$notes.body"
+            if grep -q '[^[:space:]]' "$notes.body"; then
+              { echo "$SUPPORT"; cat "$notes.body"; } > "$notes"
+              gh release create "$TAG" dist/* --notes-file "$notes" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
+            else
+              gh release create "$TAG" dist/* --generate-notes --notes "$SUPPORT" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
+            fi
           fi
       # The AUR, winget, Homebrew, Scoop, Chocolatey and Snap manifests for
       # this release, rewritten from the .sha256 files above and uploaded as
