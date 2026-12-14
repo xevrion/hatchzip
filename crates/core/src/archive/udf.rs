@@ -53,6 +53,8 @@ pub(crate) struct Folder {
     blocks: Option<Vec<u32>>,
     /// The allocation descriptors giving its data, in order.
     ads: Vec<Ad>,
+    /// Blocks recorded by descriptors past its data, which a cut frees.
+    beyond: u64,
     size: u64,
 }
 
@@ -99,8 +101,11 @@ pub(crate) fn without(
         while off + 38 <= old.len() {
             let iu_len = le16(&old[off + 36..]) as usize;
             let total = (38 + iu_len + old[off + 19] as usize).next_multiple_of(4);
+            // The last record's padding may lie past the folder, as `scan`
+            // allows.
             let rec = old
-                .get(off..off + total)
+                .get(off..(off + total).min(old.len()))
+                .filter(|r| r.len() >= total - 3)
                 .ok_or_else(|| damaged("a UDF folder record runs past its folder"))?;
             if !gone.contains(&Fid { folder: index, off }) {
                 let mut rec = rec.to_vec();
@@ -156,17 +161,17 @@ fn resize(
         _ => (208, 72),
     };
     patches.push((e + 56, size.to_le_bytes().to_vec()));
-    // An extended entry's object size is its data's while it has no
-    // streams.
-    if ea_at == 208 && le64(&d[64..]) == folder.size {
-        patches.push((e + 64, size.to_le_bytes().to_vec()));
+    // An extended entry's object size counts its streams' data too.
+    if ea_at == 208 {
+        let object = le64(&d[64..]).saturating_sub(folder.size - size);
+        patches.push((e + 64, object.to_le_bytes().to_vec()));
     }
     let mut holders = vec![e];
     if folder.ads.is_empty() {
         patches.push((e + ea_at + 4, (size as u32).to_le_bytes().to_vec()));
     } else {
         let mut start = 0;
-        let mut freed = 0;
+        let mut freed = folder.beyond;
         let mut cut = None;
         for (i, ad) in folder.ads.iter().enumerate() {
             let (kind, n) = (ad.raw_len >> 30, (ad.raw_len & 0x3FFF_FFFF) as u64);
@@ -185,6 +190,15 @@ fn resize(
         let ad = folder.ads[i];
         let raw = (ad.raw_len & 0xC000_0000) | keep as u32;
         patches.push((ad.at, raw.to_le_bytes().to_vec()));
+        // An extended descriptor also has a recorded and an information
+        // length, neither past the extent.
+        if ad.step == 20 {
+            let x = read_at(reader, ad.at, 20, len)?;
+            for at in [4, 8] {
+                let n = le32(&x[at..]).min(keep as u32);
+                patches.push((ad.at + at as u64, n.to_le_bytes().to_vec()));
+            }
+        }
         // A folder left with nothing, not even its parent record, keeps no
         // extent at all.
         let end = if keep == 0 { ad.at } else { ad.at + ad.step };
@@ -416,6 +430,11 @@ pub(crate) fn scan(
             continue;
         }
         let dir = Entry::read(reader, &volume, part, block, len, metadata_end)?;
+        // Kept for restore, so they count with the files' extents.
+        all_extents += dir.extents.len();
+        if all_extents > MOST_ALL_EXTENTS {
+            bail!(damaged("its folders have too many extents"));
+        }
         let (data, map) = dir.data(reader, len, budget)?;
         let folder = folders.len();
         folders.push(Folder {
@@ -423,6 +442,7 @@ pub(crate) fn scan(
             map: map.clone(),
             blocks: dir.embedded.is_none().then(|| dir.blocks.clone()),
             ads: dir.ads.clone(),
+            beyond: dir.beyond,
             size: data.len() as u64,
         });
         for &(at, n) in &dir.extents {
@@ -642,8 +662,10 @@ struct Entry {
     at: u64,
     /// The block each of `extents` starts at.
     blocks: Vec<u32>,
-    /// Every allocation descriptor giving data, in order.
+    /// A folder's allocation descriptors giving data, in order, and the
+    /// blocks those past its data record.
     ads: Vec<Ad>,
+    beyond: u64,
 }
 
 impl Entry {
@@ -687,6 +709,7 @@ impl Entry {
             at,
             blocks: Vec::new(),
             ads: Vec::new(),
+            beyond: 0,
         };
         if ad_kind == 3 {
             let mut bytes = ads;
@@ -735,8 +758,11 @@ impl Entry {
                     (holder, list_at, lad_at) = (at, at + 24, at + 20);
                     continue 'lists;
                 }
-                // Only a folder's are kept: restore rewrites no other.
-                if file_type == 4 {
+                let take = n.min(left);
+                // Only a folder's are kept, which restore rewrites, and of
+                // those past its data only how many blocks they record, so
+                // a long chain of them costs no memory.
+                if file_type == 4 && take > 0 {
                     entry.ads.push(Ad {
                         at: list_at + (i - step) as u64,
                         raw_len,
@@ -745,8 +771,9 @@ impl Entry {
                         lad_at,
                         step: step as u64,
                     });
+                } else if file_type == 4 && kind == 0 {
+                    entry.beyond += n.div_ceil(SECTOR);
                 }
-                let take = n.min(left);
                 if take > 0 {
                     let at = if kind == 0 {
                         volume.place(p, block, take)?

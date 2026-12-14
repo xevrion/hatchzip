@@ -326,16 +326,41 @@ fn fid(chars: u8, name: &[u8], block: u32, location: u32) -> Vec<u8> {
     f
 }
 
-/// A file entry: a folder (4) or file (5) whose data is one short extent,
-/// or a folder's one a block, so a restore has several to cut. `embedded`
-/// data is kept in the entry itself instead.
+/// How a UDF image's entries are written.
+#[derive(Default, Clone, Copy)]
+struct Udf {
+    /// Each folder's records lie in its file entry.
+    embed: bool,
+    /// The files' data lies in the reverse order of their names, so the
+    /// records a restore takes out come first in their folder and the
+    /// rest move up.
+    reversed: bool,
+    /// Extended file entries with long allocation descriptors, as UDF 2.50
+    /// writes them.
+    extended: bool,
+    /// A folder of more than two blocks lists the rest of its extents in a
+    /// continuation (`AED`) of its own.
+    continued: bool,
+}
+
+/// A file entry: a folder (4) or file (5) whose data is one extent, or a
+/// folder's one a block, so a restore has several to cut. `embedded` data
+/// is kept in the entry itself instead. With `aed`, the block for a
+/// continuation, returned with the entry.
 fn file_entry(
     kind: u8,
     size: usize,
     data_block: u32,
     block: u32,
     embedded: Option<&[u8]>,
-) -> Vec<u8> {
+    opts: Udf,
+    aed: Option<u32>,
+) -> (Vec<u8>, Option<Vec<u8>>) {
+    let (id, ea, mtime, recorded) = match opts.extended {
+        true => (266, 208, 92, 72),
+        false => (261, 168, 84, 64),
+    };
+    let ads_at = ea + 8;
     let mut e = vec![0u8; SECTOR];
     e[20..22].copy_from_slice(&le16(4));
     e[24..26].copy_from_slice(&le16(1));
@@ -345,60 +370,86 @@ fn file_entry(
     e[44..48].copy_from_slice(&le32(perms));
     e[48..50].copy_from_slice(&le16(1));
     e[56..64].copy_from_slice(&(size as u64).to_le_bytes());
-    e[64..72].copy_from_slice(&(size.div_ceil(SECTOR) as u64).to_le_bytes());
+    if opts.extended {
+        e[64..72].copy_from_slice(&(size as u64).to_le_bytes());
+    }
+    let blocks = if embedded.is_some() {
+        0
+    } else {
+        size.div_ceil(SECTOR)
+    };
+    e[recorded..recorded + 8].copy_from_slice(&(blocks as u64).to_le_bytes());
     let time = [0x00, 0x10, 0xE8, 0x07, 3, 1, 12, 0, 0, 0, 0, 0];
-    e[84..96].copy_from_slice(&time);
-    let ad = match embedded {
+    e[mtime..mtime + 12].copy_from_slice(&time);
+    let step = if opts.extended { 16 } else { 8 };
+    let ad = |n: u32, block: u32| {
+        let mut a = vec![0u8; step];
+        a[0..4].copy_from_slice(&le32(n));
+        a[4..8].copy_from_slice(&le32(block));
+        a
+    };
+    let mut continuation = None;
+    let list = match embedded {
         Some(bytes) => {
             e[34] = 3;
-            e[176..176 + bytes.len()].copy_from_slice(bytes);
-            bytes.len()
+            bytes.to_vec()
         }
         None if size > 0 => {
+            e[34] = u8::from(opts.extended);
             let piece = if kind == 4 { SECTOR } else { size };
-            let mut at = 176;
-            for (n, start) in (0..size).step_by(piece).enumerate() {
-                let n_bytes = piece.min(size - start);
-                let block = data_block + (start / SECTOR) as u32;
-                e[at..at + 4].copy_from_slice(&le32(n_bytes as u32));
-                e[at + 4..at + 8].copy_from_slice(&le32(block));
-                at += 8;
-                assert!(n < 100, "a folder too large for its entry");
+            let all: Vec<Vec<u8>> = (0..size)
+                .step_by(piece)
+                .map(|start| {
+                    let n = piece.min(size - start) as u32;
+                    ad(n, data_block + (start / SECTOR) as u32)
+                })
+                .collect();
+            match aed {
+                Some(at) => {
+                    let mut c = vec![0u8; SECTOR];
+                    let rest = all[2..].concat();
+                    c[20..24].copy_from_slice(&le32(rest.len() as u32));
+                    c[24..24 + rest.len()].copy_from_slice(&rest);
+                    tag(&mut c, 258, at, 8 + rest.len());
+                    continuation = Some(c);
+                    let mut list = all[..2].concat();
+                    list.extend(ad((3 << 30) | SECTOR as u32, at));
+                    list
+                }
+                None => all.concat(),
             }
-            at - 176
         }
-        None => 0,
+        None => Vec::new(),
     };
-    e[172..176].copy_from_slice(&le32(ad as u32));
-    tag(&mut e, 261, block, 176 + ad - 16);
-    e
+    assert!(
+        ads_at + list.len() <= SECTOR,
+        "a folder too large for its entry"
+    );
+    e[ads_at..ads_at + list.len()].copy_from_slice(&list);
+    e[ea + 4..ea + 8].copy_from_slice(&le32(list.len() as u32));
+    tag(&mut e, id, block, ads_at + list.len() - 16);
+    (e, continuation)
 }
 
 /// A UDF image of `files`: the recognition sequence, an anchor at 256 and
 /// one physical partition holding the file set, the entries, the folders
 /// and then the data.
 fn udf_of(files: &Files) -> Vec<u8> {
-    udf_at(files, 260, &[], false, false)
+    udf_at(files, 260, &[], Udf::default())
 }
 
 /// [`udf_of`] with symbolic links, each a path and the bytes of its
 /// target. Their data lies after the files', as hdiutil writes it.
 fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    udf_at(files, 260, links, false, false)
+    udf_at(files, 260, links, Udf::default())
 }
 
 /// [`udf_with_links`] with its partition at sector `partition`. One starting
-/// below 256 must end there too, past what the anchor needs. With `embed`,
-/// each folder's records lie in its file entry. With `reversed`, the files'
-/// data lies in the reverse order of their names, so the records a restore
-/// takes out come first in their folder and the rest move up.
-fn udf_at(
-    files: &Files,
-    partition: usize,
-    links: &[(&str, Vec<u8>)],
-    embed: bool,
-    reversed: bool,
-) -> Vec<u8> {
+/// below 256 must end there too, past what the anchor needs.
+fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)], opts: Udf) -> Vec<u8> {
+    let Udf {
+        embed, reversed, ..
+    } = opts;
     let dirs: Vec<String> = folders_of(files).into_iter().collect();
     let entries: Vec<(String, bool)> = dirs
         .iter()
@@ -436,6 +487,14 @@ fn udf_at(
     }
     contents.extend(file_contents);
     contents.extend(links.iter().map(|(p, d)| (p.to_string(), d.clone())));
+    // Continuations lie with the entries, in front of all data.
+    let mut aed_block = BTreeMap::new();
+    for (path, data) in contents.iter().take(dirs.len()) {
+        if opts.continued && !embed && data.len().div_ceil(SECTOR) > 2 {
+            aed_block.insert(path.clone(), next);
+            next += 1;
+        }
+    }
     for (n, (path, data)) in contents.iter().enumerate() {
         if embed && n < dirs.len() {
             data_block.insert(path.clone(), entry_block[path.as_str()]);
@@ -447,10 +506,11 @@ fn udf_at(
     for (path, data) in contents.iter_mut().take(dirs.len()) {
         *data = dir_bytes(path, data_block[path.as_str()]);
         assert!(
-            !embed || data.len() <= SECTOR - 176,
+            !embed || data.len() <= SECTOR - 216,
             "{path} doesn't fit its entry"
         );
     }
+
     let blocks = next as usize;
     assert!(
         partition > 256 || partition + blocks <= 256,
@@ -504,8 +564,20 @@ fn udf_at(
             _ => 5,
         };
         let embedded = (embed && is_dir).then_some(data.as_slice());
-        let entry = file_entry(kind, data.len(), data_block[path], block, embedded);
+        let aed = aed_block.get(path).copied();
+        let (entry, continuation) = file_entry(
+            kind,
+            data.len(),
+            data_block[path],
+            block,
+            embedded,
+            opts,
+            aed,
+        );
         put(&mut image, (partition + block as usize) * SECTOR, &entry);
+        if let (Some(at), Some(c)) = (aed, continuation) {
+            put(&mut image, (partition + at as usize) * SECTOR, &c);
+        }
         if embedded.is_some() {
             continue;
         }
@@ -557,21 +629,45 @@ fn udf_files_for_old_readers(image: &[u8]) -> BTreeSet<String> {
     let mut stack = vec![(u32_at(fsd, 404), String::new())];
     while let Some((at, prefix)) = stack.pop() {
         let e = block(at);
-        check_tag(e, 261, at);
+        let id = u16::from_le_bytes([e[0], e[1]]);
+        let (ea, recorded) = if id == 266 { (208, 72) } else { (168, 64) };
+        check_tag(e, id, at);
+        assert!(id == 261 || id == 266, "a folder's entry is tag {id}");
         let size = u64::from_le_bytes(e[56..64].try_into().unwrap()) as usize;
-        let (l_ea, l_ad) = (u32_at(e, 168) as usize, u32_at(e, 172) as usize);
+        if id == 266 {
+            let object = u64::from_le_bytes(e[64..72].try_into().unwrap()) as usize;
+            assert_eq!(object, size, "the object size");
+        }
+        let blocks_recorded = u64::from_le_bytes(e[recorded..recorded + 8].try_into().unwrap());
+        let (l_ea, l_ad) = (u32_at(e, ea) as usize, u32_at(e, ea + 4) as usize);
+        let ads_at = ea + 8 + l_ea;
         let crc_len = u16::from_le_bytes([e[10], e[11]]) as usize;
-        assert_eq!(crc_len, 176 + l_ea + l_ad - 16, "the entry's CRC length");
-        let ads = &e[176 + l_ea..176 + l_ea + l_ad];
+        assert_eq!(crc_len, ads_at + l_ad - 16, "the entry's CRC length");
         // The data, and the block each of its sectors lies in.
         let (data, sectors): (Vec<u8>, Vec<u32>) = if e[34] & 7 == 3 {
             assert_eq!(l_ad, size, "embedded records and the folder's size");
-            (ads.to_vec(), vec![at])
+            assert_eq!(blocks_recorded, 0, "blocks recorded");
+            (e[ads_at..ads_at + l_ad].to_vec(), vec![at])
         } else {
+            let step = if e[34] & 7 == 1 { 16 } else { 8 };
+            let mut list = e[ads_at..ads_at + l_ad].to_vec();
             let mut data = Vec::new();
             let mut sectors = Vec::new();
-            for ad in ads.chunks(8) {
-                let (n, b) = (u32_at(ad, 0) as usize, u32_at(ad, 4));
+            let mut i = 0;
+            while i + step <= list.len() {
+                let (raw, b) = (u32_at(&list, i), u32_at(&list, i + 4));
+                i += step;
+                let n = (raw & 0x3FFF_FFFF) as usize;
+                if raw >> 30 == 3 {
+                    // A continuation: its own tag, and the list goes on there.
+                    let c = block(b);
+                    check_tag(c, 258, b);
+                    let l = u32_at(c, 20) as usize;
+                    assert_eq!(u16::from_le_bytes([c[10], c[11]]) as usize, 8 + l);
+                    list = c[24..24 + l].to_vec();
+                    i = 0;
+                    continue;
+                }
                 for s in 0..n.div_ceil(SECTOR) as u32 {
                     data.extend_from_slice(block(b + s));
                     sectors.push(b + s);
@@ -579,6 +675,7 @@ fn udf_files_for_old_readers(image: &[u8]) -> BTreeSet<String> {
                 data.truncate(data.len() - (n.next_multiple_of(SECTOR) - n));
             }
             assert_eq!(data.len(), size, "the extents add up to the folder");
+            assert_eq!(blocks_recorded, sectors.len() as u64, "blocks recorded");
             (data, sectors)
         };
         let mut off = 0;
@@ -691,6 +788,21 @@ fn files_in(dir: &Path) -> Files {
 /// restores the archive, then extracts what the restored archive holds into
 /// a second folder: together the two hold every file, each once.
 fn crash_restore_extract(archive: &Path, files: &Files, after: u32) {
+    crash_restore_extract_by(archive, files, after, Readers::All);
+}
+
+/// Which 7-Zips can read an image even before any restore.
+#[derive(Clone, Copy, PartialEq)]
+enum Readers {
+    All,
+    /// p7zip 17.05 reads no extended file entries.
+    NotP7zip,
+    /// No 7-Zip reads a UDF folder whose extents go on in a continuation.
+    None,
+}
+
+/// [`crash_restore_extract`], with the 7-Zip checks `readers` allows.
+fn crash_restore_extract_by(archive: &Path, files: &Files, after: u32, readers: Readers) {
     let out = archive.parent().unwrap().join("out");
     let after = after.to_string();
     let crashed = extract(
@@ -704,7 +816,8 @@ fn crash_restore_extract(archive: &Path, files: &Files, after: u32) {
     );
     assert!(
         aborted(&crashed),
-        "after-journal#{after} should have crashed"
+        "after-journal#{after} should have crashed: {}",
+        String::from_utf8_lossy(&crashed.stderr)
     );
     let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
     assert_ok(&hatchzip(&["restore", a, "-o", o], &[]));
@@ -726,7 +839,12 @@ fn crash_restore_extract(archive: &Path, files: &Files, after: u32) {
     // 7-Zip, where installed, reads the restored archive as a whole one,
     // and extracting it next to the files already out leaves them alone.
     let done = files_in(&out);
-    for z in sevenzips() {
+    let zs = match readers {
+        Readers::All => sevenzips(),
+        Readers::NotP7zip => vec!["7z".to_string()],
+        Readers::None => Vec::new(),
+    };
+    for z in zs.into_iter().filter(|z| Command::new(z).output().is_ok()) {
         let t = Command::new(&z).args(["t", a]).output().unwrap();
         assert!(
             t.status.success(),
@@ -857,7 +975,16 @@ fn a_udf_image_with_folders_in_their_entries_is_restored() {
     for reversed in [false, true] {
         for after in 1..4 {
             let tmp = TempDir::new().unwrap();
-            let image = udf_at(&files, 260, &[], true, reversed);
+            let image = udf_at(
+                &files,
+                260,
+                &[],
+                Udf {
+                    embed: true,
+                    reversed,
+                    ..Udf::default()
+                },
+            );
             let archive = write(tmp.path(), "game.iso", &image);
             crash_restore_extract(&archive, &files, after);
         }
@@ -869,20 +996,81 @@ fn a_udf_image_with_folders_in_their_entries_is_restored() {
 /// the folder, and the ones kept move into other blocks.
 #[test]
 fn a_udf_folder_restored_from_its_front_keeps_its_records_whole() {
+    let files = many_files();
+    for after in [1, 40, 100] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(
+            tmp.path(),
+            "game.iso",
+            &udf_at(
+                &files,
+                260,
+                &[],
+                Udf {
+                    reversed: true,
+                    ..Udf::default()
+                },
+            ),
+        );
+        crash_restore_extract(&archive, &files, after);
+    }
+}
+
+fn many_files() -> Files {
     let mut files = Files::new();
     for n in 0..120 {
         let name = format!("many/a file with a long name to fill blocks {n:03}.bin");
         files.insert(name, noise(3_000, n));
     }
     files.insert("readme.txt".into(), b"read me\n".to_vec());
+    files
+}
+
+/// The same with extended file entries and long extents, as UDF 2.50
+/// writes them, the records in their entries as well.
+#[test]
+fn a_udf_image_of_extended_entries_is_restored() {
+    let extended = Udf {
+        reversed: true,
+        extended: true,
+        ..Udf::default()
+    };
+    let files = many_files();
     for after in [1, 40, 100] {
         let tmp = TempDir::new().unwrap();
-        let archive = write(
-            tmp.path(),
-            "game.iso",
-            &udf_at(&files, 260, &[], false, true),
-        );
-        crash_restore_extract(&archive, &files, after);
+        let archive = write(tmp.path(), "game.iso", &udf_at(&files, 260, &[], extended));
+        crash_restore_extract_by(&archive, &files, after, Readers::NotP7zip);
+    }
+    let embedded = Udf {
+        embed: true,
+        ..extended
+    };
+    let files = disc_files();
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &udf_at(&files, 260, &[], embedded));
+        crash_restore_extract_by(&archive, &files, after, Readers::NotP7zip);
+    }
+}
+
+/// A folder whose later extents are in a continuation, which a restore
+/// cuts in the entry (after 100) or inside the continuation (after 1 and
+/// 40), in plain and extended entries.
+#[test]
+fn a_udf_folder_continued_in_a_second_list_is_restored() {
+    let files = many_files();
+    for extended in [false, true] {
+        let opts = Udf {
+            reversed: true,
+            extended,
+            continued: true,
+            ..Udf::default()
+        };
+        for after in [1, 40, 100] {
+            let tmp = TempDir::new().unwrap();
+            let archive = write(tmp.path(), "game.iso", &udf_at(&files, 260, &[], opts));
+            crash_restore_extract_by(&archive, &files, after, Readers::None);
+        }
     }
 }
 
@@ -1104,7 +1292,7 @@ fn a_udf_partition_around_the_anchor_is_refused_in_place() {
     files.insert("a.bin".into(), noise(60_000, 4));
     files.insert("b.bin".into(), noise(50_000, 5));
     let tmp = TempDir::new().unwrap();
-    let bytes = udf_at(&files, 40, &[], false, false);
+    let bytes = udf_at(&files, 40, &[], Udf::default());
     let archive = write(tmp.path(), "game.iso", &bytes);
     let out = tmp.path().join("out");
     let refused = extract(&archive, &out, &[]);
