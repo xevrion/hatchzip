@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
@@ -48,19 +49,24 @@ class ExtractionService : Service() {
     /** The wall clock time the notification counts down to, null for no countdown. */
     private var shownEnd: Long? = null
 
-    private val runs get() = (application as HatchZipApp).runs
+    private val app get() = application as HatchZipApp
+    private val runs get() = app.runs
+    private val queue get() = app.queue
+    private var shownPosition = 0
+
+    /** A run is going, or a queue is, which may be between two runs. */
+    private fun busy(): Boolean = runs.state.value?.running == true || queue.state.value?.going == true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PAUSE) {
             Log.i(TAG, "pause from the notification")
-            runs.pause()
+            app.pause()
             return START_NOT_STICKY
         }
         // Called for every startForegroundService, so it comes first: the
         // system ends the app if it does not come within a few seconds.
-        val active = runs.state.value
         try {
             startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } catch (e: IllegalStateException) {
@@ -69,11 +75,11 @@ class ExtractionService : Service() {
             // must not go on without the service, so it is paused, to be
             // continued from the Start screen.
             Log.w(TAG, "could not start in the foreground; pausing the run", e)
-            runs.pause()
+            app.pause()
             stopSelf()
             return START_NOT_STICKY
         }
-        if (active == null || !active.running) {
+        if (!busy()) {
             stop()
             return START_NOT_STICKY
         }
@@ -84,8 +90,8 @@ class ExtractionService : Service() {
         manager().cancel(BootReceiver.NOTIFICATION_ID)
         if (watching == null) {
             watching = scope.launch {
-                runs.state.collect { a ->
-                    if (a == null || !a.running) {
+                combine(runs.state, queue.state) { _, _ -> busy() }.collect { busy ->
+                    if (!busy) {
                         stop()
                         return@collect
                     }
@@ -104,7 +110,7 @@ class ExtractionService : Service() {
      */
     override fun onTimeout(startId: Int, fgsType: Int) {
         Log.i(TAG, "onTimeout fgsType=$fgsType: pausing the run")
-        runs.pause()
+        app.pause()
         stop()
     }
 
@@ -146,10 +152,12 @@ class ExtractionService : Service() {
     private fun refreshNotification() {
         val a = runs.state.value ?: return
         val p = a.progress
+        val position = queue.state.value?.takeIf { it.going }?.position ?: 0
         val end = countdown.update(SystemClock.elapsedRealtime(), System.currentTimeMillis(), p.bytesDone, p.bytesTotal, a.running && !a.pausing)
         val percent = (p.fraction * 100).toInt()
         // Pausing is posted too, once, to take the clock off while the run winds down to its batch boundary.
-        if (percent == shownPercent && p.state == shownState && a.pausing == shownPausing) return
+        if (percent == shownPercent && p.state == shownState && a.pausing == shownPausing && position == shownPosition) return
+        shownPosition = position
         shownPercent = percent
         shownState = p.state
         shownPausing = a.pausing
@@ -170,27 +178,36 @@ class ExtractionService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
-        if (a == null) return builder.setContentTitle(getString(R.string.app_name)).build()
+        // A queue's position, "3 of 12", on every archive of it.
+        val q = queue.state.value?.takeIf { it.going }
+        q?.let { builder.setSubText(getString(R.string.queue_position, it.position, it.total)) }
+        // Between two archives of a queue the next is opened and planned.
+        if (a == null || (q != null && !a.running)) {
+            return builder.setContentTitle(q?.current?.displayName ?: getString(R.string.app_name))
+                .setProgress(0, 0, true)
+                .addAction(pauseAction())
+                .build()
+        }
         val p = a.progress
         shownEnd?.let { builder.setWhen(it).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true) }
         return builder
             .setContentTitle(a.run.displayName)
             .setContentText(resources.appLocale().let { l -> getString(R.string.progress_bytes, formatPercent(p.fraction, l), formatBytes(p.bytesDone, l), formatBytes(p.bytesTotal, l)) })
             .setProgress(1000, (p.fraction * 1000).toInt(), p.bytesTotal <= 0)
-            .addAction(
-                Notification.Action.Builder(
-                    null,
-                    getString(R.string.action_pause),
-                    PendingIntent.getService(
-                        this,
-                        0,
-                        Intent(this, ExtractionService::class.java).setAction(ACTION_PAUSE),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    ),
-                ).build(),
-            )
+            .addAction(pauseAction())
             .build()
     }
+
+    private fun pauseAction(): Notification.Action = Notification.Action.Builder(
+        null,
+        getString(R.string.action_pause),
+        PendingIntent.getService(
+            this,
+            0,
+            Intent(this, ExtractionService::class.java).setAction(ACTION_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        ),
+    ).build()
 
     private fun openApp(): PendingIntent = openApp(this)
 
@@ -238,6 +255,26 @@ class ExtractionService : Service() {
                 .setContentText(text)
                 // The end message can be two sentences, and the engine's
                 // English under it.
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(openApp(context))
+                .build()
+            context.getSystemService(NotificationManager::class.java).notify(END_NOTIFICATION_ID, n)
+        }
+
+        /** Once the last archive of a queue has ended: how many were extracted, and whether any was skipped. */
+        fun showQueueEnd(context: Context, q: Queue) {
+            ensureChannel(context)
+            val res = context.resources
+            val text = if (q.skipped > 0) {
+                res.getQuantityString(R.plurals.queue_end_skipped, q.skipped, q.skipped)
+            } else {
+                res.getQuantityString(R.plurals.queue_end_extracted, q.extracted, q.extracted)
+            }
+            val n = Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_hatchzip)
+                .setContentTitle(context.getString(R.string.queue_finished_title))
+                .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
                 .setAutoCancel(true)
                 .setContentIntent(openApp(context))

@@ -151,4 +151,79 @@
     <string name="pro_failed">Google Play не ответил. Проверьте, что Play Маркет установлен и вы вошли в аккаунт, и повторите попытку.</string>
     <string name="pro_nothing_to_restore">В аккаунте Google, с которым выполнен вход в Play, покупка HatchZip Pro не найдена.</string>
     <string name="pro_no_network">Оплату принимает Google Play. У HatchZip по-прежнему нет разрешения на доступ к интернету.</string>
+
+    <!-- Extracting several archives in a queue -->
+    <string name="queue_position">%1$d из %2$d</string>
+    <string name="queue_going_title">Извлечение: %1$d из %2$d</string>
+    <string name="queue_paused_title">Очередь приостановлена</string>
+    <string name="queue_finished_title">Очередь завершена</string>
+    <string name="queue_ready_text">HatchZip извлекает их один за другим, каждый на месте, в Download/HatchZip. Архив, которому нужен пароль или больше места, чем есть, или который нельзя извлечь здесь, пропускается, и очередь продолжается.</string>
+    <string name="queue_paused_text">Ещё не начатые архивы не тронуты. «Остановить очередь» отпускает их; приостановленное извлечение остаётся на начальном экране.</string>
+    <string name="queue_waiting">Ожидает</string>
+    <string name="queue_opening">Проверка места</string>
+    <string name="queue_extracting">Извлечение, %1$s</string>
+    <string name="queue_item_paused">Приостановлено</string>
+    <string name="queue_extracted">Извлечён</string>
+    <string name="queue_skip_not_archive">Пропущен: это не архив zip, 7z или tar.</string>
+    <string name="queue_skip_split">Пропущен: это часть разделённого архива. Выберите одну часть отдельно, чтобы извлечь весь набор.</string>
+    <string name="queue_skip_unreadable">Пропущен: не удалось открыть.</string>
+    <string name="queue_skip_password">Пропущен: архив защищён паролем. Выберите его отдельно, чтобы ввести пароль.</string>
+    <string name="queue_skip_no_space">Пропущен: нужно ещё %1$s свободного места.</string>
+    <string name="queue_skip_names">Пропущен: одно из имён в нём нельзя использовать здесь. Выберите его отдельно, чтобы увидеть какое.</string>
+    <string name="queue_skip_refused">Пропущен.</string>
+    <string name="queue_skip_stopped">Остановлен. Продолжите или восстановите его с начального экрана.</string>
+    <string name="queue_skip_ended">Продолжен или восстановлен с начального экрана.</string>
+    <string name="queue_stop">Остановить очередь</string>
+    <string name="queue_open">Открыть очередь</string>
+    <string name="queue_pro_title">Несколько архивов сразу</string>
+    <string name="queue_pro_see">Подробнее о Pro</string>
+    <string name="action_cancel">Отмена</string>
+    <plurals name="queue_ready_title">
+        <item quantity="one">%d архив</item>
+        <item quantity="few">%d архива</item>
+        <item quantity="many">%d архивов</item>
+        <item quantity="other">%d архива</item>
+    </plurals>
+    <plurals name="queue_extract">
+        <item quantity="one">Извлечь %d архив</item>
+        <item quantity="few">Извлечь %d архива</item>
+        <item quantity="many">Извлечь %d архивов</item>
+        <item quantity="other">Извлечь %d архива</item>
+    </plurals>
+    <plurals name="queue_left_out">
+        <item quantity="one">%d архив не добавлен: Android позволяет приложению сохранять доступ не более чем к 512 файлам. Выберите его в новой очереди, когда эта завершится.</item>
+        <item quantity="few">%d архива не добавлены: Android позволяет приложению сохранять доступ не более чем к 512 файлам. Выберите их в новой очереди, когда эта завершится.</item>
+        <item quantity="many">%d архивов не добавлены: Android позволяет приложению сохранять доступ не более чем к 512 файлам. Выберите их в новой очереди, когда эта завершится.</item>
+        <item quantity="other">%d архива не добавлены: Android позволяет приложению сохранять доступ не более чем к 512 файлам. Выберите их в новой очереди, когда эта завершится.</item>
+    </plurals>
+    <plurals name="queue_count_extracted">
+        <item quantity="one">%d извлечён</item>
+        <item quantity="few">%d извлечено</item>
+        <item quantity="many">%d извлечено</item>
+        <item quantity="other">%d извлечено</item>
+    </plurals>
+    <plurals name="queue_count_skipped">
+        <item quantity="one">%d пропущен</item>
+        <item quantity="few">%d пропущено</item>
+        <item quantity="many">%d пропущено</item>
+        <item quantity="other">%d пропущено</item>
+    </plurals>
+    <plurals name="queue_end_extracted">
+        <item quantity="one">Извлечён %d архив.</item>
+        <item quantity="few">Извлечено %d архива.</item>
+        <item quantity="many">Извлечено %d архивов.</item>
+        <item quantity="other">Извлечено %d архива.</item>
+    </plurals>
+    <plurals name="queue_end_skipped">
+        <item quantity="one">Пропущен %d архив. Откройте HatchZip, чтобы узнать почему.</item>
+        <item quantity="few">Пропущено %d архива. Откройте HatchZip, чтобы узнать почему.</item>
+        <item quantity="many">Пропущено %d архивов. Откройте HatchZip, чтобы узнать почему.</item>
+        <item quantity="other">Пропущено %d архива. Откройте HatchZip, чтобы узнать почему.</item>
+    </plurals>
+    <plurals name="queue_pro_text">
+        <item quantity="one">Вы выбрали %d архив. Извлечение нескольких архивов подряд входит в HatchZip Pro. Один архив за раз остаётся бесплатным.</item>
+        <item quantity="few">Вы выбрали %d архива. Извлечение нескольких архивов подряд входит в HatchZip Pro. Один архив за раз остаётся бесплатным.</item>
+        <item quantity="many">Вы выбрали %d архивов. Извлечение нескольких архивов подряд входит в HatchZip Pro. Один архив за раз остаётся бесплатным.</item>
+        <item quantity="other">Вы выбрали %d архива. Извлечение нескольких архивов подряд входит в HatchZip Pro. Один архив за раз остаётся бесплатным.</item>
+    </plurals>
 </resources>

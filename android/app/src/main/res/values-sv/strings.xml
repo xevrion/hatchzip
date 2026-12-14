@@ -143,4 +143,63 @@
     <string name="pro_failed">Google Play svarade inte. Kontrollera att Play Butik är installerad och att du är inloggad, och försök sedan igen.</string>
     <string name="pro_nothing_to_restore">Inget köp av HatchZip Pro hittades på Google-kontot som är inloggat i Play.</string>
     <string name="pro_no_network">Google Play tar betalt. HatchZip har fortfarande ingen internetbehörighet.</string>
+
+    <!-- Extracting several archives in a queue -->
+    <string name="queue_position">%1$d av %2$d</string>
+    <string name="queue_going_title">Packar upp %1$d av %2$d</string>
+    <string name="queue_paused_title">Kön är pausad</string>
+    <string name="queue_finished_title">Kön är klar</string>
+    <string name="queue_ready_text">HatchZip packar upp dem ett i taget, vart och ett på plats i Download/HatchZip. Ett arkiv som behöver lösenord eller mer utrymme än det finns, eller som inte kan packas upp här, hoppas över och kön fortsätter.</string>
+    <string name="queue_paused_text">Arkiv som inte har börjat är orörda. Stoppa kön släpper dem; en pausad uppackning finns kvar på startskärmen.</string>
+    <string name="queue_waiting">Väntar</string>
+    <string name="queue_opening">Kontrollerar utrymmet</string>
+    <string name="queue_extracting">Packar upp, %1$s</string>
+    <string name="queue_item_paused">Pausad</string>
+    <string name="queue_extracted">Uppackat</string>
+    <string name="queue_skip_not_archive">Överhoppat: inte ett zip-, 7z- eller tar-arkiv.</string>
+    <string name="queue_skip_split">Överhoppat: en del av ett delat arkiv. Välj en del för sig för att packa upp hela uppsättningen.</string>
+    <string name="queue_skip_unreadable">Överhoppat: det kunde inte öppnas.</string>
+    <string name="queue_skip_password">Överhoppat: det är lösenordsskyddat. Välj det för sig för att ange lösenordet.</string>
+    <string name="queue_skip_no_space">Överhoppat: %1$s mer ledigt utrymme behövs.</string>
+    <string name="queue_skip_names">Överhoppat: ett namn i det kan inte användas här. Välj det för sig för att se vilket.</string>
+    <string name="queue_skip_refused">Överhoppat.</string>
+    <string name="queue_skip_stopped">Stoppat. Fortsätt eller återställ det från startskärmen.</string>
+    <string name="queue_skip_ended">Fortsatt eller återställt från startskärmen.</string>
+    <string name="queue_stop">Stoppa kön</string>
+    <string name="queue_open">Öppna kön</string>
+    <string name="queue_pro_title">Flera arkiv på en gång</string>
+    <string name="queue_pro_see">Visa Pro</string>
+    <string name="action_cancel">Avbryt</string>
+    <plurals name="queue_ready_title">
+        <item quantity="one">%d arkiv</item>
+        <item quantity="other">%d arkiv</item>
+    </plurals>
+    <plurals name="queue_extract">
+        <item quantity="one">Packa upp %d arkiv</item>
+        <item quantity="other">Packa upp %d arkiv</item>
+    </plurals>
+    <plurals name="queue_left_out">
+        <item quantity="one">%d arkiv lämnades utanför: Android låter en app behålla åtkomst till högst 512 filer. Välj det i en ny kö när den här är klar.</item>
+        <item quantity="other">%d arkiv lämnades utanför: Android låter en app behålla åtkomst till högst 512 filer. Välj dem i en ny kö när den här är klar.</item>
+    </plurals>
+    <plurals name="queue_count_extracted">
+        <item quantity="one">%d uppackat</item>
+        <item quantity="other">%d uppackade</item>
+    </plurals>
+    <plurals name="queue_count_skipped">
+        <item quantity="one">%d överhoppat</item>
+        <item quantity="other">%d överhoppade</item>
+    </plurals>
+    <plurals name="queue_end_extracted">
+        <item quantity="one">%d arkiv uppackat.</item>
+        <item quantity="other">%d arkiv uppackade.</item>
+    </plurals>
+    <plurals name="queue_end_skipped">
+        <item quantity="one">%d arkiv överhoppat. Öppna HatchZip för att se varför.</item>
+        <item quantity="other">%d arkiv överhoppade. Öppna HatchZip för att se varför.</item>
+    </plurals>
+    <plurals name="queue_pro_text">
+        <item quantity="one">Du valde %d arkiv. Att packa upp flera efter varandra ingår i HatchZip Pro. Ett arkiv i taget är fortfarande gratis.</item>
+        <item quantity="other">Du valde %d arkiv. Att packa upp flera efter varandra ingår i HatchZip Pro. Ett arkiv i taget är fortfarande gratis.</item>
+    </plurals>
 </resources>

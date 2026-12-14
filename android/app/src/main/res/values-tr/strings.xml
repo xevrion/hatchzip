@@ -143,4 +143,63 @@
     <string name="pro_failed">Google Play yanıt vermedi. Play Store uygulamasının yüklü ve oturumun açık olduğundan emin olup yeniden deneyin.</string>
     <string name="pro_nothing_to_restore">Play\'de oturum açılmış Google hesabında HatchZip Pro satın alımı bulunamadı.</string>
     <string name="pro_no_network">Ödemeyi Google Play alır. HatchZip\'in hâlâ internet izni yok.</string>
+
+    <!-- Extracting several archives in a queue -->
+    <string name="queue_position">%1$d / %2$d</string>
+    <string name="queue_going_title">Çıkarılıyor: %1$d / %2$d</string>
+    <string name="queue_paused_title">Sıra duraklatıldı</string>
+    <string name="queue_finished_title">Sıra bitti</string>
+    <string name="queue_ready_text">HatchZip bunları birbiri ardına, her birini yerinde Download/HatchZip içine çıkarır. Parola isteyen, olandan fazla alan gerektiren ya da burada çıkarılamayan bir arşiv atlanır ve sıra devam eder.</string>
+    <string name="queue_paused_text">Henüz başlamamış arşivlere dokunulmadı. Sırayı durdur onları bırakır; duraklatılmış bir çıkarma başlangıç ekranında kalır.</string>
+    <string name="queue_waiting">Bekliyor</string>
+    <string name="queue_opening">Alan denetleniyor</string>
+    <string name="queue_extracting">Çıkarılıyor, %1$s</string>
+    <string name="queue_item_paused">Duraklatıldı</string>
+    <string name="queue_extracted">Çıkarıldı</string>
+    <string name="queue_skip_not_archive">Atlandı: zip, 7z ya da tar arşivi değil.</string>
+    <string name="queue_skip_split">Atlandı: bölünmüş bir arşivin bir parçası. Tüm seti çıkarmak için bir parçayı tek başına seçin.</string>
+    <string name="queue_skip_unreadable">Atlandı: açılamadı.</string>
+    <string name="queue_skip_password">Atlandı: parola korumalı. Parolayı girmek için tek başına seçin.</string>
+    <string name="queue_skip_no_space">Atlandı: %1$s daha boş alan gerekiyor.</string>
+    <string name="queue_skip_names">Atlandı: içindeki bir ad burada kullanılamıyor. Hangisi olduğunu görmek için tek başına seçin.</string>
+    <string name="queue_skip_refused">Atlandı.</string>
+    <string name="queue_skip_stopped">Durdu. Başlangıç ekranından devam edin veya geri yükleyin.</string>
+    <string name="queue_skip_ended">Başlangıç ekranından devam ettirildi veya geri yüklendi.</string>
+    <string name="queue_stop">Sırayı durdur</string>
+    <string name="queue_open">Sırayı aç</string>
+    <string name="queue_pro_title">Aynı anda birden çok arşiv</string>
+    <string name="queue_pro_see">Pro\'ya bak</string>
+    <string name="action_cancel">İptal</string>
+    <plurals name="queue_ready_title">
+        <item quantity="one">%d arşiv</item>
+        <item quantity="other">%d arşiv</item>
+    </plurals>
+    <plurals name="queue_extract">
+        <item quantity="one">%d arşivi çıkar</item>
+        <item quantity="other">%d arşivi çıkar</item>
+    </plurals>
+    <plurals name="queue_left_out">
+        <item quantity="one">%d arşiv dışarıda bırakıldı: Android bir uygulamanın en fazla 512 dosyaya erişimi korumasına izin verir. Bu sıra bitince onu yeni bir sırada seçin.</item>
+        <item quantity="other">%d arşiv dışarıda bırakıldı: Android bir uygulamanın en fazla 512 dosyaya erişimi korumasına izin verir. Bu sıra bitince onları yeni bir sırada seçin.</item>
+    </plurals>
+    <plurals name="queue_count_extracted">
+        <item quantity="one">%d çıkarıldı</item>
+        <item quantity="other">%d çıkarıldı</item>
+    </plurals>
+    <plurals name="queue_count_skipped">
+        <item quantity="one">%d atlandı</item>
+        <item quantity="other">%d atlandı</item>
+    </plurals>
+    <plurals name="queue_end_extracted">
+        <item quantity="one">%d arşiv çıkarıldı.</item>
+        <item quantity="other">%d arşiv çıkarıldı.</item>
+    </plurals>
+    <plurals name="queue_end_skipped">
+        <item quantity="one">%d arşiv atlandı. Nedenini görmek için HatchZip\'i açın.</item>
+        <item quantity="other">%d arşiv atlandı. Nedenini görmek için HatchZip\'i açın.</item>
+    </plurals>
+    <plurals name="queue_pro_text">
+        <item quantity="one">%d arşiv seçtiniz. Birden çok arşivi art arda çıkarmak HatchZip Pro\'nun parçasıdır. Tek seferde bir arşiv ücretsiz kalır.</item>
+        <item quantity="other">%d arşiv seçtiniz. Birden çok arşivi art arda çıkarmak HatchZip Pro\'nun parçasıdır. Tek seferde bir arşiv ücretsiz kalır.</item>
+    </plurals>
 </resources>

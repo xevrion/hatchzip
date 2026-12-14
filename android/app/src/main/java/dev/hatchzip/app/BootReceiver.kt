@@ -22,7 +22,7 @@ import android.util.Log
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!hasPausedRun(context)) return
+        if (!hasPausedRun(context) && !QueueStore.unfinishedIn(queueFile(context))) return
         if (!mayNotify(context)) {
             Log.i(TAG, "a run is paused, but notifications are not allowed")
             return

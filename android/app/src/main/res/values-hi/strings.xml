@@ -143,4 +143,63 @@
     <string name="pro_failed">Google Play ने जवाब नहीं दिया। देखें कि Play Store ऐप इंस्टॉल है और उसमें साइन इन किया गया है, फिर दोबारा कोशिश करें।</string>
     <string name="pro_nothing_to_restore">Play में साइन इन किए गए Google खाते पर HatchZip Pro की कोई खरीद नहीं मिली।</string>
     <string name="pro_no_network">भुगतान Google Play लेता है। HatchZip के पास अब भी इंटरनेट की अनुमति नहीं है।</string>
+
+    <!-- Extracting several archives in a queue -->
+    <string name="queue_position">%2$d में से %1$d</string>
+    <string name="queue_going_title">%2$d में से %1$d एक्सट्रैक्ट हो रहा है</string>
+    <string name="queue_paused_title">कतार रुकी हुई है</string>
+    <string name="queue_finished_title">कतार पूरी हुई</string>
+    <string name="queue_ready_text">HatchZip इन्हें एक के बाद एक एक्सट्रैक्ट करता है, हर एक को उसी जगह Download/HatchZip में। जिसे पासवर्ड चाहिए, जिसे मौजूद जगह से ज़्यादा जगह चाहिए, या जो यहाँ एक्सट्रैक्ट नहीं हो सकता, उसे छोड़ दिया जाता है और कतार चलती रहती है।</string>
+    <string name="queue_paused_text">जो आर्काइव अभी शुरू नहीं हुए, उन्हें छुआ नहीं गया है। कतार बंद करें उन्हें छोड़ देता है; रुका हुआ एक्सट्रैक्शन शुरुआती स्क्रीन पर रहता है।</string>
+    <string name="queue_waiting">इंतज़ार में</string>
+    <string name="queue_opening">जगह जाँची जा रही है</string>
+    <string name="queue_extracting">एक्सट्रैक्ट हो रहा है, %1$s</string>
+    <string name="queue_item_paused">रुका हुआ</string>
+    <string name="queue_extracted">एक्सट्रैक्ट हो गया</string>
+    <string name="queue_skip_not_archive">छोड़ा गया: यह zip, 7z या tar आर्काइव नहीं है।</string>
+    <string name="queue_skip_split">छोड़ा गया: यह बँटे हुए आर्काइव का एक हिस्सा है। पूरा सेट एक्सट्रैक्ट करने के लिए एक हिस्सा अलग से चुनें।</string>
+    <string name="queue_skip_unreadable">छोड़ा गया: इसे खोला नहीं जा सका।</string>
+    <string name="queue_skip_password">छोड़ा गया: यह पासवर्ड से सुरक्षित है। पासवर्ड डालने के लिए इसे अलग से चुनें।</string>
+    <string name="queue_skip_no_space">छोड़ा गया: %1$s और खाली जगह चाहिए।</string>
+    <string name="queue_skip_names">छोड़ा गया: इसका एक नाम यहाँ इस्तेमाल नहीं किया जा सकता। कौन-सा, यह देखने के लिए इसे अलग से चुनें।</string>
+    <string name="queue_skip_refused">छोड़ा गया।</string>
+    <string name="queue_skip_stopped">रुक गया। शुरुआती स्क्रीन से इसे जारी रखें या पुनर्स्थापित करें।</string>
+    <string name="queue_skip_ended">शुरुआती स्क्रीन से जारी रखा गया या पुनर्स्थापित किया गया।</string>
+    <string name="queue_stop">कतार बंद करें</string>
+    <string name="queue_open">कतार खोलें</string>
+    <string name="queue_pro_title">एक साथ कई आर्काइव</string>
+    <string name="queue_pro_see">Pro देखें</string>
+    <string name="action_cancel">रद्द करें</string>
+    <plurals name="queue_ready_title">
+        <item quantity="one">%d आर्काइव</item>
+        <item quantity="other">%d आर्काइव</item>
+    </plurals>
+    <plurals name="queue_extract">
+        <item quantity="one">%d आर्काइव एक्सट्रैक्ट करें</item>
+        <item quantity="other">%d आर्काइव एक्सट्रैक्ट करें</item>
+    </plurals>
+    <plurals name="queue_left_out">
+        <item quantity="one">%d आर्काइव छोड़ दिया गया: Android किसी ऐप को ज़्यादा से ज़्यादा 512 फ़ाइलों की पहुँच रखने देता है। यह कतार पूरी होने पर उसे दूसरी कतार में चुनें।</item>
+        <item quantity="other">%d आर्काइव छोड़ दिए गए: Android किसी ऐप को ज़्यादा से ज़्यादा 512 फ़ाइलों की पहुँच रखने देता है। यह कतार पूरी होने पर उन्हें दूसरी कतार में चुनें।</item>
+    </plurals>
+    <plurals name="queue_count_extracted">
+        <item quantity="one">%d एक्सट्रैक्ट हुआ</item>
+        <item quantity="other">%d एक्सट्रैक्ट हुए</item>
+    </plurals>
+    <plurals name="queue_count_skipped">
+        <item quantity="one">%d छोड़ा गया</item>
+        <item quantity="other">%d छोड़े गए</item>
+    </plurals>
+    <plurals name="queue_end_extracted">
+        <item quantity="one">%d आर्काइव एक्सट्रैक्ट हुआ।</item>
+        <item quantity="other">%d आर्काइव एक्सट्रैक्ट हुए।</item>
+    </plurals>
+    <plurals name="queue_end_skipped">
+        <item quantity="one">%d आर्काइव छोड़ा गया। क्यों, यह देखने के लिए HatchZip खोलें।</item>
+        <item quantity="other">%d आर्काइव छोड़े गए। क्यों, यह देखने के लिए HatchZip खोलें।</item>
+    </plurals>
+    <plurals name="queue_pro_text">
+        <item quantity="one">आपने %d आर्काइव चुना। कई आर्काइव एक के बाद एक एक्सट्रैक्ट करना HatchZip Pro का हिस्सा है। एक बार में एक आर्काइव मुफ़्त रहता है।</item>
+        <item quantity="other">आपने %d आर्काइव चुने। कई आर्काइव एक के बाद एक एक्सट्रैक्ट करना HatchZip Pro का हिस्सा है। एक बार में एक आर्काइव मुफ़्त रहता है।</item>
+    </plurals>
 </resources>
