@@ -1026,6 +1026,11 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
     let mut append = Vec::new();
     if scan.udf {
         append = super::udf::closing_anchor(&mut reader, len, keep / SECTOR)?;
+        patches.extend(super::udf::partitions_ending_at(
+            &mut reader,
+            len,
+            keep / SECTOR,
+        )?);
     }
     let total = keep + append.len() as u64;
     let sectors = u32::try_from(total / SECTOR).context("the image is too large")?;

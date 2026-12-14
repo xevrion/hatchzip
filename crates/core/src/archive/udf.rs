@@ -356,6 +356,52 @@ pub(crate) fn closing_anchor(reader: &mut Reader, len: u64, at: u64) -> Result<V
     Ok(anchor)
 }
 
+/// The partition descriptors that reach past sector `end`, cut to end
+/// there, so a restored image claims no blocks it no longer holds. Both
+/// descriptor sequences are patched, the reserve one where it is kept.
+pub(crate) fn partitions_ending_at(
+    reader: &mut Reader,
+    len: u64,
+    end: u64,
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let anchor = read_at(reader, ANCHOR * SECTOR, SECTOR, len)?;
+    let mut patches = Vec::new();
+    let mut seen = HashSet::new();
+    for field in [16, 24] {
+        let (vds_len, vds_at) = (
+            le32(&anchor[field..]) as u64,
+            le32(&anchor[field + 4..]) as u64,
+        );
+        for n in 0..(vds_len / SECTOR).min(64) {
+            let at = (vds_at + n) * SECTOR;
+            if at + SECTOR > end * SECTOR || !seen.insert(at) {
+                break;
+            }
+            let mut d = read_at(reader, at, SECTOR, len)?;
+            match tag_id(&d) {
+                5 => {}
+                8 => break,
+                _ => continue,
+            }
+            let start = le32(&d[188..]) as u64;
+            if start + le32(&d[192..]) as u64 <= end {
+                continue;
+            }
+            let blocks = u32::try_from(end.saturating_sub(start))
+                .map_err(|_| damaged("it is larger than UDF allows"))?;
+            d[192..196].copy_from_slice(&blocks.to_le_bytes());
+            let crc_len = le16(&d[10..]) as usize;
+            let crc = crc_itu(&d[16..(16 + crc_len).min(d.len())]).to_le_bytes();
+            d[8..10].copy_from_slice(&crc);
+            d[4] = tag_checksum(&d);
+            patches.push((at + 4, vec![d[4]]));
+            patches.push((at + 8, crc.to_vec()));
+            patches.push((at + 192, blocks.to_le_bytes().to_vec()));
+        }
+    }
+    Ok(patches)
+}
+
 /// Where byte `offset` of a folder's data lies in the image.
 fn place_in(map: &[(u64, u64, u64)], offset: usize) -> u64 {
     let o = offset as u64;

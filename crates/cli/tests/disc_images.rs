@@ -575,6 +575,18 @@ fn crash_restore_extract(archive: &Path, files: &Files, after: u32) {
     for p in side_files(archive) {
         assert!(!p.exists(), "{} should be removed", p.display());
     }
+    // A UDF partition ends inside the restored image, or older 7-Zip
+    // finds the image cut short.
+    let image = fs::read(archive).unwrap();
+    let pd = &image[32 * SECTOR..33 * SECTOR];
+    if image[16 * SECTOR + 1..16 * SECTOR + 6] == *b"BEA01" && pd[0] == 5 {
+        let start = u32::from_le_bytes(pd[188..192].try_into().unwrap()) as usize;
+        let blocks = u32::from_le_bytes(pd[192..196].try_into().unwrap()) as usize;
+        assert!(
+            (start + blocks) * SECTOR < image.len(),
+            "after {after}: the partition runs past the restored image"
+        );
+    }
     // 7-Zip, where installed, reads the restored archive as a whole one.
     if let Ok(t) = Command::new("7z").args(["t", a]).output() {
         assert!(
