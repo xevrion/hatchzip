@@ -93,6 +93,7 @@ class QueueStoreTest {
                     skip = Skip(SkipReason.Stopped, EngineError(ErrorKind.Io, "Could not write", ErrorDetail.NoSpace(42))),
                 ),
                 QueueItem("content://docs/d.zip", "d.zip", true, ItemState.Skipped, skip = Skip(SkipReason.Refused, EngineError(ErrorKind.Refused, "links", ErrorDetail.MissingPart("d.z01")))),
+                QueueItem("content://docs/h.rar", "h.rar", true, ItemState.Skipped, skip = Skip(SkipReason.Refused, EngineError(ErrorKind.Refused, "goes on", ErrorDetail.NextVolume("h.r00")))),
                 QueueItem("content://docs/e.zip", "e.zip", true, ItemState.Skipped, skip = Skip(SkipReason.RefusedNames, detail = "a:b\nc|d")),
                 QueueItem("content://chat/f.zip", "f.zip", false, ItemState.Going, run = "run-3"),
                 QueueItem("content://docs/g.zip", "g.zip", true),
