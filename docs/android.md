@@ -426,3 +426,132 @@ Out:
 - "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
 - Extracting several archives at once.
 - Google Play and F-Droid.
+
+## Milestone 2: Pack
+
+Status: design approved on 2026-12-15, nothing built. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
+
+The engine is `crates/core/src/pack/remove.rs` as it is on the desktop: batches of at most 512 files or 2 GiB, sized to the free space; each batch written after the last committed byte, flushed, read back and compared byte for byte with its source read again, journaled, and only then removed. Resume cuts the archive back to the journal's committed length and compares every committed entry whose source is still there before removing it. `finish` closes the archive with what is in it; `restore` finishes it and extracts it back into the folder. What changes on Android is how sources are listed, read and removed.
+
+### Picking the folder
+
+- `ACTION_OPEN_DOCUMENT_TREE`, opening at `DCIM` (`EXTRA_INITIAL_URI`). Android 11 and later refuse the root of a volume, `Download` itself, `Android/data` and `Android/obb` here (see [Split archives](#split-archives)); `DCIM`, `DCIM/Camera`, `Pictures` and folders inside `Download` are allowed. Which of these the picker grants on API 30, 34 and 36 is the first thing the probe checks.
+- One persisted grant per pack, on the tree, released when the pack ends, as for a split set (`releaseUnlessARunHolds`, the startup sweep, `GrantsInUse`). The cap of 512 never comes near.
+- Only `com.android.externalstorage.documents` trees on primary storage (`primary:` document IDs) in the first version. The archive and its sources must be on one volume for removing a source to make room for the archive, and the archive is written by path (below), which an SD card may refuse. SD cards are measured on the phones before they are allowed.
+- MediaStore is not used. Listing other apps' photos through it needs `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO`, which Play allows only to apps whose core function is broad photo access, with a declaration ([Play's photo and video permissions policy](https://support.google.com/googleplay/android-developer/answer/16935362)); Android 14's partial access would hand the app a subset the person chose in another screen. Deleting them through `MediaStore.createDeleteRequest` shows a system dialog for each request, and the dialog has been reported to crash with about 10,000 URIs ([issue 202984438](https://issuetracker.google.com/issues/202984438)). `MANAGE_MEDIA` skips the dialog but needs the read permission too. A tree grant needs none of this, and deleting a document in a granted tree asks nothing.
+
+### Reading and removing through the grant
+
+Scoped storage does not let the app read other apps' files in `DCIM` by path, and the tree grant is not expected to change that (the probe checks; if it does, the desktop path code applies almost as is). So the plan is descriptor based, like a split set:
+
+1. Kotlin lists the tree with `DocumentsContract.buildChildDocumentsUriUsingTree`, recursively: document ID, display name, MIME type, size, last modified, and `FLAG_SUPPORTS_DELETE`. The listing goes to the bridge as one array; `pack::remove::plan` works from it instead of walking a path. A file without `FLAG_SUPPORTS_DELETE` is listed in the plan and left out.
+2. Rust never calls into the JVM, so the run asks for its sources: the progress snapshot names the next batch's documents (`packNeeds`), the service opens each `"r"`, detaches the descriptor and hands the batch over (`packFeed`). At most one batch of descriptors is open, 512 at most.
+3. Rust packs and compares through those descriptors (`pread` from the start, as `compare` reads a path today), records each source's `st_ino`, size and modification time with its journal entry, and commits.
+4. The snapshot then names the batch's committed documents (`packRemovable`). The service reopens each, checks the file number, size and time on that descriptor, and calls `DocumentsContract.deleteDocument`. As for the emptied archive in milestone 1, only another file moved onto the exact name between that check and the provider's unlink would be removed instead. The service reports what it removed and why it kept the rest (`packRemoved`), which goes in the report as on the desktop (`Removal::Kept`).
+5. A removal that never happened is harmless: the file is committed, so resume compares it again and offers it again.
+
+`deleteDocument` removes the file for good; it does not go to the system's trash. The Check screen says so.
+
+Left out of every pack and never touched: `.trashed-*` and `.pending-*` files (MediaStore's trash and unfinished captures), `.thumbnails`, and `.nomedia`. The plan lists how many.
+
+### Where the archive goes
+
+`Download/HatchZip/<folder name>.zip`, numbered on a clash (`Camera (2).zip`), created by path as milestone 1's output folder is. It is written as `<name>.zip.hatchzip-packing` and renamed when complete, exactly as the desktop does (`name_archive`). Same volume as the sources, so every removal frees room for the next batch. A folder the person chooses works as in [A folder the person chooses](#a-folder-the-person-chooses), primary storage only.
+
+The pack journal stays where the desktop puts it, next to the archive (`<name>.zip.hatchzip-pack`), not in app-private storage. It is saved once per batch, so the FUSE cost of a flush (about 3 to 5 ms) does not matter, and it survives an uninstall: with app-private state, uninstalling mid-pack would strand photos that exist only in an archive with no central directory. With it beside the archive, the app reinstalled, or `hatchzip pack --finish` on a computer over USB, can close the archive. The lock and the run record (tree URI, document IDs of the removals pending) stay in app-private storage, the lock through #303's stand-in since `flock` answers `ENOSYS`.
+
+### Store, not deflate
+
+Camera files are already compressed. On 35 media files on an Apple M6 (2026-12-15, zlib level 6, raw deflate, one core), deflate saved 0.24% of 337 MiB of MP4, 2.89% of 32 MiB of JPEG and 0.02% of 4.5 MiB of HEIC, at 48 to 66 MiB/s; these were files on a Mac, not straight from a phone camera, and the phone numbers come from the probe. So the default is `Method::Store`, with a "Compress" switch on the Check screen, off by default, for folders of documents. Store means the run's speed is FUSE's: every byte is read from its source twice (pack, compare), written once into the archive, flushed and read back once, and each file costs a `deleteDocument`. How fast that is on a phone is measured by the probe before the README or the app quotes any figure.
+
+### Space plan
+
+`pack::remove::plan` unchanged: free space on the archive's volume must hold the largest file still to pack plus the reserve for the index and journal (`needed`), plus `keep_free`. Batches are sized to what is free when each starts, so a nearly full phone packs in small batches. The Check screen shows free space, needed, and the verdict, as the extraction's does, and "Fits" never depends on `getAllocatableBytes`. Whether space freed by `deleteDocument` shows in `statvfs` at once, or after MediaProvider catches up, is measured: the next batch is sized on it.
+
+### What the gallery shows
+
+- Each batch's photos disappear from gallery apps when the batch is removed: the deletion goes through FUSE, and MediaProvider drops their rows. The archive shows in Files, not in the gallery.
+- Google Photos keeps whatever it already backed up. A photo not backed up exists only in the archive afterwards; the Check screen says this in one line.
+- What a gallery app knows beyond the file (favourites, albums, edits kept in its own database) is not in the file and is lost. EXIF stays inside each photo. `NEVER_KEPT` applies: the fraction of a second of each modification time is not kept.
+- After a restore the files come back owned by HatchZip, with a new `DATE_ADDED`. Galleries that sort by `DATE_TAKEN` (from EXIF) should keep the order; videos and screenshots without it may move. Checked on both phones.
+- The camera keeps writing into `DCIM/Camera` during a run. New files are not in the plan, so they stay, as on the desktop.
+
+### Kill, reboot, resume
+
+The run lives in a foreground service of type `dataSync`, as an extraction does, with the same Pause, `onTimeout` and wake lock. Nothing restarts on its own; the Start screen lists the unfinished pack and `BootReceiver` posts the same "paused" notification for it. Continuing:
+
+1. Checks the tree grant is still in `persistedUriPermissions`; if not, it asks for the same folder again, as an extraction's chosen folder does.
+2. Lists the tree again. `plan` resumes from the journal: the archive is cut back to the committed length, and every committed entry whose source is still listed is reopened, compared again and offered for removal.
+3. Packs the rest.
+
+### Finish and restore
+
+The Start card for an unfinished pack has three actions:
+
+- **Continue**, above.
+- **Finish here**: `pack::remove::finish`. The archive becomes a complete ZIP of what is packed; everything still in the folder stays.
+- **Restore**: `pack::remove::restore`. The archive is finished, then extracted in place by milestone 1's engine back into the folder. Writing into `DCIM` by path without a permission works for images and video only, so if the probe finds the folder refuses a file the archive holds, the restore goes to `Download/HatchZip/<folder name>/` and the screen says where. Grants and records go as for an extraction.
+
+### Failure cases
+
+| Case | What happens |
+|---|---|
+| A file changes, grows or is replaced while packed | Left out and left alone (`Changed`), as on the desktop. |
+| A file changes between compare and removal | The service's check fails; kept, listed in the report. |
+| `deleteDocument` fails | Kept, in both places, listed. |
+| Grant revoked mid-run | The next `packFeed` fails to open; the run stops at the batch boundary, journal intact. Continue asks for the folder. |
+| Disk full | `NoSpace` pauses the run with the numbers, as on the desktop. |
+| App killed or phone restarted | Resume above. Power loss is the one case the emulator can't test. |
+| The person deletes the `.hatchzip-packing` file in a Files app | The files already removed are gone with it. Continue refuses and names them. Nothing prevents this; the Progress screen and notification name the file. |
+| App uninstalled mid-pack | Journal and archive stay in `Download/HatchZip`; reinstall and Continue, or finish it on a computer. |
+| A file the provider can't open (cloud placeholder, no `FLAG_SUPPORTS_DELETE`) | Left out, listed by the plan. |
+
+### Screens
+
+1. **Start**: a second button, "Pack a folder", next to "Pick an archive". In the Play build without Pro it opens the Pro screen.
+2. **Folder picker**: the system's, at `DCIM`.
+3. **Check**: folder name, file count and size, the archive's name and place, Store or Compress, the space plan, files left out and why, and in plain words: "Each file is removed from this phone once it is in the archive. Gallery apps stop showing it. Removed files do not go to the trash." Button: "Pack and remove".
+4. **Progress**: files packed, bytes freed, the archive's name, Pause.
+5. **Done**: the archive's size, files packed and removed, files kept and why, "Open folder".
+
+Strings in all seven languages from the start, as `StringsTest` requires.
+
+### Pro
+
+`ProFeature.Pack` already exists (#659). Starting a new pack joins `Pro.unlocks` in the Play build; the free build has it on. Continue, Finish here and Restore of a pack already started are never gated: a refund or a cache miss must not keep anyone from their own files.
+
+### Measured first
+
+A probe in `android/probe` before any product code, run in its CI emulator job on API 30 and 36, then on the OnePlus 15 and the Samsung S25:
+
+- which folders `ACTION_OPEN_DOCUMENT_TREE` grants (`DCIM`, `DCIM/Camera`, `Pictures`) on each API level;
+- whether the tree grant allows reading, listing or unlinking `DCIM` files by path without a permission (expected: no), with media made by another owner (`adb push`);
+- listing 10,000 files through the tree, opening each `"r"`, and `deleteDocument` each: time per file;
+- read and write throughput through FUSE for large files, and the whole store pack of a generated gallery in MiB/s;
+- `statvfs` before and after a batch of `deleteDocument`;
+- whether a deleted file's MediaStore row is gone at once, and whether any OEM sends it to a trash (Samsung, OnePlus);
+- `st_ino`, size and time through a tree descriptor, stable across reopen and reboot;
+- which file types the app may create by path in `DCIM` (for restore);
+- on the phones only: real camera files' deflate gain, the gallery apps' view after a pack and a restore, and an SD card `DCIM`.
+
+### Pull requests
+
+| # | Pull request | Size |
+|---|---|---|
+| 1 | Probe: the checks above, results posted on #117 | S, about 300 lines |
+| 2 | Core: `pack::remove` over a held source (a listing and descriptors instead of a path walk; the front end removes, as with the emptied archive), resume, finish and restore through it; skipped names; Linux tests with a fake held source and the crash knobs | L, about 1,200 lines with tests |
+| 3 | Bridge: `packPlan`, `packStart`, `packNeeds`, `packFeed`, `packRemovable`, `packRemoved`, `packFinish`, `packRestore`; host tests | M, about 600 lines |
+| 4 | App: folder pick, Check, Progress and Done screens, the service's pack loop and removal, Pro gate, strings | L, about 1,500 lines |
+| 5 | Resume, Finish here and Restore from the Start screen, boot notification; `hatchzip-android-ctl pack` with kill, resume and compare | M, about 700 lines |
+| 6 | README, site, `llms.txt` | S |
+
+Each needs a fresh review; 2, 4 and 5 remove files, so they get two.
+
+### Decisions
+
+Taken by the maintainer on 2026-12-15:
+
+1. Starting a pack is Pro in the Play build. Continue, Finish here and Restore are never locked.
+2. The journal goes next to the archive in `Download/HatchZip/`.
+3. Store by default, with a "Compress" switch that is off by default.
+4. Primary storage only; SD cards come later, after the phones are measured.
