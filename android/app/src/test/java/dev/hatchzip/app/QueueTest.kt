@@ -441,9 +441,12 @@ class QueueControllerTest {
             inner.release(archive)
         }
 
+        /** The stop flag comes too late: the run goes on to its end, as one that finishes within its first batch. */
+        var ignoreCancel = false
+
         override fun cancel(run: RunId) {
             cancelledAt[run] = clock()
-            inner.cancel(run)
+            if (!ignoreCancel) inner.cancel(run)
         }
 
         override fun progress(run: RunId): Progress {
@@ -467,11 +470,91 @@ class QueueControllerTest {
         val q = app.queue.state.value!!
         assertEquals(listOf(ItemState.Skipped, ItemState.Extracted), q.items.map { it.state })
         assertEquals(SkipReason.Refused, q.items[0].skip?.why)
-        assertTrue(q.items[0].skip?.detail.orEmpty().contains("the provider went away"))
+        assertEquals("the provider went away", q.items[0].skip?.detail)
         assertTrue(q.finished)
         assertFalse(app.queue.working.value)
         assertEquals(descriptors.sizes.keys, descriptors.closed.toSet())
         assertTrue(grants.held.isEmpty())
+    }
+
+    /** An Error, not only an Exception, skips the archive: the item can't stay going with nothing running it. */
+    @Test
+    fun anErrorOfTheRuntimeSkipsTheArchiveToo() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onPlan = { throw OutOfMemoryError() }
+        app.queue.create(listOf(uri("a.zip"), uri("b.zip")))
+        app.queue.start()
+        settle()
+
+        val q = app.queue.state.value!!
+        assertEquals(listOf(ItemState.Skipped, ItemState.Extracted), q.items.map { it.state })
+        // No message: the error's name is shown.
+        assertEquals("OutOfMemoryError", q.items[0].skip?.detail)
+        assertEquals(descriptors.sizes.keys, descriptors.closed.toSet())
+    }
+
+    /** Adopts a run of another archive as the queue's run starts, as a run from the Check screen would be. */
+    private fun TestScope.anotherRunAsTheQueueStarts(engine: Planning, app: App) {
+        engine.onStart = {
+            descriptors.sizes[1] = 100 * MB
+            val other = (engine.inner.open(1, uri("other.zip"), "other.zip", false) as EngineResult.Ok).value
+            val run = (engine.inner.start(other.handle, "$PARENT/other") as EngineResult.Ok).value
+            app.runs.adopt(dev.hatchzip.app.ui.StartedRun(run, other.handle, "other.zip", uri("other.zip"), "$PARENT/other"))
+        }
+    }
+
+    /**
+     * Cancelled for another run, the queue's run finished anyway before it
+     * saw the stop: it is settled as a watched run is (its record finished,
+     * its handle released, its grant given back) and counts as extracted,
+     * not as ended elsewhere.
+     */
+    @Test
+    fun aCancelledRunThatFinishedAnywayIsSettled() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine()).apply { ignoreCancel = true }
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        anotherRunAsTheQueueStarts(engine, app)
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        runCurrent()
+        // Written before the wait: a kill now finds the run.
+        assertTrue(store.load()!!.items[0].run != null)
+        settle()
+
+        val q = app.queue.state.value!!
+        assertEquals(listOf(ItemState.Extracted), q.items.map { it.state })
+        assertTrue(q.finished)
+        assertTrue(engine.listRuns().isEmpty())
+        assertTrue(grants.held.isEmpty())
+        assertEquals(descriptors.sizes.keys, descriptors.closed.toSet())
+        assertEquals(listOf(q), app.finished)
+    }
+
+    /** A cancelled run that never reports itself stopped is waited for 3 minutes, then left paused for Continue. */
+    @Test
+    fun theWaitForACancelledRunEnds() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine()).apply {
+            stopLagMillis = 60 * 60 * 1000
+            clock = { dispatcher.scheduler.currentTime }
+        }
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        anotherRunAsTheQueueStarts(engine, app)
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        advanceTimeBy(2 * 60 * 1000)
+        runCurrent()
+        assertTrue(app.queue.working.value)
+
+        advanceTimeBy(2 * 60 * 1000)
+        runCurrent()
+        assertFalse(app.queue.working.value)
+        val q = app.queue.state.value!!
+        assertTrue(q.waitingToContinue)
+        assertTrue(q.items[0].run != null)
     }
 
     /**

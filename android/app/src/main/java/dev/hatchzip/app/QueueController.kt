@@ -251,7 +251,13 @@ class QueueController(
             // A run of the queue cancelled while another was going may still
             // be winding down to its batch boundary: it is waited for, with
             // the service up, before it is continued.
-            item.run?.let { waitUntilStopped(RunId(it)) }
+            val stopped = item.run?.let { waitUntilStopped(RunId(it)) } ?: true
+            if (!stopped) {
+                // Still going after STOP_WAIT_MILLIS: left paused, to try again on Continue.
+                _state.update { it?.copy(paused = true) }
+                saveLater()
+                return
+            }
             when (val b = withContext(io + NonCancellable) { beginOrSkip(item) }) {
                 is Begun.Skipped -> end(item.uri, ItemState.Skipped, b.skip)
                 Begun.Extracted -> end(item.uri, ItemState.Extracted)
@@ -259,15 +265,39 @@ class QueueController(
                 // opened: it waits as it was, or with the run it began,
                 // paused, to continue.
                 is Begun.Deferred -> {
-                    // The run cancelled for another one stops at its first
-                    // batch boundary; until then the service stays (working).
-                    b.run?.let { waitUntilStopped(RunId(it)) }
+                    // Written first, so a kill during the wait below finds the run.
                     mark(item.uri) {
                         when {
-                            b.run != null -> it.copy(run = b.run)
+                            b.run != null -> it.copy(run = b.run.run.id)
                             it.run == null -> it.copy(state = ItemState.Waiting)
                             else -> it
                         }
+                    }
+                    // The run cancelled for another one stops at its first
+                    // batch boundary; until then the service stays (working).
+                    if (b.run != null && waitUntilStopped(b.run.run)) {
+                        val p = withContext(io) { engine.progress(b.run.run) }
+                        when (p.state) {
+                            // It ended before it saw the stop, within its first
+                            // batch: settled as a watched run is, the emptied
+                            // document deleted and its folder handed to the scanner.
+                            RunState.Finished, RunState.Failed -> {
+                                withContext(io + NonCancellable) { runs.settleUnwatched(b.run, p) }
+                                if (p.state == RunState.Finished) {
+                                    end(item.uri, ItemState.Extracted)
+                                } else {
+                                    end(item.uri, ItemState.Skipped, Skip(SkipReason.Stopped, error = p.error))
+                                }
+                                if (_state.value?.finished == true) {
+                                    _state.value?.let(onFinished)
+                                    return
+                                }
+                                continue
+                            }
+                            RunState.Paused, RunState.Running -> withContext(io) { engine.release(b.run.archive) }
+                        }
+                    } else if (b.run != null) {
+                        withContext(io) { engine.release(b.run.archive) }
                     }
                     if (continues != continuesBefore && _state.value?.going == true && runs.going == null) continue
                     _state.update { it?.copy(paused = true) }
@@ -314,16 +344,27 @@ class QueueController(
 
         /**
          * The queue stopped going while the archive was opened: nothing
-         * started, or [run] did and was paused at once, since another run
-         * was going by then.
+         * started, or [run] did and was cancelled at once, since another run
+         * was going by then. Its archive handle is still open.
          */
-        data class Deferred(val run: String? = null) : Begun
+        data class Deferred(val run: StartedRun? = null) : Begun
     }
 
     /** Waits, off the main thread, for [run] to stop if the engine says it is still going and nobody watches it. */
-    private suspend fun waitUntilStopped(run: RunId) {
-        if (runs.going?.run == run) return
-        while (withContext(io) { engine.progress(run).state } == RunState.Running) delay(STOP_POLL_MILLIS)
+    /**
+     * Waits, off the main thread, for [run] to stop if the engine says it is
+     * still going and nobody watches it; false if it still goes after
+     * [STOP_WAIT_MILLIS], when the queue leaves it paused rather than wait on.
+     */
+    private suspend fun waitUntilStopped(run: RunId): Boolean {
+        if (runs.going?.run == run) return true
+        var waited = 0L
+        while (withContext(io) { engine.progress(run).state } == RunState.Running) {
+            if (waited >= STOP_WAIT_MILLIS) return false
+            delay(STOP_POLL_MILLIS)
+            waited += STOP_POLL_MILLIS
+        }
+        return true
     }
 
     /** The archive [begin] has open and owns, released if something unexpected is thrown. */
@@ -336,9 +377,10 @@ class QueueController(
      */
     private fun beginOrSkip(item: QueueItem): Begun = try {
         begin(item)
-    } catch (e: Exception) {
-        opening?.let(engine::release)
-        Begun.Skipped(Skip(SkipReason.Refused, detail = e.toString()))
+    } catch (e: Throwable) {
+        // An Error too (out of memory while planning): the item must not stay going.
+        opening?.let { runCatching { engine.release(it) } }
+        Begun.Skipped(Skip(SkipReason.Refused, detail = e.message ?: e.javaClass.simpleName))
     } finally {
         opening = null
     }
@@ -420,8 +462,8 @@ class QueueController(
         opening = null
         if (started is EngineResult.Ok && synchronized(gate) { runs.going != null }) {
             engine.cancel(started.value)
-            engine.release(opened.handle)
-            return Begun.Deferred(started.value.id)
+            // The handle is released by the loop once the run has stopped, or settled with it.
+            return Begun.Deferred(StartedRun(started.value, opened.handle, opened.displayName, item.uri, plan.outputDir, archiveBytes = opened.sizeBytes))
         }
         return when (val r = started) {
             is EngineResult.Ok -> Begun.Started(
@@ -487,3 +529,6 @@ class QueueController(
 
 /** How often a queue checks a run it cancelled has stopped. */
 private const val STOP_POLL_MILLIS = 250L
+
+/** How long a queue waits for a run it cancelled to stop: well past one batch (512 units or 2 GiB). */
+private const val STOP_WAIT_MILLIS = 3L * 60 * 1000

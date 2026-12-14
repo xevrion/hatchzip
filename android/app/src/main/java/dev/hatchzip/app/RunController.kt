@@ -137,6 +137,19 @@ class RunController(
         }
     }
 
+    /**
+     * Settles [run], which stopped without being watched (a queue's run
+     * cancelled because another was going), as [poll] does at a watched
+     * run's end, and tells [onSettled]. On io. [state] is left alone: it
+     * shows the run being watched.
+     */
+    fun settleUnwatched(run: StartedRun, p: Progress) {
+        // settle gives back holds as for an adopted run, which took them.
+        run.grantUris.forEach(GrantsInUse::hold)
+        settle(run, p)
+        onSettled(ActiveRun(run, p))
+    }
+
     private fun settle(run: StartedRun, p: Progress) {
         if (p.state != RunState.Running) run.grantUris.forEach(GrantsInUse::letGo)
         when (p.state) {
