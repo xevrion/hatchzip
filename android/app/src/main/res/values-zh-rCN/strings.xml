@@ -101,6 +101,7 @@
     <string name="action_open_folder">打开文件夹</string>
     <string name="check_archive_removed">压缩包会随着清空而被删除，因此它占用的空间会收回。</string>
     <string name="check_archive_kept">压缩包将原样保留。</string>
+    <string name="check_crash_safety">压缩包中的数据，都要等从中解压出的内容保存好之后才会删除。如果手机关机，打开 HatchZip，点按“继续”即可从中断处接着解压。“恢复”在大多数情况下会把剩下的部分恢复为压缩包；如果停在压缩的 tar、7z 固实块或某个大文件的中途，或者是分卷压缩包，则无法恢复，应用会说明，必须完成解压。</string>
     <string name="progress_archive_removed">压缩包已删除。</string>
     <string name="progress_archive_kept">压缩包已保留。</string>
     <plurals name="progress_files_out">

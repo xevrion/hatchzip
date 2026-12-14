@@ -356,6 +356,9 @@ struct App {
     /// "After extracting" opened the parent's folder for this run, so a
     /// nested queue finishing inside it doesn't open it a second time.
     folder_opened: Cell<bool>,
+    /// Extract was pressed in the note on what happens after a crash, so
+    /// the next call goes ahead without showing it again.
+    safety_answered: Cell<bool>,
     packing: Packing,
 }
 
@@ -587,6 +590,7 @@ pub fn build(
         picking: Cell::new(false),
         pick_wanted: Cell::new(false),
         folder_opened: Cell::new(false),
+        safety_answered: Cell::new(false),
         packing: Packing::default(),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -770,6 +774,11 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_support(open_sponsor_page);
     let a = app.clone();
     ui.on_hide_support(move || a.runner.hide_thanks());
+    let a = app.clone();
+    ui.on_safety_extract(move |dont_show| a.safety_answered(dont_show));
+    let a = app.clone();
+    ui.on_safety_cancel(move || a.ui().set_safety_shown(false));
+    ui.on_safety_learn_more(open_safety_page);
     let a = app.clone();
     ui.on_back(move || a.back());
     let a = app.clone();
@@ -2313,10 +2322,18 @@ impl App {
             self.pick_default_folder();
             return;
         }
+        let keep = self.keeps_archive();
+        // The first run that removes the archive says what happens if the
+        // computer stops halfway, before anything is touched.
+        if !self.safety_answered.replace(false)
+            && shows_safety_note(self.mode.get(), keep, &self.settings.borrow())
+        {
+            self.ui().set_safety_shown(true);
+            return;
+        }
         self.runner.clear_queue();
         let ui = self.ui();
         let output = self.output.borrow().clone();
-        let keep = self.keeps_archive();
         let request = Request::Extract {
             archive,
             // A resume must go where it started; the journal knows where.
@@ -2347,6 +2364,17 @@ impl App {
             task = task.selecting();
         }
         self.start_extraction(task, request);
+    }
+
+    fn safety_answered(&self, dont_show: bool) {
+        self.ui().set_safety_shown(false);
+        if dont_show {
+            self.change_settings(|s| s.safety_note_shown = true);
+        }
+        self.safety_answered.set(true);
+        self.extract();
+        // A guard in extract may have returned before reading it.
+        self.safety_answered.set(false);
     }
 
     fn start_extraction(&self, task: Task, request: Request) {
@@ -2926,6 +2954,26 @@ fn wire_settings(w: &SettingsWindow) {
     });
 }
 
+/// Only a fresh extraction that removes the archive gets the note; a resume
+/// has been through one already.
+fn shows_safety_note(mode: Mode, keep: bool, settings: &Settings) -> bool {
+    mode == Mode::Fresh && !keep && !settings.safety_note_shown
+}
+
+/// The site's section on what happens after a crash, in the language on
+/// screen.
+fn open_safety_page() {
+    let page = if crate::locale::current()
+        .to_ascii_lowercase()
+        .starts_with("zh")
+    {
+        "https://hatchzip.dev/zh.html#crash"
+    } else {
+        "https://hatchzip.dev/#crash"
+    };
+    let _ = open::that_detached(page);
+}
+
 /// The sponsor page in the language on screen. Only a click opens it; the
 /// line itself never touches the network.
 pub fn open_sponsor_page() {
@@ -3060,5 +3108,19 @@ mod tests {
             false,
             &Settings::default()
         ));
+    }
+
+    #[test]
+    fn the_safety_note_comes_before_the_first_removing_run_only() {
+        let fresh = Settings::default();
+        assert!(shows_safety_note(Mode::Fresh, false, &fresh));
+        // Keeping the archive, or resuming, deletes nothing new.
+        assert!(!shows_safety_note(Mode::Fresh, true, &fresh));
+        assert!(!shows_safety_note(Mode::Resume, false, &fresh));
+        let seen = Settings {
+            safety_note_shown: true,
+            ..Settings::default()
+        };
+        assert!(!shows_safety_note(Mode::Fresh, false, &seen));
     }
 }
