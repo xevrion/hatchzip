@@ -185,6 +185,21 @@ jobs:
           mkdir signing-programs
           cp target/release/hatchzip.exe target/release/hatchzip-gui.exe signing-programs/
           cp dist/uninstaller/uninst-*.e32 signing-programs/uninstaller.exe
+      # The SignPath artifact configurations require these parameters: the
+      # programs' version, and the product name and version Inno Setup puts
+      # in its version resources (the programs and installers requests).
+      - id: signing-parameters
+        if: env.SIGNER == 'signpath'
+        shell: pwsh
+        run: |
+          # Inno Setup pads these strings with spaces.
+          $info = (Get-Item signing-programs/uninstaller.exe).VersionInfo
+          $name = "$($info.ProductName)".Trim()
+          $version = "$($info.ProductVersion)".Trim()
+          Write-Host "version '$env:HATCHZIP_VERSION', uninstaller '$name' '$version'"
+          if (-not $name -or -not $version) { throw 'the uninstaller has no product name or version' }
+          "inno-product-name=$name" >> $env:GITHUB_OUTPUT
+          "inno-product-version=$version" >> $env:GITHUB_OUTPUT
       - id: unsigned-programs
         if: env.SIGNER == 'signpath'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -208,6 +223,10 @@ jobs:
           # request in SignPath, so there is time to do it.
           wait-for-completion-timeout-in-seconds: 9000
           output-artifact-directory: signed-programs
+          parameters: |
+            version: ${{ toJSON(env.HATCHZIP_VERSION) }}
+            innoProductName: ${{ toJSON(steps.signing-parameters.outputs.inno-product-name) }}
+            innoProductVersion: ${{ toJSON(steps.signing-parameters.outputs.inno-product-version) }}
       - name: sign the programs (Azure Artifact Signing)
         if: env.SIGNER == 'azure'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -297,6 +316,9 @@ jobs:
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 9000
           output-artifact-directory: signed-installers
+          parameters: |
+            innoProductName: ${{ toJSON(steps.signing-parameters.outputs.inno-product-name) }}
+            innoProductVersion: ${{ toJSON(steps.signing-parameters.outputs.inno-product-version) }}
       - name: sign the installers (Azure Artifact Signing)
         if: env.SIGNER == 'azure'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
