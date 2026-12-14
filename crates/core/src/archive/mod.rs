@@ -386,12 +386,26 @@ impl DamagedParts {
 
     /// The last of them, counted from 1.
     pub fn last(&self) -> usize {
-        self.first + self.names.len() - 1
+        self.first + self.names.len().saturating_sub(1)
+    }
+
+    /// Whether the data reaches across every part of a set of more than
+    /// two, as a compressed tar's or a solid RAR's does: naming them says
+    /// no more than "the set".
+    pub fn whole_set(&self) -> bool {
+        self.of > 2 && self.names.len() == self.of
     }
 }
 
 impl std::fmt::Display for DamagedParts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.whole_set() {
+            return write!(
+                f,
+                "the damaged data could be in any of the set's {} parts, which it reaches across",
+                self.of
+            );
+        }
         match self.names.as_slice() {
             [one] => write!(
                 f,
