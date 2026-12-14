@@ -32,6 +32,8 @@ import dev.hatchzip.app.ui.HomeScreen
 import dev.hatchzip.app.ui.HomeState
 import dev.hatchzip.app.ui.ProgressScreen
 import dev.hatchzip.app.ui.ProgressState
+import dev.hatchzip.app.ui.QueueScreen
+import dev.hatchzip.app.ui.QueueScreenState
 import org.junit.Rule
 import org.junit.Test
 
@@ -105,6 +107,54 @@ internal object Shots {
 
     val proForSale = ProState(owned = false, sells = true, price = "₹149.00")
 
+    private fun item(name: String, state: ItemState = ItemState.Waiting, run: String? = null, skip: Skip? = null) =
+        QueueItem("content://x/$name", name, persisted = true, state = state, run = run, skip = skip)
+
+    private val waiting = listOf("rom-pack-03.7z", "rom-pack-04.7z", "scans-2019.zip").map { item(it) }
+
+    /** Picked, not started: the list and Extract. */
+    val queueReady = QueueScreenState(Queue(listOf(item("rom-pack-01.7z"), item("rom-pack-02.7z")) + waiting))
+
+    /** The third of six going, one extracted and one skipped before it. */
+    val queueGoing = QueueScreenState(
+        Queue(
+            listOf(
+                item("rom-pack-01.7z", ItemState.Extracted, run = "1"),
+                item("family-videos.zip", ItemState.Skipped, skip = Skip(SkipReason.NoSpace, bytes = 1_200 * MB)),
+                item("rom-pack-02.7z", ItemState.Going, run = "3"),
+            ) + waiting,
+            started = true,
+        ),
+        progress = Progress(RunState.Running, 1_700 * MB, 4_200 * MB, 320, 800, 1_650 * MB),
+    )
+
+    val queuePaused = queueGoing.copy(queue = queueGoing.queue.copy(paused = true), progress = null)
+
+    val queueFinished = QueueScreenState(
+        Queue(
+            listOf(
+                item("rom-pack-01.7z", ItemState.Extracted, run = "1"),
+                item("family-videos.zip", ItemState.Skipped, skip = Skip(SkipReason.NoSpace, bytes = 1_200 * MB)),
+                item("rom-pack-02.7z", ItemState.Extracted, run = "3"),
+                item("links.zip", ItemState.Skipped, skip = Skip(SkipReason.Refused, EngineError(ErrorKind.Refused, "Android's shared storage cannot hold symbolic links; this archive has 1. The archive was not modified"))),
+                item("secret.7z", ItemState.Skipped, skip = Skip(SkipReason.PasswordNeeded)),
+                item("scans-2019.zip", ItemState.Extracted, run = "6"),
+            ),
+            started = true,
+        ),
+    )
+
+    @Composable
+    fun queue(state: QueueScreenState) = QueueScreen(state, onStart = {}, onPause = {}, onStop = {}, onDone = {}, onBack = {})
+
+    /** Start with a paused queue above an unfinished run. */
+    @Composable
+    fun homeQueue() = HomeScreen(
+        state = HomeState(loading = false),
+        onPick = {}, onContinue = {}, onRestore = {}, onAbout = {}, onMessageShown = {},
+        queue = queuePaused.queue,
+    )
+
     @Composable
     fun appearance(locked: Boolean, appearance: Appearance = Appearance(ThemeMode.Dark, Accent.Violet)) =
         AppearanceScreen(appearance, locked = locked, wallpaper = true, onChange = {}, onPro = {}, onBack = {})
@@ -158,6 +208,21 @@ class ScreenshotTest {
     fun progressFailed() = shot {
         Shots.progress(RunState.Failed, 2_100 * MB, 900, 2_050 * MB, EngineError(ErrorKind.Io, "Could not write to the output folder"))
     }
+
+    @Test
+    fun queueReady() = shot { Shots.queue(Shots.queueReady) }
+
+    @Test
+    fun queueGoing() = shot { Shots.queue(Shots.queueGoing) }
+
+    @Test
+    fun queuePaused() = shot { Shots.queue(Shots.queuePaused) }
+
+    @Test
+    fun queueFinished() = shot { Shots.queue(Shots.queueFinished) }
+
+    @Test
+    fun homeQueue() = shot { Shots.homeQueue() }
 
     @Test
     fun about() = shot { Shots.about() }
@@ -262,4 +327,7 @@ class DarkScreenshotTest {
 
     @Test
     fun proForSale() = shot { Shots.pro(Shots.proForSale) }
+
+    @Test
+    fun queueGoing() = shot { Shots.queue(Shots.queueGoing) }
 }
