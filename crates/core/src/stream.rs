@@ -621,9 +621,9 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
 /// is then never mistaken for one that was already in the folder.
 #[derive(Default)]
 struct Seen {
-    /// Folded path: the path as the archive has it, and what it is when it
-    /// is not a folder.
-    paths: HashMap<String, (PathBuf, Option<&'static str>)>,
+    /// Folded path: each distinct path as the archive has it, and what it is
+    /// when it is not a folder.
+    paths: HashMap<String, Vec<(PathBuf, Option<&'static str>)>>,
 }
 
 impl Seen {
@@ -644,7 +644,9 @@ impl Seen {
         chain.push((path, what));
         for (at, is) in chain {
             let key = fsutil::fold_name(&at.to_string_lossy());
-            if let Some((before, was)) = self.paths.get(&key) {
+            let entries = self.paths.entry(key).or_default();
+            let mut exact = false;
+            for (before, was) in entries.iter() {
                 if before != at {
                     // Two folders alone just merge where case is ignored.
                     if was.is_some() || is.is_some() {
@@ -673,10 +675,12 @@ impl Seen {
                             at.display()
                         ),
                     }
-                    continue;
+                    exact = true;
                 }
             }
-            self.paths.insert(key, (at.to_path_buf(), is));
+            if !exact {
+                entries.push((at.to_path_buf(), is));
+            }
         }
         Ok(())
     }
@@ -1584,6 +1588,44 @@ mod tests {
             "a/.hatchzip-pipe-0123456789abcdef.txt",
         ] {
             assert!(!working_name(Path::new(kept)), "{kept}");
+        }
+    }
+
+    #[test]
+    fn seen_keeps_all_case_variants_of_a_folded_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+
+        let mut seen = Seen::default();
+        seen.add(Path::new("dir"), &Kind::Dir, out).unwrap();
+        seen.add(Path::new("DIR"), &Kind::Dir, out).unwrap();
+        let err = seen
+            .add(Path::new("dir"), &Kind::File, out)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("the archive has a folder at that location before it"),
+            "{err}"
+        );
+
+        if CaseClashes::check_pair(out, Path::new("foo"), Path::new("FOO")).is_ok() {
+            let mut seen = Seen::default();
+            seen.add(Path::new("foo"), &Kind::Symlink, out).unwrap();
+            seen.add(Path::new("FOO/bar"), &Kind::File, out).unwrap();
+            let err = seen
+                .add(Path::new("foo/evil.txt"), &Kind::File, out)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("requires a folder at that location"), "{err}");
+
+            let mut seen = Seen::default();
+            seen.add(Path::new("foo"), &Kind::File, out).unwrap();
+            seen.add(Path::new("FOO"), &Kind::File, out).unwrap();
+            let err = seen
+                .add(Path::new("foo"), &Kind::File, out)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("appears more than once"), "{err}");
         }
     }
 }
