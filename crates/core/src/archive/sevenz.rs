@@ -2259,6 +2259,42 @@ mod tests {
         }
     }
 
+    /// A BCJ2 block's profile is the header bound until the engine's
+    /// checking walk has run, and then exactly what that walk measured
+    /// through its own meter: what a separate measuring walk gives.
+    #[test]
+    fn a_bcj2_profile_is_the_check_walks_measure_once_it_has_run() {
+        use super::super::targz::Event;
+        let mut differs = 0;
+        for name in ["bcj2-resets", "bcj2-link", "bcj2-stream"] {
+            let bytes = fixture(name);
+            let (_dir, storage, _opened) = opened(bytes);
+            let (block, s, _) = bcj2_case(bytes, 0);
+            let targets = s.layout.call.unpack + s.layout.jump.unpack;
+            let bound = block.profile_bound(None, targets);
+            let stream = BlockStream {
+                storage: storage.clone(),
+                profile: bound.clone(),
+                block: block.clone(),
+                sums: Arc::default(),
+                measured: Arc::default(),
+            };
+            assert_eq!(stream.profile().key(), bound.key(), "{name}");
+
+            // The engine's checking walk: it records, and measures.
+            let mut check = stream.walk(None).unwrap();
+            while !matches!(check.next(70_000).unwrap(), Event::End) {}
+            drop(check);
+            let (main, sides) = bcj2_readers(bytes, 0);
+            let mut w = sevenz_walk::Walker::with_sides(main, Some(sides), block, None).unwrap();
+            let measured = sevenz_walk::measure(&mut w, s.main.start);
+            assert_eq!(stream.profile().key(), measured, "{name}");
+            differs += usize::from(measured != bound.key());
+        }
+        // Else the bound alone would pass for the measure.
+        assert!(differs > 0);
+    }
+
     /// An archive of three BCJ2 blocks: each one's four streams are its
     /// own, MAIN first among them, and each walks from its start and from
     /// every point as sevenz-rust2 decodes it.
