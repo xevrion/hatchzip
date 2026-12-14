@@ -140,6 +140,11 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// The archive was handed over open as one file, and its headers say
+    /// the set goes on in `expected`: it is the first volume of a set, not
+    /// a set with a gap. A front end that opens sets through their folder
+    /// can say to pick a later volume.
+    pub goes_on: bool,
     /// What to say in place of the general advice, where the check that
     /// found the gap knows more about it.
     why: Option<String>,
@@ -149,6 +154,7 @@ impl MissingVolume {
     pub(crate) fn new(expected: PathBuf) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: None,
         }
     }
@@ -156,6 +162,7 @@ impl MissingVolume {
     pub(crate) fn because(expected: PathBuf, why: String) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: Some(why),
         }
     }

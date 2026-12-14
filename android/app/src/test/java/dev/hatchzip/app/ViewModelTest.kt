@@ -774,12 +774,12 @@ class ViewModelTest {
         for (
             name in listOf(
                 "game.7z.001", "game.7z.003", "game.zip.002", "game.z01", "GAME.Z02",
-                "game.part1.rar", "game.part02.rar", "GAME.PART3.RAR", "game.r00", "game.R07", "game.s12",
+                "game.part1.rar", "game.part02.rar", "GAME.PART3.RAR", "game.r00", "game.R07",
             )
         ) {
             assertTrue(name, isSplitSetPart(name))
         }
-        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.rar", "game.part.rar", ".r00", "game.z001", "game.z00")) {
+        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.rar", "game.part.rar", ".r00", "game.s12", "setup.x64", "game.z001", "game.z00")) {
             assertFalse(name, isSplitSetPart(name))
         }
         // Named like a split ZIP part no tool writes: said precisely.
@@ -804,6 +804,21 @@ class ViewModelTest {
 
         // A whole archive goes straight to the Check screen.
         home.open("content://docs/photos.zip", takeGrant = true, continuing = false)
+        runCurrent()
+        assertNull(home.state.value.askFolder)
+        assertNotNull(home.takeOpened())
+
+        // "Open with" on a volume asks for its folder the same way.
+        for (name in listOf("game.r00", "game.part2.rar")) {
+            home.openShared("content://docs/$name", null)
+            runCurrent()
+            assertEquals(FolderAsk(name, "content://docs/$name"), home.state.value.askFolder)
+            assertNull(home.takeOpened())
+            assertEquals("content://docs/$name", documents.discarded.last().uri)
+            home.folderChosen(null)
+        }
+        // A whole RAR shared that way goes to the Check screen.
+        home.openShared("content://docs/game.rar", null)
         runCurrent()
         assertNull(home.state.value.askFolder)
         assertNotNull(home.takeOpened())

@@ -291,6 +291,35 @@ fn finds_the_volumes_of_a_rar_set_by_name() {
     );
 }
 
+/// A `.rar` picked alone that is the first volume of a set in the old
+/// naming: refused before anything is touched, naming the volume the set
+/// goes on in, which the app says to pick instead.
+#[test]
+fn a_first_volume_picked_alone_says_where_its_set_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    copy_fixture("rar4", &folder);
+    let archive = folder.join("set.rar");
+    let before = fs::read(&archive).unwrap();
+    let bridge = Bridge::new(dir.path().join("state"));
+    let opened = bridge
+        .open(open_rw(&archive), URI, "set.rar", true)
+        .unwrap();
+    let err = bridge
+        .plan(opened.handle, &dir.path().join("out"), None, false)
+        .unwrap_err();
+    assert_eq!(
+        err.detail,
+        Some(Detail::NextVolume {
+            name: "set.r00".into()
+        }),
+        "{err:?}"
+    );
+    bridge.release(opened.handle);
+    assert_eq!(fs::read(&archive).unwrap(), before);
+}
+
 /// One stored RAR handed over as a picked document, extracted in place.
 #[test]
 fn extracts_a_stored_rar_through_its_descriptor() {
@@ -426,6 +455,17 @@ fn extracts_password_protected_rar_sets_through_descriptors() {
 /// the run is still going when it is paused.
 #[test]
 fn a_rar_set_paused_resumes_after_a_restart_without_its_deleted_volumes() {
+    paused_set_resumes(true);
+}
+
+/// The same, killed after the core emptied a volume and before the app
+/// deleted it: the restarted run is handed the empty volume and goes on.
+#[test]
+fn a_rar_set_paused_resumes_after_a_restart_with_its_emptied_volumes_still_there() {
+    paused_set_resumes(false);
+}
+
+fn paused_set_resumes(app_deleted: bool) {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("Download");
     fs::create_dir_all(&folder).unwrap();
@@ -464,12 +504,15 @@ fn a_rar_set_paused_resumes_after_a_restart_without_its_deleted_volumes() {
         let end = wait(&bridge, &run);
         assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
         assert!(end.bytes_freed < total, "{end:?}");
-        // The app deletes each emptied volume while it is still that file.
+        // The app deletes each emptied volume while it is still that file,
+        // unless it is killed first.
         for p in &end.parts_emptied {
             let name = names.iter().find(|n| part_uri(n) == p.uri).unwrap();
             let path = folder.join(name);
             assert_eq!(fs::metadata(&path).unwrap().len(), 0, "{name}");
-            fs::remove_file(path).unwrap();
+            if app_deleted {
+                fs::remove_file(path).unwrap();
+            }
         }
         bridge.release(opened.handle);
         run
@@ -483,7 +526,7 @@ fn a_rar_set_paused_resumes_after_a_restart_without_its_deleted_volumes() {
     assert_eq!(listed[0].part_names, names);
     assert!(listed[0].bytes_done > 0 && listed[0].bytes_done < total);
     let (first, later) = parts(&folder, &listed[0].part_names);
-    assert!(later.iter().any(|p| p.file.is_none()));
+    assert_eq!(later.iter().any(|p| p.file.is_none()), app_deleted);
     let opened = bridge.open_set(first, later, TREE, true).unwrap();
     assert_eq!(
         bridge

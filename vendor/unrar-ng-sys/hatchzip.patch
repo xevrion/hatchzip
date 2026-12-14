@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index cc248049..f5acd631 100644
+index cc24804..f5acd63 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -33,7 +33,9 @@ autotests = false
@@ -14,7 +14,7 @@ index cc248049..f5acd631 100644
  
  [features]
 diff --git a/build.rs b/build.rs
-index 4f56257f..00905e7f 100644
+index 4f56257..00905e7 100644
 --- a/build.rs
 +++ b/build.rs
 @@ -15,6 +15,12 @@ fn main() {
@@ -30,28 +30,8 @@ index 4f56257f..00905e7f 100644
      } else {
          println!("cargo:rustc-link-lib=pthread");
      }
-diff --git a/src/lib.rs b/src/lib.rs
-index 13ee1289..4d62c437 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -124,6 +124,15 @@ pub const UCM_EXTRACTFILE: c_uint = 100; // File extraction started
- pub const UCM_EXTRACTFILE_OK: c_uint = 101; // File extraction succeeded
- pub const UCM_EXTRACTFILE_ERR: c_uint = 102; // File extraction failed
- 
-+// HatchZip: a volume named RAR_HELD_PREFIX followed by its file name is asked
-+// for with this message on Unix: P1 is the whole name (wchar_t*), P2 an int*
-+// that receives a descriptor UnRAR then owns, or -1 for a volume that is not
-+// there. Return 1 if the name was answered; anything else opens the name as a
-+// path. See vendor/unrar-ng-sys/HATCHZIP.md in the HatchZip repository.
-+pub const UCM_OPENHELDW: c_uint = 200;
-+/// Matches dll.hpp's `RAR_HELD_PREFIX`.
-+pub const RAR_HELD_PREFIX: &str = "\u{1}held\u{1}/";
-+
- // Compile-time guard: explicit reservation must not be silently re-numbered.
- // `assert!` with a custom message is stable in const context since Rust 1.65;
- // MSRV 1.94 fully covers it.
 diff --git a/vendor/unrar/archive.cpp b/vendor/unrar/archive.cpp
-index 4fc2a893..12d46a2e 100644
+index 4fc2a89..12d46a2 100644
 --- a/vendor/unrar/archive.cpp
 +++ b/vendor/unrar/archive.cpp
 @@ -1,3 +1,18 @@
@@ -93,7 +73,7 @@ index 4fc2a893..12d46a2e 100644
  }
  
 diff --git a/vendor/unrar/dll.hpp b/vendor/unrar/dll.hpp
-index ce4e469c..65c025b3 100644
+index ce4e469..65c025b 100644
 --- a/vendor/unrar/dll.hpp
 +++ b/vendor/unrar/dll.hpp
 @@ -1,3 +1,18 @@
@@ -137,7 +117,7 @@ index ce4e469c..65c025b3 100644
  typedef int (PASCAL *PROCESSDATAPROC)(unsigned char *Addr,int Size);
  
 diff --git a/vendor/unrar/file.cpp b/vendor/unrar/file.cpp
-index c6fab173..90435579 100644
+index c6fab17..9043557 100644
 --- a/vendor/unrar/file.cpp
 +++ b/vendor/unrar/file.cpp
 @@ -1,3 +1,18 @@
@@ -206,7 +186,7 @@ index c6fab173..90435579 100644
  void File::TOpen(const std::wstring &Name)
  {
 diff --git a/vendor/unrar/file.hpp b/vendor/unrar/file.hpp
-index 67c17549..1ac86105 100644
+index 67c1754..1ac8610 100644
 --- a/vendor/unrar/file.hpp
 +++ b/vendor/unrar/file.hpp
 @@ -1,3 +1,18 @@

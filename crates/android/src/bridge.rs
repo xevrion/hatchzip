@@ -75,6 +75,12 @@ pub enum Detail {
     MissingPart {
         name: String,
     },
+    /// `name`: the volume a single picked file's headers say the set goes
+    /// on in. That file is the first volume of a set, which the app opens
+    /// through its folder when a later volume is picked.
+    NextVolume {
+        name: String,
+    },
     /// Damaged, or not an archive at all: a file of another kind is read
     /// as a ZIP and fails as a damaged one.
     Damaged,
@@ -107,8 +113,11 @@ impl Detail {
         }
         if let Some(m) = find::<archive::MissingVolume>(e) {
             let name = m.expected.file_name().unwrap_or(m.expected.as_os_str());
-            return Some(Self::MissingPart {
-                name: name.to_string_lossy().into_owned(),
+            let name = name.to_string_lossy().into_owned();
+            return Some(if m.goes_on {
+                Self::NextVolume { name }
+            } else {
+                Self::MissingPart { name }
             });
         }
         if find::<archive::NameRefused>(e).is_some() {

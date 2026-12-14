@@ -22,7 +22,8 @@ no path it may open, and UnRAR opens volumes only by name.
 - `vendor/unrar/file.hpp`, `vendor/unrar/file.cpp`: `File::OpenHeld` takes
   over the descriptor as `File::Open` would have opened the name, at offset
   0.
-- `src/lib.rs`: the message and the prefix for Rust.
+- The Rust bindings are unchanged: `hatchzip-core` defines the message and
+  the prefix itself, so it still builds against the published crate.
 - `build.rs`: on Android, no `libpthread` (bionic has none) and the NDK's
   static libc++ linked in.
 

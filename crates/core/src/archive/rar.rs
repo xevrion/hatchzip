@@ -595,7 +595,9 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     }
     if parsed.more && !resuming {
         if let Some(expected) = volume_path(storage.primary(), volumes.len()) {
-            return Err(MissingVolume::new(expected).into());
+            let mut missing = MissingVolume::new(expected);
+            missing.goes_on = storage.is_held() && storage.parts().len() == 1;
+            return Err(missing.into());
         }
         bail!(
             "{} is not the whole set: the last volume found says more follow. Put every volume \
@@ -2505,6 +2507,15 @@ struct Shared {
     held: Option<Arc<Storage>>,
 }
 
+/// The callback message the patched UnRAR asks for a volume handed over
+/// open with (`vendor/unrar-ng-sys/HATCHZIP.md`), and the prefix of the
+/// names it asks it for; as in its `dll.hpp`. Defined here rather than taken
+/// from the bindings, so the core also builds against the published
+/// `unrar-ng-sys`, as `cargo install` does: that UnRAR never sends the
+/// message, so a held RAR fails to open there, before anything is touched.
+const UCM_OPENHELDW: c_uint = 200;
+const RAR_HELD_PREFIX: &str = "\u{1}held\u{1}/";
+
 /// The name UnRAR is given for volume `v`. A volume of an archive handed
 /// over open has no path, so it gets a name UnRAR hands back through the
 /// callback (`UCM_OPENHELDW`, vendor/unrar-ng-sys/HATCHZIP.md): the
@@ -2519,7 +2530,7 @@ fn held_name(storage: &Storage, v: usize) -> Result<PathBuf> {
         .path
         .file_name()
         .context("RAR volume has no file name")?;
-    let mut held = OsString::from(native::RAR_HELD_PREFIX);
+    let mut held = OsString::from(RAR_HELD_PREFIX);
     held.push(name);
     Ok(PathBuf::from(held))
 }
@@ -2530,7 +2541,7 @@ fn held_name(storage: &Storage, v: usize) -> Result<PathBuf> {
 /// UnRAR may spell a later volume's extension in another case than the
 /// folder does (`.R00` after `.RAR`), so case is the last resort.
 fn held_descriptor(storage: &Storage, name: &str) -> c_int {
-    let Some(name) = name.strip_prefix(native::RAR_HELD_PREFIX) else {
+    let Some(name) = name.strip_prefix(RAR_HELD_PREFIX) else {
         return -1;
     };
     let parts = storage.parts();
@@ -2874,7 +2885,7 @@ extern "C" fn callback(
             None => -1,
         },
         native::UCM_NEEDPASSWORD => -1,
-        native::UCM_OPENHELDW => {
+        UCM_OPENHELDW => {
             let Some(storage) = shared.held.as_ref() else {
                 return 0;
             };

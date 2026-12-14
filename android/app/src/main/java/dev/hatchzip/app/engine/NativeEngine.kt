@@ -210,6 +210,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         "passwordNeeded" -> ErrorDetail.PasswordNeeded
         "wrongPassword" -> ErrorDetail.WrongPassword
         "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
+        "nextVolume" -> ErrorDetail.NextVolume(o.optString("name"))
         "damaged" -> ErrorDetail.Damaged
         "refusedName" -> ErrorDetail.RefusedName
         "caseClash" -> ErrorDetail.CaseClash

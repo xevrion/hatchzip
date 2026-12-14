@@ -49,8 +49,8 @@ class MessagesTest {
         assertEquals(Message.Text(R.string.error_password_needed), detail(ErrorDetail.PasswordNeeded))
         assertEquals(Message.Text(R.string.error_wrong_password), detail(ErrorDetail.WrongPassword))
         assertEquals(Message.Text(R.string.error_missing_part, listOf("a.7z.002")), detail(ErrorDetail.MissingPart("a.7z.002")))
-        assertEquals(Message.Text(R.string.error_missing_part, listOf("a.part2.rar")), detail(ErrorDetail.MissingPart("a.part2.rar")))
-        assertEquals(Message.Text(R.string.error_missing_rar_volume, listOf("a.R00")), detail(ErrorDetail.MissingPart("a.R00")))
+        assertEquals(Message.Text(R.string.error_missing_part, listOf("a.r00")), detail(ErrorDetail.MissingPart("a.r00")))
+        assertEquals(Message.Text(R.string.error_missing_rar_volume, listOf("a.r00")), detail(ErrorDetail.NextVolume("a.r00")))
         assertEquals(Message.Text(R.string.error_damaged), detail(ErrorDetail.Damaged))
         assertEquals(Message.Text(R.string.error_refused_name), detail(ErrorDetail.RefusedName))
         assertEquals(Message.Text(R.string.error_case_clash), detail(ErrorDetail.CaseClash))
@@ -94,6 +94,10 @@ class MessagesTest {
         assertEquals(
             EngineResult.Err(EngineError(ErrorKind.Refused, "gone", ErrorDetail.MissingPart("a.z01"))),
             finishing("""{"err":{"kind":"Refused","message":"gone","detail":{"code":"missingPart","name":"a.z01"}}}"""),
+        )
+        assertEquals(
+            EngineResult.Err(EngineError(ErrorKind.Refused, "goes on", ErrorDetail.NextVolume("a.r00"))),
+            finishing("""{"err":{"kind":"Refused","message":"goes on","detail":{"code":"nextVolume","name":"a.r00"}}}"""),
         )
         assertEquals(
             EngineResult.Err(EngineError(ErrorKind.Refused, "names differ only in case", ErrorDetail.CaseClash)),

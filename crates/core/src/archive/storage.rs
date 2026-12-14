@@ -951,7 +951,9 @@ impl Storage {
     /// A copy of the descriptor of volume `i` (0 for the first) of an
     /// archive handed over open, for a decoder that reads it itself, as
     /// UnRAR does. `None` for an archive opened by path; an error for a
-    /// volume already emptied and deleted.
+    /// volume that was not handed over, as when the app deleted it once an
+    /// earlier run emptied it. One emptied during this run is still its
+    /// descriptor, of an empty file, which no file still to extract reads.
     #[cfg(feature = "rar")]
     pub(super) fn held_volume(&self, i: usize) -> Option<io::Result<File>> {
         if !self.held {

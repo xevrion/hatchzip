@@ -147,6 +147,8 @@ sealed interface ErrorDetail {
     data object WrongPassword : ErrorDetail
     /** [name]: the file name of the part that is not there. */
     data class MissingPart(val name: String) : ErrorDetail
+    /** [name]: the volume a single picked file says its set goes on in; a later volume opens the set. */
+    data class NextVolume(val name: String) : ErrorDetail
     /** Damaged, or not an archive at all. */
     data object Damaged : ErrorDetail
     data object RefusedName : ErrorDetail

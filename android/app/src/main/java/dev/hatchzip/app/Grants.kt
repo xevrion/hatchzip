@@ -184,12 +184,16 @@ fun isSplitSetPart(displayName: String): Boolean =
     NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName) ||
         RAR_PART.matches(displayName) || isOldRarVolume(displayName)
 
-/** `game.r00` to `game.y99`, the volumes after `game.rar` in RAR's old naming. */
+/**
+ * `game.r00` to `game.r99`, the volumes after `game.rar` in RAR's old naming.
+ * A set of more than 101 volumes goes on in `.s00` and beyond, names other
+ * files have too (`setup.x64`), so those are not taken by name.
+ */
 fun isOldRarVolume(displayName: String): Boolean = OLD_RAR_VOLUME.matches(displayName)
 
 private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
 private val RAR_PART = Regex("""[^/]*[^./][^/]*\.part\d+\.rar""", RegexOption.IGNORE_CASE)
-private val OLD_RAR_VOLUME = Regex("""[^/]*[^./][^/]*\.[r-yR-Y]\d\d""")
+private val OLD_RAR_VOLUME = Regex("""[^/]*[^./][^/]*\.[rR]\d\d""")
 // `.z01` to `.z99`, then `.z100` with no padding, as the core reads them.
 private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
 
