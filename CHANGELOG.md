@@ -4,7 +4,7 @@ Notable changes in each release of HatchZip. The format follows [Keep a Changelo
 
 Numbers in parentheses are pull requests, as in `https://github.com/xevrion/hatchzip/pull/<number>`.
 
-When a version is tagged, the release workflow publishes its section below as the GitHub release notes.
+When a version is tagged, the release workflow publishes its section below as the GitHub release notes. The notes of 0.2.0, tagged before this file existed, were set from its section after publishing.
 
 ## [Unreleased]
 
@@ -228,7 +228,7 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Windows: a text link written in place of a symlink is flushed before it gets its name.** (#663, thanks @garvrao80)
 - **`pack` prints the same summary with and without `--remove-sources`** (files, folders and links counted the same way). (#548)
 - **Windows: pack messages show paths without the `\\?\` prefix.** (#666)
-- **When one file runs across every part of a split archive** (such as a RAR file), `check`, `extract` and the desktop app say that's why it needs room for all of it, and Android shows the same. (#660, #649)
+- **When one file runs across every part of a split archive** (such as a RAR file), `check`, `extract` and the desktop app say that's why it needs room for all of it, and Android shows the same. (#660, closes #649)
 - **macOS: Open With lists every archive type HatchZip reads, and the dmg ships the shell completions.** (#506)
 - **Linux: the desktop entry and the AppStream metainfo list the same file types**, and the package tests check it. (#507)
 
