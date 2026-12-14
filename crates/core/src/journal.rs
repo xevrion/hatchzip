@@ -175,6 +175,12 @@ pub struct DamagedEntry {
     /// again. Zero for every other entry, which is decoded again whole.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub reread_from: u64,
+    /// The file names of the parts of a split set its data lay in: one
+    /// where the damage is pinned to a part, several where the data reaches
+    /// across them and nothing tells which holds it. Empty for an archive
+    /// in one file, and in a journal written before this was recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -200,6 +206,14 @@ impl DamagedEntry {
             from => format!(
                 "; only what follows byte {from} of it was decoded a second time, since the \
                  archive data before that was already released"
+            ),
+        };
+        let again = match self.parts.as_slice() {
+            [] => again,
+            [one] => format!("{again}; its data was in {one}"),
+            [first, .., last] => format!(
+                "{again}; its data reached across {first} to {last}, and which of them held the \
+                 damage cannot be told"
             ),
         };
         if self.saved == 0 {
@@ -2348,6 +2362,7 @@ mod tests {
                 saved: 4,
                 why: Damage::Decode,
                 reread_from: 0,
+                parts: Vec::new(),
             }]
         );
         let saved = serde_json::to_string(&journal).unwrap();
