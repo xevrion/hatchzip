@@ -749,6 +749,9 @@ msgstr[1] "Arşivde {} öğe hasarlı ve tamamen çıkarılamadı."
 msgid "This list is saved in {}."
 msgstr "Bu liste {} içine kaydedildi."
 
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "Hasarlı veri {} parçasında; bu parça silinmedi."
+
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "Arşivdeki bir öğe hasarlı: verisi çözülemiyor. HatchZip hasarlı öğeleri atlayıp devam edebilir. Her birinden çözülebilen kısım, adına .damaged eklenerek kaydedilir; diğer öğeler her zamanki gibi çıkarılır. Arşiv korunur, bu yüzden hiçbir şey kaybolmaz."
 

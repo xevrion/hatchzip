@@ -809,6 +809,29 @@ fn restores_symlinks_and_permissions_but_not_setuid() {
     );
 }
 
+/// A link with an empty target can't be made; finding that out at the
+/// end, once the archive is gone, would lose it.
+#[test]
+fn a_link_with_an_empty_target_stops_before_anything_is_cut() {
+    let tmp = TempDir::new().unwrap();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("data.bin", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&noise(50_000, 1)).unwrap();
+    zip.add_symlink("nowhere", "", SimpleFileOptions::default())
+        .unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let archive = tmp.path().join("links.zip");
+    fs::write(&archive, &bytes).unwrap();
+    let out = tmp.path().join("out");
+
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success(), "extracted");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("empty target"), "{stderr}");
+    assert!(fs::read(&archive).unwrap() == bytes, "the archive was cut");
+}
+
 /// Names that are fine on Linux and macOS but that Windows can't create.
 #[test]
 fn windows_only_names_are_refused_up_front_on_windows() {

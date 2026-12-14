@@ -441,6 +441,10 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     if view.damaged_offer {
         view.damaged_confirm = !task.keeps_archive();
         view.damaged_note = messages.invoke_damaged_offer(task.keeps_archive());
+        if let Some(part) = &task.damaged_part {
+            let part = messages.invoke_damaged_part(part.as_str().into());
+            view.damaged_note = messages.invoke_joined(part, view.damaged_note.clone());
+        }
     }
     if let Some(r) = &task.restore_result {
         let held = messages.invoke_restore_held(plural_count(r.entries), count(r.entries).into());
@@ -717,6 +721,7 @@ mod tests {
             saved,
             why,
             reread_from: 0,
+            parts: Vec::new(),
         };
         let damaged = vec![
             entry("a.bin", 2_000, 0, Damage::Decode),
@@ -804,12 +809,30 @@ mod tests {
                 cancelled: false,
                 appeared: false,
                 damaged: true,
+                damaged_part: None,
             }));
             let view = localize(&task, &messages);
             assert!(view.damaged_offer);
             assert_eq!(view.damaged_confirm, !keep);
             assert_eq!(view.damaged_note, messages.invoke_damaged_offer(keep));
         }
+
+        // In a split set the part that holds the damage comes first.
+        let mut task = Task::extract("game.7z.001", Some(Path::new("/out")), false);
+        task.apply(Update::Failed(Failure {
+            message: "damaged".into(),
+            resumable: true,
+            cancelled: false,
+            appeared: false,
+            damaged: true,
+            damaged_part: Some("game.7z.007".into()),
+        }));
+        let view = localize(&task, &messages);
+        let part = messages.invoke_damaged_part("game.7z.007".into());
+        assert_eq!(
+            view.damaged_note,
+            messages.invoke_joined(part, messages.invoke_damaged_offer(false))
+        );
     }
 
     #[test]
