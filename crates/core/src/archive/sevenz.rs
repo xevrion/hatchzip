@@ -1722,6 +1722,129 @@ mod tests {
         }
     }
 
+    /// An archive of three blocks: LZMA2 alone, then x86 BCJ in front of
+    /// LZMA2 with dictionary resets, then LZMA2 alone again.
+    /// Each block's stream is found by its own LZMA2 coder and pack stream,
+    /// not by the first block's numbers, and the walk of each from its start
+    /// and from every point gives what the block decoder gives.
+    #[test]
+    fn every_block_of_a_mixed_archive_walks_from_its_own_points() {
+        use sevenz_rust2::encoder_options::Lzma2Options;
+        use sevenz_rust2::{EncoderConfiguration, EncoderMethod, SourceReader};
+
+        // x86-like code: CALLs to a few targets among short instructions.
+        let code = |len: usize, seed: u32| {
+            let mut x = seed;
+            let mut out = Vec::with_capacity(len + 5);
+            while out.len() < len {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                if (x >> 16).is_multiple_of(4) {
+                    let rel = (4096 * (1 + (x >> 8) % 40)).wrapping_sub(out.len() as u32 + 5);
+                    out.push(0xE8);
+                    out.extend(rel.to_le_bytes());
+                } else {
+                    out.extend([0x48, 0x89, (x >> 20) as u8 & 0x0F]);
+                }
+            }
+            out.truncate(len);
+            out
+        };
+        let mt = || -> EncoderConfiguration { Lzma2Options::from_level_mt(1, 2, 64 * 1024).into() };
+        let blocks: [(&str, Vec<EncoderConfiguration>, Vec<u8>); 3] = [
+            (
+                "a/one.bin",
+                vec![EncoderConfiguration::new(EncoderMethod::LZMA2)],
+                code(5_000, 1),
+            ),
+            (
+                "b/tool.exe",
+                vec![mt(), EncoderMethod::BCJ_X86_FILTER.into()],
+                code(300_000, 2),
+            ),
+            ("c/data.bin", vec![mt()], code(300_000, 3)),
+        ];
+        let mut w = ArchiveWriter::new(io::Cursor::new(Vec::new())).unwrap();
+        for (name, methods, data) in &blocks {
+            w.set_content_methods(methods.clone());
+            w.push_archive_entries(
+                vec![ArchiveEntry::new_file(name)],
+                vec![SourceReader::new(io::Cursor::new(data.clone()))],
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+
+        let (_dir, _storage, opened) = opened(&bytes);
+        let archive = Archive::read(&mut io::Cursor::new(&bytes), &Password::empty()).unwrap();
+        assert_eq!(archive.blocks.len(), 3);
+        for (key, (name, _, data)) in blocks.iter().enumerate() {
+            let s = lzma2_stream(&archive, key).unwrap();
+            let folder = &archive.blocks[key];
+            assert_eq!(
+                folder.coders[s.coder].encoder_method_id(),
+                sevenz_rust2::EncoderMethod::ID_LZMA2,
+                "{name}"
+            );
+            assert_eq!(s.output, folder.get_unpack_size(), "{name}");
+            assert_eq!(s.output, data.len() as u64, "{name}");
+            assert_eq!(s.filter.is_some(), key == 1, "{name}");
+
+            let unit = opened.units.iter().find(|u| u.key == key).unwrap();
+            let report = opened
+                .format
+                .restarts(unit, &mut lzma2::Budget::default())
+                .unwrap();
+            let Restarts::Mapped { points, .. } = report.restarts else {
+                panic!("{name}: {:?}", report.restarts);
+            };
+            // sevenz-rust2's writer resets the dictionary in the filtered
+            // block, not always in a block of LZMA2 alone; its sizes above
+            // are what would go wrong there.
+            assert!(points > 0 || key != 1, "{name}: {report:?}");
+
+            let dict = lzma2::dict_size(folder.coders[s.coder].properties()[0]).unwrap();
+            let map = lzma2::map(
+                &mut io::Cursor::new(&bytes),
+                s.start,
+                s.len,
+                s.output,
+                &mut lzma2::Budget::default(),
+            )
+            .unwrap();
+            let first = archive.stream_map.block_first_file_index[key];
+            let block = || sevenz_walk::Block {
+                start: s.start,
+                len: s.len,
+                output: s.output,
+                dict,
+                filter: s.filter,
+                points: map.points.clone(),
+                files: unit
+                    .items
+                    .iter()
+                    .zip(&archive.files[first..])
+                    .map(|(item, f)| sevenz_walk::File {
+                        item: item.clone(),
+                        crc: f.has_crc.then_some(f.crc as u32),
+                    })
+                    .collect(),
+            };
+            let mut w = sevenz_walk::Walker::new(io::Cursor::new(&bytes), block(), None).unwrap();
+            let (all, handed) = walked(&mut w);
+            assert!(all == *data, "{name}: from the start");
+            assert_eq!(handed.len(), map.points.len(), "{name}");
+            for point in &handed {
+                let reader = Floor {
+                    inner: io::Cursor::new(&bytes),
+                    floor: point.bit / 8,
+                };
+                let at = point.stream.as_ref().unwrap().tar_pos as usize;
+                let mut w = sevenz_walk::Walker::new(reader, block(), Some(point)).unwrap();
+                assert!(walked(&mut w).0 == data[at..], "{name}: from {at}");
+            }
+        }
+    }
+
     /// Refuses every read before `floor`, as an archive whose front is
     /// already freed would.
     struct Floor<R> {

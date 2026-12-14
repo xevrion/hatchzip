@@ -259,12 +259,14 @@ fn a_streamed_block_survives_a_crash_at_every_step_of_a_resume_point() {
 #[test]
 fn a_block_with_a_filter_survives_crashes_at_its_points() {
     let files = files();
-    let filters: [(&str, fn() -> EncoderConfiguration); 3] = [
-        ("bcj", || EncoderMethod::BCJ_X86_FILTER.into()),
-        ("arm64", || EncoderMethod::BCJ_ARM64_FILTER.into()),
-        ("delta", || DeltaOptions::from_distance(4).into()),
-    ];
-    for (name, filter) in filters {
+    for name in ["bcj", "arm64", "delta"] {
+        let filter = || -> EncoderConfiguration {
+            match name {
+                "bcj" => EncoderMethod::BCJ_X86_FILTER.into(),
+                "arm64" => EncoderMethod::BCJ_ARM64_FILTER.into(),
+                _ => DeltaOptions::from_distance(4).into(),
+            }
+        };
         for after in ["0", "3", "6"] {
             let tmp = TempDir::new().unwrap();
             let archive = build_filtered(
