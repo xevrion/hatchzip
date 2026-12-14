@@ -185,9 +185,9 @@ jobs:
           mkdir signing-programs
           cp target/release/hatchzip.exe target/release/hatchzip-gui.exe signing-programs/
           cp dist/uninstaller/uninst-*.e32 signing-programs/uninstaller.exe
-      # The SignPath artifact configuration requires these parameters: the
+      # The SignPath artifact configurations require these parameters: the
       # programs' version, and the product name and version Inno Setup puts
-      # in the uninstaller's version resource.
+      # in its version resources (the programs and installers requests).
       - id: signing-parameters
         if: env.SIGNER == 'signpath'
         shell: pwsh
@@ -316,6 +316,9 @@ jobs:
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 9000
           output-artifact-directory: signed-installers
+          parameters: |
+            innoProductName: ${{ toJSON(steps.signing-parameters.outputs.inno-product-name) }}
+            innoProductVersion: ${{ toJSON(steps.signing-parameters.outputs.inno-product-version) }}
       - name: sign the installers (Azure Artifact Signing)
         if: env.SIGNER == 'azure'
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
