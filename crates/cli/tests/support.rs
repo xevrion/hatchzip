@@ -106,3 +106,51 @@ fn silent_where_it_must_be() {
         );
     }
 }
+
+const NOTE: &str = "If the computer crashes or loses power";
+
+/// The note on what a crash does comes once, before the first run that
+/// removes its archive, and only to a person at a terminal.
+#[test]
+fn the_safety_note_shows_once_before_a_removing_run() {
+    let dir = TempDir::new().unwrap();
+    let state = dir.path().join("state");
+    for (name, args, env) in [
+        ("kept", &["--keep-archive"][..], &[][..]),
+        ("quiet", &["--quiet"][..], &[][..]),
+        (
+            "not-a-terminal",
+            &[][..],
+            &[("HATCHZIP_TEST_STDERR_IS_TERMINAL", "")][..],
+        ),
+    ] {
+        let (stdout, stderr) = run(dir.path(), &state, name, args, env);
+        assert!(
+            !stderr.contains(NOTE) && !stdout.contains(NOTE),
+            "{name}\nstderr:\n{stderr}"
+        );
+        assert!(!state.join("safety-note-shown").exists(), "{name}");
+    }
+    // Turned down at the question (no --yes, no terminal to ask on): the
+    // note was printed, but nothing started, so it isn't used up.
+    let archive = zip_of(dir.path(), "declined.zip", &sample_files());
+    let declined = hatchzip(
+        &["extract", archive.to_str().unwrap(), "--keep-free", "0"],
+        &[
+            ("HATCHZIP_STATE_DIR", state.to_str().unwrap()),
+            ("HATCHZIP_TEST_STDERR_IS_TERMINAL", "1"),
+            ("CI", ""),
+        ],
+    );
+    assert!(!declined.status.success());
+    assert!(String::from_utf8_lossy(&declined.stderr).contains(NOTE));
+    assert!(archive.exists());
+    assert!(!state.join("safety-note-shown").exists());
+
+    let (stdout, stderr) = run(dir.path(), &state, "first", &[], &[]);
+    assert_eq!(stderr.matches(NOTE).count(), 1, "stderr:\n{stderr}");
+    assert!(stderr.contains("hatchzip restore"), "stderr:\n{stderr}");
+    assert!(!stdout.contains(NOTE), "stdout:\n{stdout}");
+    let (_, stderr) = run(dir.path(), &state, "second", &[], &[]);
+    assert!(!stderr.contains(NOTE), "stderr:\n{stderr}");
+}
