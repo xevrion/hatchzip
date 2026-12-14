@@ -513,8 +513,9 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
             tint = if (kept) colors.onSecondaryContainer else colors.onPrimaryContainer,
             color = if (kept) colors.onSecondaryContainer else colors.onPrimaryContainer,
         )
-        // What a phone switching off halfway means, before the archive is used up.
-        if (!kept) {
+        // What a phone switching off halfway means, said once the archive is about
+        // to be used up: when it doesn't fit, what is in the way matters more.
+        if (!kept && plan.fits) {
             InfoRow(
                 R.drawable.ic_history,
                 stringResource(R.string.check_crash_safety),
