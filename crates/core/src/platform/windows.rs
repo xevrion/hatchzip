@@ -1661,15 +1661,68 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// [`create_symlink`] where nothing is, failing with `AlreadyExists` where
 /// something is.
 pub fn create_symlink_new(link: &Path, target: &Path) -> io::Result<()> {
-    // In a shared folder neither an existing part nor a file that appears
-    // at the final name while the text is being flushed belongs to us.
-    let part = crate::engine::part_path(link);
-    stage_text_link(&part, target.to_string_lossy().as_bytes())?;
-    if let Err(e) = rename_no_replace(&part, link) {
-        let _ = fs::remove_file(&part);
+    new_text_link(link, target, &crate::engine::part_path(link))
+}
+
+/// Salvage first decodes the entry as a regular file, then learns from the
+/// index that it is a link. Keep the second stage out of the first one's
+/// way, or an interrupted link prevents the next run reaching the index.
+pub(crate) fn create_salvaged_symlink(link: &Path, target: &Path) -> io::Result<()> {
+    use crate::engine::part_path;
+    new_text_link(link, target, &part_path(&part_path(link)))
+}
+
+fn new_text_link(link: &Path, target: &Path, part: &Path) -> io::Result<()> {
+    let text = target.to_string_lossy();
+    let created = match stage_text_link(part, text.as_bytes()) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            // A crash can leave the complete target here. Never discard a
+            // prefix in a shared folder or take another name for a file.
+            if !staged_target(part, text.as_bytes())? {
+                return Err(e);
+            }
+            false
+        }
+        Err(e) => return Err(e),
+    };
+    crate::engine::crash_point("text-link-staged");
+    if let Err(e) = rename_no_replace(part, link) {
+        if created {
+            let _ = fs::remove_file(part);
+        }
         return Err(e);
     }
     Ok(())
+}
+
+/// Check and flush the same file. A matching file could have been left
+/// just before the flush, so the comparison alone is not enough.
+fn staged_target(part: &Path, text: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    let Ok(mut file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(part)
+    else {
+        return Ok(false);
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != text.len() as u64 || file_link_count(&file)? != 1 {
+        return Ok(false);
+    }
+    let mut bytes = vec![0; text.len()];
+    file.read_exact(&mut bytes)?;
+    if bytes != text {
+        return Ok(false);
+    }
+    super::flush_link_copy(&file)?;
+    Ok(true)
 }
 
 /// Makes a real link at `link` to the folder `target`, for tests, which
@@ -2301,6 +2354,45 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_staged_text_link_can_finish_without_replacing_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        let part = crate::engine::part_path(&link);
+        let target = std::path::Path::new("target");
+        super::stage_text_link(&part, b"target").unwrap();
+        fs::write(&link, b"keep").unwrap();
+        let err = super::create_symlink_new(&link, target).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&link).unwrap(), b"keep");
+        assert_eq!(fs::read(&part).unwrap(), b"target");
+        fs::remove_file(&link).unwrap();
+        super::create_symlink_new(&link, target).unwrap();
+        assert_eq!(fs::read(&link).unwrap(), b"target");
+        assert!(!part.exists());
+    }
+
+    #[test]
+    fn an_unrelated_part_is_not_taken_as_a_staged_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        let part = crate::engine::part_path(&link);
+        let expect_conflict = || {
+            let err = super::create_symlink_new(&link, std::path::Path::new("target")).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            assert!(!link.exists());
+        };
+        fs::write(&part, b"other!").unwrap();
+        expect_conflict();
+        assert_eq!(fs::read(&part).unwrap(), b"other!");
+        fs::write(&part, b"target").unwrap();
+        let other = dir.path().join("other");
+        if fs::hard_link(&part, &other).is_ok() {
+            expect_conflict();
+            assert!(super::same_file(&part, &other));
+        }
+    }
 
     #[test]
     fn a_new_text_link_replaces_neither_a_part_nor_a_final_file() {

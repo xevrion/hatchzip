@@ -889,8 +889,53 @@ fn a_salvaged_text_link_is_flushed_before_it_takes_its_name() {
         text(&o)
     );
     assert!(!link.exists());
-    assert!(!out.join("link.hatchzip-part").exists());
+    assert!(
+        files_in(&out)
+            .keys()
+            .all(|k| !k.ends_with(".hatchzip-part"))
+    );
     assert_eq!(fs::read(out.join("sub/t.txt")).unwrap(), b"the target");
+}
+
+#[test]
+fn a_crash_after_staging_a_text_link_does_not_block_salvage() {
+    let tmp = TempDir::new().unwrap();
+    let (full, _) = unix_zip("sub/t.txt");
+    let archive = write(tmp.path(), "links.zip", &full);
+    let out = tmp.path().join("out");
+    let link = out.join("link");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crash = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--salvage"],
+        &[("HATCHZIP_CRASH_AT", "text-link-staged")],
+    );
+    if fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink()) {
+        // Native symlinks have no staging step.
+        assert_ok(&crash);
+        return;
+    }
+    assert!(aborted(&crash), "{}", text(&crash));
+    assert!(!link.exists());
+    let staged = out.join("link.hatchzip-part.hatchzip-part");
+    assert_eq!(fs::read(&staged).unwrap(), b"sub/t.txt");
+    // Even a fully written part must be flushed again on retry.
+    let fail = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--salvage"],
+        &[("HATCHZIP_FAIL_LINK_COPY_FLUSH", "1")],
+    );
+    assert_eq!(fail.status.code(), Some(INCOMPLETE), "{}", text(&fail));
+    assert!(text(&fail).contains("simulated link copy flush failure"));
+    assert!(!link.exists());
+    assert_eq!(fs::read(&staged).unwrap(), b"sub/t.txt");
+    assert_ok(&salvage(&archive, &out));
+    assert_eq!(link_text(&link), "sub/t.txt");
+    assert_eq!(fs::read(out.join("sub/t.txt")).unwrap(), b"the target");
+    assert_eq!(fs::read(&archive).unwrap(), full);
+    assert!(
+        files_in(&out)
+            .keys()
+            .all(|k| !k.ends_with(".hatchzip-part"))
+    );
 }
 
 #[test]
