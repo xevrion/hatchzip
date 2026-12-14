@@ -71,6 +71,9 @@ zip.workspace = true
 # Linux. keyring-core is the API, each store its own small crate, so a build
 # only carries the one its system uses.
 keyring-core = { version = "1.1.0", optional = true }
+# Wipes the saved list's bytes from memory once they are written or read;
+# already in the tree through aes.
+zeroize = { version = "1.9.1", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -97,18 +100,19 @@ sevenz-lz4 = ["sevenz-rust2/lz4"]
 sevenz-ppmd = ["sevenz-rust2/ppmd"]
 sevenz-zstd = ["sevenz-rust2/zstd"]
 
-# RAR archives, decoded by UnRAR. Off by default: without it the build is
-# open source throughout and needs no C++ compiler, and a RAR archive is
-# refused before anything is touched. The release builds turn it on.
 # The saved password list in the system's secret store. The desktop app and
 # the command line turn it on; Android has no use for it.
 keychain = [
     "dep:keyring-core",
+    "dep:zeroize",
     "dep:apple-native-keyring-store",
     "dep:windows-native-keyring-store",
     "dep:zbus-secret-service-keyring-store",
 ]
 
+# RAR archives, decoded by UnRAR. Off by default: without it the build is
+# open source throughout and needs no C++ compiler, and a RAR archive is
+# refused before anything is touched. The release builds turn it on.
 rar = ["dep:unrar-ng-sys", "dep:aes", "dep:cbc", "dep:pbkdf2", "dep:getrandom"]
 
 [target."cfg(target_os = \"macos\")".dependencies]

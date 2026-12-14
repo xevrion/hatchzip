@@ -275,7 +275,7 @@ mod tests {
             run(PasswordAction::Add("x".repeat(5000))),
             (PasswordNotice::TooLong, None)
         );
-        vault.set(0, b"junk").unwrap();
+        vault.set("saved-passwords", b"junk").unwrap();
         assert_eq!(run(PasswordAction::Count), (PasswordNotice::Damaged, None));
         assert_eq!(
             run(PasswordAction::Clear),

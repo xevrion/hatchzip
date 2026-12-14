@@ -197,6 +197,7 @@ fn open(
     // prompt; each is proven like a typed one before anything is touched.
     let mut saved = secret.saved.iter();
     let mut trying_saved = false;
+    let mut said_slow = false;
     let mut asked = false;
     let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
@@ -246,8 +247,12 @@ fn open(
             typed
         },
         |file, size| {
-            // Small files decode in a moment; say nothing then.
-            if size >= 64 << 20 && !QUIET.load(Ordering::Relaxed) {
+            // Small files decode in a moment; say nothing then. Once per
+            // archive: each saved password tried is checked the same way.
+            if size >= 64 << 20
+                && !QUIET.load(Ordering::Relaxed)
+                && !std::mem::replace(&mut said_slow, true)
+            {
                 eprintln!(
                     "Checking the password by decoding '{}' ({}). This archive has no password \
                      check value, so this may take a while.",
@@ -451,13 +456,14 @@ fn run(mut command: Command) -> Result<u8> {
             password,
             password_file,
             password_stdin,
+            saved_passwords,
         } => {
             let secret = Secret {
                 password,
                 password_file,
                 password_stdin,
                 typed: Default::default(),
-                saved_passwords: false,
+                saved_passwords,
                 saved: Default::default(),
                 name_encoding: None,
             };
@@ -2134,6 +2140,10 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     let mut given = secret.password.take();
     let mut password = None;
     let mut tries = 0;
+    // Tried after the one given and before the prompt, quietly, as for
+    // extract; restore proves each before it writes anything.
+    let mut saved = secret.saved.iter();
+    let mut trying_saved = false;
     let r = loop {
         let e = match hatchzip_core::restore::restore_with_password(
             archive,
@@ -2150,10 +2160,17 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
             password = Some(p);
             continue;
         }
+        if (wrong || e.is::<PasswordNeeded>())
+            && let Some(p) = saved.next()
+        {
+            password = Some(p.clone());
+            trying_saved = true;
+            continue;
+        }
         if !(wrong || e.is::<PasswordNeeded>()) || !can_prompt || tries == 3 {
             return Err(e);
         }
-        if wrong {
+        if wrong && !std::mem::take(&mut trying_saved) {
             eprintln!("{ERROR}Incorrect password.{ERROR:#}");
         }
         tries += 1;

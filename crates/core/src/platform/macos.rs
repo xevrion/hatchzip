@@ -614,6 +614,12 @@ pub(crate) fn keychain_sandbox() -> Option<&'static str> {
     None
 }
 
+/// The store takes no settings for its items here.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[]
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;

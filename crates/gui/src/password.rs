@@ -120,8 +120,11 @@ impl Asker {
     /// The engine's `ask`: `wrong` is whether the last password failed.
     pub fn ask(&mut self, wrong: bool) -> Option<String> {
         // Asked without a wrong guess, the engine has started on another
-        // archive of the run, which gets the whole list again.
-        if !wrong {
+        // archive of the run, which gets the whole list again. Not right
+        // after a saved one, though: a caller that never says "wrong",
+        // such as a restore that asks again for a password it did not
+        // need, would get the first one again and again.
+        if !wrong && !self.last_saved {
             self.saved = None;
         }
         let saved = self
@@ -283,6 +286,17 @@ mod tests {
         assert_eq!(a.ask(true), None);
         // One that needs a password and was given none starts over too.
         assert_eq!(a.ask(false).as_deref(), Some("one"));
+        assert_eq!(*asked.borrow(), [false]);
+    }
+
+    /// A caller that asks without "wrong" after every attempt still moves
+    /// through the list and on to the person, instead of going round.
+    #[test]
+    fn asking_again_without_wrong_does_not_loop() {
+        let (mut a, asked) = asker(&["one", "two"], &[]);
+        assert_eq!(a.ask(false).as_deref(), Some("one"));
+        assert_eq!(a.ask(false).as_deref(), Some("two"));
+        assert_eq!(a.ask(false), None);
         assert_eq!(*asked.borrow(), [false]);
     }
 

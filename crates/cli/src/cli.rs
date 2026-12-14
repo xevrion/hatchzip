@@ -560,6 +560,10 @@ pub enum Command {
         /// status 5
         #[arg(long)]
         password_stdin: bool,
+        /// Try the passwords saved with `hatchzip passwords add` before
+        /// prompting, as extract does
+        #[arg(long)]
+        saved_passwords: bool,
     },
     /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
     #[command(

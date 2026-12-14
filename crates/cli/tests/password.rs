@@ -821,3 +821,48 @@ fn a_damaged_saved_list_is_refused_before_anything_changes() {
     assert_ok(&hatchzip(&["passwords", "clear"], &[(k, &v)]));
     assert_eq!(saved_count(tmp.path()), "0");
 }
+
+/// restore takes the saved passwords too: a wrong one in front is passed
+/// over without a word, and the right one checks the files it removes.
+#[test]
+fn restore_takes_saved_passwords() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([
+        ("a.txt".to_string(), b"the archive's a\n".to_vec()),
+        ("b.txt".to_string(), b"the archive's b\n".to_vec()),
+        ("c.txt".to_string(), b"the archive's c\n".to_vec()),
+    ]);
+    let archive = build_zip(tmp.path(), &files, Crypto::Legacy);
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--password",
+            PW,
+        ],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    save(tmp.path(), &[PW, "not it"]);
+    let (k, v) = keychain(tmp.path());
+
+    let refused = hatchzip(&["restore", a, "-o", o], &[(k, &v)]);
+    assert!(!refused.status.success());
+    let restored = hatchzip(&["restore", a, "-o", o, "--saved-passwords"], &[(k, &v)]);
+    assert_ok(&restored);
+    let said = String::from_utf8_lossy(&restored.stderr);
+    assert!(!said.contains("ncorrect"), "{said}");
+    assert!(!out.join("b.txt").exists());
+    assert_no_side_files(&archive);
+}
