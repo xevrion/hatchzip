@@ -349,8 +349,29 @@ msgstr "جارٍ التحقق من كل عنصر. لا تُكتب أي ملفا�
 msgid "Pausing after the current batch…"
 msgstr "جارٍ الإيقاف المؤقت بعد الدفعة الحالية…"
 
-msgid "Verifying archive before extracting…"
-msgstr "جارٍ التحقق من الأرشيف قبل الاستخراج…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "الخطوة 1 من 2: جارٍ التحقق من الأرشيف. لم يتغير شيء بعد."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "الخطوة 2 من 2: جارٍ الاستخراج. اجتاز الأرشيف التحقق."
+
+msgid "If something goes wrong"
+msgstr "إذا حدث خطأ ما"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "لا تُحذف بيانات الأرشيف إلا بعد حفظ ما استُخرج منها على القرص وقراءته مرة أخرى."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "إذا تعطل الحاسوب أو انقطعت الكهرباء، فافتح الأرشيف مرة أخرى واختر «استئناف الاستخراج» أو «إتمام». سيتابع من حيث توقف."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "للتوقف نهائيًا، يعيد خيار «استعادة الأرشيف» ما تبقى إلى أرشيف عادي في معظم الحالات، وتبقى الملفات المستخرجة في مكانها. وعندما يتعذر ذلك، كالتوقف في منتصف ملف tar مضغوط أو كتلة 7z متصلة أو ملف كبير، فإنه يخبرك بذلك قبل تغيير أي شيء، ويجب إكمال الاستخراج."
+
+msgid "How it works"
+msgstr "كيف يعمل"
+
+msgid "Don't show this again"
+msgstr "عدم الإظهار مرة أخرى"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "تم حفظ التقدم. يمكن استئناف الاستخراج الآن أو لاحقًا."

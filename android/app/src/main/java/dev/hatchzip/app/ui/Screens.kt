@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.hatchzip.app.ProState
+import dev.hatchzip.app.Queue
 import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.Progress
@@ -122,7 +123,23 @@ fun HomeScreen(
     onSkipFolder: () -> Unit = {},
     onRestorePassword: (String) -> Unit = {},
     onCancelRestorePassword: () -> Unit = {},
+    /** A queue that started and is not cleared yet: going, paused or finished. */
+    queue: Queue? = null,
+    onOpenQueue: () -> Unit = {},
+    onContinueQueue: () -> Unit = {},
+    onSeePro: () -> Unit = {},
+    onDismissPro: () -> Unit = {},
 ) {
+    state.askPro?.let { count ->
+        AlertDialog(
+            onDismissRequest = onDismissPro,
+            icon = { Icon(painterResource(R.drawable.ic_inventory_2), contentDescription = null) },
+            title = { Text(stringResource(R.string.queue_pro_title)) },
+            text = { Text(pluralStringResource(R.plurals.queue_pro_text, count, count)) },
+            confirmButton = { TextButton(onClick = onSeePro) { Text(stringResource(R.string.queue_pro_see)) } },
+            dismissButton = { TextButton(onClick = onDismissPro) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
     state.askPassword?.let { ask -> RestorePasswordDialog(ask, onRestorePassword, onCancelRestorePassword) }
     state.askFolder?.let { (name) ->
         AlertDialog(
@@ -189,6 +206,11 @@ fun HomeScreen(
             // place, so runs listed a moment after the hero would otherwise
             // be inserted above the screen, out of sight.
             item(key = "top") { Spacer(Modifier.height(1.dp)) }
+            if (queue != null && queue.started) {
+                item(key = "queue") {
+                    QueueCard(queue, onOpenQueue, onContinueQueue, if (LocalStill.current) width else width.animateItem())
+                }
+            }
             if (state.runs.isNotEmpty()) {
                 item(key = "unfinished") {
                     Text(
@@ -206,10 +228,59 @@ fun HomeScreen(
                         modifier = if (LocalStill.current) width else width.animateItem(),
                     )
                 }
-            } else {
+            } else if (queue?.started != true) {
                 item(key = "hero") { Hero(width) }
             }
             item(key = "how") { HowItWorks(width) }
+        }
+    }
+}
+
+/** A queue on the Start screen: where it stands, and Continue for a paused one. */
+@Composable
+private fun QueueCard(queue: Queue, onOpen: () -> Unit, onContinue: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = onOpen, modifier = modifier, shape = MaterialTheme.shapes.extraLarge, color = colors.surfaceContainerHigh) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconBadge(R.drawable.ic_inventory_2, colors.primaryContainer, colors.onPrimaryContainer, size = 44)
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(
+                            when {
+                                queue.finished -> R.string.queue_finished_title
+                                queue.paused -> R.string.queue_paused_title
+                                else -> R.string.progress_title
+                            },
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Heading,
+                    )
+                    Text(
+                        stringResource(R.string.queue_position, queue.position, queue.total),
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill(pluralStringResource(R.plurals.queue_count_extracted, queue.extracted, queue.extracted), colors.tertiaryContainer, colors.onTertiaryContainer)
+                if (queue.skipped > 0) {
+                    Pill(pluralStringResource(R.plurals.queue_count_skipped, queue.skipped, queue.skipped), colors.errorContainer, colors.onErrorContainer)
+                }
+            }
+            if (queue.waitingToContinue) {
+                Button(onClick = onContinue, contentPadding = PaddingValues(8.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(painterResource(R.drawable.ic_play_arrow), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_continue))
+                }
+            } else {
+                OutlinedButton(onClick = onOpen, contentPadding = PaddingValues(8.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(stringResource(R.string.queue_open))
+                }
+            }
         }
     }
 }
@@ -513,6 +584,16 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
             tint = if (kept) colors.onSecondaryContainer else colors.onPrimaryContainer,
             color = if (kept) colors.onSecondaryContainer else colors.onPrimaryContainer,
         )
+        // What a phone switching off halfway means, said once the archive is about
+        // to be used up: when it doesn't fit, what is in the way matters more.
+        if (!kept && plan.fits) {
+            InfoRow(
+                R.drawable.ic_history,
+                stringResource(R.string.check_crash_safety),
+                tint = colors.onPrimaryContainer,
+                color = colors.onPrimaryContainer,
+            )
+        }
     }
     val notes = buildList {
         if (plan.solidBlockBound) add(stringResource(R.string.check_solid_block))
