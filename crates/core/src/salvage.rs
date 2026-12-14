@@ -602,7 +602,7 @@ fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged)
                 done.files -= 1;
                 done.bytes -= w.size;
                 let made = target.and_then(|t| {
-                    platform::create_symlink_new(&w.path, &t)
+                    platform::create_salvaged_symlink(&w.path, &t)
                         .and_then(|()| platform::flush_renamed(&w.path))
                         .with_context(|| format!("creating the link {}", w.path.display()))
                 });

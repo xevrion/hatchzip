@@ -58,6 +58,9 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(unix)]
+pub(crate) use unix::create_symlink_new as create_salvaged_symlink;
+
 #[cfg(not(windows))]
 pub use fs4::available_space;
 
