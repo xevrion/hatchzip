@@ -545,7 +545,7 @@ To give up on an unfinished extraction instead, restore the archive:
 hatchzip restore game.zip
 ```
 
-What is left of the archive becomes a normal archive again, holding exactly the entries not yet extracted, which 7-Zip, WinRAR, `unzip` or `tar` open as usual. The files already extracted stay in the output folder. Restore only appends a new index, so it needs only the free space that index takes, and if it is interrupted, running it again finishes it.
+What is left of the archive becomes a normal archive again, holding exactly the entries not yet extracted, which 7-Zip, WinRAR, `unzip` or `tar` open as usual. The files already extracted stay in the output folder. A file there that was changed or replaced after the run is left as it is, and restore names it. Restore only appends a new index, so it needs only the free space that index takes, and if it is interrupted, running it again finishes it.
 
 ### List and test
 
