@@ -378,7 +378,7 @@
         break;
       }
     }
-    if (e < 0) throw new Fail(set.parts.length > 1 || set.kind === 'num' ? S.missingLater : S.unknown);
+    if (e < 0) return null;
     const eocdAt = last.start + lastLen - back + e;
     let disk = u16(tailBytes, e + 4);
     let cdDisk = u16(tailBytes, e + 6);
@@ -491,6 +491,13 @@
     let sum = 0;
     for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : h[i];
     return sum === stored;
+  }
+
+  async function emptyTar(src, set) {
+    // An empty tar has two zero records and no header to check. Its name
+    // distinguishes it from an ordinary file that starts with zero bytes.
+    if ((set.kind !== 'single' && set.kind !== 'num') || !/\.tar$/i.test(set.parts[0].stem) || src.size < 1024) return false;
+    return (await src.raw(0, 1024)).every((byte) => byte === 0);
   }
 
   function octal(b, o, len) {
@@ -1364,8 +1371,11 @@
       const src = new Source(set.parts);
       const kind = await sniff(src);
       let a;
-      if (kind === 'zip') a = await readZip(src, set);
-      else if (kind === 'tar') a = await readTar(src, progress);
+      if (kind === 'zip') {
+        a = await readZip(src, set);
+        if (!a && await emptyTar(src, set)) a = await readTar(src, progress);
+        if (!a) throw new Fail(set.parts.length > 1 || set.kind === 'num' ? S.missingLater : S.unknown);
+      } else if (kind === 'tar') a = await readTar(src, progress);
       else if (kind === 'rar5') a = await readRar5(src, set, progress);
       else if (kind === 'rar4') a = await readRar4(src, set, progress);
       else if (kind === '7z') a = await read7z(src);
