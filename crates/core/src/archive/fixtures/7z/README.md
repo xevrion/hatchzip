@@ -52,6 +52,20 @@ start saved there.
 | `arm64-resets.7z` | `-m0=arm64 -m1=lzma2:d=64k:c=64k -mmt=4` | 44,693 B | ARM64, on `tool.bin`: ARM64 words with BL and ADRP |
 | `delta-resets.7z` | `-m0=delta:4 -m1=lzma2:d=64k:c=64k -mmt=4` | 25,734 B | Delta, distance 4, on `samples.wav`: slowly rising 32-bit numbers |
 
+## BCJ2
+
+Made with `7zz` 26.06 (arm64), each one solid block whose `tool.exe` is
+x86-like code with CALL, JMP and conditional jumps (`0F 8x`). 7-Zip's own
+analysis gives a file BCJ2 at Ultra only when it is a real executable, so
+`bcj2-ultra.7z` asks for the filter with `-mf=BCJ2`; the chain it gets is
+Ultra's. In both, the packed streams lie in the order MAIN (LZMA2), RC
+(stored), CALL (LZMA), JUMP (LZMA), so MAIN comes first.
+
+| File | 7-Zip switches | Size | Methods | MAIN restart points |
+|---|---|---|---|---|
+| `bcj2-ultra.7z` | `-mx9 -mf=BCJ2 -mmt=4`, 150,000 bytes | 44,253 B | BCJ2, LZMA2 (192 KiB dictionary), LZMA twice (lc0 lp2) | None at this size |
+| `bcj2-resets.7z` | `-m0=BCJ2 -m1=LZMA2:d=64k:c=64k -m2=LZMA:d=64k -m3=LZMA:d=64k -mb0s0:1 -mb0s1:2 -mb0s2:3 -mmt=4`, 200,000 bytes and a 30,000-byte `notes.txt` | 59,178 B | BCJ2 over LZMA2 and two LZMA streams | Every 64 KiB of MAIN |
+
 ## Blocks too large to decode ahead
 
 `crates/core/tests/sevenz_memory.rs` decodes these two with a worker given

@@ -105,6 +105,18 @@ def x86_code(length, seed):
     return bytes(out[:length])
 
 
+def x86_jcc_code(length, seed):
+    """x86_code with conditional jumps (0F 80 to 0F 8F) as well, which BCJ2
+    converts beside CALL and JMP."""
+    x = seed
+    out = bytearray(x86_code(length, seed))
+    for at in range(0, len(out) - 6, 97):
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        rel = (4096 * (1 + (x >> 8) % 40) - (at + 6)) & 0xFFFFFFFF
+        out[at:at + 6] = bytes([0x0F, 0x80 | ((x >> 16) & 0x0F)]) + rel.to_bytes(4, "little")
+    return bytes(out[:length])
+
+
 def arm64_code(length, seed):
     """The same in ARM64: BL and ADRP among other instructions."""
     x = seed
@@ -184,6 +196,14 @@ make("arm64-resets.7z", {"game/tool.bin": arm64_code(200_000, 23), "game/notes.t
      "-m0=arm64", "-m1=lzma2:d=64k:c=64k", "-mmt=4")
 make("delta-resets.7z", {"game/samples.wav": samples(200_000, 25), "game/notes.txt": text(30_000, 26)},
      "-m0=delta:4", "-m1=lzma2:d=64k:c=64k", "-mmt=4")
+# BCJ2, which splits x86 code into four streams: 7-Zip's Ultra level as it
+# is, and the same chain with small LZMA2 blocks so MAIN has restart points.
+# The payload is no real PE file, so 7-Zip's own analysis would not pick BCJ2
+# for it; -mf=BCJ2 asks for the filter Ultra gives a real one.
+make("bcj2-ultra.7z", {"game/tool.exe": x86_jcc_code(150_000, 31)}, "-mx9", "-mf=BCJ2", "-mmt=4")
+make("bcj2-resets.7z", {"game/tool.exe": x86_jcc_code(200_000, 32), "game/notes.txt": text(30_000, 33)},
+     "-m0=BCJ2", "-m1=LZMA2:d=64k:c=64k", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
+     "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4")
 # 256 MiB of zeros, more than a block may hold in memory while it is decoded
 # on several threads (crates/core/tests/sevenz_memory.rs).
 ZEROS = {"game/zeros.bin": bytes(256 << 20)}

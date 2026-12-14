@@ -847,6 +847,178 @@ fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped
     })
 }
 
+/// The streams of a block that is 7-Zip's BCJ2 chain: see [`bcj2_stream`].
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct Bcj2Stream {
+    /// MAIN, the LZMA2 stream, as a block of LZMA2 alone would be; its
+    /// `output` is MAIN's size, not the block's.
+    main: Lzma2Stream,
+    layout: sevenz_walk::Bcj2Layout,
+}
+
+/// The text between `field: [` and the next `]` in `debug`, if the field is
+/// there exactly once.
+#[cfg_attr(not(test), allow(dead_code))]
+fn debug_list<'a>(debug: &'a str, field: &str) -> Option<&'a str> {
+    let key = format!("{field}: [");
+    let (_, rest) = debug.split_once(&key)?;
+    if rest.contains(&key) {
+        return None;
+    }
+    rest.split_once(']').map(|(list, _)| list)
+}
+
+/// The numbers a `Debug` list of plain integers holds.
+#[cfg_attr(not(test), allow(dead_code))]
+fn debug_numbers(list: &str) -> Option<Vec<u64>> {
+    if list.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    list.split(", ").map(|n| n.trim().parse().ok()).collect()
+}
+
+/// Where the four streams of a BCJ2 block lie, if the block is the chain
+/// 7-Zip writes: BCJ2 fed by LZMA2 (MAIN), by an LZMA coder each for CALL
+/// and JUMP, and by a packed stream of its own (RC). Which packed stream and
+/// which coder feed which input of a coder, sevenz-rust2 keeps to itself.
+/// They are read from the `Debug` form of the block it parsed, the parse its
+/// own decoder follows, so the two cannot disagree. Anything that does not
+/// read exactly as that chain is left to be freed whole.
+#[cfg_attr(not(test), allow(dead_code))]
+fn bcj2_stream(archive: &Archive, block: usize) -> Result<Bcj2Stream, Unmapped> {
+    use sevenz_rust2::EncoderMethod as Method;
+    let not = || Unmapped::Bcj2;
+    let folder = archive.blocks.get(block).ok_or(Unmapped::Invalid)?;
+    let coders = &folder.coders;
+    let ids: Vec<&[u8]> = coders.iter().map(|c| c.encoder_method_id()).collect();
+    let bcj2 = ids.iter().position(|id| *id == BCJ2).ok_or_else(not)?;
+    if coders.len() != 4 || ids.iter().filter(|id| **id == BCJ2).count() != 1 {
+        return Err(not());
+    }
+    // Every coder but BCJ2 has one input; inputs are numbered coder by
+    // coder, outputs one per coder.
+    let mut first_in = Vec::with_capacity(4);
+    let mut inputs = 0u64;
+    for id in &ids {
+        first_in.push(inputs);
+        inputs += if *id == BCJ2 { 4 } else { 1 };
+    }
+    let debug = format!("{folder:?}");
+    let pairs: Vec<(u64, u64)> = debug_list(&debug, "bind_pairs")
+        .ok_or_else(not)?
+        .split("BindPair {")
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            let num = |key: &str| -> Option<u64> {
+                let (_, rest) = p.split_once(key)?;
+                rest.trim_start()
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            };
+            Some((num("in_index:")?, num("out_index:")?))
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(not)?;
+    let packed =
+        debug_numbers(debug_list(&debug, "packed_streams").ok_or_else(not)?).ok_or_else(not)?;
+    let total_in = format!("total_input_streams: {inputs},");
+    if pairs.len() != 3 || packed.len() != 4 || !debug.contains(&total_in) {
+        return Err(not());
+    }
+    let stream_at = |pack: usize| -> Option<(u64, u64)> {
+        let index = archive
+            .stream_map
+            .block_first_pack_stream_index()
+            .get(block)?
+            .checked_add(pack)?;
+        let start = archive
+            .stream_map
+            .pack_stream_offsets()
+            .get(index)?
+            .checked_add(archive.pack_pos())?
+            .checked_add(SIGNATURE_HEADER_SIZE)?;
+        Some((start, *archive.pack_sizes().get(index)?))
+    };
+    // What feeds BCJ2's input `k`: a coder, whose own input must be a packed
+    // stream, or (RC) a packed stream directly.
+    let fed_by = |k: u64| -> Option<(usize, usize)> {
+        let input = first_in[bcj2] + k;
+        let (_, out) = pairs.iter().find(|(i, _)| *i == input)?;
+        let coder = usize::try_from(*out).ok()?;
+        (coder != bcj2 && coder < 4).then_some(())?;
+        let pack = packed.iter().position(|p| *p == first_in[coder])?;
+        Some((coder, pack))
+    };
+    let (main, main_pack) = fed_by(0).ok_or_else(not)?;
+    let (call, call_pack) = fed_by(1).ok_or_else(not)?;
+    let (jump, jump_pack) = fed_by(2).ok_or_else(not)?;
+    let rc_pack = packed
+        .iter()
+        .position(|p| *p == first_in[bcj2] + 3)
+        .ok_or_else(not)?;
+    // BCJ2's own output is the block's: nothing takes it in.
+    if pairs.iter().any(|(_, out)| *out == bcj2 as u64)
+        || [main, call, jump]
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != 3
+        || ids[main] != Method::ID_LZMA2
+        || ids[call] != Method::ID_LZMA
+        || ids[jump] != Method::ID_LZMA
+    {
+        return Err(not());
+    }
+    let side = |coder: usize, pack: usize| -> Result<sevenz_walk::LzmaSide, Unmapped> {
+        let props = coders[coder].properties();
+        let [lclppb, d0, d1, d2, d3] = props[..] else {
+            return Err(Unmapped::Invalid);
+        };
+        if lclppb >= 9 * 5 * 5 {
+            return Err(Unmapped::Invalid);
+        }
+        let (start, len) = stream_at(pack).ok_or(Unmapped::Invalid)?;
+        Ok(sevenz_walk::LzmaSide {
+            span: sevenz_walk::Span { start, len },
+            unpack: folder.get_unpack_size_at_index(coder),
+            props: lclppb,
+            dict: u32::from_le_bytes([d0, d1, d2, d3]),
+        })
+    };
+    coders[main]
+        .properties()
+        .first()
+        .and_then(|&p| lzma2::dict_size(p))
+        .ok_or(Unmapped::Invalid)?;
+    if folder.get_unpack_size_at_index(bcj2) != folder.get_unpack_size() {
+        return Err(Unmapped::Invalid);
+    }
+    let (start, len) = stream_at(main_pack).ok_or(Unmapped::Invalid)?;
+    let (rc_start, rc_len) = stream_at(rc_pack).ok_or(Unmapped::Invalid)?;
+    Ok(Bcj2Stream {
+        main: Lzma2Stream {
+            start,
+            len,
+            output: folder.get_unpack_size_at_index(main),
+            coder: main,
+            filter: None,
+        },
+        layout: sevenz_walk::Bcj2Layout {
+            size: folder.get_unpack_size(),
+            main_output: folder.get_unpack_size_at_index(main),
+            rc: sevenz_walk::Span {
+                start: rc_start,
+                len: rc_len,
+            },
+            call: side(call, call_pack)?,
+            jump: side(jump, jump_pack)?,
+        },
+    })
+}
+
 /// A block's coders by name, in the order 7-Zip lists them: the reverse of
 /// the order the header stores them in.
 fn method_names(block: &Block) -> String {
@@ -1145,6 +1317,7 @@ impl SevenZ {
             output: s.output,
             dict,
             filter: s.filter,
+            bcj2: None,
             points,
             files,
         };
@@ -1617,6 +1790,8 @@ mod tests {
             "bcj-resets" => include_bytes!("fixtures/7z/bcj-resets.7z"),
             "arm64-resets" => include_bytes!("fixtures/7z/arm64-resets.7z"),
             "delta-resets" => include_bytes!("fixtures/7z/delta-resets.7z"),
+            "bcj2-ultra" => include_bytes!("fixtures/7z/bcj2-ultra.7z"),
+            "bcj2-resets" => include_bytes!("fixtures/7z/bcj2-resets.7z"),
             _ => unreachable!(),
         }
     }
@@ -1819,6 +1994,7 @@ mod tests {
                 output: s.output,
                 dict,
                 filter: s.filter,
+                bcj2: None,
                 points: map.points.clone(),
                 files: unit
                     .items
@@ -1842,6 +2018,117 @@ mod tests {
                 let at = point.stream.as_ref().unwrap().tar_pos as usize;
                 let mut w = sevenz_walk::Walker::new(reader, block(), Some(point)).unwrap();
                 assert!(walked(&mut w).0 == data[at..], "{name}: from {at}");
+            }
+        }
+    }
+
+    /// BCJ2 blocks as 7-Zip writes them, its Ultra chain included: the four
+    /// streams are found by the coders and packed streams that feed BCJ2,
+    /// MAIN lies first in the archive, and a walk from the start and from
+    /// every restart point of MAIN gives what sevenz-rust2's decoder gives.
+    /// From a point, MAIN is never read before it, and CALL, JUMP and RC are
+    /// read from their starts again and must read as they did.
+    #[test]
+    fn a_bcj2_block_walks_from_every_main_point() {
+        for (name, resets) in [
+            ("bcj2-resets", true),
+            ("bcj2-ultra", false),
+            ("bcj2", false),
+        ] {
+            let bytes = fixture(name);
+            let (_dir, _storage, opened) = opened(bytes);
+            let unit = opened.units.iter().find(|u| u.key == 0).unwrap();
+            let mut whole = Whole(Vec::new());
+            let mut worker = opened.format.worker(1).unwrap();
+            worker.extract(unit, &mut whole).unwrap();
+            let whole = whole.0;
+
+            let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+            assert_eq!(lzma2_stream(&archive, 0).unwrap_err(), Unmapped::Bcj2);
+            let s = bcj2_stream(&archive, 0).unwrap();
+            let l = &s.layout;
+            assert_eq!(l.size, whole.len() as u64, "{name}");
+            // 7-Zip lays MAIN out first, then RC, CALL and JUMP.
+            assert!(
+                s.main.start < l.rc.start
+                    && l.rc.start < l.call.span.start
+                    && l.call.span.start < l.jump.span.start,
+                "{name}: {s:?}"
+            );
+            let dict =
+                lzma2::dict_size(archive.blocks[0].coders[s.main.coder].properties()[0]).unwrap();
+            let map = lzma2::map(
+                &mut io::Cursor::new(bytes),
+                s.main.start,
+                s.main.len,
+                s.main.output,
+                &mut lzma2::Budget::default(),
+            )
+            .unwrap();
+            assert_eq!(!map.points.is_empty(), resets, "{name}");
+            let first = archive.stream_map.block_first_file_index[0];
+            let block = || sevenz_walk::Block {
+                start: s.main.start,
+                len: s.main.len,
+                output: l.size,
+                dict,
+                filter: None,
+                bcj2: Some(l.clone()),
+                points: map.points.clone(),
+                files: unit
+                    .items
+                    .iter()
+                    .zip(&archive.files[first..])
+                    .map(|(item, f)| sevenz_walk::File {
+                        item: item.clone(),
+                        crc: f.has_crc.then_some(f.crc as u32),
+                    })
+                    .collect(),
+            };
+            // One reader type for MAIN and the others: the others are
+            // never held to a floor.
+            let open = |b: &[u8], floor: u64| Floor {
+                inner: io::Cursor::new(b.to_vec()),
+                floor,
+            };
+            let sides = |b: &[u8]| -> [Floor<io::Cursor<Vec<u8>>>; 3] {
+                std::array::from_fn(|_| open(b, 0))
+            };
+            let mut w =
+                sevenz_walk::Walker::with_sides(open(bytes, 0), Some(sides(bytes)), block(), None)
+                    .unwrap();
+            let (all, points) = walked(&mut w);
+            assert!(all == whole, "{name}: from the start");
+            assert_eq!(points.len(), map.points.len(), "{name}");
+            for (point, at) in points.iter().zip(&map.points) {
+                assert_eq!(point.bit, (s.main.start + at.packed) * 8, "{name}");
+                let tar_pos = point.stream.as_ref().unwrap().tar_pos;
+                // Every target put back adds to the output.
+                assert!(tar_pos >= at.output, "{name}");
+                let reader = Floor {
+                    inner: io::Cursor::new(bytes.to_vec()),
+                    floor: point.bit / 8,
+                };
+                let mut w = sevenz_walk::Walker::with_sides(
+                    reader,
+                    Some(sides(bytes)),
+                    block(),
+                    Some(point),
+                )
+                .unwrap();
+                let (rest, _) = walked(&mut w);
+                assert!(rest == whole[tar_pos as usize..], "{name}: at {tar_pos}");
+
+                // CALL read differently before the point than it did.
+                let mut changed = bytes.to_vec();
+                changed[l.call.span.start as usize + 1] ^= 0x01;
+                let resumed = sevenz_walk::Walker::with_sides(
+                    open(bytes, 0),
+                    Some(sides(&changed)),
+                    block(),
+                    Some(point),
+                );
+                assert!(resumed.is_err(), "{name}: at {tar_pos}, a changed CALL");
             }
         }
     }
@@ -1929,6 +2216,7 @@ mod tests {
                 output: s.output,
                 dict,
                 filter: s.filter,
+                bcj2: None,
                 points: map.points.clone(),
                 files: unit
                     .items
