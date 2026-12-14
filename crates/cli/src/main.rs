@@ -1017,7 +1017,10 @@ fn no_restart_points(block: &BlockRestarts) -> String {
     let unsearched = |why: &str| format!("was not searched for restart points: {why}");
     match Why::of(&block.restarts) {
         Some(Why::Lzma) => "has no restart points: LZMA data has none".into(),
-        Some(Why::Filter) => unsearched("a filter sits in front of its LZMA2 data"),
+        Some(Why::Filter) => unsearched(&format!(
+            "a filter in {} sits in front of its LZMA2 data that a restart cannot carry",
+            block.method
+        )),
         Some(Why::Bcj2) => unsearched("it uses BCJ2"),
         Some(Why::Encrypted) => unsearched("it is encrypted"),
         Some(Why::OtherMethod) => unsearched(&format!("it uses {}", block.method)),
