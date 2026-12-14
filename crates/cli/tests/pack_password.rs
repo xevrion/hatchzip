@@ -416,12 +416,96 @@ fn a_pack_that_began_without_a_password_is_not_resumed_with_one() {
     );
     assert!(!out.status.success());
     let halfway = state(&t);
-    let out = remove(&t, &["--password", PW], &[]);
-    assert!(!out.status.success());
-    assert!(
-        text(&out.stderr).contains("began without a password"),
-        "{out:?}"
-    );
-    assert_eq!(state(&t), halfway);
+    // A password given, and --encrypt with the password from the
+    // environment or with none at all: each would finish it in the clear.
+    for (extra, env) in [
+        (&["--password", PW][..], &[][..]),
+        (&["--encrypt"][..], &pw(PW)[..]),
+        (&["--encrypt"][..], &[][..]),
+    ] {
+        let out = remove(&t, extra, env);
+        assert!(!out.status.success(), "{extra:?}: {out:?}");
+        assert!(
+            text(&out.stderr).contains("began without a password"),
+            "{extra:?}: {out:?}"
+        );
+        assert_eq!(state(&t), halfway, "{extra:?}");
+    }
     assert_ok(&remove(&t, &[], &[]));
+    let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+    assert!(!zip.by_name("index.html").unwrap().encrypted());
+}
+
+/// The records appended to a journal after its snapshot, applied: every
+/// committed entry. Each record is its length and CRC-32, 4 bytes each,
+/// then its JSON.
+fn committed_entries(journal: &Path) -> Vec<serde_json::Value> {
+    let bytes = fs::read(journal).unwrap();
+    let line = bytes.iter().position(|&b| b == b'\n').unwrap();
+    let snapshot: serde_json::Value = serde_json::from_slice(&bytes[..line]).unwrap();
+    let mut entries = snapshot["entries"].as_array().unwrap().clone();
+    let mut at = line + 1;
+    while let Some(head) = bytes.get(at..at + 8) {
+        let len = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        let Some(body) = bytes.get(at + 8..at + 8 + len) else {
+            break;
+        };
+        if len == 0 {
+            break;
+        }
+        let r: serde_json::Value = serde_json::from_slice(body).unwrap();
+        if let Some(c) = r.get("commit") {
+            entries.push(c["entry"].clone());
+        }
+        at += 8 + len;
+    }
+    entries
+}
+
+/// The smallest committed file is damaged: its authentication code no
+/// longer matches. The password is checked on the next one instead, so the
+/// right one still goes on and a wrong one is still refused as wrong.
+#[test]
+fn a_damaged_entry_does_not_hide_a_right_or_a_wrong_password() {
+    let t = tree();
+    killed_halfway(&t);
+    let entries = committed_entries(&t.journal);
+    let smallest = entries
+        .iter()
+        .filter(|e| e["encrypted"] == true)
+        .min_by_key(|e| e["compressed"].as_u64().unwrap())
+        .unwrap();
+    let mut work = fs::read(&t.work).unwrap();
+    let at = smallest["offset"].as_u64().unwrap() as usize;
+    let len = |i: usize| usize::from(u16::from_le_bytes([work[at + i], work[at + i + 1]]));
+    let last = at + 30 + len(26) + len(28) + smallest["compressed"].as_u64().unwrap() as usize - 1;
+    work[last] ^= 0xff;
+    fs::write(&t.work, &work).unwrap();
+    let damaged = state(&t);
+
+    assert_status(&remove(&t, &[], &pw(OTHER)), 5, "wrong password");
+    assert_eq!(state(&t), damaged);
+    assert_ok(&remove(&t, &[], &pw(PW)));
+    assert!(!t.src.exists() && t.archive.exists());
+}
+
+/// A pack killed once its index is written has only its name left, which
+/// needs no password: a wrong one given is not checked and does no harm.
+#[test]
+fn a_finished_pack_needs_no_password_to_take_its_name() {
+    let t = tree();
+    let before = manifest(&t.src);
+    let out = remove(
+        &t,
+        &["--encrypt"],
+        &[
+            ("HATCHZIP_PASSWORD", PW),
+            ("HATCHZIP_CRASH_AT", "pack-after-done"),
+        ],
+    );
+    assert!(!out.status.success(), "should have crashed: {out:?}");
+    assert_ok(&remove(&t, &["--password", OTHER], &[]));
+    assert!(t.archive.exists() && !t.journal.exists());
+    assert_ok(&extract(&t.archive, &t.src, &pw(PW)));
+    assert_eq!(manifest(&t.src), before);
 }

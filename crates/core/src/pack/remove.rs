@@ -242,34 +242,58 @@ impl Plan {
 /// [`Plan::check_password`] against the archive at `path`, whose entries up
 /// to the committed length the journal lists as `entries`.
 fn check_password_in(path: &Path, entries: &[journal::Entry], password: &Password) -> Result<()> {
-    let Some(e) = entries
-        .iter()
-        .filter(|e| e.encrypted)
-        .min_by_key(|e| e.compressed)
-    else {
+    // The smallest first, as it decrypts soonest. A few more are tried when
+    // it does not decrypt: a damaged entry says nothing of the password.
+    let mut candidates: Vec<&journal::Entry> = entries.iter().filter(|e| e.encrypted).collect();
+    if candidates.is_empty() {
         return Ok(());
-    };
+    }
+    candidates.sort_by_key(|e| e.compressed);
     let archive = platform::open_read_no_follow(path)
         .with_context(|| format!("opening {}", platform::shown_path(path)))?;
-    let data_at = read_header(&archive, e).with_context(|| {
-        format!(
-            "'{}' does not read back from {} (at byte {})",
-            e.name,
-            platform::shown_path(path),
-            e.offset
-        )
-    })?;
-    match decode_and_compare(&archive, e, data_at, None, Some(password)) {
-        Ok(_) => Ok(()),
-        Err(err) if err.is::<WrongPassword>() => Err(WrongPassword.into()),
-        Err(err) => Err(err.context(format!(
-            "'{}' in {} does not decrypt with this password, which is not the one the pack \
-             began with, or the archive is damaged. Nothing was modified",
-            e.name,
-            platform::shown_path(path)
-        ))),
+    let mut wrong = false;
+    let mut damaged = None;
+    for e in candidates.into_iter().take(PASSWORD_CANDIDATES) {
+        let tried = read_header(&archive, e)
+            .and_then(|data_at| decode_and_compare(&archive, e, data_at, None, Some(password)));
+        match tried {
+            Ok(_) => return Ok(()),
+            // The check value, or the authentication code past a check value
+            // that matched by chance (one wrong password in 65,536).
+            Err(err) if err.is::<WrongPassword>() || err.is::<AuthFailed>() => wrong = true,
+            Err(err) => {
+                damaged.get_or_insert((e, err));
+            }
+        }
+    }
+    if wrong {
+        return Err(WrongPassword.into());
+    }
+    let (e, err) = damaged.expect("a candidate was tried");
+    Err(err.context(format!(
+        "'{}' does not read back from {} (at byte {}), so the password could not be checked. \
+         Nothing was modified",
+        e.name,
+        platform::shown_path(path),
+        e.offset
+    )))
+}
+
+/// How many committed entries [`check_password_in`] tries at most.
+const PASSWORD_CANDIDATES: usize = 3;
+
+/// An encrypted entry's authentication code does not match its data:
+/// another password than the one it was encrypted with, or damage.
+#[derive(Debug)]
+struct AuthFailed;
+
+impl std::fmt::Display for AuthFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("its authentication code does not match")
     }
 }
+
+impl std::error::Error for AuthFailed {}
 
 fn knob(name: &str) -> Option<String> {
     super::knob(name)
@@ -456,6 +480,17 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                 bail!(
                     "a restore of this pack was started, which puts the files back. Run \
                      `hatchzip pack --restore {}` again to complete it. Nothing was modified",
+                    platform::shown_path(&archive)
+                );
+            }
+            // Asked to encrypt a pack that began in the clear: going on would
+            // finish it unencrypted, files the person meant to protect.
+            if opts.encrypt && !journal.encrypted {
+                bail!(
+                    "this pack began without a password, and the files already packed are not \
+                     encrypted. Run it again without --encrypt or a password to finish it as it \
+                     began, or `hatchzip pack --restore {}` to put the files back and pack them \
+                     again with one. Nothing was modified",
                     platform::shown_path(&archive)
                 );
             }
@@ -1322,7 +1357,7 @@ fn decode_and_compare(
             archive.seek(SeekFrom::Start(data_at + aes::HEAD + data_len))?;
             archive.read_exact(&mut code)?;
             if !d.authentic(&code) {
-                bail!("its authentication code does not match");
+                return Err(AuthFailed.into());
             }
         }
         Raw::Plain(_) => {
@@ -2197,8 +2232,12 @@ pub fn run(
     stop: &AtomicBool,
     progress: &mut Progress,
 ) -> Result<Outcome> {
+    // A finished pack has only its name and cleanup left: a password given
+    // to it is not needed, so not checked. One given to a pack in the clear
+    // is refused, as nothing would be encrypted with it.
     match &password {
-        Some(p) => plan.check_password(p)?,
+        Some(p) if plan.needs_password() || !plan.encrypted => plan.check_password(p)?,
+        Some(_) => {}
         None if plan.needs_password() => return Err(PasswordNeeded.into()),
         None => {}
     }
