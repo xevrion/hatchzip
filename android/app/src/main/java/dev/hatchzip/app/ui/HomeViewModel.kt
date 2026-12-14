@@ -61,6 +61,8 @@ data class HomeState(
      * after the app was closed: asked for, then [HomeViewModel.submitRestorePassword].
      */
     val askPassword: RestorePassword? = null,
+    /** The person picked this many archives without Pro, which a queue of several needs: offered Pro. */
+    val askPro: Int? = null,
 )
 
 /** [run]'s restore needs its archive's password; [wrong]: the one given didn't open it. */
@@ -93,13 +95,18 @@ private fun savedFolderAsk(saved: SavedStateHandle): FolderAsk? {
  * Android's 512. Only once, at startup, because later a grant can be in use
  * without a run yet: one just taken by a pick, or held by the Check screen.
  */
-class OrphanGrants(private val engine: Engine, private val grants: Grants) {
+class OrphanGrants(
+    private val engine: Engine,
+    private val grants: Grants,
+    /** Grants no run names yet but a queue's archives still need. */
+    private val queued: () -> Set<String> = { emptySet() },
+) {
     private var done = false
 
     @Synchronized
     fun sweepOnce() {
         if (done) return
-        grants.keepOnly(engine.listRuns().flatMap { it.grantUris }.toSet())
+        grants.keepOnly(engine.listRuns().flatMap { it.grantUris }.toSet() + queued())
         done = true
     }
 }
@@ -506,6 +513,11 @@ class HomeViewModel(
         generateSequence(e) { it.cause }.any { it is java.io.FileNotFoundException }
 
     fun showMessage(message: Message) = _state.update { it.copy(message = message) }
+
+    /** [count] archives were picked at once without Pro: say a queue is Pro, and open nothing. */
+    fun askPro(count: Int) = _state.update { it.copy(askPro = count) }
+
+    fun proAsked() = _state.update { it.copy(askPro = null) }
 
     fun messageShown() = _state.update { it.copy(message = null) }
 
