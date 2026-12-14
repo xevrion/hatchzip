@@ -33,6 +33,12 @@ const IN_PLACE: bool = true;
 /// The folder under the state folder that holds one folder per run.
 const RUNS: &str = "runs";
 const RECORD: &str = "record.json";
+/// What a run has extracted, in output bytes, as of when it stopped or a
+/// few seconds before it was killed: the Start screen's card shows the same
+/// "out" as the Progress screen did, which the journal alone can't give.
+const OUT: &str = "out.json";
+/// How often a running run writes [`OUT`] as the app polls it.
+const OUT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the app can act on without reading the message. The names match
 /// the Kotlin `ErrorKind`.
@@ -288,10 +294,14 @@ pub struct Unfinished {
     pub display_name: String,
     pub document_uri: String,
     pub output_dir: PathBuf,
-    /// Archive bytes: how far the journal says the run got, of the
-    /// archive's original length.
+    /// Output bytes extracted of the archive's whole content, as the
+    /// Progress screen counts them ([`OUT`]). A run recorded by an app that
+    /// wrote no [`OUT`] gives archive bytes instead: how far the journal
+    /// says it got, of the archive's original length.
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Archive bytes the run has given back so far; 0 for a kept archive.
+    pub bytes_freed: u64,
     /// The run finished, or never began, and the app stopped before it
     /// forgot it: its record is there and its journal is not. All that is
     /// left is [`Bridge::finish`].
@@ -607,12 +617,28 @@ struct Slot {
     /// What the engine has emptied of a split set; see [`Archive::emptied_parts`].
     emptied: Arc<EmptiedVolumes>,
     end: Mutex<(RunState, Option<BridgeError>, Ended)>,
+    /// Where [`Slot::save_out`] writes, and when it last did; `None` for a
+    /// run that is already over.
+    out: Option<(PathBuf, Mutex<Option<std::time::Instant>>)>,
+}
+
+/// [`OUT`]'s contents.
+#[derive(Serialize, Deserialize)]
+struct Out {
+    done: u64,
+    total: u64,
 }
 
 impl Slot {
     /// `files_total`: every file in the archive, from the run's record; 0
     /// when the record predates it, and then only the files left count.
-    fn new(job: &Job, journal: &Journal, held: Arc<Archive>, files_total: u64) -> Self {
+    fn new(
+        job: &Job,
+        journal: &Journal,
+        held: Arc<Archive>,
+        files_total: u64,
+        run_dir: &Path,
+    ) -> Self {
         let done_before = journal.total_size.saturating_sub(job.remaining_size());
         // A run that goes on: what earlier runs extracted counts as one entry
         // already out, so the files are counted from the archive's start. A
@@ -653,6 +679,30 @@ impl Slot {
             held,
             emptied: job.storage.emptied_volumes(),
             end: Mutex::new((RunState::Running, None, Ended::default())),
+            out: Some((run_dir.join(OUT), Mutex::new(None))),
+        }
+    }
+
+    /// Writes what is out to [`OUT`]: always when `now`, else at most every
+    /// [`OUT_EVERY`]. Not flushed: it only feeds the Start screen's card, and
+    /// a file lost to a power cut falls back to the journal's numbers.
+    fn save_out(&self, now: bool) {
+        let Some((path, saved)) = &self.out else {
+            return;
+        };
+        let mut saved = lock(saved);
+        if !now && saved.is_some_and(|t| t.elapsed() < OUT_EVERY) {
+            return;
+        }
+        *saved = Some(std::time::Instant::now());
+        let total = self.total.load(Ordering::Relaxed);
+        let out = Out {
+            done: self.done.load(Ordering::Relaxed).min(total),
+            total,
+        };
+        let tmp = path.with_extension("json.new");
+        if serde_json::to_vec(&out).is_ok_and(|b| fs::write(&tmp, b).is_ok()) {
+            let _ = fs::rename(&tmp, path);
         }
     }
 
@@ -676,6 +726,7 @@ impl Slot {
             held,
             emptied,
             end: Mutex::new((RunState::Finished, None, ended)),
+            out: None,
         }
     }
 
@@ -703,6 +754,11 @@ impl Slot {
 
     fn snapshot(&self) -> Snapshot {
         let (state, error, ended) = lock(&self.end).clone();
+        // The app polls a running run every quarter second: often enough to
+        // keep [`OUT`] a few seconds behind, for a process killed meanwhile.
+        if state == RunState::Running {
+            self.save_out(false);
+        }
         let done = self.done.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         let files_total = self.files_total;
@@ -1046,7 +1102,13 @@ impl Bridge {
             }
         };
         let files_total = read_record(&self.run_dir(&key)).map_or(0, |r| r.files_total);
-        let slot = Arc::new(Slot::new(&job, &journal, archive.clone(), files_total));
+        let slot = Arc::new(Slot::new(
+            &job,
+            &journal,
+            archive.clone(),
+            files_total,
+            &self.run_dir(&key),
+        ));
         lock(&self.runs).insert(key.clone(), slot.clone());
         if let Err(e) = spawn(job, journal, paths, slot) {
             // The journal is written, so the run stays listed as paused.
@@ -1148,6 +1210,7 @@ impl Bridge {
                         output_dir: record.output,
                         bytes_done: 0,
                         bytes_total: 0,
+                        bytes_freed: 0,
                         finished: true,
                         started: record.started,
                         in_place: !record.keep,
@@ -1157,14 +1220,21 @@ impl Bridge {
                     });
                 }
                 let (journal, _) = Journal::load(&paths).ok()?;
-                let total = journal_original_len(&journal);
+                let original = journal_original_len(&journal);
+                let freed = journal_done(&journal, original);
+                let out = fs::read(self.run_dir(&key).join(OUT))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Out>(&b).ok())
+                    .filter(|o| o.total == journal.total_size);
+                let (done, total) = out.map_or((freed, original), |o| (o.done, o.total));
                 Some(Unfinished {
                     run: key,
                     display_name: record.name,
                     document_uri: record.uri,
-                    bytes_done: journal_done(&journal, total),
+                    bytes_done: done,
                     output_dir: journal.output,
                     bytes_total: total,
+                    bytes_freed: if journal.keep { 0 } else { freed },
                     finished: false,
                     started: true,
                     in_place: !journal.keep,
@@ -1585,6 +1655,12 @@ fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::
                     Ended::default(),
                 ),
             };
+            // Paused or failed: the card on Start shows what this run had
+            // out. Written before the run is seen stopped, so the app's
+            // listing right after never finds an older number.
+            if end.0 != RunState::Finished {
+                slot.save_out(true);
+            }
             *lock(&slot.end) = end;
         })?;
     Ok(())

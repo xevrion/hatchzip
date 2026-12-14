@@ -247,6 +247,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         treeUri = if (o.isNull("treeUri")) null else o.optString("treeUri"),
         partNames = o.optJSONArray("partNames")?.strings() ?: emptyList(),
         outputTreeUri = if (o.isNull("outputTreeUri")) null else o.optString("outputTreeUri"),
+        bytesFreed = o.optLong("bytesFreed", 0),
     )
 
     private fun JSONArray.strings() = List(length()) { getString(it) }

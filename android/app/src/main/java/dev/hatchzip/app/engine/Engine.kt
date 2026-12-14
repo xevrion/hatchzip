@@ -265,6 +265,7 @@ data class UnfinishedRun(
     /** The persisted SAF grant the run continues through. */
     val documentUri: String,
     val outputDir: String,
+    /** What is out, in output bytes of the archive's whole content, as the Progress screen counted it. */
     val bytesDone: Long,
     val bytesTotal: Long,
     /**
@@ -282,6 +283,8 @@ data class UnfinishedRun(
     val partNames: List<String> = emptyList(),
     /** The grant on the output folder the person chose; null for the default one. */
     val outputTreeUri: String? = null,
+    /** Archive bytes the run has given back; 0 for a kept archive. */
+    val bytesFreed: Long = 0,
 ) {
     /** The persisted grant this run holds: the folder's for a split set. */
     val grantUri: String get() = treeUri ?: documentUri

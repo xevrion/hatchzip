@@ -151,7 +151,9 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     assert_eq!(listed[0].document_uri, URI);
     assert_eq!(listed[0].display_name, "big.zip");
     assert_eq!(listed[0].output_dir, out);
-    assert_eq!(listed[0].bytes_total, original.len() as u64);
+    // The card says what the Progress screen said when it paused.
+    assert_eq!(listed[0].bytes_done, end.bytes_done);
+    assert_eq!(listed[0].bytes_total, end.bytes_total);
     assert!(listed[0].bytes_done <= listed[0].bytes_total);
 
     // The run keeps the folder it began in, whatever the app asks.
@@ -578,7 +580,13 @@ fn a_paused_in_place_run_resumes_from_the_same_document() {
     let (opened, run) = start_and_pause(&s, "resumed.zip", &out, true);
     let listed = s.bridge.list_runs();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].bytes_total, original);
+    // Out is counted in output bytes, freed in archive bytes, as the
+    // Progress screen counts them.
+    let paused = s.bridge.progress(&run);
+    assert_eq!(listed[0].bytes_done, paused.bytes_done);
+    assert_eq!(listed[0].bytes_total, paused.bytes_total);
+    assert_eq!(listed[0].bytes_freed, paused.bytes_freed);
+    assert!(listed[0].bytes_freed <= original);
     // As after the app was killed: the document is opened again.
     s.bridge.release(opened.handle);
     let again = s
@@ -605,6 +613,32 @@ fn a_paused_in_place_run_resumes_from_the_same_document() {
     assert_eq!(fs::metadata(&s.archive).unwrap().len(), 0);
     s.bridge.finish(&run).unwrap();
     assert!(s.bridge.list_runs().is_empty());
+}
+
+/// A kept run frees nothing, so the journal alone would say nothing is out.
+/// The card shows what the Progress screen showed when it paused.
+#[test]
+fn a_paused_kept_run_is_listed_with_what_is_out() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("kept");
+    let (_opened, run) = start_and_pause(&s, "kept.zip", &out, false);
+    let paused = s.bridge.progress(&run);
+    assert_eq!(paused.bytes_freed, 0);
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].bytes_done, paused.bytes_done);
+    assert_eq!(listed[0].bytes_total, paused.bytes_total);
+    assert_eq!(listed[0].bytes_freed, 0);
+
+    // However far it got: where the journal of a kept run says 0, the card
+    // still reads what the run had out.
+    let slot = s.bridge.slot(&run).unwrap();
+    let half = paused.bytes_total / 2;
+    slot.done.store(half, Ordering::Relaxed);
+    slot.save_out(true);
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed[0].bytes_done, half);
+    assert_eq!(listed[0].bytes_freed, 0);
 }
 
 #[test]

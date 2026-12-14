@@ -1,6 +1,8 @@
 package dev.hatchzip.app
 
+import dev.hatchzip.app.engine.ArchiveHandle
 import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.RunState
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.FileNotFoundException
 
@@ -245,13 +248,20 @@ class QueueController(
             // Continue pressed while this archive is opened (after a pause)
             // must not be undone by what the pause leads to below.
             val continuesBefore = continues
-            when (val b = withContext(io + NonCancellable) { begin(item) }) {
+            // A run of the queue cancelled while another was going may still
+            // be winding down to its batch boundary: it is waited for, with
+            // the service up, before it is continued.
+            item.run?.let { waitUntilStopped(RunId(it)) }
+            when (val b = withContext(io + NonCancellable) { beginOrSkip(item) }) {
                 is Begun.Skipped -> end(item.uri, ItemState.Skipped, b.skip)
                 Begun.Extracted -> end(item.uri, ItemState.Extracted)
                 // Paused, or a run started elsewhere, while it was being
                 // opened: it waits as it was, or with the run it began,
                 // paused, to continue.
                 is Begun.Deferred -> {
+                    // The run cancelled for another one stops at its first
+                    // batch boundary; until then the service stays (working).
+                    b.run?.let { waitUntilStopped(RunId(it)) }
                     mark(item.uri) {
                         when {
                             b.run != null -> it.copy(run = b.run)
@@ -310,6 +320,29 @@ class QueueController(
         data class Deferred(val run: String? = null) : Begun
     }
 
+    /** Waits, off the main thread, for [run] to stop if the engine says it is still going and nobody watches it. */
+    private suspend fun waitUntilStopped(run: RunId) {
+        if (runs.going?.run == run) return
+        while (withContext(io) { engine.progress(run).state } == RunState.Running) delay(STOP_POLL_MILLIS)
+    }
+
+    /** The archive [begin] has open and owns, released if something unexpected is thrown. */
+    private var opening: ArchiveHandle? = null
+
+    /**
+     * [begin], with anything it throws (a bug, or the system failing under
+     * it) turned into a skip with its reason, so the queue goes on instead of
+     * being stuck with the item going and nothing running it.
+     */
+    private fun beginOrSkip(item: QueueItem): Begun = try {
+        begin(item)
+    } catch (e: Exception) {
+        opening?.let(engine::release)
+        Begun.Skipped(Skip(SkipReason.Refused, detail = e.toString()))
+    } finally {
+        opening = null
+    }
+
     /**
      * Opens, plans and starts [item], as the Check screen does with what it
      * shows: in Download/HatchZip, without a password, only when it fits.
@@ -350,7 +383,9 @@ class QueueController(
             is EngineResult.Ok -> r.value
             is EngineResult.Err -> return Begun.Skipped(Skip(SkipReason.Refused, error = r.error))
         }
+        opening = opened.handle
         val skipped = fun(skip: Skip): Begun {
+            opening = null
             engine.release(opened.handle)
             return Begun.Skipped(skip)
         }
@@ -372,6 +407,7 @@ class QueueController(
         // check only: Pause takes it on the main thread, and start can take
         // as long as reading the archive again.
         if (!synchronized(gate) { _state.value?.going == true && runs.going == null }) {
+            opening = null
             engine.release(opened.handle)
             return Begun.Deferred()
         }
@@ -380,6 +416,8 @@ class QueueController(
         // pauses the run through RunController like any other. A run of
         // its own can't be adopted in place of the one watched: that one
         // stops at its first batch boundary and waits, paused, to continue.
+        // The run holds the archive from here: released only below, or by RunController.
+        opening = null
         if (started is EngineResult.Ok && synchronized(gate) { runs.going != null }) {
             engine.cancel(started.value)
             engine.release(opened.handle)
@@ -446,3 +484,6 @@ class QueueController(
         }
     }
 }
+
+/** How often a queue checks a run it cancelled has stopped. */
+private const val STOP_POLL_MILLIS = 250L
