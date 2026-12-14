@@ -32,9 +32,9 @@ Findings from automated scanners are accepted only when they have been confirmed
 
 From 0.1.12 the macOS app, dmg and command line tool are signed with a Developer ID ("Developer ID Application: Yash Bavadiya (YUM7LHFL47)") and notarized by Apple; `spctl -a -t open --context context:primary-signature -vv HatchZip-aarch64.dmg` shows `source=Notarized Developer ID`. The Windows files are not code-signed yet (signing through the SignPath Foundation is in progress), so Windows SmartScreen and a few antivirus engines that score unknown programs can warn about them. To check that any file is genuine:
 
-- **Checksum:** every release file has a `.sha256` file next to it. Compare with `Get-FileHash <file>` in PowerShell, `sha256sum -c <file>.sha256` on Linux or `shasum -a 256 -c <file>.sha256` on macOS.
+- **Checksum:** every program and package in a release has a `.sha256` file next to it. Compare with `Get-FileHash <file>` in PowerShell, `sha256sum -c <file>.sha256` on Linux or `shasum -a 256 -c <file>.sha256` on macOS.
 - **Build provenance:** every release file from 0.1.3 on has a signed attestation that it was built by this repository's release workflow from the release tag. Check it with `gh attestation verify <file> --repo xevrion/hatchzip`, and add `--signer-workflow xevrion/hatchzip/.github/workflows/release.yml --source-ref refs/tags/v<version>` to also require that workflow and that tag.
-- **Software bill of materials:** from 0.2.0, each release has a CycloneDX SBOM of the command-line tool (`hatchzip-cli.cdx.json`) and of the desktop app (`hatchzip-gui.cdx.json`), listing every crate in it with its version and license, and covered by the same attestation.
+- **Software bill of materials:** from 0.2.1, each release has a CycloneDX SBOM of the command-line tool (`hatchzip-cli.cdx.json`) and of the desktop app (`hatchzip-gui.cdx.json`), listing every crate in it with its version and license, and covered by the same attestation.
 - **No networking in the programs:** before a release is published, its Windows and macOS programs are checked to import no networking library or socket function ([no-network.py](.github/scripts/no-network.py)).
 - **From source:** `cargo install hatchzip` builds the command-line tool from the published source.
 

@@ -683,11 +683,13 @@ jobs:
           if-no-files-found: error
 
   # A CycloneDX SBOM for the command-line tool and one for the desktop app:
-  # every crate, with the `rar` feature as in the builds above. `--target all`
-  # lists the dependencies of every platform in one file, so a dependency
-  # only one platform uses is listed for all of them. Read from Cargo.lock,
-  # nothing is compiled. The publish job attests them along with the other
-  # files.
+  # every crate in each. `--features rar` is given for the CLI, but cargo
+  # resolves the whole workspace at once, so the feature is unified into
+  # hatchzip-core and both SBOMs list UnRAR, as every release build has it.
+  # `--target all` lists the dependencies of every platform in one file, so
+  # a dependency only one platform uses is listed for all of them. Read from
+  # Cargo.lock, nothing is compiled. The publish job attests them along with
+  # the other files.
   sbom:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -706,7 +708,9 @@ jobs:
           mkdir dist
           cp crates/cli/sbom.json dist/hatchzip-cli.cdx.json
           cp crates/gui/sbom.json dist/hatchzip-gui.cdx.json
-          jq -e '.components | length > 100' dist/*.cdx.json
+          for f in dist/*.cdx.json; do
+            jq -e '.components | length > 100' "$f"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
