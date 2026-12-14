@@ -363,6 +363,74 @@ impl std::fmt::Display for DamagedData {
 
 impl std::error::Error for DamagedData {}
 
+/// The parts of a split set that hold the bytes of a unit found damaged:
+/// its compressed data, and the headers in front of it. Where they lie in
+/// one part, the damage is in that part. Where they reach across several,
+/// nothing tells which of them holds it: a checksum covers the whole entry,
+/// and a decoder that fails says nothing of where in its input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DamagedParts {
+    /// The parts' file names, first to last.
+    pub names: Vec<String>,
+    /// The first of them, counted from 1.
+    pub first: usize,
+    /// How many parts the set has.
+    pub of: usize,
+}
+
+impl DamagedParts {
+    /// Whether the damage lies in one part.
+    pub fn pinned(&self) -> bool {
+        self.names.len() == 1
+    }
+
+    /// The last of them, counted from 1.
+    pub fn last(&self) -> usize {
+        self.first + self.names.len() - 1
+    }
+}
+
+impl std::fmt::Display for DamagedParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.names.as_slice() {
+            [one] => write!(
+                f,
+                "the damaged data is in part {} of {}, {one}",
+                self.first, self.of
+            ),
+            [first, .., last] => write!(
+                f,
+                "the damaged data is in parts {} to {} of {}, {first} to {last}, which it \
+                 reaches across; which of them holds the damage cannot be told",
+                self.first,
+                self.last(),
+                self.of
+            ),
+            [] => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for DamagedParts {}
+
+/// Entries that failed to verify, found before anything was touched, with
+/// the parts of a split set that hold the damaged ones: each only once,
+/// first part first. Empty for an archive in one file. It prints as the
+/// list of what failed.
+#[derive(Debug)]
+pub struct DamageFound {
+    pub message: String,
+    pub parts: Vec<DamagedParts>,
+}
+
+impl std::fmt::Display for DamageFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DamageFound {}
+
 /// How an entry's data turned out to be damaged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {

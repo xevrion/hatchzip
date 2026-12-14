@@ -749,6 +749,9 @@ msgstr[1] "{} entradas están dañadas en el archivo y no se extrajeron completa
 msgid "This list is saved in {}."
 msgstr "Esta lista se guarda en {}."
 
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "Los datos dañados están en el volumen {}, que no se eliminó."
+
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "Una entrada del archivo está dañada: sus datos no se pueden decodificar. HatchZip puede seguir adelante sin las entradas dañadas. Lo que se decodifica de cada una se guarda con .damaged añadido a su nombre, y las demás entradas se extraen como siempre. El archivo se conserva, así que no se pierde nada."
 

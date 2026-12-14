@@ -749,6 +749,9 @@ msgstr[1] "आर्काइव में {} प्रविष्टिया�
 msgid "This list is saved in {}."
 msgstr "यह सूची {} में सहेजी गई है।"
 
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "क्षतिग्रस्त डेटा वॉल्यूम {} में है, जिसे हटाया नहीं गया।"
+
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "आर्काइव की एक प्रविष्टि क्षतिग्रस्त है: उसका डेटा डीकोड नहीं होता। HatchZip क्षतिग्रस्त प्रविष्टियों को छोड़कर आगे बढ़ सकता है। हर प्रविष्टि का जितना हिस्सा डीकोड होता है, वह उसके नाम में .damaged जोड़कर सहेजा जाता है, और बाकी प्रविष्टियाँ हमेशा की तरह एक्सट्रैक्ट होती हैं। आर्काइव रखा जाता है, इसलिए कुछ नहीं खोता।"
 
