@@ -1652,10 +1652,17 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
 
     let mut bridge = Bridge::new(state);
     bridge.in_place = true;
+    let total_len: u64 = segments.iter().map(|s| s.len() as u64).sum();
     let listed = bridge.list_runs();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].tree_uri.as_deref(), Some(TREE));
     assert_eq!(listed[0].part_names, names);
+    assert_eq!(listed[0].bytes_total, total_len);
+    assert!(
+        listed[0].bytes_done > 0 && listed[0].bytes_done <= total_len,
+        "{:?}",
+        listed[0]
+    );
     let (_, later) = parts(&folder, &listed[0].part_names);
     assert!(later[1].file.is_none());
 
