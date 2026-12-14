@@ -768,6 +768,9 @@ msgstr[2] "{} элементов в архиве повреждены и изв�
 msgid "This list is saved in {}."
 msgstr "Этот список сохранён в {}."
 
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "Повреждённые данные находятся в томе {}, который не был удалён."
+
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "Один из элементов архива повреждён: его данные не удаётся декодировать. HatchZip может пропускать повреждённые элементы. То, что удалось декодировать, сохраняется под именем элемента с добавлением .damaged, а остальные элементы извлекаются как обычно. Архив сохраняется, поэтому ничего не теряется."
 

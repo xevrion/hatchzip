@@ -1453,6 +1453,10 @@ impl Job {
                 saved,
                 why,
                 reread_from,
+                parts: self
+                    .damaged_parts_of(&item.path)
+                    .map(|p| p.names)
+                    .unwrap_or_default(),
             });
     }
 
@@ -1816,6 +1820,64 @@ impl Job {
 
     pub fn item_count(&self) -> usize {
         self.units.iter().map(|u| u.items.len()).sum()
+    }
+
+    /// The parts of a split set that hold `unit`'s bytes, from its start to
+    /// the next unit's, or to where the data ends. `None` for an archive in
+    /// one file.
+    pub fn damaged_parts(&self, unit: &Unit) -> Option<archive::DamagedParts> {
+        let parts = self.storage.parts();
+        if parts.len() < 2 {
+            return None;
+        }
+        let end = self
+            .units
+            .iter()
+            .map(|u| u.start)
+            .filter(|&s| s > unit.start)
+            .min()
+            .unwrap_or(self.tail_start.min(self.top))
+            .max(unit.start + 1);
+        let holding: Vec<usize> = (0..parts.len())
+            .filter(|&i| {
+                let p = &parts[i];
+                p.len > 0 && p.start < end && unit.start < p.start + p.len
+            })
+            .collect();
+        let (&first, &last) = (holding.first()?, holding.last()?);
+        Some(archive::DamagedParts {
+            names: parts[first..=last]
+                .iter()
+                .map(|p| {
+                    p.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect(),
+            first: first + 1,
+            of: parts.len(),
+        })
+    }
+
+    /// [`damaged_parts`](Self::damaged_parts) of the unit holding the entry
+    /// at `path`.
+    fn damaged_parts_of(&self, path: &Path) -> Option<archive::DamagedParts> {
+        let unit = self
+            .units
+            .iter()
+            .find(|u| u.items.iter().any(|i| i.path == path))?;
+        self.damaged_parts(unit)
+    }
+
+    /// `e`, saying which parts hold `unit` when it says the unit's data is
+    /// damaged.
+    fn locate_damage(&self, unit: &Unit, e: anyhow::Error) -> anyhow::Error {
+        match self.damaged_parts(unit) {
+            Some(parts) if damage_like(&e) => e.context(parts),
+            _ => e,
+        }
     }
 
     pub fn remaining_size(&self) -> u64 {
@@ -2312,10 +2374,7 @@ impl Job {
     pub fn verify(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
         match self.verify_all(on_bytes, false)? {
             failures if failures.is_empty() => Ok(()),
-            failures => {
-                let all: Vec<String> = failures.into_iter().map(|(why, _)| why).collect();
-                Err(Self::damaged_units(&all))
-            }
+            failures => Err(Self::damaged_units(&failures)),
         }
     }
 
@@ -2328,11 +2387,10 @@ impl Job {
     /// decoder fails at, which then says how many entries follow it there.
     pub fn verify_skipping(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Vec<String>> {
         let failures = self.verify_all(on_bytes, true)?;
-        let all: Vec<String> = failures.iter().map(|(why, _)| why.clone()).collect();
-        if failures.iter().all(|(_, damage)| *damage) {
-            Ok(all)
+        if failures.iter().all(|f| f.damage) {
+            Ok(failures.into_iter().map(|f| f.why).collect())
         } else {
-            Err(Self::damaged_units(&all))
+            Err(Self::damaged_units(&failures))
         }
     }
 
@@ -2342,7 +2400,7 @@ impl Job {
         &self,
         on_bytes: &(dyn Fn(u64) + Sync),
         skipping: bool,
-    ) -> Result<Vec<(String, bool)>> {
+    ) -> Result<Vec<Unverified>> {
         let sink = || VerifySink {
             on_bytes,
             stop: None,
@@ -2375,20 +2433,31 @@ impl Job {
                 || (self.format.worker(threads), sink()),
                 |(worker, sink), unit| match worker.as_mut() {
                     Ok(w) => self.verify_unit(&mut **w, unit, sink),
-                    Err(e) => vec![(format!("{e:#}"), false)],
+                    Err(e) => vec![Unverified {
+                        why: format!("{e:#}"),
+                        damage: false,
+                        parts: None,
+                    }],
                 },
             )
             .flatten()
             .collect())
     }
 
-    fn damaged_units(failures: &[String]) -> anyhow::Error {
-        let mut msg = format!("{} damaged:", failures.len());
+    fn damaged_units(failures: &[Unverified]) -> anyhow::Error {
+        let mut message = format!("{} damaged:", failures.len());
         for f in failures.iter().take(10) {
-            msg.push_str("\n  ");
-            msg.push_str(f);
+            message.push_str("\n  ");
+            message.push_str(&f.why);
         }
-        anyhow!(msg)
+        let mut parts: Vec<archive::DamagedParts> = Vec::new();
+        for p in failures.iter().filter_map(|f| f.parts.clone()) {
+            if !parts.contains(&p) {
+                parts.push(p);
+            }
+        }
+        parts.sort_by_key(|p| (p.first, p.last()));
+        archive::DamageFound { message, parts }.into()
     }
 
     /// What failed to verify in `unit`, each with whether it is damaged
@@ -2398,32 +2467,52 @@ impl Job {
         worker: &mut dyn Worker,
         unit: &Unit,
         sink: &mut VerifySink,
-    ) -> Vec<(String, bool)> {
+    ) -> Vec<Unverified> {
         let whole = self.decodable(unit);
         sink.begin(self.format.damage_proof(unit), worker.decodes_ahead(whole));
         let result = worker.extract(whole, sink);
         let handed = sink.handed;
-        let mut failed: Vec<(String, bool)> = sink
+        let mut failed: Vec<(String, bool, bool)> = sink
             .found
             .iter_mut()
             .flat_map(|found| found.drain(..))
-            .map(|(_, why)| (why, true))
+            .map(|(_, why)| (why, true, true))
             .collect();
         match result {
             Ok(()) => {}
             Err(e) if is_skipped(&e) => {
                 let after = whole.items.iter().skip(handed);
                 let lost = after.filter(|i| i.size > 0).count();
-                if let (Some((why, _)), 1..) = (failed.last_mut(), lost) {
+                if let (Some((why, _, _)), 1..) = (failed.last_mut(), lost) {
                     let entries = if lost == 1 { "entry" } else { "entries" };
                     why.push_str(&format!(
                         " (the {lost} {entries} after it in its block cannot be decoded either)"
                     ));
                 }
             }
-            Err(e) => failed.push((format!("{e:#}"), sink.proof.is_some() && is_damage(&e))),
+            Err(e) => failed.push((
+                format!("{e:#}"),
+                sink.proof.is_some() && is_damage(&e),
+                damage_like(&e),
+            )),
         }
+        // Only damage is said to lie somewhere; a read the system failed
+        // or a method refused is not about the archive's bytes.
+        let parts = failed
+            .iter()
+            .any(|f| f.2)
+            .then(|| self.damaged_parts(unit))
+            .flatten();
         failed
+            .into_iter()
+            .map(|(mut why, damage, located)| {
+                let parts = parts.clone().filter(|_| located);
+                if let Some(parts) = &parts {
+                    why.push_str(&format!("; {parts}"));
+                }
+                Unverified { why, damage, parts }
+            })
+            .collect()
     }
 }
 
@@ -2597,6 +2686,36 @@ pub(crate) fn leave_list(text: &str, out: &Path) -> Result<PathBuf> {
 /// the list being what matters: where it cannot be written, there is none.
 pub(crate) fn leave_damaged_list(journal: &Journal, out: &Path) -> Option<PathBuf> {
     write_damaged_list(journal, out).ok().flatten()
+}
+
+/// One failure [`Job::verify`] found: what to say about it, whether a run
+/// that goes past damage gets past it, and the parts of a split set its
+/// data lies in, when it is damage.
+struct Unverified {
+    why: String,
+    damage: bool,
+    parts: Option<archive::DamagedParts>,
+}
+
+/// Whether `e` says the archive's data is damaged, in any of the ways a
+/// unit or a solid block extracted as a stream finds it.
+fn damage_like(e: &anyhow::Error) -> bool {
+    is_damage(e)
+        || e.chain()
+            .any(|c| c.is::<archive::WrongChecksum>() || c.is::<archive::WrongLength>())
+}
+
+/// What `e` says, and, where it is damage in a split set, the parts that
+/// hold it, left out of the message so a front end can say it on its own.
+pub fn damage_message(e: &anyhow::Error) -> (String, Option<archive::DamagedParts>) {
+    let message = format!("{e:#}");
+    match e.downcast_ref::<archive::DamagedParts>() {
+        Some(parts) => (
+            message.replacen(&format!("{parts}: "), "", 1),
+            Some(parts.clone()),
+        ),
+        None => (message, None),
+    }
 }
 
 /// Whether `e` says an entry's data is damaged, and nothing else.
@@ -3600,8 +3719,10 @@ impl Run<'_> {
                 // with this unit still whole from its point on.
                 if !solid.verified() {
                     let checked = solid.walk(from).and_then(|w| self.verify_stream(w));
-                    let checked =
-                        checked.map_err(|e| self.not_written(self.unskipped(next, e), &what));
+                    let checked = checked.map_err(|e| {
+                        let e = self.job.locate_damage(&self.job.units[next], e);
+                        self.not_written(self.unskipped(next, e), &what)
+                    });
                     if !checked? {
                         return Ok(Outcome::Paused);
                     }
@@ -3624,8 +3745,10 @@ impl Run<'_> {
                     ),
                 };
                 self.progress.on_bytes = on_bytes;
-                let extracted =
-                    extracted.map_err(|e| self.not_written(self.unskipped(next, e), &what));
+                let extracted = extracted.map_err(|e| {
+                    let e = self.job.locate_damage(&self.job.units[next], e);
+                    self.not_written(self.unskipped(next, e), &what)
+                });
                 let Some(extracted) = extracted? else {
                     return Ok(Outcome::Paused);
                 };
@@ -3637,7 +3760,9 @@ impl Run<'_> {
             }
             if let Some(stream) = self.stream_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
-                let extracted = self.stream_unit(next, &stream, &out);
+                let extracted = self
+                    .stream_unit(next, &stream, &out)
+                    .map_err(|e| self.job.locate_damage(&self.job.units[next], e));
                 let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
                     return Ok(Outcome::Paused);
                 };
@@ -5160,7 +5285,10 @@ impl Run<'_> {
                 .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
             // Lowest first, so the worker reads the archive front to back.
             for unit in batch.iter().rev() {
-                match self.extract_unit(&mut *worker, unit, &mut sink) {
+                match self
+                    .extract_unit(&mut *worker, unit, &mut sink)
+                    .map_err(|e| self.job.locate_damage(unit, e))
+                {
                     Ok(()) => {}
                     Err(e) if is_interrupt(&e) => return Ok(None),
                     Err(e) => return Err(e),
@@ -5197,7 +5325,8 @@ impl Run<'_> {
                     let w = worker
                         .as_mut()
                         .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
-                    self.extract_unit(&mut **w, unit, sink)?;
+                    self.extract_unit(&mut **w, unit, sink)
+                        .map_err(|e| self.job.locate_damage(unit, e))?;
                     Ok(Extracted {
                         links: std::mem::take(&mut sink.links),
                         written: sink
@@ -7908,6 +8037,7 @@ mod tests {
             saved,
             why: Damage::Decode,
             reread_from: 0,
+            parts: Vec::new(),
         };
         let done = |damaged: Vec<DamagedEntry>, warning: Option<&str>| Finished {
             warning: warning.map(String::from),
