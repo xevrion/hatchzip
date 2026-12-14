@@ -555,3 +555,140 @@ Taken by the maintainer on 2026-12-15:
 2. The journal goes next to the archive in `Download/HatchZip/`.
 3. Store by default, with a "Compress" switch that is off by default.
 4. Primary storage only; SD cards come later, after the phones are measured.
+
+## Milestone 2: Android/data and obb
+
+Status: design approved on 2026-12-15, nothing built; it comes after Pack. The most-voted complaint in a study of ZArchiver's and RAR's Play reviews (34 reviews, 4,959 "helpful" votes) is that they cannot extract into `Android/data` and `Android/obb`, which is where game ports, mods and OBB files go. HatchZip can do it only through [Shizuku](https://shizuku.rikka.app/), which the person installs and starts. Without Shizuku nothing changes.
+
+### What Android allows
+
+| Route | Android 11 and 12 | Android 13 | Android 14 to 16 |
+|---|---|---|---|
+| SAF (`ACTION_OPEN_DOCUMENT_TREE` on `Android/data`) | Refused by design ([Android 11 storage changes](https://developer.android.com/about/versions/11/privacy/storage#file-directory-restrictions)); a picker workaround worked until the Files app update of September 2023 and the security patch of March 2024 ([ZArchiver's notes](https://zdevs.ru/en/za/android_data_obb.html)) | Only per-package folders, and only until that patch | Refused |
+| Paths as the app (`/storage/emulated/0/Android/data/<other app>`) | Refused: "apps can no longer access files in any other app's dedicated, app-specific directory" ([same page](https://developer.android.com/about/versions/11/privacy/storage#other-app-specific-dirs)); MediaProvider's FUSE daemon answers `ENOENT` or `EACCES` ([`isDirAccessAllowedForFuse`](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/master/src/com/android/providers/media/MediaProvider.java)) | Same | Same |
+| All files access (`MANAGE_EXTERNAL_STORAGE`) | Excludes `Android/data` and most of `/sdcard/Android` ([Manage all files](https://developer.android.com/training/data-storage/manage-all-files#operations-allowed-manage-external-storage)) | Same | Same |
+| Installer access to `obb` (`MOUNT_MODE_EXTERNAL_INSTALLER`) | For app installers (MediaProvider's `isCallingIdentityAllowedInstallerAccess`); not an extractor's role, not used | Same | Same |
+| Shell (uid 2000) through Shizuku | Works | Works | Works, per FV File Explorer's listing ("Access /Android/data and /Android/obb on Android 14 via Shizuku") and [its notes](https://folderv.com/2023/11/24/access-Android-data-and-Android-obb-on-Android-14/) (Android 11 to 16) |
+| Root (Shizuku as root, or [Sui](https://github.com/RikkaApps/Sui)) | Works | Works | Works |
+
+What the others do:
+
+- **ZArchiver** (Play): SAF grants on Android 11 and 12, per-package grants on 13, and Shizuku or root for "full access", set in Settings > ROOT > Type of root access > Shizuku ([ZArchiver](https://zdevs.ru/en/za/android_data_obb.html)).
+- **FV File Explorer** (Play, 1M+): an "Open Android with Shizuku" button. It now tells people to use community forks of Shizuku, because Shizuku 13.6.0 broke its user service on some devices ([FV](https://folderv.com/2025/09/22/AndroidDataObbShizukuissues)).
+- **MT Manager** (not on Play): a Shizuku user service, seen in the logs on [Shizuku #1171](https://github.com/RikkaApps/Shizuku/issues/1171) (`unable to start service bin.mt.plus/...`).
+
+### Shizuku in short
+
+Shizuku is an app ([Play](https://play.google.com/store/apps/details?id=moe.shizuku.privileged.api), 10M+, or GitHub) that starts a server as shell through wireless debugging, or as root. Apps talk to it through [Shizuku-API](https://github.com/RikkaApps/Shizuku-API) (MIT). Two ways to use it:
+
+- **Remote binder calls**: system services called as shell. No file access.
+- **User service**: a class from HatchZip's own APK, started by Shizuku in a separate process as uid 2000 (or 0 under root). It can load native code through JNI. It is not an Android app process: no `ContentResolver`, no receivers.
+
+Two facts shape the design. Shizuku must be started again after every reboot on a phone without root ([Shizuku-API README](https://github.com/RikkaApps/Shizuku-API#shizuku)). And the latest release, 13.6.0 (25 May 2025, the last commit was 18 June 2025), fails to start user services on some MediaTek and HyperOS phones when the app's network security config differs from the system's ([#1171](https://github.com/RikkaApps/Shizuku/issues/1171), open). HatchZip has no network security config, so it should not hit this; the phones check it.
+
+### Does in-place extraction work there
+
+Yes, on paper: `Android/data`, `Android/obb` and `Download` are all on the primary volume, so every byte cut from an archive in `Download` makes room in `Android/data`.
+
+**Design: the engine runs inside the user service.** The service class (`ShellEngine`, an AIDL interface mirroring `Native.kt`'s ten calls) loads `libhatchzip_android.so` and runs the unchanged engine as shell:
+
+1. The app picks the archive through SAF exactly as in milestone 1 and passes its descriptor to the service as a `ParcelFileDescriptor` over binder. Truncation and hole punching happen on that descriptor, which the probe already showed works for the app; whether it also works from the shell process holding the same open file is probe item 2.
+2. The output folder is a real path (`/storage/emulated/0/Android/data/<package>/...`), written by the shell through FUSE.
+3. The run's state (journal, records, the stand-in lock from #303) goes in `Android/data/dev.hatchzip.app/files/shell-state/`: the shell can write there through FUSE, the app can read it as its own folder, and Android removes it on uninstall. The app-private folder is not used because the shell cannot reach it. The app never writes there while a service runs; it reads runs through the service.
+4. Progress is polled as in milestone 1, through the AIDL call instead of JNI. Rust still never calls into the JVM.
+5. The foreground service `ExtractionService` still owns the run, binds the user service with `daemon(false)`, and holds the wake lock. If the app dies, the user service must stop too (probe item 8 checks that `daemon(false)` does it; otherwise the service stops itself when the app's binder dies), and the run resumes the milestone 1 way.
+
+**Rejected: the app runs the engine and asks the shell to open each file.** It would need every path operation in `platform/` (create, rename, folder flush, times, delete) behind an opener, for every OS. The user service needs no core change.
+
+**Where the output goes.** Game data has to land in a fixed layout, so this mode extracts into a chosen folder, not into `<folder>/<archive name>/`:
+
+- The Check screen offers `Android/data/<package>` or `Android/obb/<package>`, the package picked from the folders that exist and from installed packages, both listed by the service as shell (the app does not need `QUERY_ALL_PACKAGES`).
+- If the archive's top folder is the package name, or `Android/data/<package>` or `Android/obb/<package>`, that prefix is matched to the chosen folder, so both common layouts land in the right place. The plan shows the first few destination paths.
+- Existing files are the norm here (updating a game's data), so the Check screen asks once per run, when the plan finds any: replace all, skip existing, or keep both (the engine's `replace`, `skip_existing` and `keep_both` options). There is no preselected answer, and the run does not ask again per file.
+- Android 13 and later refuse folders in `Android/data` named after no installed package ([ZArchiver](https://zdevs.ru/en/za/android_data_obb.html)); the plan refuses that up front.
+- A single large entry (a 3 GB `.obb` inside a zip) needs its own size free, as on the desktop; the space plan says so.
+
+### Play policy
+
+No Play policy names Shizuku. The relevant one is [Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646): no access "in an unauthorized manner" to the device or other apps, and no apps that "circumvent security protections" or "download executable code ... from a source other than Google Play". The user service is code from HatchZip's own APK, run with privileges the person granted on their own phone through developer options, which is the line Shizuku itself (10M+ on Play), ZArchiver and FV File Explorer stand on with listings that name the feature. The risk is a reviewer reading "bypass" into it, so:
+
+- The listing and the app say "with Shizuku, which you set up", never "bypass" or "unlock".
+- Nothing is done as shell beyond file work in `Android/data`, `Android/obb` and the app's own state folder; no other system service is called.
+- If Play rejects it, the feature leaves the `play` flavour and stays in GitHub and F-Droid. Shizuku-API's MIT licence allows both.
+
+Risk: low to medium. There is no Play statement to cite either way; a rejection costs one release.
+
+### Permissions
+
+- No `INTERNET`, no `MANAGE_EXTERNAL_STORAGE`, no `QUERY_ALL_PACKAGES`, no `REQUEST_INSTALL_PACKAGES`.
+- Shizuku's own permission, asked at run time through `Shizuku.requestPermission`. The manifest gains `rikka.shizuku.ShizukuProvider`, exported but guarded by `INTERACT_ACROSS_USERS_FULL`, which normal apps cannot hold.
+- The PR that adds `dev.rikka.shizuku:api` and `:provider` checks the merged manifest, as #362 did for billing; anything they add beyond the provider is removed or the PR stops.
+- Wireless debugging needs Wi-Fi to pair Shizuku. That is Shizuku's connection, not HatchZip's.
+
+### Setting up Shizuku (optional)
+
+The screen that offers `Android/data` explains it in four steps and links Shizuku's [guide](https://shizuku.rikka.app/guide/setup/):
+
+1. Install Shizuku from Play or GitHub.
+2. Turn on Developer options, then Wireless debugging (Android 11 and later; older phones need a computer and `adb`).
+3. In Shizuku, pair with the code Android shows, then Start.
+4. Back in HatchZip, allow it when Shizuku asks.
+
+After a restart Shizuku must be started again (step 3, without pairing). Rooted phones use Shizuku as root or Sui, with nothing to repeat. HatchZip detects Shizuku's state (`pingBinder`, `checkSelfPermission`, `getUid`) and shows one line for each: not installed, not running, not allowed, ready.
+
+### Failure cases
+
+| Case | What happens |
+|---|---|
+| Shizuku not installed, not running or not allowed | The `Android/data` choice shows the setup steps. Nothing is touched. |
+| Shizuku stops mid-run (reboot, wireless debugging off, Shizuku killed) | The binder dies; the user service dies with it. The journal is intact on disk; the run is paused. Continue asks for Shizuku again. |
+| User service fails to start (#1171) | Shown with the Shizuku version, and a pointer to its releases. Nothing is touched. |
+| Shell can list but not write (reported on HyperOS for MT Manager and FV, [Zhihu](https://www.zhihu.com/question/654756375)) | The service writes and removes a test file in the destination before the archive is touched; if that fails, the run is refused. |
+| MediaProvider aborts in `pf_setattr` while the shell changes files in another app's `Android/data` ([report](https://github.com/ccch1mneyyy/dsh-go/issues/2331)) | The FUSE daemon restarts, open files fail with `ENOTCONN`. The engine treats it like a crash: resume from the journal. Probe item 7 tries to reproduce it. |
+| The game app deletes or rewrites its folder during the run | Files the journal claims may be gone; `check` reports them, as on the desktop. The Check screen asks to close the game. |
+| The target package is uninstalled mid-run | Android removes its folder; the run fails at the next write and pauses. Restore puts the archive back. |
+| Shizuku 13.6.0 is on Play and auto-updates people from 13.5.4 | Same as a failed start. |
+
+Continue, Pause and Restore of such a run need Shizuku running. Restore without Shizuku is not possible, since the files to read back are in `Android/data`; the Start card says so and names the archive's state.
+
+### Measured first
+
+A probe in `android/probe`, no product code. Most of it runs as `adb shell` on the CI emulators, which is the same uid 2000 Shizuku gives, on API 30, 33, 34 and 36; then through a real Shizuku user service on the emulator (Shizuku started with the `adb` command it shows); then on the OnePlus 15 and the Samsung S25.
+
+1. As shell, in `Android/data/<other package>/files` and `Android/obb/<other package>`: create folders and files, write, `fsync`, rename, unlink, `utimensat`, `fchmod`, `fstat` (`st_ino` stable), and the name rules from milestone 1 (are the same characters refused, is it case-insensitive).
+2. `ftruncate` and `PUNCH_HOLE` from the shell process on a SAF descriptor the app passed over binder; and on a file inside `Android/data` (an archive downloaded there).
+3. Whether the owning app reads, rewrites and deletes files the shell made (a small test app with its own `Android/data` folder), and whether its storage total counts them.
+4. `statvfs` from shell and from the app: same volume, same free space, and how fast freed blocks show.
+5. Small and large file throughput as shell through FUSE, against the milestone 1 numbers.
+6. State in `Android/data/dev.hatchzip.app/files` written by the shell and read by the app afterwards: same bytes, stand-in lock works.
+7. Ten thousand truncates and renames in another app's folder, watching `logcat` for a MediaProvider abort.
+8. Kill Shizuku mid-run, and kill the app mid-run: what the journal holds, that the user service stops with the app, and that resume works once Shizuku is back.
+9. The merged manifest with `dev.rikka.shizuku:api` and `:provider`.
+
+On the phones only: Shizuku 13.5.4 against 13.6.0, a real game port's zip into `Android/data`, and a real `.obb` into `Android/obb`, with the game started afterwards.
+
+### Pro
+
+A new `ProFeature.AppData`. Starting an extraction into `Android/data` or `Android/obb` joins `Pro.unlocks` in the Play build; the free build has it on. Continue, Pause and Restore of a run already started are never gated, as for Pack.
+
+### Pull requests
+
+| # | Pull request | Size |
+|---|---|---|
+| 1 | Probe: the checks above, results posted on #117 | M, about 500 lines |
+| 2 | Bridge: `ShellEngine` AIDL and user service around the existing JNI calls, state folder in `Android/data/dev.hatchzip.app`; host tests with a fake binder | M, about 600 lines |
+| 3 | Core, only if the probe finds shell's FUSE differs from the app's (name rules, flush): `platform/android.rs` | S, about 150 lines |
+| 4 | App: Shizuku dependency and provider, state detection, setup screen, destination picker, prefix match, replace or skip choice, Pro gate, strings in seven languages | L, about 1,400 lines |
+| 5 | Pause, resume and restore with Shizuku, binder death, the Start card; `hatchzip-android-ctl` drives a run as shell on the emulator with kill, resume and compare | M, about 700 lines |
+| 6 | README, site, `llms.txt`, Play listing text | S |
+
+Each needs a fresh review. 2, 4 and 5 truncate archives from a new process, so they get two.
+
+### Decisions
+
+Taken by the maintainer on 2026-12-15:
+
+1. Starting an extraction into `Android/data` or `Android/obb` is Pro in the Play build. Continue, Pause and Restore are never locked.
+2. It ships in the `play` flavour from the first release that has it. If Play objects, it is removed from that flavour only and stays in the GitHub and F-Droid builds.
+3. Existing files in the destination: asked once per run (replace all, skip existing, keep both).
+4. Built after Pack on Android. The probe does not start before Pack's pull requests are in.
