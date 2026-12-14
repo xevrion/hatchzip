@@ -2096,9 +2096,13 @@ dependencies = [
  "slint-build",
  "sys-locale",
  "tempfile",
+ "wayland-backend",
+ "wayland-client",
  "windows 0.101.0",
  "windows-core 0.101.0",
  "winresource",
+ "x11-dl",
+ "x11rb",
  "zip",
 ]
 
@@ -6466,6 +6470,7 @@ dependencies = [
  "once_cell",
  "rustix 1.1.6",
  "x11rb-protocol",
+ "xcursor",
 ]
 
 [[package]]
