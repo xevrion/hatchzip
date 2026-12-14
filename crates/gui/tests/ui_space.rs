@@ -116,6 +116,7 @@ fn keeping_does_not_fit_but_removing_does() {
         let drops = Drops::default();
         let settings = Settings {
             keep_free: 0,
+            safety_note_shown: true,
             keep_archive: true,
             ..Settings::default()
         };

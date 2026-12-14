@@ -374,6 +374,9 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
         crate::Phase::Verifying if !view.is_test => {
             view.message = messages.invoke_verifying_message()
         }
+        crate::Phase::Working if task.checked_first => {
+            view.message = messages.invoke_extracting_after_check()
+        }
         crate::Phase::Paused => view.message = messages.invoke_paused_message(),
         crate::Phase::WaitingSpace => {
             view.message = messages.invoke_waiting_space(human(task.space_missing).into());
