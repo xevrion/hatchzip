@@ -277,8 +277,9 @@ pub fn open(
 /// what the header and one archive byte can tell is checked here: the block
 /// is LZMA2, alone or behind a filter whose state the point holds, the point
 /// lies in its packed data on a chunk that resets the dictionary, and it
-/// falls in or between its files as the header lays them out. That the chunks from there reach the block's end is checked
-/// when the block's stream is made, which a resumed run asks for first.
+/// falls in or between its files as the header lays them out. That the
+/// chunks from there reach the block's end is checked when the block's
+/// stream is made, which a resumed run asks for first.
 fn trim_resumed(
     archive: &Archive,
     reader: &mut Reader,
@@ -981,8 +982,8 @@ impl Format for SevenZ {
     }
 
     /// A block that is LZMA2, alone or behind a filter `sevenz_filter`
-    /// restarts, whose chunks reset the dictionary somewhere after its start, and that is large enough for
-    /// the engine to stream at all. Which of those blocks a run streams is
+    /// restarts, whose chunks reset the dictionary somewhere after its
+    /// start, and that is large enough for the engine to stream at all. Which of those blocks a run streams is
     /// the engine's choice. The archive as a whole is not a stream
     /// ([`Format::solid`] stays `None`).
     fn solid_unit(&self, unit: &Unit) -> Option<&dyn SolidStream> {

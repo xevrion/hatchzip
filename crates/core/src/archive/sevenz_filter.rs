@@ -19,11 +19,6 @@
 
 use anyhow::{Result, bail};
 
-/// The most input a BCJ filter holds back: an instruction that starts in it
-/// may end past what it has been given. The x86 filter looks 4 bytes past an
-/// opcode, the others at whole 4-byte words, IA-64 at 16-byte bundles.
-const MAX_HELD: usize = 15;
-
 /// Delta's longest distance.
 const MAX_DISTANCE: usize = 256;
 
@@ -66,6 +61,19 @@ impl Kind {
         .find(|(m, _)| *m == id)?
         .1;
         props.is_empty().then_some(kind)
+    }
+
+    /// The most input the filter holds back: an instruction that starts in
+    /// it may end past what it has been given. The x86 filter looks 4 bytes
+    /// past an opcode, the others at whole 4-byte words (ARM Thumb at 2-byte
+    /// steps, still reading 4), IA-64 at 16-byte bundles.
+    fn max_held(self) -> usize {
+        match self {
+            Self::X86 => 4,
+            Self::Arm | Self::ArmThumb | Self::Arm64 | Self::Ppc | Self::Sparc => 3,
+            Self::Ia64 => 15,
+            Self::Delta(_) => 0,
+        }
     }
 
     /// What lzma-rust2 starts each BCJ filter's position at, for a block
@@ -213,7 +221,7 @@ impl Decoder {
                 let Some((&mask, held)) = state.split_first() else {
                     bail!("the saved state of the filter is empty");
                 };
-                if held.len() > MAX_HELD
+                if held.len() > kind.max_held()
                     || held.len() as u64 > at
                     || (mask != 0 && kind != Kind::X86)
                 {
@@ -690,6 +698,14 @@ mod tests {
         assert!(Decoder::resume(Kind::X86, 10, &[]).is_err());
         assert!(Decoder::resume(Kind::X86, 2, &[0, 1, 2, 3]).is_err());
         assert!(Decoder::resume(Kind::X86, 100, &[0; 17]).is_err());
+        // Each filter's own limit: the mask byte, then what it holds back.
+        assert!(Decoder::resume(Kind::X86, 100, &[0; 5]).is_ok());
+        assert!(Decoder::resume(Kind::X86, 100, &[0; 6]).is_err());
+        assert!(Decoder::resume(Kind::Arm, 100, &[0; 4]).is_ok());
+        assert!(Decoder::resume(Kind::Arm, 100, &[0; 5]).is_err());
+        assert!(Decoder::resume(Kind::ArmThumb, 100, &[0; 5]).is_err());
+        assert!(Decoder::resume(Kind::Ia64, 100, &[0; 16]).is_ok());
+        assert!(Decoder::resume(Kind::Ia64, 100, &[0; 17]).is_err());
         assert!(Decoder::resume(Kind::Arm, 100, &[1]).is_err());
         assert!(Decoder::resume(Kind::Delta(4), 100, &[0; 3]).is_err());
         assert!(Decoder::resume(Kind::Delta(4), 100, &[0; 4]).is_ok());
