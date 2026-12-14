@@ -900,3 +900,17 @@ msgstr "正在准备临时副本…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "无法打开临时副本。原压缩包未更改。"
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "此压缩包是一个 {0} 的文件，分成 {1} 个分卷。只有整个文件解压完成后才能删除分卷，因此需要能容纳整个文件的空间。请再释放 {2}，或解压到其他磁盘。"
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "此压缩包中有一个 {0} 的文件分成 {1} 个分卷。只有整个文件解压完成后才能删除分卷，因此需要能容纳整个文件的空间。请再释放 {2}，或解压到其他磁盘。"
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "此压缩包是一个 {0} 的文件。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 {1}，或解压到其他磁盘。"
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "此压缩包中有一个文件大小为 {0}。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 {1}，或解压到其他磁盘。"

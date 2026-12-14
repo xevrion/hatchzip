@@ -515,6 +515,17 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
     }
     val notes = buildList {
         if (plan.solidBlockBound) add(stringResource(R.string.check_solid_block))
+        if (plan.fileBoundBytes > 0 && plan.shortBy > 0) {
+            val size = formatBytes(plan.fileBoundBytes, locale)
+            val short = formatBytes(plan.shortBy, locale)
+            add(
+                if (plan.fileBoundParts > 1) {
+                    pluralStringResource(R.plurals.check_file_bound_parts, plan.fileBoundParts, size, plan.fileBoundParts, short)
+                } else {
+                    stringResource(R.string.check_file_bound, size, short)
+                },
+            )
+        }
         if (state.sharedReadOnly) add(stringResource(R.string.check_kept_shared))
         if (plan.keptForOtherVolume) add(stringResource(R.string.check_kept_other_volume))
         if (plan.keptNotInPlace) add(stringResource(R.string.check_kept_not_in_place))

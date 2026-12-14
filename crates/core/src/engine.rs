@@ -62,6 +62,7 @@ use crate::download_mark::{self, Mark};
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::one_line;
 use crate::renames::Renames;
+use crate::session::FileBound;
 use crate::writers::{self, Pool, Writers};
 use crate::{folders, fsutil, platform, replace};
 
@@ -1890,6 +1891,44 @@ impl Job {
         }
         self.punch_support()?;
         self.stream_of(i)
+    }
+
+    /// The largest single file, when it alone needs more than `free` and
+    /// gives none of its archive space back until all of it is out: a RAR
+    /// file running across volumes, or a compressed file no format can
+    /// resume from the middle. Its size, how many parts of the archive it
+    /// runs across, and whether it is all the archive holds.
+    pub(crate) fn file_bound(&self, free: u64, reclaims: bool) -> Option<FileBound> {
+        let (i, unit) = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| matches!(u.items.as_slice(), [item] if item.kind == Kind::File))
+            .max_by_key(|(_, u)| u.size())?;
+        let size = unit.size();
+        if size <= free
+            || self.streams_solid(i, reclaims).is_some()
+            || self.streams(i, reclaims).is_some()
+        {
+            return None;
+        }
+        let (start, end) = (unit.start, self.unit_end(i));
+        let parts = self
+            .storage
+            .parts()
+            .iter()
+            .filter(|p| p.start < end && p.start.saturating_add(p.len) > start)
+            .count()
+            .max(1);
+        let total = self
+            .units
+            .iter()
+            .fold(0u64, |sum, u| sum.saturating_add(u.size()));
+        Some(FileBound {
+            size,
+            parts,
+            whole: size == total,
+        })
     }
 
     /// Replays the extraction one unit at a time and returns `(peak, end)`:

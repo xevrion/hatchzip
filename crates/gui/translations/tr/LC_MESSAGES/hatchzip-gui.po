@@ -922,3 +922,19 @@ msgstr "Geçici bir kopya hazırlanıyor…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Geçici kopya açılamadı. Arşiv değiştirilmedi."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Bu arşiv, {1} parçaya bölünmüş {0} boyutunda tek bir dosyadır. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+msgstr[1] "Bu arşiv, {1} parçaya bölünmüş {0} boyutunda tek bir dosyadır. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Bu arşivdeki {0} boyutunda bir dosya {1} parçaya bölünmüş. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+msgstr[1] "Bu arşivdeki {0} boyutunda bir dosya {1} parçaya bölünmüş. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Bu arşiv {0} boyutunda tek bir dosyadır. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Bu arşivdeki bir dosya {0} boyutunda. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."

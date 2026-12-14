@@ -944,3 +944,21 @@ msgstr "Подготовка временной копии…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Не удалось открыть временную копию. Архив не изменён."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Этот архив состоит из одного файла размером {0}, разбитого на {1} том. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[1] "Этот архив состоит из одного файла размером {0}, разбитого на {1} тома. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[2] "Этот архив состоит из одного файла размером {0}, разбитого на {1} томов. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Один файл размером {0} в этом архиве разбит на {1} том. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[1] "Один файл размером {0} в этом архиве разбит на {1} тома. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[2] "Один файл размером {0} в этом архиве разбит на {1} томов. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Этот архив состоит из одного файла размером {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Один файл в этом архиве занимает {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."

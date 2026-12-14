@@ -110,6 +110,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
                 freeBytes = o.getLong("free"),
                 solidBlockBound = o.getBoolean("solidBlockBound"),
                 archiveKeptWhole = o.getBoolean("archiveKeptWhole"),
+                fileBoundBytes = o.optLong("fileBoundSize", 0),
+                fileBoundParts = o.optInt("fileBoundParts", 0),
                 refusedNames = o.getJSONArray("refusedNames").strings(),
                 keptForOtherVolume = o.optBoolean("keptForOtherVolume", false),
                 keptNotInPlace = o.optBoolean("keptNotInPlace", false),

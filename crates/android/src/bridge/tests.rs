@@ -321,6 +321,7 @@ fn typed_core_errors_carry_a_detail_code() {
         reclaims: true,
         solid_block_bound: false,
         archive_kept_whole: false,
+        file_bound: None,
     })
     .unwrap_err();
     assert_eq!(

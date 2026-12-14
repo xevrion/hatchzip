@@ -25,6 +25,10 @@
     </plurals>
     <string name="check_renamed_name">%1$s 改为 %2$s</string>
     <string name="check_solid_block">此压缩包中有一个大块，只有将其完全解压后才能释放。</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="other">此压缩包中有一个 %1$s 的文件分成 %2$d 个分卷。只有整个文件解压完成后才能删除分卷，因此需要能容纳整个文件的空间。请再释放 %3$s，或选择其他存储上的文件夹。</item>
+    </plurals>
+    <string name="check_file_bound">此压缩包中有一个文件大小为 %1$s。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 %2$s，或选择其他存储上的文件夹。</string>
     <string name="check_kept_whole">此压缩包会保持完整，直到解压结束。</string>
     <string name="check_kept_shared">分享此压缩包的应用不允许 HatchZip 保留访问权限，因此中断的解压无法继续。会保留压缩包。</string>
     <string name="check_choose_folder">选择其他文件夹</string>

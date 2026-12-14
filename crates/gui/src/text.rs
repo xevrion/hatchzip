@@ -217,6 +217,15 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
         note_solid: !plan.fits && plan.solid_block_bound,
         note_other_drive: !plan.reclaims && !plan.keep_archive,
         note_kept_whole: plan.archive_kept_whole,
+        note_file: plan
+            .file_bound
+            .filter(|_| !plan.fits)
+            .map_or_else(String::new, |f| human(f.size))
+            .into(),
+        note_file_parts: plan
+            .file_bound
+            .map_or(0, |f| i32::try_from(f.parts).unwrap_or(i32::MAX)),
+        note_file_whole: plan.file_bound.is_some_and(|f| f.whole),
         meter: if plan.free == 0 {
             1.0
         } else {
@@ -640,6 +649,7 @@ mod tests {
             reclaims: true,
             solid_block_bound: false,
             archive_kept_whole: false,
+            file_bound: None,
         }
     }
 

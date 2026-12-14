@@ -688,8 +688,31 @@ fn report_short(
                  less space.{DIM:#}"
             );
         }
+        if let Some(file) = plan.file_bound {
+            println!("{}", file_bound_reason(file, &short));
+        }
     }
     Ok((plan.fits, more))
+}
+
+/// Why one file holds the space, and what to do, in one line.
+fn file_bound_reason(file: session::FileBound, short: &str) -> String {
+    let size = human(file.size);
+    let what = match (file.whole, file.parts) {
+        (true, 1) => format!("This archive is one {size} file"),
+        (false, 1) => format!("One file in this archive is {size}"),
+        (true, n) => format!("This archive is one {size} file split across {n} parts"),
+        (false, n) => format!("One {size} file in this archive is split across {n} parts"),
+    };
+    let held = if file.parts > 1 {
+        "Parts can only be removed once that whole file is out"
+    } else {
+        "Its space in the archive is only released once all of it is out"
+    };
+    format!(
+        "{what}. {held}, so it needs room for all of it. Free {short} more, or extract it to \
+         another drive."
+    )
 }
 
 fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {

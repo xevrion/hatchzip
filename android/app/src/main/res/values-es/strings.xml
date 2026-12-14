@@ -27,6 +27,12 @@
     </plurals>
     <string name="check_renamed_name">%1$s pasa a %2$s</string>
     <string name="check_solid_block">Un bloque grande de este archivo solo se puede liberar cuando se ha extraído por completo.</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">Un fichero de %1$s de este archivo está repartido en %2$d volumen. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera %3$s más o elige una carpeta en otro almacenamiento.</item>
+        <item quantity="many">Un fichero de %1$s de este archivo está repartido en %2$d volúmenes. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera %3$s más o elige una carpeta en otro almacenamiento.</item>
+        <item quantity="other">Un fichero de %1$s de este archivo está repartido en %2$d volúmenes. Los volúmenes solo se pueden eliminar cuando ese fichero ha salido entero, así que necesita espacio para todo él. Libera %3$s más o elige una carpeta en otro almacenamiento.</item>
+    </plurals>
+    <string name="check_file_bound">Un fichero de este archivo ocupa %1$s, y su espacio en el archivo solo se libera cuando ha salido entero, así que necesita espacio para todo él. Libera %2$s más o elige una carpeta en otro almacenamiento.</string>
     <string name="check_kept_whole">Este archivo se mantiene entero hasta el final.</string>
     <string name="check_kept_shared">La app que compartió este archivo no permite a HatchZip conservar el acceso, así que una extracción detenida no podría continuar. El archivo se conserva.</string>
     <string name="check_choose_folder">Elegir otra carpeta</string>

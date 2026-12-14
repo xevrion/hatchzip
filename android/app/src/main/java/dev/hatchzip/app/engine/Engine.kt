@@ -189,6 +189,13 @@ data class SpacePlan(
     val solidBlockBound: Boolean = false,
     /** A compressed stream on storage that cannot punch holes stays whole until the end. */
     val archiveKeptWhole: Boolean = false,
+    /**
+     * One file that frees none of its archive space until all of it is out,
+     * such as a RAR file running across every part, and is why the run does
+     * not fit: its size, 0 when none, and the parts it runs across.
+     */
+    val fileBoundBytes: Long = 0,
+    val fileBoundParts: Int = 0,
     /** The first names Android refuses; when not empty, nothing can be extracted. */
     val refusedNames: List<String> = emptyList(),
     /**

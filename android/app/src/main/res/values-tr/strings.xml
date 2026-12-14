@@ -26,6 +26,11 @@
     </plurals>
     <string name="check_renamed_name">%1$s yerine %2$s</string>
     <string name="check_solid_block">Bu arşivdeki büyük bir blok ancak tamamen çıkarıldıktan sonra boşaltılabilir.</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">Bu arşivdeki %1$s boyutunda bir dosya %2$d parçaya bölünmüş. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. %3$s daha yer açın veya başka bir depolama alanında bir klasör seçin.</item>
+        <item quantity="other">Bu arşivdeki %1$s boyutunda bir dosya %2$d parçaya bölünmüş. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. %3$s daha yer açın veya başka bir depolama alanında bir klasör seçin.</item>
+    </plurals>
+    <string name="check_file_bound">Bu arşivdeki bir dosya %1$s boyutunda ve arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. %2$s daha yer açın veya başka bir depolama alanında bir klasör seçin.</string>
     <string name="check_kept_whole">Bu arşiv sonuna kadar bütün kalır.</string>
     <string name="check_kept_shared">Bu arşivi paylaşan uygulama HatchZip\'in erişimi korumasına izin vermiyor, bu yüzden durdurulan bir çıkarma işlemi devam edemez. Arşiv korunur.</string>
     <string name="check_choose_folder">Başka bir klasör seç</string>

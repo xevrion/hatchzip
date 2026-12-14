@@ -182,6 +182,11 @@ pub struct Plan {
     pub free: u64,
     pub solid_block_bound: bool,
     pub archive_kept_whole: bool,
+    /// The size of the one file that gives none of its archive space back
+    /// until all of it is out, when it is why the run does not fit; 0
+    /// otherwise. With the parts of the archive it runs across.
+    pub file_bound_size: u64,
+    pub file_bound_parts: usize,
     pub refused_names: Vec<String>,
     /// The archive could be extracted in place, but the output folder is on
     /// another volume, where cutting the archive frees nothing: it is kept,
@@ -841,6 +846,8 @@ impl Bridge {
                     free,
                     solid_block_bound: false,
                     archive_kept_whole: journal.keep,
+                    file_bound_size: 0,
+                    file_bound_parts: 0,
                     refused_names: Vec::new(),
                     kept_for_other_volume: false,
                     kept_not_in_place: false,
@@ -858,6 +865,8 @@ impl Bridge {
             free: plan.free,
             solid_block_bound: plan.solid_block_bound,
             archive_kept_whole: plan.archive_kept_whole,
+            file_bound_size: plan.file_bound.map_or(0, |f| f.size),
+            file_bound_parts: plan.file_bound.map_or(0, |f| f.parts),
             refused_names: Vec::new(),
             kept_for_other_volume,
             kept_not_in_place,
