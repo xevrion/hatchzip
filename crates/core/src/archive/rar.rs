@@ -924,6 +924,9 @@ fn decrypted<T>(read: Result<T>, encrypted: bool, out: &mut Parsed) -> Result<T>
 
 /// The password as RAR 4 derives its keys from it: UnRAR's wide characters,
 /// cut to their low 16 bits, little-endian.
+// `WCHAR` is `u32` on ARM Android, where the cast is a no-op, and `i32` or
+// `u16` elsewhere.
+#[allow(clippy::unnecessary_cast)]
 fn utf16_raw(password: &str) -> Vec<u8> {
     wide(&rar_password(password))
         .iter()
@@ -2921,6 +2924,8 @@ fn wide(s: &str) -> Vec<native::WCHAR> {
     }
 }
 
+// `WCHAR` is `u32` on ARM Android, where the casts are no-ops.
+#[allow(clippy::unnecessary_cast)]
 fn wide_to_string(w: &[native::WCHAR]) -> String {
     let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
     if std::mem::size_of::<native::WCHAR>() == 2 {

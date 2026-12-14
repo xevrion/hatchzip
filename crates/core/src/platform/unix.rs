@@ -6,7 +6,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+// `WCHAR` is `u32` on ARM Android, where the cast is a no-op, and `i32`
+// elsewhere.
 #[cfg(feature = "rar")]
+#[allow(clippy::unnecessary_cast)]
 pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
     name.iter().map(|&c| char::from_u32(c as u32)).collect()
 }
