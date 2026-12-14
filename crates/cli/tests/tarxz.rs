@@ -175,16 +175,20 @@ fn real_xz_default_multithreaded_blocks_extract() {
 }
 
 #[test]
-fn real_xz_single_block_kept_and_multistream_refused() {
+fn real_xz_single_block_extracts_in_place_and_kept_and_multistream_refused() {
+    // xz -T1's one block is freed from inside as it decodes.
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_fixture(tmp.path(), "single.tar.xz");
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &fixture_files());
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+
     let tmp = TempDir::new().unwrap();
     let archive = copy_fixture(tmp.path(), "single.tar.xz");
     let original = fs::read(&archive).unwrap();
     let out = tmp.path().join("out");
-    let refused = extract(&archive, &out, &[]);
-    assert!(!refused.status.success());
-    assert_eq!(fs::read(&archive).unwrap(), original);
-    assert!(!out.exists());
-    assert_no_side_files(&archive);
     assert_ok(&hatchzip(
         &[
             "extract",
@@ -648,18 +652,147 @@ fn damage_found_on_resume_loses_no_progress() {
     assert_consumed(&archive);
 }
 
-/// One block holds the whole tar: nothing can be freed while it decodes, so
-/// an in-place run is refused, while `--keep-archive` extracts it fine.
+/// One block holds the whole tar, as `xz -T1` writes it. Points are taken
+/// between its LZMA2 chunks, with the decoder state in a snapshot file, so
+/// it is freed as it decodes and a crash at any step resumes from inside
+/// the block.
 #[test]
-fn a_single_block_tar_xz_refuses_in_place_and_extracts_when_kept() {
+fn a_single_block_tar_xz_is_freed_from_inside_its_block_and_survives_crashes() {
+    let files = files();
+    crash_at_every_point(|d| single_block(d, &files), &files, &[0, 3, 6]);
+    // Saving the state comes before the steps every point has: a crash
+    // there leaves the point before in force, with its own snapshot file.
+    for after in [0u32, 4] {
+        let tmp = TempDir::new().unwrap();
+        let archive = single_block(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let after_s = after.to_string();
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_CRASH_AT", "stream-after-state"),
+                ("HATCHZIP_CRASH_AFTER", &after_s),
+            ]),
+        );
+        assert!(!crashed.status.success(), "stream-after-state#{after}");
+        check_crashed(
+            &archive,
+            &original,
+            false,
+            &format!("stream-after-state#{after}"),
+            &punch_probe_log(&crashed),
+            None,
+        );
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+        assert_no_side_files(&archive);
+    }
+    // A CRC-32 check is carried across a point as well as xz's default
+    // CRC-64: the resumed run checks the whole block against it.
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.tar.xz");
+    let mut opts = XzOptions::with_preset(0);
+    opts.set_check_sum_type(CheckType::Crc32);
+    let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+    w.write_all(&tar_bytes(&files)).unwrap();
+    fs::write(&archive, w.finish().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "3"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+    assert!(journal(&archive)["resume"]["stream"]["inside"]["check"].is_u64());
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// A point inside the block is journaled with the snapshot file that holds
+/// its decoder state. Without that file, or with it changed, a resume is
+/// refused before anything is touched, and with it put back it goes on.
+#[test]
+fn a_missing_or_changed_snapshot_file_stops_the_resume_unchanged() {
     let files = files();
     let tmp = TempDir::new().unwrap();
     let archive = single_block(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+    let j = journal(&archive);
+    assert_eq!(j["version"], 17, "{j}");
+    let inside = &j["resume"]["stream"]["inside"];
+    let slot = inside["slot"].as_u64().expect("a point inside the block") as usize;
+    let state = state_files(&archive)[slot].clone();
+    let saved = fs::read(&state).unwrap();
+    assert_eq!(saved.len() as u64, inside["len"].as_u64().unwrap());
+
+    let unchanged = |what: &str| {
+        let before = (fs::read(&archive).unwrap(), journal(&archive));
+        let run = extract(&archive, &out, &stream_env(&[]));
+        assert!(!run.status.success(), "{what}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(&*state.to_string_lossy()),
+            "{what}: {stderr}"
+        );
+        assert!(stderr.contains("nothing was modified"), "{what}: {stderr}");
+        assert!(
+            before == (fs::read(&archive).unwrap(), journal(&archive)),
+            "{what}"
+        );
+    };
+    let mut changed = saved.clone();
+    changed[saved.len() / 2] ^= 1;
+    fs::write(&state, &changed).unwrap();
+    unchanged("changed");
+    fs::write(&state, &saved[..saved.len() - 1]).unwrap();
+    unchanged("cut short");
+    fs::remove_file(&state).unwrap();
+    unchanged("missing");
+
+    fs::write(&state, &saved).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+}
+
+/// One block whose state is not saved (here, checked with SHA-256, whose
+/// running state is not carried) is still refused in place, and extracts
+/// when kept.
+#[test]
+fn a_single_block_tar_xz_with_no_points_inside_refuses_in_place_and_extracts_when_kept() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.tar.xz");
+    let mut opts = XzOptions::with_preset(0);
+    opts.set_check_sum_type(CheckType::Sha256);
+    let mut w = XzWriter::new(Vec::new(), opts).unwrap();
+    w.write_all(&tar_bytes(&files)).unwrap();
+    fs::write(&archive, w.finish().unwrap()).unwrap();
 
     let run = extract(&archive, &tmp.path().join("out"), &[]);
     assert!(!run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("one xz block"), "{stderr}");
+    assert!(
+        stderr.contains("one xz block checked with SHA-256"),
+        "{stderr}"
+    );
     assert!(
         stderr.contains("nothing of the archive can be freed"),
         "{stderr}"
@@ -971,23 +1104,33 @@ fn an_unchecked_multi_block_tar_xz_refuses_in_place_and_extracts_when_kept() {
     assert_eq!(fs::read(&archive).unwrap(), good);
 }
 
-/// An xz file whose content was never a tar is the one file it holds. In
-/// one block it frees nothing as it decodes, so it is refused in place,
-/// unchanged, and extracts when kept.
+/// An xz file whose content was never a tar is the one file it holds, in
+/// place from inside its one block, and when kept.
 #[test]
-fn an_xz_file_that_is_not_a_tar_extracts_as_one_file_when_kept() {
+fn an_xz_file_that_is_not_a_tar_extracts_as_one_file_in_place_and_when_kept() {
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("notes.bin.xz");
-    let data = text(100_000);
+    let data = text(3_000_000);
     let bytes = xz(data.clone(), None);
     fs::write(&archive, &bytes).unwrap();
+    let out = tmp.path().join("in-place");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+    assert!(journal(&archive)["resume"]["stream"]["inside"].is_object());
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert!(fs::read(out.join("notes.bin")).unwrap() == data);
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+
+    fs::write(&archive, &bytes).unwrap();
     let out = tmp.path().join("out");
-    let run = extract(&archive, &out, &[]);
-    assert!(!run.status.success());
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("--keep-archive"), "{stderr}");
-    assert_eq!(fs::read(&archive).unwrap(), bytes);
-    assert!(!out.exists());
 
     assert_ok(&hatchzip(
         &[

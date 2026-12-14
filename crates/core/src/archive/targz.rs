@@ -90,6 +90,43 @@ pub struct StreamPoint {
     /// Offset of the point in the uncompressed tar.
     pub tar_pos: u64,
     pub at: TarAt,
+    /// Xz: the point is inside block `block`, between two LZMA2 chunks, and
+    /// decoding goes on from a saved decoder state rather than from a block
+    /// header. Builds before it never write it, and a journal holding one is
+    /// written as a version they refuse (see `journal::INSIDE_POINT_VERSION`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<Inside>,
+}
+
+/// A point inside an xz block: what the decoder needs besides the archive
+/// bytes from the point on. See docs/how-it-works.md, "Inside one xz block
+/// or zstd frame".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Inside {
+    /// The block's output before the point.
+    pub out: u64,
+    /// The block's CRC-32 or CRC-64 over that output, which its stored
+    /// check is compared with at the block's end.
+    pub check: u64,
+    /// The LZMA2 dictionary size the decoder was made with. The block's
+    /// header, which names it, lies before the point and may be freed.
+    pub dict: u32,
+    /// Which snapshot file holds the decoder state (`Paths::state`), and
+    /// its length and SHA-256.
+    pub slot: u8,
+    pub len: u64,
+    #[serde(with = "hex")]
+    pub sha256: Vec<u8>,
+    /// How much output the point was checked against when it was taken (a
+    /// decoder restored from the file read back gave the same as the one
+    /// that went on), and its SHA-256: a resumed decoder must give it too.
+    pub next_len: u64,
+    #[serde(with = "hex")]
+    pub next_sha256: Vec<u8>,
+    /// The state itself, read from the snapshot file and checked when the
+    /// journal is loaded. Never written into the journal.
+    #[serde(skip)]
+    pub state: Option<Arc<Vec<u8>>>,
 }
 
 /// Which compressed-stream codec owns a resume point. The stream state it
@@ -158,6 +195,10 @@ pub struct Profile {
     /// between the start or end and the nearest one: how far the output can
     /// run ahead before anything can be freed.
     pub gap: u64,
+    /// The snapshot files a stream with points inside an xz block keeps
+    /// next to its journal: two of the largest state it can save, one in
+    /// force while the next is written. 0 for every other stream.
+    pub side: u64,
 }
 
 pub struct Solid {
@@ -233,6 +274,10 @@ pub(super) trait Feed {
     /// The archive byte a resume point here would restart in. Cheap, for
     /// the scan, which only measures.
     fn point_byte(&self) -> Option<u64>;
+    /// See [`super::SolidWalker::keep_state`].
+    fn keep_state(&mut self, _keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl Feed for Gzip {
@@ -264,6 +309,7 @@ impl Feed for Gzip {
                 combined_crc: None,
                 tar_pos,
                 at,
+                inside: None,
             })),
         })
     }
@@ -453,6 +499,14 @@ impl<F: Feed> TarStream<F> {
     /// the scan, which only measures.
     pub(super) fn point_byte(&self) -> Option<u64> {
         self.feed.point_byte()
+    }
+
+    /// See [`super::SolidWalker::keep_state`].
+    pub(super) fn keep_state(
+        &mut self,
+        keep: &mut dyn FnMut(&[u8]) -> Result<super::Kept>,
+    ) -> Result<()> {
+        self.feed.keep_state(keep)
     }
 }
 
@@ -1093,6 +1147,7 @@ mod tests {
             combined_crc: None,
             tar_pos: 0,
             at: TarAt::Boundary,
+            inside: None,
         };
         let json = serde_json::to_value(&point).unwrap();
         for field in [

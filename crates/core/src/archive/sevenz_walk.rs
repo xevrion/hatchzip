@@ -591,6 +591,7 @@ impl<R: Read + Seek> Walker<R> {
                 combined_crc: None,
                 tar_pos: p.output,
                 at,
+                inside: None,
             })),
         })
     }

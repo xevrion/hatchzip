@@ -2,8 +2,8 @@
 //! image, a dump. It extracts to one file named after the archive, front to
 //! back, with the blocks or frames behind the decoder punched away. Killed at
 //! every step of a resume point, resumed, and compared byte for byte;
-//! damaged; refused in place when it is one block or frame or carries no
-//! checks.
+//! damaged; freed from inside when it is one xz block; refused in place
+//! when it is one zstd frame or carries no checks.
 //!
 //! `HATCHZIP_STREAM_STEP` shrinks the step between resume points to 256 KiB,
 //! so with 1 MiB blocks and frames nearly every boundary is one of them.
@@ -43,10 +43,6 @@ const CODECS: [Codec; 5] = [
     Codec::Gz,
     Codec::Bz2,
 ];
-
-/// The codecs whose containers can hold everything in one piece that frees
-/// nothing as it decodes, and can leave out every check.
-const PIECED: [Codec; 3] = [Codec::Xz, Codec::Zstd, Codec::ZstdSized];
 
 impl Codec {
     fn name(self) -> &'static str {
@@ -282,10 +278,35 @@ fn list_and_check_show_the_one_file() {
     }
 }
 
+/// One xz block is freed from inside as it decodes, between its LZMA2
+/// chunks, and survives a crash after a point inside it.
 #[test]
-fn one_block_or_frame_is_refused_in_place_and_extracts_when_kept() {
+fn one_xz_block_extracts_in_place_from_inside_it() {
     let data = image();
-    for codec in PIECED {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join(Codec::Xz.name());
+    fs::write(&archive, Codec::Xz.compress(&data, usize::MAX, true)).unwrap();
+    let out = tmp.path().join("out");
+    let env = [("HATCHZIP_STREAM_STEP", STEP)];
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_STREAM_STEP", STEP),
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&extract(&archive, &out, &env));
+    assert_file(&out, &data);
+    assert_no_side_files(&archive);
+}
+
+#[test]
+fn one_frame_is_refused_in_place_and_extracts_when_kept() {
+    let data = image();
+    for codec in [Codec::Zstd, Codec::ZstdSized] {
         let tmp = TempDir::new().unwrap();
         let archive = tmp.path().join(codec.name());
         fs::write(&archive, codec.compress(&data, usize::MAX, true)).unwrap();

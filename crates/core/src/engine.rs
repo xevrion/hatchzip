@@ -2208,6 +2208,11 @@ impl Job {
             // disk next to the whole archive.
             _ => out_left,
         };
+        // The snapshot files lie next to the journal, on the archive's disk,
+        // from the first point until the commit deletes them: on the
+        // output's disk too when that is the same one. Not in `net`, which
+        // is what is left once the unit commits.
+        let rise = rise + if reclaims { p.side as i128 } else { 0 };
         (rise.max(net), net)
     }
 
@@ -4907,8 +4912,25 @@ impl Run<'_> {
                     if since_point < step || self.job.only.is_some() {
                         continue;
                     }
+                    // A point inside an xz block needs its decoder state on
+                    // the disk first, in the snapshot file the journal does
+                    // not name, so the point in force keeps its own.
+                    let in_force = self
+                        .journal
+                        .resume
+                        .as_ref()
+                        .and_then(|r| r.stream.as_deref())
+                        .and_then(|s| s.inside.as_ref())
+                        .map(|p| p.slot);
+                    let paths = &self.paths;
+                    walk.keep_state(&mut |state| keep_state(paths, in_force, state))?;
                     let mut point = walk.point()?;
                     point.unit = unit;
+                    let new_slot = point
+                        .stream
+                        .as_deref()
+                        .and_then(|s| s.inside.as_ref())
+                        .map(|p| p.slot);
                     written.extend(open.as_ref().and_then(|f| f.unread(true)));
                     // The point claims what the writers have: the file they
                     // have open, up to here, written and flushed, and every
@@ -4946,6 +4968,12 @@ impl Run<'_> {
                         Err(e) if is_interrupt(&e) => return Ok(None),
                         Err(e) => return Err(e),
                     };
+                    // The journal names the new snapshot now; the one it
+                    // named before is no longer needed. Left behind, it is
+                    // only space, and the commit deletes it anyway.
+                    if let Some(slot) = new_slot {
+                        let _ = fs::remove_file(&self.paths.state[usize::from(1 - slot)]);
+                    }
                     // The point claims all of it, and the archive bytes
                     // behind it are gone.
                     written.clear();
@@ -6063,6 +6091,45 @@ impl Written {
             ),
         }
     }
+}
+
+/// Writes a decoder state to the snapshot file the journal does not name
+/// (`in_force` is the one it does), flushes it, and reads it back for the
+/// walk to check: see `SolidWalker::keep_state`. The folder is flushed too
+/// when the file is new, so the name survives a power cut as well as the
+/// bytes.
+fn keep_state(paths: &Paths, in_force: Option<u8>, state: &[u8]) -> Result<archive::Kept> {
+    let slot = match in_force {
+        Some(0) => 1,
+        _ => 0,
+    };
+    let path = &paths.state[usize::from(slot)];
+    let new = fs::symlink_metadata(path).is_err();
+    let write = || -> io::Result<()> {
+        let mut f = File::create(path)?;
+        f.write_all(state)?;
+        f.sync_all()
+    };
+    write().map_err(|e| {
+        let e = anyhow::Error::new(e).context(format!(
+            "saving the decoder state for a resume point to {}",
+            path.display()
+        ));
+        if is_disk_full(&e) {
+            e.context(
+                "there is not enough room left next to the archive for the decoder state; \
+                 free some space and run the same command again",
+            )
+        } else {
+            e
+        }
+    })?;
+    if new {
+        fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
+    }
+    crash_point("stream-after-state");
+    let read_back = fs::read(path).with_context(|| format!("reading back {}", path.display()))?;
+    Ok(archive::Kept { slot, read_back })
 }
 
 /// Reads back every file of `written`, on as many threads as wrote them
@@ -8362,6 +8429,7 @@ mod tests {
             links: 0,
             lead: 0,
             gap: 0,
+            side: 0,
         };
         // The unit's one file takes its record on top of what the profile
         // measured.

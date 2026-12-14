@@ -219,6 +219,7 @@ pub fn nested_offer(path: &Path, written: &HashSet<PathBuf>) -> Option<PathBuf> 
     let kind = crate::archive::nested_kind(&primary)?;
     let side_files = [&paths.journal, &paths.tail, &paths.folders]
         .into_iter()
+        .chain(&paths.state)
         .chain(&paths.stub)
         .any(|p| fs::symlink_metadata(p).is_ok());
     if side_files || !volumes_written(&primary, written) {
@@ -559,6 +560,7 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
     let lock = paths.identity.as_ref().map(|i| i.with_file_name("lock"));
     let progress: Vec<_> = [&paths.journal, &paths.tail, &paths.folders]
         .into_iter()
+        .chain(&paths.state)
         .chain(&paths.stub)
         .chain(&paths.identity)
         .chain(&lock)
@@ -793,18 +795,26 @@ fn held_paths_look_like_a_path_run(name: &Path, paths: &Paths) -> bool {
     let by_path = Paths::for_archive(name);
     let mine: Vec<&PathBuf> = [&paths.journal, &paths.tail, &paths.folders]
         .into_iter()
+        .chain(&paths.state)
         .chain(&paths.stub)
         .collect();
     let theirs: Vec<&PathBuf> = [&by_path.journal, &by_path.tail, &by_path.folders]
         .into_iter()
+        .chain(&by_path.state)
         .chain(&by_path.stub)
         .collect();
     mine.iter().any(|p| {
         let named_like = p.file_name().is_some_and(|n| {
             let n = n.to_string_lossy().to_lowercase();
-            [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
-                .iter()
-                .any(|s| n.ends_with(s))
+            [
+                ".hatchzip",
+                ".hatchzip-tail",
+                ".hatchzip-folders",
+                ".hatchzip-state-0",
+                ".hatchzip-state-1",
+            ]
+            .iter()
+            .any(|s| n.ends_with(s))
         });
         named_like || theirs.iter().any(|t| fsutil::same_path(p, t))
     })

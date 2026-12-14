@@ -96,7 +96,14 @@ const SEVENZ_POINT_VERSION: u32 = 15;
 /// would delete the file by its path and the journal with it, while the
 /// front end that owns the file still has to be told.
 const LEAVE_ARCHIVE_VERSION: u32 = 16;
-const READABLE: [u32; 15] = [
+/// A resume point inside an xz block, whose decoder state is in a snapshot
+/// file (`Paths::state`), is written as version 17 for as long as it is in
+/// force, as a 7z point is written as 15. Builds before it know `tar.xz`
+/// and would read the point as a block header at an offset inside the
+/// block's data, while the archive bytes before it, the block's header
+/// among them, are already freed.
+pub(crate) const INSIDE_POINT_VERSION: u32 = 17;
+const READABLE: [u32; 16] = [
     2,
     3,
     4,
@@ -112,6 +119,7 @@ const READABLE: [u32; 15] = [
     NAMES_VERSION,
     SEVENZ_POINT_VERSION,
     LEAVE_ARCHIVE_VERSION,
+    INSIDE_POINT_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -421,6 +429,10 @@ pub struct Paths {
     /// when the run is taken up again; see [`HeldIdentity`] and
     /// [`Self::held`]. `None` for an archive opened by path.
     pub identity: Option<PathBuf>,
+    /// The two files a decoder state is saved to for a resume point inside
+    /// an xz block, used in turn so that the one the journal names is never
+    /// the one being written.
+    pub state: [PathBuf; 2],
 }
 
 impl Paths {
@@ -442,6 +454,7 @@ impl Paths {
             folders: with(".hatchzip-folders"),
             stub,
             identity: None,
+            state: [with(".hatchzip-state-0"), with(".hatchzip-state-1")],
         }
     }
 
@@ -458,6 +471,7 @@ impl Paths {
             folders: dir.join("folders"),
             stub: None,
             identity: Some(dir.join("identity")),
+            state: [dir.join("state-0"), dir.join("state-1")],
         }
     }
 
@@ -550,6 +564,7 @@ impl Paths {
     pub fn any_exist(&self) -> bool {
         [&self.journal, &self.tail, &self.folders]
             .into_iter()
+            .chain(&self.state)
             .chain(&self.stub)
             .chain(&self.identity)
             .any(|p| fs::symlink_metadata(p).is_ok())
@@ -571,7 +586,7 @@ impl Paths {
         // file's own entry reached the disk.
         fsutil::sync_dir(self.journal.parent().unwrap_or(Path::new(".")))?;
         crate::engine::crash_point("removed-journal");
-        for p in [&self.tail, &self.folders] {
+        for p in [&self.tail, &self.folders].into_iter().chain(&self.state) {
             remove_one(p)?;
         }
         // Last: a fresh run writes it again before its journal.
@@ -1489,6 +1504,17 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
+        // The same for a point inside an xz block, which only a .tar.xz or
+        // a .xz holding one file makes.
+        let inside_point = journal.inside_point();
+        if inside_point != (version == INSIDE_POINT_VERSION || (leaves && inside_point))
+            || (inside_point && !matches!(journal.format.as_str(), "tar.xz" | "xz"))
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        if inside_point {
+            journal.load_state(paths)?;
+        }
         // Only a run left to its front end is emptied, and only once every
         // entry is out.
         if journal.leave_archive != leaves
@@ -1497,7 +1523,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || leaves {
+        let version = if sevenz_point || inside_point || leaves {
             journal.version_now()
         } else {
             version
@@ -1622,6 +1648,8 @@ impl Journal {
             LEAVE_ARCHIVE_VERSION
         } else if self.sevenz_point() && !self.selected_volumes() {
             SEVENZ_POINT_VERSION
+        } else if self.inside_point() && !self.selected_volumes() {
+            INSIDE_POINT_VERSION
         } else {
             return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
         };
@@ -1637,6 +1665,56 @@ impl Journal {
             .as_ref()
             .and_then(|r| r.stream.as_deref())
             .is_some_and(|s| s.kind == crate::archive::targz::CodecKind::SevenZ)
+    }
+
+    /// Whether the resume point is inside an xz block: see
+    /// [`INSIDE_POINT_VERSION`].
+    pub(crate) fn inside_point(&self) -> bool {
+        self.inside().is_some()
+    }
+
+    fn inside(&self) -> Option<&crate::archive::targz::Inside> {
+        self.resume
+            .as_ref()
+            .and_then(|r| r.stream.as_deref())
+            .and_then(|s| s.inside.as_ref())
+    }
+
+    /// Reads the decoder state the resume point names from its snapshot
+    /// file, and checks it is the one the point was journaled with. Without
+    /// it nothing after the point can be decoded, and the archive bytes
+    /// before the point may be gone, so a missing or changed file stops the
+    /// run here, before anything is touched.
+    fn load_state(&mut self, paths: &Paths) -> Result<()> {
+        let inside = self
+            .resume
+            .as_mut()
+            .and_then(|r| r.stream.as_deref_mut())
+            .and_then(|s| s.inside.as_mut())
+            .expect("an inside point");
+        let path = paths
+            .state
+            .get(usize::from(inside.slot))
+            .ok_or_else(|| anyhow!("{} is damaged", paths.journal.display()))?;
+        let lost = |why: &str| {
+            anyhow!(
+                "{} {why}. It holds what the extraction needs to go on from where it stopped, \
+                 and the archive before that point is already freed: put the file back to go \
+                 on, as without it this extraction cannot be completed. The files extracted \
+                 before that point are in the output folder; nothing was modified",
+                path.display()
+            )
+        };
+        let state = match fs::read(path) {
+            Ok(state) => state,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(lost("is missing")),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        if state.len() as u64 != inside.len || Sha256::digest(&state)[..] != inside.sha256[..] {
+            return Err(lost("does not match the journal"));
+        }
+        inside.state = Some(Arc::new(state));
+        Ok(())
     }
 
     /// Records that a run may save damaged entries and go on, which makes
@@ -2479,15 +2557,16 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, LEAVE_ARCHIVE_VERSION + 1))
+        let err = Journal::load(&write(&dir, INSIDE_POINT_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
-        // The 7z point version is only ever written with a 7z point.
-        let err = Journal::load(&write(&dir, SEVENZ_POINT_VERSION))
-            .err()
-            .unwrap();
-        assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
+        // The 7z point version is only ever written with a 7z point, and the
+        // inside point version only with a point inside an xz block.
+        for version in [SEVENZ_POINT_VERSION, INSIDE_POINT_VERSION] {
+            let err = Journal::load(&write(&dir, version)).err().unwrap();
+            assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
+        }
         let err = Journal::load(&write(&dir, 1)).err().unwrap();
         assert!(format!("{err:#}").contains("older HatchZip"), "{err:#}");
 
