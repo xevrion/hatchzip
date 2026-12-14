@@ -227,7 +227,7 @@ Password-protected ZIP (ZipCrypto and AES) and 7z archives, including 7z with en
 - The bridge proves the password with `Job::check_password` in both `plan` and `start`, before the record or the journal is written and before anything is cut, so a wrong password never leaves a run behind.
 - The Check screen shows a password field on either error and asks again on a wrong one. The field's text lives in a `remember`, never a `rememberSaveable`, and the ViewModel keeps the password in memory only until `start` succeeds.
 - The password is never written down: not in `record.json`, not in the journal, not in `SharedPreferences` or the saved instance state, and never logged. Only the run's thread holds it, inside the core's `Job`. A run continued after the app was killed or the phone restarted goes through the Check screen again, whose plan asks for the password again.
-- Restore takes no password, as on the desktop: a 7z with encrypted names can be continued, not restored, after a partial extraction.
+- Restore asks for the archive's password when it needs it to check a file an encrypted entry was extracted to before removing it (`Native.restoreWith`), as the desktop app and the command line do; nothing keeps the password after the app is closed. Its message says how many files were left as they are and names the first few. A 7z with encrypted names can be continued, not restored, after a partial extraction, as everywhere.
 
 ## RAR: out of milestone 1
 
@@ -244,7 +244,7 @@ F-Droid treats UnRAR as non-free, so an F-Droid build would leave RAR out in any
 ### While running
 
 - The run lives in `ExtractionService`, a foreground service of type `dataSync`, never in an Activity or ViewModel. It holds a partial wake lock while the engine runs, so the screen turning off does not stall it.
-- The notification shows progress and a "Pause" action. Pause sets the engine's cancel flag; the engine stops at the next batch boundary, after the journal commit, as on the desktop.
+- The notification shows progress and a "Pause" action. Its channel ("progress") is at default importance with no sound or vibration: OxygenOS collapses low-importance channels into a silent section where the action is hidden, and default importance never pops up over the screen. Pause sets the engine's cancel flag; the engine stops at the next batch boundary, after the journal commit, as on the desktop.
 - Android 15 and later allow `dataSync` services 6 hours in 24, then call `Service.onTimeout`. The service treats that exactly like Pause and calls `stopSelf` within the few seconds allowed. The run continues the next time the person opens the app, which resets the timer.
 
 ### After the app is killed or the phone restarts
@@ -279,7 +279,7 @@ The probe showed about 3 ms per small file on shared storage on the S25 with or 
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
 - Batches keep the engine's limits (512 units or 2 GiB).
 
-The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see.
+The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see. The bridge counts a file as out once the bytes written reach its end, in the order the run writes them, so a compressed tar, one unit from front to back, counts as it goes. The Unfinished card on the Start screen reads how far a run got from its journal: the units past `committed_len`, and of a unit being streamed, its bytes up to the last resume point.
 
 ## Build and CI
 
@@ -310,6 +310,27 @@ A new workflow, `android.yml`, on pull requests touching `android/app`, `crates/
 2. **Emulator**: see [Emulator in CI](#emulator-in-ci).
 
 Engine changes for Android keep being tested on Linux in `ci.yml`, with `HATCHZIP_ANDROID_RULES` forcing Android's name rules in debug builds.
+
+### Two builds: `play` and `free`
+
+`android/app/build.gradle.kts` has two product flavors of the same app:
+
+- `play`, the build on Google Play. It sells HatchZip Pro, a one-time
+  purchase (product id `pro`), through the Play Billing Library, which only
+  this flavor depends on (`src/play`). The library's `datatransport`
+  dependency declares `INTERNET` and `ACCESS_NETWORK_STATE`;
+  `src/play/AndroidManifest.xml` removes both, so this build has no network
+  permission either. It asks for `com.android.vending.BILLING`, which
+  `ci/check-permissions.sh --play` allows for it alone.
+- `free`, the GitHub and F-Droid build. No billing library, and everything
+  Pro unlocks is on from the start (`src/free`).
+
+What Pro unlocks is one list, `Pro.unlocks` in
+`src/main/java/dev/hatchzip/app/Pro.kt`; every gate calls `Pro.allows`.
+Ownership is cached on the phone and checked with Play on each start
+(`ProBilling` in `src/play`), so Pro works offline and a refund takes it away
+on the next start. `crates/core` knows nothing of either. The AAB is built
+from `play`; the GitHub release APK from `free`.
 
 ### Signing and distribution
 

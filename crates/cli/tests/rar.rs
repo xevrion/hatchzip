@@ -3429,3 +3429,84 @@ fn a_rar4_link_that_fails_its_checksum_is_damage() {
     assert_eq!(fs::read(out.join("game/a.txt")).unwrap(), b"hello\n");
     assert_consumed(&archive);
 }
+
+/// One file running across every volume frees none of them until all of it
+/// is out, so a disk with room for less than that file is refused, and the
+/// refusal says why instead of only how much (#649).
+#[test]
+fn one_file_across_every_volume_says_why_it_needs_room_for_all_of_it() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_rar(
+        tmp.path(),
+        Version::Five,
+        &[entry("disc.iso", noise(400_000, 7))],
+        Some(64 * 1024),
+        Naming::Part,
+    );
+    let parts = volumes(tmp.path()).len();
+    assert!(parts > 2, "{parts}");
+    let before = snapshot_dir(tmp.path());
+    let a = archive.to_str().unwrap();
+    let out = tmp.path().join("out");
+    let o = out.to_str().unwrap();
+    let tight = [("HATCHZIP_FREE", "200000")];
+    let why = format!(
+        "file split across {parts} parts. Parts can only be removed once that whole file is \
+         out, so it needs room for all of it. Free "
+    );
+
+    let check = hatchzip(&["check", a, "-o", o, "--keep-free", "0"], &tight);
+    let said = text(&check);
+    assert!(!check.status.success(), "{said}");
+    assert!(said.contains("This archive is one "), "{said}");
+    assert!(said.contains(&why), "{said}");
+    assert!(
+        said.contains(" more, or extract it to another drive."),
+        "{said}"
+    );
+
+    let run = extract(&archive, &out, &tight);
+    let said = text(&run);
+    assert!(!run.status.success(), "{said}");
+    assert!(said.contains(&why), "{said}");
+    assert_eq!(snapshot_dir(tmp.path()), before, "the archive was touched");
+
+    // With room for the file, nothing is said of it.
+    let roomy = text(&hatchzip(&["check", a, "-o", o, "--keep-free", "0"], &[]));
+    assert!(!roomy.contains("Parts can only be removed"), "{roomy}");
+}
+
+/// The same file next to others is one file in the archive, not all of it.
+#[test]
+fn one_file_across_volumes_among_others_is_one_file_in_the_archive() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_rar(
+        tmp.path(),
+        Version::Four,
+        &[
+            entry("readme.txt", b"hello\n".to_vec()),
+            entry("disc.iso", noise(400_000, 8)),
+        ],
+        Some(64 * 1024),
+        Naming::Part,
+    );
+    let o = tmp.path().join("out");
+    let check = hatchzip(
+        &[
+            "check",
+            archive.to_str().unwrap(),
+            "-o",
+            o.to_str().unwrap(),
+            "--keep-free",
+            "0",
+        ],
+        &[("HATCHZIP_FREE", "200000")],
+    );
+    let said = text(&check);
+    assert!(!check.status.success(), "{said}");
+    assert!(
+        said.contains("file in this archive is split across"),
+        "{said}"
+    );
+    assert!(!said.contains("This archive is one"), "{said}");
+}

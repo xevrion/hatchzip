@@ -9,6 +9,7 @@
     <string name="run_out">已解压 %1$s / %2$s（%3$s）</string>
     <string name="action_continue">继续</string>
     <string name="action_restore">恢复</string>
+    <string name="restore_password_title">恢复 %1$s</string>
     <string name="run_continue">继续 %1$s</string>
     <string name="run_restore">恢复 %1$s</string>
     <string name="check_title">检查</string>
@@ -24,6 +25,10 @@
     </plurals>
     <string name="check_renamed_name">%1$s 改为 %2$s</string>
     <string name="check_solid_block">此压缩包中有一个大块，只有将其完全解压后才能释放。</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="other">此压缩包中有一个 %1$s 的文件分成 %2$d 个分卷。只有整个文件解压完成后才能删除分卷，因此需要能容纳整个文件的空间。请再释放 %3$s，或选择其他存储上的文件夹。</item>
+    </plurals>
+    <string name="check_file_bound">此压缩包中有一个文件大小为 %1$s。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 %2$s，或选择其他存储上的文件夹。</string>
     <string name="check_kept_whole">此压缩包会保持完整，直到解压结束。</string>
     <string name="check_kept_shared">分享此压缩包的应用不允许 HatchZip 保留访问权限，因此中断的解压无法继续。会保留压缩包。</string>
     <string name="check_choose_folder">选择其他文件夹</string>
@@ -71,6 +76,7 @@
     <string name="about_rust">Rust crate</string>
     <string name="about_android_libs">Android 和 Kotlin 库</string>
     <string name="about_license_texts">许可证全文</string>
+    <string name="about_privacy">隐私政策</string>
 
     <string name="split_folder_title">%1$s 是压缩包的一个分卷</string>
     <string name="split_folder_text">请选择包含其所有分卷的文件夹。HatchZip 通过该文件夹打开所有分卷，原地解压，并在每个分卷清空后将其删除。解压结束后会交还文件夹的访问权限。</string>
@@ -100,4 +106,37 @@
     <plurals name="progress_files_out">
         <item quantity="other">%d 个文件</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">外观</string>
+    <string name="appearance_summary">浅色或深色，以及强调色</string>
+    <string name="appearance_theme">主题</string>
+    <string name="appearance_system">跟随系统</string>
+    <string name="appearance_light">浅色</string>
+    <string name="appearance_dark">深色</string>
+    <string name="appearance_accent">强调色</string>
+    <string name="accent_wallpaper">取自壁纸</string>
+    <string name="accent_blue">蓝色</string>
+    <string name="accent_violet">紫色</string>
+    <string name="accent_slate">石板灰</string>
+    <string name="appearance_locked">选择主题属于 HatchZip Pro。在此之前，HatchZip 跟随系统。</string>
+    <string name="appearance_see_pro">查看 HatchZip Pro</string>
+    <string name="pro_summary">一次性购买，增加额外功能</string>
+    <string name="pro_summary_owned">已购买。感谢你支持 HatchZip。</string>
+    <string name="pro_intro">一次性购买，不是订阅。解压仍然免费，没有限制。</string>
+    <string name="pro_unlocks">Pro 增加的功能</string>
+    <string name="pro_feature_themes">主题：不论系统设置，选择浅色或深色，以及强调色。</string>
+    <string name="pro_feature_batch">一次解压多个压缩包。</string>
+    <string name="pro_feature_pack">创建压缩包。</string>
+    <string name="pro_feature_open_with">通过其他应用的“打开方式”打开压缩包。</string>
+    <string name="pro_feature_share">接收其他应用分享的压缩包。</string>
+    <string name="pro_buy">购买</string>
+    <string name="pro_buy_price">以 %1$s 购买</string>
+    <string name="pro_restore">恢复购买</string>
+    <string name="pro_owned">你已拥有 HatchZip Pro。感谢你支持 HatchZip。</string>
+    <string name="pro_pending">你的付款尚在处理中。Google Play 确认后 Pro 即会解锁。</string>
+    <string name="pro_unavailable">Google Play 无法在这台手机上销售 Pro。请确认已安装 Play 商店应用并已登录。</string>
+    <string name="pro_failed">Google Play 没有响应。请确认已安装 Play 商店应用并已登录，然后重试。</string>
+    <string name="pro_nothing_to_restore">在 Play 中登录的 Google 账号上没有找到 HatchZip Pro 的购买记录。</string>
+    <string name="pro_no_network">付款由 Google Play 处理。HatchZip 仍然没有网络权限。</string>
 </resources>

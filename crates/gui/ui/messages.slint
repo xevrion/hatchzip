@@ -89,14 +89,18 @@ export global Messages {
     public function time-hours(n: int, number: string) -> string { return @tr("{} hour" | "{} hours" % n, number); }
 
     public function restore-held(n: int, number: string) -> string { return @tr("the 1 entry" | "the {} entries" % n, number); }
-    public function restore-result(kept: bool, held: string, path: string) -> string { return kept ? @tr("Extraction progress discarded. The archive was not modified. Extracted files remain in {}.", path) : @tr("Archive restored. It contains {} not yet extracted. Extracted files remain in {}.", held, path); }
+    public function restore-result(kept: bool, nothing: bool, held: string, path: string) -> string { return nothing ? @tr("Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet.") : kept ? @tr("Extraction progress discarded. The archive was not modified. Extracted files remain in {}.", path) : @tr("Archive restored. It contains {} not yet extracted. Extracted files remain in {}.", held, path); }
     public function restore-aside(n: int, number: string, path: string) -> string { return @tr("1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive." | "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive." % n, number, path); }
+    public function restore-aside-left(kept: bool, n: int, number: string, path: string) -> string { return kept ? @tr("1 replaced file remains in {1}, since the file at its path was left as it is." | "{} replaced files remain in {}, since the files at their paths were left as they are." % n, number, path) : @tr("1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive." | "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive." % n, number, path); }
+    // `files` is a list of paths, the first few of `number`.
+    public function restore-changed(n: int, number: string, files: string) -> string { return @tr("1 file that changed after the run was left as it is: {1}." | "{} files that changed after the run were left as they are: {}." % n, number, files); }
+    public function restore-unchecked(n: int, number: string, files: string) -> string { return @tr("1 file could not be checked against the archive, so it was left as it is: {1}." | "{} files could not be checked against the archive, so they were left as they are: {}." % n, number, files); }
 
     // The engine's reason goes in TaskView.reason, under this.
     public function task-resumable-error() -> string { return @tr("Progress is saved; the extraction can be resumed."); }
 
     public function queue-of(at: int, of: int) -> string { return @tr("Archive {} of {}", at, of); }
-    public function queue-all(of: int) -> string { return @tr("All {} archives completed.", of); }
+    public function queue-all(of: int) -> string { return @tr("1 archive completed." | "All {} archives completed." % of, of); }
     public function queue-waiting(at: int, of: int, left: int) -> string { return @tr("Archive {} of {}. 1 more archive has not started." | "Archive {} of {}. {} more archives have not started." % left, at, of, left); }
     public function queue-rest(names: string) -> string { return @tr("Not started: {}.", names); }
     public function queue-ended(done: int, of: int) -> string { return @tr("{} of {} archive completed." | "{} of {} archives completed." % of, done, of); }

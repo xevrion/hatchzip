@@ -9,6 +9,7 @@
     <string name="run_out">%2$s में से %1$s निकल चुका है (%3$s)</string>
     <string name="action_continue">जारी रखें</string>
     <string name="action_restore">पुनर्स्थापित करें</string>
+    <string name="restore_password_title">%1$s को पुनर्स्थापित करें</string>
     <string name="run_continue">%1$s जारी रखें</string>
     <string name="run_restore">%1$s पुनर्स्थापित करें</string>
     <string name="check_title">जाँच</string>
@@ -25,6 +26,11 @@
     </plurals>
     <string name="check_renamed_name">%1$s बदलकर %2$s</string>
     <string name="check_solid_block">इस आर्काइव का एक बड़ा ब्लॉक पूरी तरह एक्सट्रैक्ट होने के बाद ही खाली हो सकता है।</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">इस आर्काइव में %1$s की एक फ़ाइल %2$d वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। %3$s और जगह खाली करें, या किसी दूसरे स्टोरेज पर फ़ोल्डर चुनें।</item>
+        <item quantity="other">इस आर्काइव में %1$s की एक फ़ाइल %2$d वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। %3$s और जगह खाली करें, या किसी दूसरे स्टोरेज पर फ़ोल्डर चुनें।</item>
+    </plurals>
+    <string name="check_file_bound">इस आर्काइव में एक फ़ाइल %1$s की है, और पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। %2$s और जगह खाली करें, या किसी दूसरे स्टोरेज पर फ़ोल्डर चुनें।</string>
     <string name="check_kept_whole">यह आर्काइव अंत तक पूरा रहता है।</string>
     <string name="check_kept_shared">जिस ऐप ने यह आर्काइव शेयर किया, वह HatchZip को इसकी पहुँच बनाए रखने नहीं देता, इसलिए रुका हुआ एक्सट्रैक्शन आगे नहीं बढ़ पाता। आर्काइव रखा जाता है।</string>
     <string name="check_choose_folder">दूसरा फ़ोल्डर चुनें</string>
@@ -73,6 +79,7 @@
     <string name="about_rust">Rust क्रेट</string>
     <string name="about_android_libs">Android और Kotlin लाइब्रेरी</string>
     <string name="about_license_texts">लाइसेंस के पूरे पाठ</string>
+    <string name="about_privacy">गोपनीयता नीति</string>
 
     <string name="split_folder_title">%1$s एक आर्काइव का एक वॉल्यूम है</string>
     <string name="split_folder_text">वह फ़ोल्डर चुनें जिसमें इसके सभी वॉल्यूम हों। HatchZip उसी फ़ोल्डर से सभी वॉल्यूम खोलता है, उन्हें उसी जगह एक्सट्रैक्ट करता है और हर वॉल्यूम खाली होते ही उसे हटा देता है। एक्सट्रैक्शन खत्म होने पर फ़ोल्डर की अनुमति लौटा दी जाती है।</string>
@@ -103,4 +110,37 @@
         <item quantity="one">%d फ़ाइल</item>
         <item quantity="other">%d फ़ाइलें</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">रूप-रंग</string>
+    <string name="appearance_summary">हल्का या गहरा, और एक मुख्य रंग</string>
+    <string name="appearance_theme">थीम</string>
+    <string name="appearance_system">सिस्टम के अनुसार</string>
+    <string name="appearance_light">हल्का</string>
+    <string name="appearance_dark">गहरा</string>
+    <string name="appearance_accent">मुख्य रंग</string>
+    <string name="accent_wallpaper">आपके वॉलपेपर से</string>
+    <string name="accent_blue">नीला</string>
+    <string name="accent_violet">बैंगनी</string>
+    <string name="accent_slate">स्लेटी</string>
+    <string name="appearance_locked">थीम चुनना HatchZip Pro का हिस्सा है। तब तक HatchZip सिस्टम के अनुसार चलता है।</string>
+    <string name="appearance_see_pro">HatchZip Pro देखें</string>
+    <string name="pro_summary">एक बार की खरीद, जो अतिरिक्त सुविधाएँ जोड़ती है</string>
+    <string name="pro_summary_owned">खरीदा गया। HatchZip का साथ देने के लिए धन्यवाद।</string>
+    <string name="pro_intro">एक बार की खरीद, कोई सदस्यता नहीं। निकालना मुफ़्त रहता है, बिना किसी सीमा के।</string>
+    <string name="pro_unlocks">Pro क्या जोड़ता है</string>
+    <string name="pro_feature_themes">थीम: सिस्टम कुछ भी हो, हल्का या गहरा, और एक मुख्य रंग।</string>
+    <string name="pro_feature_batch">एक साथ कई आर्काइव निकालना।</string>
+    <string name="pro_feature_pack">आर्काइव बनाना।</string>
+    <string name="pro_feature_open_with">दूसरे ऐप्स से \"इसके साथ खोलें\" द्वारा आर्काइव खोलना।</string>
+    <string name="pro_feature_share">दूसरे ऐप्स से शेयर किए गए आर्काइव लेना।</string>
+    <string name="pro_buy">खरीदें</string>
+    <string name="pro_buy_price">%1$s में खरीदें</string>
+    <string name="pro_restore">खरीद पुनर्स्थापित करें</string>
+    <string name="pro_owned">आपके पास HatchZip Pro है। HatchZip का साथ देने के लिए धन्यवाद।</string>
+    <string name="pro_pending">आपका भुगतान लंबित है। Google Play की पुष्टि के बाद Pro खुल जाएगा।</string>
+    <string name="pro_unavailable">Google Play इस फ़ोन पर Pro नहीं बेच सकता। देखें कि Play Store ऐप इंस्टॉल है और उसमें साइन इन किया गया है।</string>
+    <string name="pro_failed">Google Play ने जवाब नहीं दिया। देखें कि Play Store ऐप इंस्टॉल है और उसमें साइन इन किया गया है, फिर दोबारा कोशिश करें।</string>
+    <string name="pro_nothing_to_restore">Play में साइन इन किए गए Google खाते पर HatchZip Pro की कोई खरीद नहीं मिली।</string>
+    <string name="pro_no_network">भुगतान Google Play लेता है। HatchZip के पास अब भी इंटरनेट की अनुमति नहीं है।</string>
 </resources>

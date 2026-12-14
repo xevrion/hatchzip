@@ -292,7 +292,7 @@ impl File {
         let path = safe_path(&self.path_name()).ok_or_else(|| {
             anyhow!(
                 "'{}' would be written outside the destination folder; extraction refused",
-                self.name
+                crate::one_line(&self.name)
             )
         })?;
         let (kind, size) = match self.symlink() {

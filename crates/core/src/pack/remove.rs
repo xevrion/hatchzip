@@ -102,7 +102,7 @@ fn present(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => Err(e).with_context(|| format!("reading {}", platform::shown_path(path))),
     }
 }
 
@@ -391,8 +391,8 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                     "{} is already being packed into {}. Run that command again to finish it, \
                      or `hatchzip pack --restore {}` to put the files back. Nothing was modified",
                     platform::shown_path(&source),
-                    other.display(),
-                    other.display()
+                    platform::shown_path(&other),
+                    platform::shown_path(&other)
                 );
             }
             // A run that stopped right after it began leaves an empty file
@@ -698,8 +698,15 @@ pub struct Report {
     pub archive: PathBuf,
     /// The archive's size.
     pub size: u64,
-    /// Files and links in the archive.
-    pub packed: u64,
+    /// Files, folders and links in the archive, as a pack that keeps its
+    /// sources counts them: each is an entry the archive holds. The folders
+    /// are every folder the journal lists, which a resume brings up to date
+    /// with folders that appeared since the run began, because their
+    /// entries are written too. A pack that keeps its sources scans once,
+    /// so its count is the scan's, which is also what its archive holds.
+    pub files: u64,
+    pub folders: u64,
+    pub links: u64,
     /// In the archive and still in the folder, each with why it was not
     /// removed.
     pub kept: Vec<(String, String)>,
@@ -782,10 +789,13 @@ fn lock(file: &File, work: &Path) -> Result<()> {
     match file.try_lock() {
         Ok(()) => Ok(()),
         Err(fs::TryLockError::WouldBlock) => {
-            bail!("another HatchZip run is packing into {}", work.display())
+            bail!(
+                "another HatchZip run is packing into {}",
+                platform::shown_path(work)
+            )
         }
         Err(fs::TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("locking {}", work.display()))
+            Err(e).with_context(|| format!("locking {}", platform::shown_path(work)))
         }
     }
 }
@@ -1003,7 +1013,10 @@ fn touch(moment: &str, source: &Path, current: Option<&str>) {
         _ => Ok(()),
     };
     if let Err(e) = done {
-        eprintln!("hatchzip: touching {} failed: {e}", path.display());
+        eprintln!(
+            "hatchzip: touching {} failed: {e}",
+            platform::shown_path(&path)
+        );
     }
 }
 
@@ -1364,6 +1377,12 @@ impl Run<'_> {
         self.journal.save(&self.places.journal)
     }
 
+    /// Appends to the journal what it holds from `from` on (see
+    /// [`Journal::append`]).
+    fn append(&self, from: (usize, usize)) -> Result<()> {
+        self.journal.append(&self.places.journal, from)
+    }
+
     /// Drops whatever was written past the last commit, unless a failed
     /// save left it unknown where that is.
     fn cut_back(&mut self) {
@@ -1385,6 +1404,11 @@ impl Run<'_> {
     /// for byte.
     fn settle_committed(&mut self) -> Result<()> {
         let places = self.places;
+        // Nothing is removed on the word of records that may only be in
+        // memory: a power cut would take them, and the archive would be cut
+        // back below files already gone.
+        self.journal.make_durable(&places.journal)?;
+        crash_point("pack-after-durable");
         let source = &places.source;
         let archive = self.writer.settle()?;
         let mut real = RealFolders::new(source);
@@ -1537,7 +1561,7 @@ impl Run<'_> {
                 }
                 self.writer
                     .add_link(&meta, target)
-                    .with_context(|| format!("adding {}", e.path.display()))?;
+                    .with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
                 Ok(Ok(*listed))
             }
             Kind::File(_) => {
@@ -1564,7 +1588,8 @@ impl Run<'_> {
                         self.writer.rewind(mark)?;
                         return Ok(Err(format!("it could not be read: {err}")));
                     }
-                    return Err(err).with_context(|| format!("adding {}", e.path.display()));
+                    return Err(err)
+                        .with_context(|| format!("adding {}", platform::shown_path(&e.path)));
                 }
                 // Still the same file, under the same name, as when it was
                 // opened: nothing wrote to it and nothing took its place.
@@ -1633,7 +1658,7 @@ impl Run<'_> {
         self.journal
             .entries
             .extend(pending.iter().map(|p| p.entry.clone()));
-        if let Err(e) = self.save() {
+        if let Err(e) = self.append((before.1, self.journal.kept.len())) {
             self.journal.committed_len = before.0;
             self.journal.entries.truncate(before.1);
             self.unsure = true;
@@ -1669,8 +1694,9 @@ impl Run<'_> {
             kept.push(Kept { name, why, same });
         }
         if !kept.is_empty() {
+            let from = (self.journal.entries.len(), self.journal.kept.len());
             self.journal.kept.extend(kept);
-            self.save()?;
+            self.append(from)?;
         }
         flush_folders(source, &touched)?;
         crash_point("pack-after-folder-flush");
@@ -1880,7 +1906,9 @@ fn complete(
     Ok(Report {
         archive: places.archive.clone(),
         size: len,
-        packed: journal.entries.len() as u64,
+        files: journal.entries.iter().filter(|e| !e.link).count() as u64,
+        folders: journal.folders.len() as u64,
+        links: journal.entries.iter().filter(|e| e.link).count() as u64,
         kept,
         left,
         others,
@@ -1927,7 +1955,7 @@ fn refuse_if_held(work: &Path) -> Result<()> {
     match platform::open_existing_no_follow(work) {
         Ok(file) => lock(&file, work).map_err(|e| e.context("Nothing was modified")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("opening {}", work.display())),
+        Err(e) => Err(e).with_context(|| format!("opening {}", platform::shown_path(work))),
     }
 }
 
@@ -2291,7 +2319,12 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
     places.source = match into {
         Some(into) => in_real_folder(into)
             .filter(|f| f.is_dir())
-            .with_context(|| format!("{} is not a folder. Nothing was modified", into.display()))?,
+            .with_context(|| {
+                format!(
+                    "{} is not a folder. Nothing was modified",
+                    platform::shown_path(into)
+                )
+            })?,
         None => journal.source.clone(),
     };
     let packed = journal.entries.len() as u64;
@@ -2366,7 +2399,7 @@ pub fn restore(
             let folder = in_real_folder(into).with_context(|| {
                 format!(
                     "the folder {} is in does not exist. Nothing was modified",
-                    into.display()
+                    platform::shown_path(into)
                 )
             })?;
             // The person named both, so both are theirs to name: a drive

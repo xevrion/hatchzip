@@ -20,6 +20,7 @@
     <string name="run_out">%1$s of %2$s out (%3$s)</string>
     <string name="action_continue">Continue</string>
     <string name="action_restore">Restore</string>
+    <string name="restore_password_title">Restore %1$s</string>
     <!-- What TalkBack says for the buttons on an unfinished run's card; %1$s is the archive's name. -->
     <string name="run_continue">Continue %1$s</string>
     <string name="run_restore">Restore %1$s</string>
@@ -41,6 +42,13 @@
     <!-- A name as the archive has it, and the name it is extracted under. -->
     <string name="check_renamed_name">%1$s to %2$s</string>
     <string name="check_solid_block">One large block in this archive can only be freed once it is fully out.</string>
+    <!-- One file across several parts of a split archive holds the space: its size, the parts, and how much more is needed. -->
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">One %1$s file in this archive is split across %2$d part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free %3$s more, or choose a folder on other storage.</item>
+        <item quantity="other">One %1$s file in this archive is split across %2$d parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free %3$s more, or choose a folder on other storage.</item>
+    </plurals>
+    <!-- The same for a file in an archive that is not split: its size and how much more is needed. -->
+    <string name="check_file_bound">One file in this archive is %1$s, and its space in the archive is only freed once all of it is out, so it needs room for all of it. Free %2$s more, or choose a folder on other storage.</string>
     <string name="check_kept_whole">This archive stays whole until the end.</string>
     <string name="check_kept_shared">The app that shared this archive doesn\'t let HatchZip keep access to it, so a stopped extraction couldn\'t go on. The archive is kept.</string>
     <string name="check_choose_folder">Choose another folder</string>
@@ -100,6 +108,7 @@
     <string name="about_rust">Rust crates</string>
     <string name="about_android_libs">Android and Kotlin libraries</string>
     <string name="about_license_texts">Licence texts</string>
+    <string name="about_privacy">Privacy policy</string>
 
     <!-- After a part of a split set (game.7z.001, game.z01) is picked. %1$s is its file name. -->
     <string name="split_folder_title">%1$s is one part of an archive</string>
@@ -131,4 +140,39 @@
         <item quantity="one">%d file</item>
         <item quantity="other">%d files</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="pro_title" translatable="false">HatchZip Pro</string>
+    <string name="appearance_title">Appearance</string>
+    <string name="appearance_summary">Light or dark, and an accent colour</string>
+    <string name="appearance_theme">Theme</string>
+    <string name="appearance_system">Follow the system</string>
+    <string name="appearance_light">Light</string>
+    <string name="appearance_dark">Dark</string>
+    <string name="appearance_accent">Accent colour</string>
+    <string name="accent_wallpaper">From your wallpaper</string>
+    <string name="accent_blue">Blue</string>
+    <string name="accent_violet">Violet</string>
+    <string name="accent_slate">Slate</string>
+    <string name="appearance_locked">Choosing a theme is part of HatchZip Pro. Until then HatchZip follows the system.</string>
+    <string name="appearance_see_pro">See HatchZip Pro</string>
+    <string name="pro_summary">A one-time purchase that adds extras</string>
+    <string name="pro_summary_owned">Bought. Thank you for supporting HatchZip.</string>
+    <string name="pro_intro">A one-time purchase, no subscription. Extracting stays free, with no limits.</string>
+    <string name="pro_unlocks">What Pro adds</string>
+    <string name="pro_feature_themes">Themes: light or dark whatever the system uses, and an accent colour.</string>
+    <string name="pro_feature_batch">Extracting several archives in one go.</string>
+    <string name="pro_feature_pack">Making archives.</string>
+    <string name="pro_feature_open_with">Opening archives from other apps with Open with.</string>
+    <string name="pro_feature_share">Taking archives shared from other apps.</string>
+    <string name="pro_buy">Buy</string>
+    <!-- %1$s is Play's price for the person's country, such as ₹149.00. -->
+    <string name="pro_buy_price">Buy for %1$s</string>
+    <string name="pro_restore">Restore purchase</string>
+    <string name="pro_owned">You have HatchZip Pro. Thank you for supporting HatchZip.</string>
+    <string name="pro_pending">Your payment is pending. Pro unlocks once Google Play confirms it.</string>
+    <string name="pro_unavailable">Google Play can\'t sell Pro on this phone. Check that the Play Store app is installed and signed in.</string>
+    <string name="pro_failed">Google Play didn\'t answer. Check that the Play Store app is installed and signed in, then try again.</string>
+    <string name="pro_nothing_to_restore">No HatchZip Pro purchase was found on the Google account signed in to Play.</string>
+    <string name="pro_no_network">Google Play takes the payment. HatchZip still has no internet permission.</string>
 </resources>

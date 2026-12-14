@@ -30,6 +30,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         fun finish(run: String): String
         fun listRuns(): String
         fun restore(run: String): String
+        fun restoreWith(run: String, password: String): String = error("unused")
         fun forget(run: String): String
         fun release(handle: Long): String
         fun openSet(parts: String, treeUri: String, onPrimaryStorage: Boolean): String = error("unused")
@@ -51,6 +52,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         override fun finish(run: String) = Native.finish(run)
         override fun listRuns() = Native.listRuns()
         override fun restore(run: String) = Native.restore(run)
+        override fun restoreWith(run: String, password: String) = Native.restoreWith(run, password)
         override fun forget(run: String) = Native.forget(run)
         override fun release(handle: Long) = Native.release(handle)
         override fun openSet(parts: String, treeUri: String, onPrimaryStorage: Boolean) =
@@ -108,6 +110,8 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
                 freeBytes = o.getLong("free"),
                 solidBlockBound = o.getBoolean("solidBlockBound"),
                 archiveKeptWhole = o.getBoolean("archiveKeptWhole"),
+                fileBoundBytes = o.optLong("fileBoundSize", 0),
+                fileBoundParts = o.optInt("fileBoundParts", 0),
                 refusedNames = o.getJSONArray("refusedNames").strings(),
                 keptForOtherVolume = o.optBoolean("keptForOtherVolume", false),
                 keptNotInPlace = o.optBoolean("keptNotInPlace", false),
@@ -141,6 +145,20 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
 
     override fun restore(run: RunId): EngineResult<Restored> =
         call({ calls.restore(run.id) }) { ok -> Restored.valueOf(ok as String) }
+
+    override fun restoreWith(run: RunId, password: String?): EngineResult<RestoreResult> =
+        call({ calls.restoreWith(run.id, password.orEmpty()) }) { ok -> restoreOf(ok as JSONObject) }
+
+    private fun restoreOf(o: JSONObject): RestoreResult {
+        fun names(key: String): List<String> = o.getJSONArray(key).let { a -> (0 until a.length()).map(a::getString) }
+        return RestoreResult(
+            how = Restored.valueOf(o.getString("how")),
+            changed = o.getInt("changed"),
+            unchecked = o.getInt("unchecked"),
+            changedNames = names("changedNames"),
+            uncheckedNames = names("uncheckedNames"),
+        )
+    }
 
     override fun forget(run: RunId): EngineResult<Unit> = call({ calls.forget(run.id) }) { }
 

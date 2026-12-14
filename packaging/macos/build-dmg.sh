@@ -8,8 +8,8 @@
 #       target/aarch64-apple-darwin/release/hatchzip-gui \
 #       dist/hatchzip-aarch64-macos
 #
-# The last argument is the unpacked CLI release tarball. Its hatchzip and
-# man page go inside the app too, so the one download has everything; the
+# The last argument is the unpacked CLI release tarball. Its hatchzip, man
+# page and shell completions go inside the app too, so the one download has everything; the
 # app's README section in packaging/README.md shows how to put them on PATH.
 #
 # By default the app is signed ad hoc, which Apple Silicon requires to run
@@ -39,6 +39,9 @@ cp "$gui" "$app/Contents/MacOS/hatchzip-gui"
 cp "$cli/hatchzip" "$app/Contents/MacOS/hatchzip"
 chmod 755 "$app/Contents/MacOS/hatchzip-gui" "$app/Contents/MacOS/hatchzip"
 cp "$cli/man/hatchzip.1" "$app/Contents/Resources/man/man1/hatchzip.1"
+# bash, zsh and fish completions for hatchzip and hz, as the deb and rpm
+# install them.
+cp -R "$cli/completions" "$app/Contents/Resources/completions"
 # The licenses, UnRAR's included: its source is compiled into both programs
 # and its license has to travel with them.
 cp "$cli/LICENSE-MIT" "$cli/LICENSE-APACHE" "$cli/LICENSE-UNRAR" "$app/Contents/Resources/"

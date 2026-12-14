@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
@@ -33,9 +33,12 @@ pub fn available_space(path: &Path) -> Result<u64> {
 /// waits, and a look that lands between the truncate and the write finds it
 /// empty. Taking the real disk's free space then let a waiting run go on,
 /// or a plan fit, at a random moment, so it reads again until the file
-/// holds a number.
+/// holds a number. The limit is time, not tries: on a loaded Linux CI
+/// runner a rewrite kept the file empty through a second's worth of tries.
+/// Only a file left empty or holding something else for half a minute is
+/// an error.
 fn free_file(file: &Path) -> Result<u64> {
-    let mut tries = 0;
+    let start = Instant::now();
     loop {
         if let Some(free) = fs::read_to_string(file)
             .ok()
@@ -43,8 +46,7 @@ fn free_file(file: &Path) -> Result<u64> {
         {
             return Ok(free);
         }
-        tries += 1;
-        if tries == 1000 {
+        if start.elapsed() > Duration::from_secs(30) {
             anyhow::bail!("no free space in {}", file.display());
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -66,18 +68,19 @@ pub fn total_space(path: &Path) -> u64 {
 /// The unit the disk holding `path` allocates files in, which the space
 /// plan rounds every file up to. See [`plausible_unit`] for the range kept.
 pub fn allocation_unit(path: &Path) -> u64 {
-    plausible_unit(platform::allocation_unit(&existing_ancestor(path)).ok())
+    let reported = platform::allocation_unit(&existing_ancestor(path)).ok();
+    plausible_unit(reported, platform::MAX_ALLOCATION_UNIT)
 }
 
 /// What the space plan takes for an allocation unit the system reported.
 /// Never below 4 KiB, what the plan assumed before it asked: a smaller unit
 /// is rare, and a file system that can't say, or says zero, is better
-/// counted too high than too low. Never above 1 MiB: exFAT's 128 KiB
-/// clusters on drives from 32 GB up are real, but a larger figure is more
-/// likely a transfer or record size than what a small file takes, and
-/// would plan every small file at that size and refuse runs that fit.
-fn plausible_unit(reported: Option<u64>) -> u64 {
-    reported.map_or(4096, |unit| unit.clamp(4096, 1 << 20))
+/// counted too high than too low. Never above `max`, the largest figure the
+/// system reports that is what a small file really takes
+/// ([`platform::MAX_ALLOCATION_UNIT`]): a larger one would plan every small
+/// file at that size and refuse runs that fit.
+fn plausible_unit(reported: Option<u64>, max: u64) -> u64 {
+    reported.map_or(4096, |unit| unit.clamp(4096, max))
 }
 
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
@@ -449,18 +452,30 @@ pub fn from_filetime(ticks: u64) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn allocation_units_are_kept_between_4_kib_and_1_mib() {
+    fn allocation_units_are_kept_between_4_kib_and_the_systems_most() {
         use super::plausible_unit;
-        assert_eq!(plausible_unit(None), 4096);
-        assert_eq!(plausible_unit(Some(0)), 4096);
-        assert_eq!(plausible_unit(Some(512)), 4096);
-        assert_eq!(plausible_unit(Some(4096)), 4096);
+        // statvfs on Unix, which some file systems fill with a record or
+        // transfer size.
+        let unix = 1 << 20;
+        assert_eq!(plausible_unit(None, unix), 4096);
+        assert_eq!(plausible_unit(Some(0), unix), 4096);
+        assert_eq!(plausible_unit(Some(512), unix), 4096);
+        assert_eq!(plausible_unit(Some(4096), unix), 4096);
         // exFAT's default cluster on large drives.
-        assert_eq!(plausible_unit(Some(128 << 10)), 128 << 10);
-        assert_eq!(plausible_unit(Some(1 << 20)), 1 << 20);
+        assert_eq!(plausible_unit(Some(128 << 10), unix), 128 << 10);
+        assert_eq!(plausible_unit(Some(1 << 20), unix), 1 << 20);
         // A record or transfer size, such as 16 MiB from a ZFS dataset.
-        assert_eq!(plausible_unit(Some(16 << 20)), 1 << 20);
-        assert_eq!(plausible_unit(Some(u64::MAX)), 1 << 20);
+        assert_eq!(plausible_unit(Some(16 << 20), unix), 1 << 20);
+        assert_eq!(plausible_unit(Some(u64::MAX), unix), 1 << 20);
+        // Windows reports the real cluster: 2 MiB on NTFS and up to 32 MiB
+        // on exFAT are what each file takes there.
+        let windows = 32 << 20;
+        assert_eq!(plausible_unit(Some(512), windows), 4096);
+        assert_eq!(plausible_unit(Some(2 << 20), windows), 2 << 20);
+        assert_eq!(plausible_unit(Some(32 << 20), windows), 32 << 20);
+        assert_eq!(plausible_unit(Some(64 << 20), windows), 32 << 20);
+        // This system's own cap is one of the two.
+        assert!([unix, windows].contains(&crate::platform::MAX_ALLOCATION_UNIT));
     }
 
     use super::*;
@@ -795,6 +810,24 @@ mod tests {
             assert!(free <= 1, "{free}");
         }
         done.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+    }
+
+    /// A rewrite that stalls between its truncate and its write for longer
+    /// than a second, as one did on a loaded CI runner, is waited out.
+    #[test]
+    fn a_rewrite_that_stalls_is_waited_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("free");
+        fs::write(&file, "").unwrap();
+        let writer = {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                fs::write(&file, "7").unwrap();
+            })
+        };
+        assert_eq!(free_file(&file).unwrap(), 7);
         writer.join().unwrap();
     }
 }

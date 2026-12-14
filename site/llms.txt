@@ -17,7 +17,8 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - Cargo: `cargo binstall hatchzip` downloads the release build (with RAR); `cargo install hatchzip` builds from source (without RAR; `--features rar` adds it and needs a C++ compiler). Every other install method includes RAR
 - pip: `pipx install hatchzip` or `uv tool install hatchzip` installs the CLI from PyPI, with RAR, on Linux (x64 and Arm), macOS and Windows (x64)
 - Nix: `nix run github:xevrion/hatchzip` or `nix profile install github:xevrion/hatchzip` (CLI, without RAR); `#hatchzip-rar` adds RAR. `github:xevrion/hatchzip/v0.1.14` pins the release
-- winget (`Xevrion.HatchZip`) is in review and the AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
+- winget: `winget install Xevrion.HatchZip` (the app and the CLI, through the same setup as the download)
+- The AUR packages are not published yet; until the README lists them as live, packages under those names do not come from this project
 
 ## Formats
 
@@ -77,6 +78,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 - Does it work on FAT32 or exFAT? Yes, for ZIP, 7z, tar and RAR. A compressed tar there needs room for the archive and the files at once.
 - Why does antivirus flag it? The Windows release files are not code-signed yet (SignPath Foundation application in progress). From 0.1.12 the macOS app, dmg and CLI are signed with a Developer ID and notarized by Apple. Each has a `.sha256` checksum and, from 0.1.3 on, signed build provenance (`gh attestation verify <file> --repo xevrion/hatchzip`). See [Verify your download](https://hatchzip.dev/verify.html).
 - Is there an Android app? Not yet. A test build is coming, with no release date; status at https://hatchzip.dev/android.html and in issue #117.
+- Does the Android app collect data? No. It has no internet or storage permission and no analytics; privacy policy at https://hatchzip.dev/privacy.html.
 - Is hatchzip.com related? No. HatchZip is only distributed from github.com/xevrion/hatchzip, hatchzip.dev and the package managers above.
 
 ## Guides

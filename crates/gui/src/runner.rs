@@ -34,8 +34,6 @@ pub struct Runner {
     /// Archives still to do after the current one, from a right-click on
     /// several. The next starts only once the current one is done.
     queue: RefCell<VecDeque<(Task, Request)>>,
-    /// Which of how many the current one is, counting from 1.
-    place: Cell<(usize, usize)>,
     /// A queued archive that fails or is refused makes way for the next,
     /// instead of holding the rest until it is resumed.
     go_on: Cell<bool>,
@@ -72,7 +70,6 @@ impl Runner {
             quit_when_stopped: Cell::new(false),
             show: Box::new(show),
             queue: RefCell::default(),
-            place: Cell::new((1, 1)),
             go_on: Cell::new(false),
             outcomes: RefCell::default(),
             when_extracted: RefCell::new(None),
@@ -161,7 +158,6 @@ impl Runner {
     /// is not a step of the queue calls this before it starts.
     pub fn clear_queue(&self) {
         self.queue.borrow_mut().clear();
-        self.place.set((1, 1));
         self.outcomes.borrow_mut().clear();
     }
 
@@ -205,7 +201,8 @@ impl Runner {
         // Stopping one archive for good stops the rest too; nothing more
         // starts behind the person's back.
         self.clear_queue();
-        self.start(Task::restore(&name), Request::Restore { archive });
+        let password = self.password();
+        self.start(Task::restore(&name), Request::Restore { archive, password });
     }
 
     /// Shows the task again as it stands, such as after the language
@@ -231,7 +228,6 @@ impl Runner {
         let Some((task, request)) = jobs.pop_front() else {
             return;
         };
-        self.place.set((1, jobs.len() + 1));
         *self.queue.borrow_mut() = jobs;
         self.outcomes.borrow_mut().clear();
         self.start(task, request);
@@ -243,8 +239,6 @@ impl Runner {
         if jobs.is_empty() {
             return;
         }
-        let (at, of) = self.place.get();
-        self.place.set((at, of + jobs.len()));
         self.queue.borrow_mut().extend(jobs);
         self.update(|_| {});
     }
@@ -252,11 +246,10 @@ impl Runner {
     /// "Archive 2 of 3" while several are queued, and what is left when one
     /// stops them. The window turns it into a sentence, in its language.
     fn step(&self, task: &Task) -> Queue {
-        let (at, of) = self.place.get();
+        let (at, of, left) = self.counts(task);
         if of < 2 {
             return Queue::Single;
         }
-        let left = of - at;
         let paused = task.view.phase == crate::Phase::Paused;
         if task.running() || (left == 0 && paused) {
             return Queue::Of { at, of };
@@ -289,6 +282,27 @@ impl Runner {
                 .map(|(task, _)| task.name().to_string())
                 .collect(),
         }
+    }
+
+    /// Where the queue stands, counting archives, not runs: one queued again
+    /// after a failure is still the same archive. `at` is how many have
+    /// started, the one on screen included, `of` those and the ones queued
+    /// that never ran, and `left` the runs still queued.
+    fn counts(&self, task: &Task) -> (usize, usize, usize) {
+        let started: Vec<std::path::PathBuf> = self
+            .outcomes_with(task)
+            .into_iter()
+            .map(|o| o.archive)
+            .collect();
+        let queue = self.queue.borrow();
+        let mut new: Vec<&std::path::Path> = Vec::new();
+        for (_, r) in queue.iter() {
+            let a = r.archive();
+            if !started.iter().any(|s| s == a) && !new.contains(&a) {
+                new.push(a);
+            }
+        }
+        (started.len(), started.len() + new.len(), queue.len())
     }
 
     /// Every archive that ran, each with how it last ended, the one on
@@ -328,8 +342,6 @@ impl Runner {
             return false;
         };
         record(&mut self.outcomes.borrow_mut(), outcome);
-        let (at, of) = self.place.get();
-        self.place.set((at + 1, of));
         self.start(task, request);
         true
     }
@@ -548,16 +560,13 @@ mod tests {
                 names: None,
             },
         ));
-        runner.place.set((2, 3));
         runner.clear_queue();
         assert!(runner.queue.borrow().is_empty());
-        assert_eq!(runner.place.get(), (1, 1));
     }
 
     #[test]
     fn a_stopped_queue_names_the_archives_left() {
         let runner = Runner::install(|_| {});
-        runner.place.set((1, 2));
         runner.queue.borrow_mut().push_back((
             Task::test("b.zip"),
             Request::Test {
@@ -602,7 +611,6 @@ mod tests {
             name: name.into(),
             done,
         };
-        runner.place.set((3, 3));
         runner.outcomes.borrow_mut().push(ran("a.zip", true));
         runner.outcomes.borrow_mut().push(ran("b.zip", true));
         assert_eq!(
@@ -633,7 +641,6 @@ mod tests {
         );
         // a.zip queued again after it failed, and done this time: it counts
         // once, as completed, not as a second attempt.
-        runner.place.set((4, 4));
         record(&mut runner.outcomes.borrow_mut(), ran("c.zip", true));
         assert_eq!(
             runner.step(&ended("a.zip", crate::Phase::Done)),
@@ -657,10 +664,11 @@ mod tests {
     #[test]
     fn a_running_queue_takes_more_archives() {
         let runner = Runner::install(|_| {});
-        runner.place.set((1, 2));
+        let a = Task::test("a.zip");
         runner.queue.borrow_mut().push_back(test_job("b.zip"));
+        assert_eq!(runner.counts(&a), (1, 2, 1));
         runner.extend_queue(vec![test_job("c.zip"), test_job("d.zip")]);
-        assert_eq!(runner.place.get(), (1, 4));
+        assert_eq!(runner.counts(&a), (1, 4, 3));
         let names: Vec<String> = runner
             .queue
             .borrow()
@@ -669,6 +677,31 @@ mod tests {
             .collect();
         assert_eq!(names, ["b.zip", "c.zip", "d.zip"]);
         runner.extend_queue(Vec::new());
-        assert_eq!(runner.place.get(), (1, 4));
+        assert_eq!(runner.counts(&a), (1, 4, 3));
+    }
+
+    /// a.zip failed, b.zip ran, and a.zip was asked for again: its second
+    /// run is still one of two archives, not a third.
+    #[test]
+    fn a_retried_archive_is_counted_once_while_it_runs() {
+        let runner = Runner::install(|_| {});
+        runner.outcomes.borrow_mut().push(Outcome {
+            archive: "a.zip".into(),
+            name: "a.zip".into(),
+            done: false,
+        });
+        let b = Task::test("b.zip");
+        runner.queue.borrow_mut().push_back(test_job("a.zip"));
+        assert_eq!(runner.counts(&b), (2, 2, 1));
+        runner.queue.borrow_mut().clear();
+        runner.outcomes.borrow_mut().push(Outcome {
+            archive: "b.zip".into(),
+            name: "b.zip".into(),
+            done: true,
+        });
+        let mut a = Task::test("a.zip");
+        a.view.phase = crate::Phase::Working;
+        assert_eq!(runner.counts(&a), (2, 2, 0));
+        assert_eq!(runner.step(&a), Queue::Of { at: 2, of: 2 });
     }
 }

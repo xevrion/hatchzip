@@ -420,6 +420,9 @@ msgid_plural "the {} entries"
 msgstr[0] "1 प्रविष्टि"
 msgstr[1] "{} प्रविष्टियाँ"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "एक्सट्रैक्शन की प्रगति हटा दी गई। आर्काइव नहीं बदला गया, क्योंकि उसमें से अभी तक कुछ भी एक्सट्रैक्ट नहीं हुआ था।"
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "एक्सट्रैक्शन की प्रगति हटा दी गई। आर्काइव नहीं बदला गया। एक्सट्रैक्ट की गई फ़ाइलें {} में बनी रहेंगी।"
 
@@ -430,6 +433,26 @@ msgid "1 replaced file remains in {1}, since the file extracted at its path is n
 msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
 msgstr[0] "1 बदली हुई फ़ाइल {1} में बनी है, क्योंकि उसके स्थान पर एक्सट्रैक्ट की गई फ़ाइल अब आर्काइव में नहीं है।"
 msgstr[1] "{} बदली हुई फ़ाइलें {} में बनी हैं, क्योंकि उनके स्थानों पर एक्सट्रैक्ट की गई फ़ाइलें अब आर्काइव में नहीं हैं।"
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "1 बदली हुई फ़ाइल {1} में बनी है, क्योंकि उसके स्थान पर मौजूद फ़ाइल को जैसा था वैसा ही छोड़ दिया गया।"
+msgstr[1] "{} बदली हुई फ़ाइलें {} में बनी हैं, क्योंकि उनके स्थानों पर मौजूद फ़ाइलों को जैसा था वैसा ही छोड़ दिया गया।"
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "1 बदली हुई फ़ाइल {1} में बनी है, क्योंकि उसके स्थान पर मौजूद फ़ाइल को जैसा था वैसा ही छोड़ दिया गया या वह अब आर्काइव में नहीं है।"
+msgstr[1] "{} बदली हुई फ़ाइलें {} में बनी हैं, क्योंकि उनके स्थानों पर मौजूद फ़ाइलों को जैसा था वैसा ही छोड़ दिया गया या वे अब आर्काइव में नहीं हैं।"
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "एक्सट्रैक्ट करने के बाद बदली गई 1 फ़ाइल को जैसा था वैसा ही छोड़ दिया गया: {1}।"
+msgstr[1] "एक्सट्रैक्ट करने के बाद बदली गई {} फ़ाइलों को जैसा था वैसा ही छोड़ दिया गया: {}।"
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "1 फ़ाइल की आर्काइव से जाँच नहीं हो सकी, इसलिए उसे जैसा था वैसा ही छोड़ दिया गया: {1}।"
+msgstr[1] "{} फ़ाइलों की आर्काइव से जाँच नहीं हो सकी, इसलिए उन्हें जैसा था वैसा ही छोड़ दिया गया: {}।"
 
 msgid "link"
 msgstr "लिंक"
@@ -611,8 +634,11 @@ msgstr "डिफ़ॉल्ट गंतव्य फ़ोल्डर चु
 msgid "Archive {} of {}"
 msgstr "{1} में से आर्काइव {0}"
 
-msgid "All {} archives completed."
-msgstr "सभी {} आर्काइव पूरे हुए।"
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} आर्काइव पूरा हुआ।"
+msgstr[1] "सभी {} आर्काइव पूरे हुए।"
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
@@ -896,3 +922,19 @@ msgstr "अस्थायी प्रति तैयार हो रही �
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "अस्थायी प्रति नहीं खोली जा सकी। आर्काइव में कोई बदलाव नहीं हुआ।"
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "यह आर्काइव {0} की एक ही फ़ाइल है, जो {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+msgstr[1] "यह आर्काइव {0} की एक ही फ़ाइल है, जो {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "इस आर्काइव में {0} की एक फ़ाइल {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+msgstr[1] "इस आर्काइव में {0} की एक फ़ाइल {1} वॉल्यूम में बँटी है। पूरी फ़ाइल निकलने के बाद ही वॉल्यूम हटाए जा सकते हैं, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {2} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "यह आर्काइव {0} की एक ही फ़ाइल है। पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {1} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "इस आर्काइव में एक फ़ाइल {0} की है। पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {1} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"

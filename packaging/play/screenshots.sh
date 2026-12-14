@@ -7,7 +7,7 @@
 #   screenshots.sh <folder with the debug and test APKs> <output folder>
 #
 # The play-screenshots workflow runs it. On a desk: start an emulator, build
-# with `gradle assembleDebug assembleDebugAndroidTest` in android/app, copy
+# with `gradle assemblePlayDebug assemblePlayDebugAndroidTest` in android/app, copy
 # the two APKs into one folder as hatchzip-debug.apk and
 # hatchzip-debug-androidTest.apk, and run this. Needs ImageMagick.
 #

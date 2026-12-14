@@ -9,6 +9,7 @@
     <string name="run_out">Извлечено %1$s из %2$s (%3$s)</string>
     <string name="action_continue">Продолжить</string>
     <string name="action_restore">Восстановить</string>
+    <string name="restore_password_title">Восстановить %1$s</string>
     <string name="run_continue">Продолжить %1$s</string>
     <string name="run_restore">Восстановить %1$s</string>
     <string name="check_title">Проверка</string>
@@ -27,6 +28,13 @@
     </plurals>
     <string name="check_renamed_name">%1$s станет %2$s</string>
     <string name="check_solid_block">Один большой блок этого архива можно освободить только после его полного извлечения.</string>
+    <plurals name="check_file_bound_parts">
+        <item quantity="one">Один файл размером %1$s в этом архиве разбит на %2$d том. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё %3$s или выберите папку в другом хранилище.</item>
+        <item quantity="few">Один файл размером %1$s в этом архиве разбит на %2$d тома. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё %3$s или выберите папку в другом хранилище.</item>
+        <item quantity="many">Один файл размером %1$s в этом архиве разбит на %2$d томов. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё %3$s или выберите папку в другом хранилище.</item>
+        <item quantity="other">Один файл размером %1$s в этом архиве разбит на %2$d тома. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё %3$s или выберите папку в другом хранилище.</item>
+    </plurals>
+    <string name="check_file_bound">Один файл в этом архиве занимает %1$s, и его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё %2$s или выберите папку в другом хранилище.</string>
     <string name="check_kept_whole">Этот архив остаётся целым до конца.</string>
     <string name="check_kept_shared">Приложение, которое поделилось этим архивом, не позволяет HatchZip сохранить к нему доступ, поэтому остановленное извлечение нельзя было бы продолжить. Архив сохраняется.</string>
     <string name="check_choose_folder">Выбрать другую папку</string>
@@ -77,6 +85,7 @@
     <string name="about_rust">Крейты Rust</string>
     <string name="about_android_libs">Библиотеки Android и Kotlin</string>
     <string name="about_license_texts">Тексты лицензий</string>
+    <string name="about_privacy">Политика конфиденциальности</string>
 
     <string name="split_folder_title">%1$s является одним томом архива</string>
     <string name="split_folder_text">Выберите папку, в которой лежат все его тома. HatchZip открывает их через эту папку, извлекает на месте и удаляет каждый том, как только он опустеет. Доступ к папке возвращается, когда извлечение закончится.</string>
@@ -109,4 +118,37 @@
         <item quantity="many">%d файлов</item>
         <item quantity="other">%d файла</item>
     </plurals>
+
+    <!-- HatchZip Pro and Appearance -->
+    <string name="appearance_title">Оформление</string>
+    <string name="appearance_summary">Светлая или тёмная тема и акцентный цвет</string>
+    <string name="appearance_theme">Тема</string>
+    <string name="appearance_system">Как в системе</string>
+    <string name="appearance_light">Светлая</string>
+    <string name="appearance_dark">Тёмная</string>
+    <string name="appearance_accent">Акцентный цвет</string>
+    <string name="accent_wallpaper">Из обоев</string>
+    <string name="accent_blue">Синий</string>
+    <string name="accent_violet">Фиолетовый</string>
+    <string name="accent_slate">Графитовый</string>
+    <string name="appearance_locked">Выбор темы входит в HatchZip Pro. До покупки HatchZip следует системной теме.</string>
+    <string name="appearance_see_pro">Подробнее о HatchZip Pro</string>
+    <string name="pro_summary">Разовая покупка с дополнительными возможностями</string>
+    <string name="pro_summary_owned">Куплено. Спасибо за поддержку HatchZip.</string>
+    <string name="pro_intro">Разовая покупка, без подписки. Распаковка остаётся бесплатной и без ограничений.</string>
+    <string name="pro_unlocks">Что добавляет Pro</string>
+    <string name="pro_feature_themes">Темы: светлая или тёмная независимо от системы и акцентный цвет.</string>
+    <string name="pro_feature_batch">Распаковка нескольких архивов за один раз.</string>
+    <string name="pro_feature_pack">Создание архивов.</string>
+    <string name="pro_feature_open_with">Открытие архивов из других приложений через «Открыть с помощью».</string>
+    <string name="pro_feature_share">Приём архивов, которыми поделились из других приложений.</string>
+    <string name="pro_buy">Купить</string>
+    <string name="pro_buy_price">Купить за %1$s</string>
+    <string name="pro_restore">Восстановить покупку</string>
+    <string name="pro_owned">У вас есть HatchZip Pro. Спасибо за поддержку HatchZip.</string>
+    <string name="pro_pending">Платёж ожидает подтверждения. Pro откроется, когда Google Play его подтвердит.</string>
+    <string name="pro_unavailable">Google Play не может продать Pro на этом телефоне. Проверьте, что Play Маркет установлен и вы вошли в аккаунт.</string>
+    <string name="pro_failed">Google Play не ответил. Проверьте, что Play Маркет установлен и вы вошли в аккаунт, и повторите попытку.</string>
+    <string name="pro_nothing_to_restore">В аккаунте Google, с которым выполнен вход в Play, покупка HatchZip Pro не найдена.</string>
+    <string name="pro_no_network">Оплату принимает Google Play. У HatchZip по-прежнему нет разрешения на доступ к интернету.</string>
 </resources>

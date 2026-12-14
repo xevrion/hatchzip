@@ -413,6 +413,9 @@ msgid "the 1 entry"
 msgid_plural "the {} entries"
 msgstr[0] "{} 个条目"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "已放弃解压进度。压缩包未被修改，因为尚未从中解压任何内容。"
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "已放弃解压进度。压缩包未被修改。已解压的文件仍保留在 {} 中。"
 
@@ -422,6 +425,22 @@ msgstr "压缩包已恢复，其中有 {}尚未解压。已解压的文件仍保
 msgid "1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive."
 msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
 msgstr[0] "{0} 个被替换的文件仍保留在 {1} 中，因为在其路径上解压出的文件已不在压缩包中。"
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "{0} 个被替换的文件仍保留在 {1} 中，因为其路径上的文件已保持原样。"
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "{0} 个被替换的文件仍保留在 {1} 中，因为其路径上的文件已保持原样，或已不在压缩包中。"
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "{0} 个在解压后被更改的文件已保持原样：{1}。"
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "{0} 个文件无法与压缩包核对，因此已保持原样：{1}。"
 
 msgid "link"
 msgstr "链接"
@@ -603,8 +622,10 @@ msgstr "选择默认目标文件夹"
 msgid "Archive {} of {}"
 msgstr "压缩包 {0} / {1}"
 
-msgid "All {} archives completed."
-msgstr "所有 {} 个压缩包均已完成。"
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "所有 {} 个压缩包均已完成。"
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
@@ -879,3 +900,17 @@ msgstr "正在准备临时副本…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "无法打开临时副本。原压缩包未更改。"
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "此压缩包是一个 {0} 的文件，分成 {1} 个分卷。只有整个文件解压完成后才能删除分卷，因此需要能容纳整个文件的空间。请再释放 {2}，或解压到其他磁盘。"
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "此压缩包中有一个 {0} 的文件分成 {1} 个分卷。只有整个文件解压完成后才能删除分卷，因此需要能容纳整个文件的空间。请再释放 {2}，或解压到其他磁盘。"
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "此压缩包是一个 {0} 的文件。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 {1}，或解压到其他磁盘。"
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "此压缩包中有一个文件大小为 {0}。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 {1}，或解压到其他磁盘。"

@@ -57,10 +57,14 @@ https://github.com/xevrion/hatchzip.
 
 ---
 
-Fill in before publishing: the date, and the support address (the same one as
-the store listing's contact email).
+Published on 2026-12-14 as `site/privacy.html`, with the date and
+`hello@hatchzip.dev` (the listing's contact email) filled in, "however it was
+installed" in place of "from Google Play, GitHub or F-Droid" (neither the
+GitHub APK nor F-Droid exists yet), and a last section saying the page loads
+no scripts while the rest of the website counts visits. Change both files
+together.
 
-Two claims to check against the test build before publishing:
+Two claims, checked on the release build of 2026-12-14 ([data-safety.md](data-safety.md) has the `aapt2` output):
 
 - "no storage permission": the merged manifest has no `READ_EXTERNAL_STORAGE`,
   `WRITE_EXTERNAL_STORAGE`, `READ_MEDIA_*` or `MANAGE_EXTERNAL_STORAGE`.
@@ -134,6 +138,11 @@ To re-check with the real build once M2 has a Gradle project: run
 
 Route 1 keeps the promise as written; it is the one to try first.
 
+Route 1 is what the `play` build does (2026-12-14):
+`android/app/src/play/AndroidManifest.xml` removes both permissions, and
+[data-safety.md](data-safety.md#milestone-2-what-changes) has the merged
+permission list and what the library's logging does without them.
+
 ### Paragraphs to add to the policy for M2
 
 Add after **Network**:
@@ -141,7 +150,8 @@ Add after **Network**:
 > **Purchases.** HatchZip Pro is a one-time purchase through Google Play.
 > Google Play handles the payment and keeps the record of your purchase,
 > under Google's privacy policy. The app asks the Play Store app on your
-> phone whether Pro was bought and stores nothing about the purchase itself.
+> phone whether Pro was bought and keeps only a note on the phone that it was,
+> so Pro works offline.
 > HatchZip never sees your payment details. The GitHub and F-Droid builds
 > contain no billing code.
 

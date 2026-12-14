@@ -95,6 +95,26 @@ class NativeEngineTest {
     }
 
     @Test
+    fun readsWhatARestoreLeft() {
+        var given: String? = null
+        val engine = NativeEngine(object : Canned() {
+            override fun restoreWith(run: String, password: String): String {
+                given = password
+                return """{"ok":{"how":"Rebuilt","changed":1,"unchecked":7,""" +
+                    """"changedNames":["a/b.txt"],"uncheckedNames":["c.bin","d.bin"]}}"""
+            }
+        })
+        assertEquals(
+            EngineResult.Ok(RestoreResult(Restored.Rebuilt, 1, 7, listOf("a/b.txt"), listOf("c.bin", "d.bin"))),
+            engine.restoreWith(RunId("r"), null),
+        )
+        // No password crosses as "", as for plan and start.
+        assertEquals("", given)
+        engine.restoreWith(RunId("r"), "pw")
+        assertEquals("pw", given)
+    }
+
+    @Test
     fun readsTheEndsOfRunsInPlace() {
         val engine = NativeEngine(object : Canned() {
             override fun progress(run: String) =

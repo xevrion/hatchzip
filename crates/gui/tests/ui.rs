@@ -1501,12 +1501,11 @@ fn give_back_flow(scheme: ColorScheme, tag: &str) {
     wait_until("the archive back", move || {
         w.unwrap().get_task().phase == Phase::Done
     });
-    assert!(
-        ui.get_task()
-            .message
-            .starts_with("Archive restored. It contains the 35 entries not yet extracted."),
-        "{}",
-        ui.get_task().message
+    // Stopped before the first batch, so nothing was extracted to point to.
+    assert_eq!(
+        ui.get_task().message,
+        "Extraction progress discarded. The archive was not modified, since nothing had been \
+         extracted from it yet."
     );
     assert!(!paths.exists(), "the journal is gone");
     shot(ui.window(), &format!("{tag}-16-given-back"));

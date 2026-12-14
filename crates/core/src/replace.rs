@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use crate::archive::Kind;
 use crate::engine::{self, Job};
 use crate::journal::Replace;
+use crate::one_line;
 use crate::{fsutil, platform};
 
 /// Where replaced files wait inside the output folder until the extraction
@@ -117,8 +118,8 @@ pub(crate) fn check_with(job: &Job, out: &Path, found: &[PathBuf], begun: bool) 
             "'{}' and '{}' differ only in case, and {} is not known to keep such names apart, so \
              they cannot be moved aside to be replaced. Nothing was modified. Extract to an empty \
              folder or move them first",
-            a.display(),
-            b.display(),
+            one_line(a),
+            one_line(b),
             platform::shown_path(out)
         );
     }
@@ -447,10 +448,11 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
 }
 
 /// Moves the files set aside back to their paths, for a restore. A file
-/// whose path is taken stays in the folder, unless `over`: in place, what
-/// was extracted there may be the only copy of that entry. Returns how many
-/// stay; the folder is deleted when none do.
-pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
+/// whose path is taken stays in the folder, unless `over` says what is
+/// there may go: in place, what was extracted there may be the only copy
+/// of that entry, and in a kept run it may have changed since. Returns how
+/// many stay; the folder is deleted when none do.
+pub(crate) fn put_back(out: &Path, over: Option<&dyn Fn(&Path) -> bool>) -> Result<usize> {
     let aside = folder(out);
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         return Ok(0);
@@ -473,7 +475,7 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
                         .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
                 }
             }
-            Ok(m) if over && !m.is_dir() => {
+            Ok(m) if !m.is_dir() && over.is_some_and(|ours| ours(&to)) => {
                 // The file waits under its own name, and what was extracted
                 // at its path may be spelt otherwise: `B.TXT` over the
                 // archive's `b.txt`. A rename over it would keep `b.txt` on
@@ -507,6 +509,20 @@ pub(crate) fn put_back(out: &Path, over: bool) -> Result<usize> {
         remove(out)?;
     }
     Ok(stay)
+}
+
+/// The files in the folder whose paths in `out` are taken, relative to
+/// `out`: those a restore of a kept archive could not compare with the
+/// archive, and so leaves aside.
+pub(crate) fn occupied(out: &Path) -> Result<Vec<PathBuf>> {
+    let aside = folder(out);
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    walk(&aside, &aside, &mut files)?;
+    files.retain(|rel| fs::symlink_metadata(out.join(rel)).is_ok_and(|m| !m.is_dir()));
+    Ok(files)
 }
 
 /// For a restore that leaves what was extracted where it is: puts back each
@@ -1135,7 +1151,7 @@ mod tests {
         set_aside(&job, &out, true).unwrap();
         assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
 
-        assert_eq!(put_back(&out, false).unwrap(), 0);
+        assert_eq!(put_back(&out, None).unwrap(), 0);
         assert!(fs::symlink_metadata(&aside).is_err());
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine, top");
         assert_eq!(fs::read(out.join("sub/deep.bin")).unwrap(), b"mine, deep");
@@ -1157,11 +1173,14 @@ mod tests {
         set_aside(&job, &out, true).unwrap();
         fs::write(out.join("top.txt"), b"extracted").unwrap();
 
-        assert_eq!(put_back(&out, false).unwrap(), 1);
+        assert_eq!(put_back(&out, None).unwrap(), 1);
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"extracted");
         assert_eq!(fs::read(folder(&out).join("top.txt")).unwrap(), b"mine");
 
-        assert_eq!(put_back(&out, true).unwrap(), 0);
+        // Only over a file that is said to be the archive's copy.
+        assert_eq!(put_back(&out, Some(&|_: &Path| false)).unwrap(), 1);
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"extracted");
+        assert_eq!(put_back(&out, Some(&|_: &Path| true)).unwrap(), 0);
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine");
         assert!(fs::symlink_metadata(folder(&out)).is_err());
     }

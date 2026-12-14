@@ -417,6 +417,9 @@ msgid_plural "the {} entries"
 msgstr[0] "1 öğe"
 msgstr[1] "{} öğe"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Çıkarma iptal edildi. Arşivden henüz hiçbir şey çıkarılmadığı için arşive dokunulmadı."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Çıkarma iptal edildi. Arşive dokunulmadı. Çıkarılan dosyalar {} dizininde tutuldu."
 
@@ -427,6 +430,26 @@ msgid "1 replaced file remains in {1}, since the file extracted at its path is n
 msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
 msgstr[0] "1 çıkarılan dosya {1} dizininde duruyor, çünkü çıkarılan dosya artık arşiv dizininde değil"
 msgstr[1] "{} çıkarılan dosya {} dizininde duruyor, çünkü çıkarılan dosyalar artık arşiv dizininde değil"
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "1 değiştirilen dosya {1} dizininde duruyor, çünkü yolundaki dosya olduğu gibi bırakıldı."
+msgstr[1] "{} değiştirilen dosya {} dizininde duruyor, çünkü yollarındaki dosyalar olduğu gibi bırakıldı."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "1 değiştirilen dosya {1} dizininde duruyor, çünkü yolundaki dosya olduğu gibi bırakıldı ya da artık arşivde değil."
+msgstr[1] "{} değiştirilen dosya {} dizininde duruyor, çünkü yollarındaki dosyalar olduğu gibi bırakıldı ya da artık arşivde değil."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "Çıkarma işleminden sonra değişen 1 dosya olduğu gibi bırakıldı: {1}."
+msgstr[1] "Çıkarma işleminden sonra değişen {} dosya olduğu gibi bırakıldı: {}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "1 dosya arşivle karşılaştırılamadığı için olduğu gibi bırakıldı: {1}."
+msgstr[1] "{} dosya arşivle karşılaştırılamadığı için olduğu gibi bırakıldı: {}."
 
 msgid "link"
 msgstr "link"
@@ -608,8 +631,11 @@ msgstr "Varsayılan hedef klasörü seç"
 msgid "Archive {} of {}"
 msgstr "Arşiv {0}/{1}"
 
-msgid "All {} archives completed."
-msgstr "{} arşivin hepsi tamamlandı."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} arşiv tamamlandı."
+msgstr[1] "{} arşivin hepsi tamamlandı."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
@@ -896,3 +922,19 @@ msgstr "Geçici bir kopya hazırlanıyor…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Geçici kopya açılamadı. Arşiv değiştirilmedi."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Bu arşiv, {1} parçaya bölünmüş {0} boyutunda tek bir dosyadır. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+msgstr[1] "Bu arşiv, {1} parçaya bölünmüş {0} boyutunda tek bir dosyadır. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Bu arşivdeki {0} boyutunda bir dosya {1} parçaya bölünmüş. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+msgstr[1] "Bu arşivdeki {0} boyutunda bir dosya {1} parçaya bölünmüş. Parçalar ancak dosyanın tamamı çıkarıldıktan sonra silinebilir, bu yüzden dosyanın tamamı için yer gerekir. {2} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Bu arşiv {0} boyutunda tek bir dosyadır. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Bu arşivdeki bir dosya {0} boyutunda. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."

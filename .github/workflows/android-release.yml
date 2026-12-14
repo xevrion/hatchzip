@@ -3,6 +3,12 @@ name: android release
 # The Android release build: the APK for the GitHub release and the AAB for
 # Google Play. packaging/play/signing.md has the steps around it.
 #
+# Two builds of the app (build.gradle.kts): the AAB is the `play` build, with
+# Play Billing for HatchZip Pro; the GitHub release APK is the `free` build,
+# with no billing library and everything unlocked. The `play` build is also
+# made as an APK, signed with the throwaway key outside tags, so the build
+# that goes to Play can be installed and tested; it is never released.
+#
 # CI holds one key only, the Play upload key, and signs only the AAB with
 # it. The APK is always built unsigned; the maintainer signs it offline with
 # the Android release key and attaches it to the release.
@@ -99,18 +105,23 @@ jobs:
             fi
           done
           exit 1
-      - name: Build the release APK and AAB
+      - name: Build the release APKs and AAB
         env:
           CODE: ${{ steps.version.outputs.code }}
           NAME: ${{ steps.version.outputs.name }}
         run: |
           gradle --no-daemon --stacktrace \
             "-Phatchzip.versionCode=$CODE" "-Phatchzip.versionName=$NAME" \
-            assembleRelease bundleRelease
-          mkdir -p build/out/unsigned
-          cp build/outputs/apk/release/*-release-unsigned.apk build/out/unsigned/hatchzip-android-unsigned.apk
-          cp build/outputs/bundle/release/*-release.aab build/out/unsigned/hatchzip-android-unsigned.aab
+            assembleFreeRelease assemblePlayRelease bundlePlayRelease
+          mkdir -p build/out/unsigned build/out/play-apk
+          # What is released: the free APK on GitHub, the Play AAB on Play.
+          cp build/outputs/apk/free/release/*-free-release-unsigned.apk build/out/unsigned/hatchzip-android-unsigned.apk
+          cp build/outputs/bundle/playRelease/*-play-release.aab build/out/unsigned/hatchzip-android-unsigned.aab
           (cd build/out/unsigned && sha256sum ./* >SHA256SUMS)
+          # The Play build as an APK, for the checks and the throwaway
+          # signature only. Kept out of build/out/unsigned, which a tag
+          # attaches to the release.
+          cp build/outputs/apk/play/release/*-play-release-unsigned.apk build/out/play-apk/hatchzip-android-play-unsigned.apk
 
       - name: Tools
         run: |
@@ -124,40 +135,45 @@ jobs:
           echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
 
       # JNI finds Native's methods by name, so R8 must keep them; a release
-      # that lost one would crash as it opens.
+      # that lost one would crash as it opens. Checked in both builds' APKs.
       - name: The engine bridge is in the release build
         run: |
-          apk=build/out/unsigned/hatchzip-android-unsigned.apk
           aab=build/out/unsigned/hatchzip-android-unsigned.aab
           # Listed first: grep -q stops reading early, which pipefail would
           # count against unzip.
-          in_apk=$(unzip -Z1 "$apk")
           in_aab=$(unzip -Z1 "$aab")
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            grep -qx "lib/$abi/libhatchzip_android.so" <<<"$in_apk" \
-              || { echo "no bridge for $abi in the APK" >&2; exit 1; }
             grep -qx "base/lib/$abi/libhatchzip_android.so" <<<"$in_aab" \
               || { echo "no bridge for $abi in the AAB" >&2; exit 1; }
           done
-          dex="$RUNNER_TEMP/dex"
-          mkdir -p "$dex"
-          unzip -o -q "$apk" 'classes*.dex' -d "$dex"
-          kept=$(for d in "$dex"/classes*.dex; do "$BUILD_TOOLS/dexdump" "$d"; done | awk '
-            /Class descriptor/ { native = ($0 ~ /Ldev\/hatchzip\/app\/engine\/Native;/) }
-            native && /^ +name +:/ { name = $3 }
-            native && /^ +access +:/ && /NATIVE/ { gsub("\047", "", name); print name }' | sort | tr '\n' ' ')
-          echo "native methods kept: $kept"
-          [ "$kept" = "cancel finish forget init listRuns open openSet plan progress release restore start volumeNames " ] \
-            || { echo "R8 did not keep dev.hatchzip.app.engine.Native's native methods" >&2; exit 1; }
+          for apk in build/out/unsigned/hatchzip-android-unsigned.apk build/out/play-apk/hatchzip-android-play-unsigned.apk; do
+            in_apk=$(unzip -Z1 "$apk")
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              grep -qx "lib/$abi/libhatchzip_android.so" <<<"$in_apk" \
+                || { echo "no bridge for $abi in $apk" >&2; exit 1; }
+            done
+            dex="$RUNNER_TEMP/dex-$(basename "$apk" .apk)"
+            mkdir -p "$dex"
+            unzip -o -q "$apk" 'classes*.dex' -d "$dex"
+            kept=$(for d in "$dex"/classes*.dex; do "$BUILD_TOOLS/dexdump" "$d"; done | awk '
+              /Class descriptor/ { native = ($0 ~ /Ldev\/hatchzip\/app\/engine\/Native;/) }
+              native && /^ +name +:/ { name = $3 }
+              native && /^ +access +:/ && /NATIVE/ { gsub("\047", "", name); print name }' | sort | tr '\n' ' ')
+            echo "$(basename "$apk") native methods kept: $kept"
+            [ "$kept" = "cancel finish forget init listRuns open openSet plan progress release restore restoreWith start volumeNames " ] \
+              || { echo "R8 did not keep dev.hatchzip.app.engine.Native's native methods in $apk" >&2; exit 1; }
+          done
 
       - name: The version code is the tag's
         env:
           CODE: ${{ steps.version.outputs.code }}
           NAME: ${{ steps.version.outputs.name }}
         run: |
-          badging=$("$BUILD_TOOLS/aapt2" dump badging build/out/unsigned/hatchzip-android-unsigned.apk | head -n 1)
-          echo "$badging"
-          grep -q "versionCode='$CODE' versionName='$NAME'" <<<"$badging"
+          for apk in build/out/unsigned/hatchzip-android-unsigned.apk build/out/play-apk/hatchzip-android-play-unsigned.apk; do
+            badging=$("$BUILD_TOOLS/aapt2" dump badging "$apk" | head -n 1)
+            echo "$badging"
+            grep -q "versionCode='$CODE' versionName='$NAME'" <<<"$badging"
+          done
 
       # Not on tags: a tag's AAB is signed by `sign`, and its APK offline.
       - name: Sign with a throwaway key
@@ -173,9 +189,11 @@ jobs:
             -storepass "$pw" -keypass "$pw" 2>&1
           mkdir -p build/out/throwaway
           export KEYSTORE_FILE="$keys/throwaway.p12" STORE_PASSWORD="$pw" KEY_ALIAS=throwaway KEY_PASSWORD="$pw"
-          bash ci/sign.sh apk "$BUILD_TOOLS" build/out/unsigned/hatchzip-android-unsigned.apk build/out/throwaway/hatchzip-android-throwaway.apk
+          # The Play build, which the smoke job installs, and the free one.
+          bash ci/sign.sh apk "$BUILD_TOOLS" build/out/play-apk/hatchzip-android-play-unsigned.apk build/out/throwaway/hatchzip-android-throwaway.apk
+          bash ci/sign.sh apk "$BUILD_TOOLS" build/out/unsigned/hatchzip-android-unsigned.apk build/out/throwaway/hatchzip-android-free-throwaway.apk
           bash ci/sign.sh aab "$BUILD_TOOLS" build/out/unsigned/hatchzip-android-unsigned.aab build/out/throwaway/hatchzip-android-throwaway.aab
-          echo "- APK and AAB: signed with a throwaway key (not a tag)" >>"$GITHUB_STEP_SUMMARY"
+          echo "- APKs (play, free) and AAB: signed with a throwaway key (not a tag)" >>"$GITHUB_STEP_SUMMARY"
       - name: Delete the throwaway key
         if: always()
         run: rm -rf "$RUNNER_TEMP/keys"
@@ -186,19 +204,21 @@ jobs:
           echo "::notice::hatchzip-android-unsigned.apk is unsigned by design. Sign it offline with the Android release key and attach it to the release (packaging/play/signing.md)."
           echo "- APK: unsigned, to sign offline" >>"$GITHUB_STEP_SUMMARY"
 
-      # The APK as built, any signed APK, and the APK Play would make from
+      # The APKs as built, any signed APK, and the APK Play would make from
       # the AAB, all checked against the allowlist, which rules out INTERNET.
+      # The Play build must also ask for BILLING, and the free one must not.
       - name: Permissions in the release manifests
         run: |
           java -jar "$RUNNER_TEMP/bundletool.jar" build-apks --mode=universal \
             --bundle build/out/unsigned/hatchzip-android-unsigned.aab --output "$RUNNER_TEMP/universal.apks"
           unzip -o -q "$RUNNER_TEMP/universal.apks" universal.apk -d "$RUNNER_TEMP"
           mv "$RUNNER_TEMP/universal.apk" "$RUNNER_TEMP/from-aab-universal.apk"
-          apks=(build/out/unsigned/hatchzip-android-unsigned.apk "$RUNNER_TEMP/from-aab-universal.apk")
-          for f in build/out/throwaway/*.apk; do
-            [ -f "$f" ] && apks+=("$f")
-          done
-          bash ci/check-permissions.sh "$BUILD_TOOLS/aapt2" "${apks[@]}"
+          play=(build/out/play-apk/hatchzip-android-play-unsigned.apk "$RUNNER_TEMP/from-aab-universal.apk")
+          free=(build/out/unsigned/hatchzip-android-unsigned.apk)
+          [ -f build/out/throwaway/hatchzip-android-throwaway.apk ] && play+=(build/out/throwaway/hatchzip-android-throwaway.apk)
+          [ -f build/out/throwaway/hatchzip-android-free-throwaway.apk ] && free+=(build/out/throwaway/hatchzip-android-free-throwaway.apk)
+          bash ci/check-permissions.sh --play "$BUILD_TOOLS/aapt2" "${play[@]}"
+          bash ci/check-permissions.sh "$BUILD_TOOLS/aapt2" "${free[@]}"
 
       - name: Sizes
         run: |

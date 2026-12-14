@@ -51,6 +51,20 @@ android {
         }
     }
 
+    // Two builds of the same app. `play` sells HatchZip Pro through Play
+    // Billing (src/play); `free` is the GitHub and F-Droid build, with no
+    // billing library at all and everything Pro unlocks already on
+    // (src/free). The engine and crates/core are the same in both.
+    flavorDimensions += "store"
+    productFlavors {
+        create("play") {
+            dimension = "store"
+        }
+        create("free") {
+            dimension = "store"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -108,6 +122,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-savedstate:2.10.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // Play Billing, in the play build only. Its manifest adds
+    // com.android.vending.BILLING; the network permissions its datatransport
+    // dependency declares are removed in src/play/AndroidManifest.xml.
+    "playImplementation"("com.android.billingclient:billing:9.2.1")
 
     testImplementation("junit:junit:4.13.2")
     // android.jar's org.json is only stubs on the JVM; NativeEngine's tests

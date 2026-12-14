@@ -184,12 +184,12 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     assert!(!elsewhere.exists(), "the run moved to another folder");
 
     // Restored with the archive open: the core checks it is the same file.
-    s.bridge.restore(&run).unwrap();
+    s.bridge.restore(&run, None).unwrap();
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     assert_eq!(fs::read(&s.archive).unwrap(), original);
     assert_eq!(
-        s.bridge.restore(&run).unwrap_err().kind,
+        s.bridge.restore(&run, None).unwrap_err().kind,
         ErrorKind::Internal
     );
 }
@@ -321,6 +321,7 @@ fn typed_core_errors_carry_a_detail_code() {
         reclaims: true,
         solid_block_bound: false,
         archive_kept_whole: false,
+        file_bound: None,
     })
     .unwrap_err();
     assert_eq!(
@@ -365,6 +366,18 @@ fn answers_in_the_shape_the_app_reads() {
     assert_eq!(
         serde_json::to_value(Restored::Forgotten).unwrap(),
         "Forgotten"
+    );
+    let report = crate::jni_api::answer(Ok(RestoreReport {
+        how: Restored::Rebuilt,
+        changed: 1,
+        unchecked: 7,
+        changed_names: vec!["a/b.txt".into()],
+        unchecked_names: vec!["c.bin".into(), "d.bin".into()],
+    }));
+    // NativeEngineTest.readsWhatARestoreLeft reads this very answer.
+    assert_eq!(
+        report,
+        r#"{"ok":{"changed":1,"changedNames":["a/b.txt"],"how":"Rebuilt","unchecked":7,"uncheckedNames":["c.bin","d.bin"]}}"#
     );
 }
 
@@ -621,7 +634,7 @@ fn restoring_an_in_place_run_gives_back_what_is_left() {
         .bridge
         .open(open_rw(&s.archive), URI, "restored.zip", true)
         .unwrap();
-    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Rebuilt);
+    assert_eq!(s.bridge.restore(&run, None).unwrap().how, Restored::Rebuilt);
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(again.handle);
@@ -701,7 +714,10 @@ fn a_kept_run_whose_document_changed_is_forgotten() {
         .bridge
         .open(open_rw(&s.archive), URI, "changed.zip", false)
         .unwrap();
-    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Forgotten);
+    assert_eq!(
+        s.bridge.restore(&run, None).unwrap().how,
+        Restored::Forgotten
+    );
     assert!(s.bridge.list_runs().is_empty());
     assert!(!s.bridge.run_dir(&run).exists());
     s.bridge.release(again.handle);
@@ -715,7 +731,10 @@ fn a_kept_run_without_its_document_is_forgotten() {
     let out = s.parent.join("gone");
     let (opened, run) = start_and_pause(&s, "gone.zip", &out, false);
     s.bridge.release(opened.handle);
-    assert_eq!(s.bridge.restore(&run).unwrap(), Restored::Forgotten);
+    assert_eq!(
+        s.bridge.restore(&run, None).unwrap().how,
+        Restored::Forgotten
+    );
     assert!(s.bridge.list_runs().is_empty());
     assert_eq!(fs::read(&s.archive).unwrap(), original);
 }
@@ -729,7 +748,7 @@ fn an_in_place_run_without_its_document_is_forgotten_only_when_asked() {
     s.bridge.release(opened.handle);
     // Restore never drops it: the archive may only be out of reach (a
     // grant lost, the file moved), and moving it back would save it.
-    let refused = s.bridge.restore(&run).unwrap_err();
+    let refused = s.bridge.restore(&run, None).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
     assert_eq!(s.bridge.list_runs().len(), 1);
     // The app asks the person, who says it is gone.
@@ -973,10 +992,11 @@ fn child_runs_until_it_crashes() {
         return;
     };
     let primary = std::env::var_os("BRIDGE_CHILD_KEEP").is_none();
+    let name = std::env::var("BRIDGE_CHILD_NAME").unwrap_or_else(|_| "orphan.zip".into());
     let mut bridge = Bridge::new(PathBuf::from(state));
     bridge.in_place = true;
     let opened = bridge
-        .open(open_rw(Path::new(&archive)), URI, "orphan.zip", primary)
+        .open(open_rw(Path::new(&archive)), URI, &name, primary)
         .unwrap();
     let run = bridge
         .start(opened.handle, Path::new(&out), None, None, false)
@@ -1104,7 +1124,7 @@ fn restoring_a_run_past_its_last_commit_says_continue() {
         .bridge
         .open(open_rw(&s.archive), URI, "orphan.zip", true)
         .unwrap();
-    let refused = s.bridge.restore(&run_key(URI)).unwrap_err();
+    let refused = s.bridge.restore(&run_key(URI), None).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{refused:?}");
     assert_eq!(refused.detail, Some(Detail::AllExtracted), "{refused:?}");
     assert_eq!(s.bridge.list_runs().len(), 1);
@@ -1158,7 +1178,7 @@ fn an_in_place_run_whose_document_changed_is_not_forgotten() {
         .bridge
         .open(open_rw(&s.archive), URI, "changed.zip", true)
         .unwrap();
-    let refused = s.bridge.restore(&run).unwrap_err();
+    let refused = s.bridge.restore(&run, None).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::Refused, "{}", refused.message);
     assert_eq!(s.bridge.list_runs().len(), 1);
     s.bridge.release(again.handle);
@@ -2031,7 +2051,7 @@ fn a_cut_tar_opened_through_another_uri_after_a_restart_is_refused_and_restores(
     let again = bridge
         .open(open_rw(&archive), URI, "picked.tar", true)
         .unwrap();
-    assert_eq!(bridge.restore(&run).unwrap(), Restored::Rebuilt);
+    assert_eq!(bridge.restore(&run, None).unwrap().how, Restored::Rebuilt);
     bridge.release(again.handle);
     let rest = dir.path().join("rest");
     let opened = bridge
@@ -2077,4 +2097,189 @@ fn a_copy_is_not_taken_for_the_paused_runs_archive() {
         .open(open_rw(&s.archive), OTHER_ROOT, "picked.zip", true)
         .unwrap();
     assert_refused_as_another_run(&bridge.plan(same.handle, &copied, None, false).unwrap_err());
+}
+
+/// Restoring an encrypted run asks for the password when a file it would
+/// remove is at the path of an encrypted entry still in the archive, and
+/// refuses a wrong one, before anything changes. With the right one, a file
+/// the person put there stays as it is and is named in the answer.
+#[test]
+fn restore_asks_for_the_password_to_check_a_file_and_names_it() {
+    const PASSWORD: &str = "correct horse battery";
+    let (s, _) = setup(0);
+    let files = make_encrypted_zip(&s.archive, 3000, PASSWORD);
+    let out = s.parent.join("secret");
+    let opened = s
+        .bridge
+        .open(open_rw(&s.archive), URI, "secret.zip", true)
+        .unwrap();
+    let run = s
+        .bridge
+        .start(opened.handle, &out, Some(PASSWORD), None, false)
+        .unwrap();
+    s.bridge.cancel(&run);
+    let end = wait(&s.bridge, &run);
+    assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+    s.bridge.release(opened.handle);
+
+    // The first entry is extracted last, so it is still in the archive.
+    let (first, _) = &files[0];
+    let mine = out.join(first);
+    assert!(!mine.exists());
+    fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    fs::write(&mine, b"mine").unwrap();
+
+    // As after the app was killed: nothing holds the password any more.
+    let bridge = Bridge {
+        in_place: true,
+        ..Bridge::new(s.bridge.state_dir.clone())
+    };
+    let again = bridge
+        .open(open_rw(&s.archive), URI, "secret.zip", true)
+        .unwrap();
+    let before = fs::read(&s.archive).unwrap();
+    let e = bridge.restore(&run, None).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::PasswordNeeded, "{}", e.message);
+    let e = bridge.restore(&run, Some("wrong")).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::WrongPassword, "{}", e.message);
+    assert_eq!(fs::read(&s.archive).unwrap(), before);
+    assert_eq!(bridge.list_runs().len(), 1);
+
+    let report = bridge.restore(&run, Some(PASSWORD)).unwrap();
+    assert_eq!(report.how, Restored::Rebuilt);
+    assert_eq!((report.changed, report.unchecked), (1, 0));
+    assert_eq!(report.changed_names, std::slice::from_ref(first));
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
+    assert!(bridge.list_runs().is_empty());
+    bridge.release(again.handle);
+}
+
+/// A `.tar.gz` of `count` files with distinct contents, and those contents.
+fn make_targz(path: &Path, count: usize) -> Vec<(String, Vec<u8>)> {
+    let tar_path = path.with_extension("plain");
+    let files = make_tar(&tar_path, count);
+    let mut gz =
+        flate2::write::GzEncoder::new(File::create(path).unwrap(), flate2::Compression::default());
+    std::io::copy(&mut File::open(&tar_path).unwrap(), &mut gz).unwrap();
+    gz.finish().unwrap().sync_all().unwrap();
+    fs::remove_file(&tar_path).unwrap();
+    files
+}
+
+/// Starts a run of `archive` and pauses it before it gets far, so its
+/// counter can be set by hand.
+fn paused_run(bridge: &Bridge, archive: &Path, name: &str, out: &Path) -> String {
+    let opened = bridge.open(open_rw(archive), URI, name, true).unwrap();
+    let run = bridge.start(opened.handle, out, None, None, false).unwrap();
+    bridge.cancel(&run);
+    let end = wait(bridge, &run);
+    assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+    run
+}
+
+/// Files are counted in the order the run writes them: a ZIP from its last
+/// entry to its first. Once the bytes of the last entry are out, that is
+/// one file out, whatever the entries before it hold.
+#[test]
+fn a_zip_counts_its_files_from_the_last_entry() {
+    let (s, files) = setup(3000);
+    let run = paused_run(&s.bridge, &s.archive, "big.zip", &s.parent.join("big"));
+    let slot = s.bridge.slot(&run).unwrap();
+    let last = files.last().unwrap().1.len() as u64;
+    let second_last = files[files.len() - 2].1.len() as u64;
+
+    slot.done.store(last - 1, Ordering::Relaxed);
+    assert_eq!(s.bridge.progress(&run).files_done, 0);
+    slot.done.store(last, Ordering::Relaxed);
+    assert_eq!(s.bridge.progress(&run).files_done, 1);
+    slot.done.store(last + second_last, Ordering::Relaxed);
+    let snap = s.bridge.progress(&run);
+    assert_eq!(snap.files_done, 2);
+    assert_eq!(snap.files_total, files.len() as u64);
+}
+
+/// A compressed tar is one unit, written front to back. Its files are
+/// counted as each is written, not all at once at the end.
+#[test]
+fn a_compressed_tar_counts_its_files_as_they_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("game.tar.gz");
+    let files = make_targz(&archive, 3000);
+    let mut bridge = Bridge::new(dir.path().join("state"));
+    bridge.in_place = true;
+    let out = dir.path().join("Download/HatchZip/game");
+    let run = paused_run(&bridge, &archive, "game.tar.gz", &out);
+    let slot = bridge.slot(&run).unwrap();
+    let first = files[0].1.len() as u64;
+    let second = files[1].1.len() as u64;
+
+    slot.done.store(first + second, Ordering::Relaxed);
+    let snap = bridge.progress(&run);
+    assert_eq!(snap.state, RunState::Paused);
+    assert_eq!(snap.files_done, 2);
+    assert_eq!(snap.files_total, files.len() as u64);
+    let half: u64 = files[..1500].iter().map(|f| f.1.len() as u64).sum();
+    slot.done.store(half, Ordering::Relaxed);
+    assert_eq!(bridge.progress(&run).files_done, 1500);
+}
+
+/// A compressed tar commits only at its end, so after a kill the journal's
+/// resume point is what says how far it got. The Unfinished card reads it
+/// there, and Continue counts the files the first run wrote.
+#[test]
+fn a_killed_compressed_tar_is_listed_with_what_is_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("game.tar.gz");
+    let files = make_targz(&archive, 3000);
+    let state = dir.path().join("state");
+    let out = dir.path().join("Download/HatchZip/game");
+    let child = run_child(
+        "bridge::tests::child_runs_until_it_crashes",
+        &[
+            ("BRIDGE_CHILD_ARCHIVE", archive.to_str().unwrap()),
+            ("BRIDGE_CHILD_STATE", state.to_str().unwrap()),
+            ("BRIDGE_CHILD_OUT", out.to_str().unwrap()),
+            ("BRIDGE_CHILD_NAME", "game.tar.gz"),
+            ("HATCHZIP_STREAM_STEP", "65536"),
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "10"),
+        ],
+    );
+    assert!(!child.status.success(), "the child finished");
+
+    let mut bridge = Bridge::new(state);
+    bridge.in_place = true;
+    let listed = bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    let card = &listed[0];
+    assert!(!card.finished);
+    assert_eq!(card.bytes_total, fs::metadata(&archive).unwrap().len());
+    assert!(
+        card.bytes_done > 0 && card.bytes_done < card.bytes_total,
+        "{card:?}"
+    );
+
+    // The files whole on disk at the kill, which was right after a point was
+    // journaled: every one of them lies before the point.
+    let whole = files
+        .iter()
+        .filter(|(name, body)| fs::read(out.join(name)).is_ok_and(|b| &b == body))
+        .count() as u64;
+    assert!(whole > 50, "{whole}");
+
+    let opened = bridge
+        .open(open_rw(&archive), URI, "game.tar.gz", true)
+        .unwrap();
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    // Continue counts them from its start, not only what it writes itself.
+    let first = bridge.progress(&run);
+    assert!(first.files_done >= whole, "{whole} out, {first:?}");
+    assert_eq!(first.files_total, files.len() as u64);
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert_eq!(end.files_done, files.len() as u64);
+    assert_extracted(&out, &files);
+    bridge.finish(&run).unwrap();
 }

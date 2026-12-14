@@ -19,6 +19,7 @@ import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.ErrorDetail
 import dev.hatchzip.app.engine.ErrorKind
+import dev.hatchzip.app.engine.RestoreResult
 import dev.hatchzip.app.engine.Restored
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.UnfinishedRun
@@ -55,7 +56,15 @@ data class HomeState(
      * one grant.
      */
     val askFolder: FolderAsk? = null,
+    /**
+     * A run whose restore needs the archive's password, which nothing keeps
+     * after the app was closed: asked for, then [HomeViewModel.submitRestorePassword].
+     */
+    val askPassword: RestorePassword? = null,
 )
+
+/** [run]'s restore needs its archive's password; [wrong]: the one given didn't open it. */
+data class RestorePassword(val run: UnfinishedRun, val wrong: Boolean)
 
 /**
  * What to do when the volume [name] of a split set is in a folder the
@@ -328,19 +337,32 @@ class HomeViewModel(
         }
     }
 
-    fun restore(run: UnfinishedRun) {
+    fun restore(run: UnfinishedRun, password: String? = null) {
         viewModelScope.launch {
-            when (val attempt = withContext(io) { restoreOpen(run) }) {
+            when (val attempt = withContext(io) { restoreOpen(run, password) }) {
                 is RestoreAttempt.Done -> when (val result = attempt.result) {
                     is EngineResult.Ok -> {
                         withContext(io) { grants.releaseUnlessARunHolds(run.grantUris, engine) }
-                        val message = when (result.value) {
-                            Restored.Rebuilt -> Message.Text(R.string.home_restored, listOf(run.displayName))
-                            Restored.Forgotten -> Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName, run.outputDir))
+                        val r = result.value
+                        val message = when {
+                            r.how == Restored.Forgotten ->
+                                Message.Text(R.string.home_only_progress_dropped, listOf(run.displayName, run.outputDir))
+                            r.changed + r.unchecked > 0 -> Message.Text(
+                                R.string.home_restored_left,
+                                listOf(run.displayName, r.changed, r.unchecked, (r.changedNames + r.uncheckedNames).joinToString("\n")),
+                            )
+                            else -> Message.Text(R.string.home_restored, listOf(run.displayName))
                         }
                         _state.update { it.copy(message = message) }
                     }
-                    is EngineResult.Err -> _state.update { it.copy(message = Message.Failed(result.error)) }
+                    is EngineResult.Err -> {
+                        val kind = result.error.kind
+                        if (kind == ErrorKind.PasswordNeeded || kind == ErrorKind.WrongPassword) {
+                            _state.update { it.copy(askPassword = RestorePassword(run, wrong = kind == ErrorKind.WrongPassword)) }
+                        } else {
+                            _state.update { it.copy(message = Message.Failed(result.error)) }
+                        }
+                    }
                 }
                 RestoreAttempt.Gone -> _state.update { it.copy(forgetting = run) }
                 // Opened, but not something the engine can restore (a
@@ -357,6 +379,16 @@ class HomeViewModel(
             refresh()
         }
     }
+
+    /** Restores [HomeState.askPassword]'s run with the password the person typed. */
+    fun submitRestorePassword(entered: String) {
+        val ask = _state.value.askPassword ?: return
+        _state.update { it.copy(askPassword = null) }
+        restore(ask.run, entered)
+    }
+
+    /** The person closed the password prompt: the run stays as it is. */
+    fun cancelRestorePassword() = _state.update { it.copy(askPassword = null) }
 
     /** The person confirmed [run]'s archive is gone: drop its progress. */
     fun forget(run: UnfinishedRun) {
@@ -412,7 +444,7 @@ class HomeViewModel(
     }
 
     private sealed interface RestoreAttempt {
-        data class Done(val result: EngineResult<Restored>) : RestoreAttempt
+        data class Done(val result: EngineResult<RestoreResult>) : RestoreAttempt
 
         /** The document is gone and the run cut its archive: ask before dropping it. */
         data object Gone : RestoreAttempt
@@ -430,18 +462,18 @@ class HomeViewModel(
      * archive: a lost grant or a moved file can be put right, and moving the
      * archive back saves it, so those only say what went wrong.
      */
-    private fun restoreOpen(run: UnfinishedRun): RestoreAttempt {
+    private fun restoreOpen(run: UnfinishedRun, password: String?): RestoreAttempt {
         // A kept archive was never touched, so there is nothing to rebuild
         // and nothing to open: opening it "rw" would fail for a document
         // another app shared read only, and leave the run stuck.
-        if (!run.inPlace) return RestoreAttempt.Done(engine.restore(run.run))
+        if (!run.inPlace) return RestoreAttempt.Done(engine.restoreWith(run.run, password))
         val picked = try {
             documents.open(run.documentUri, takeGrant = false, continuing = true)
         } catch (e: Exception) {
             if (!isGone(e)) return RestoreAttempt.Failed(openFailed(e))
             // A kept archive was never touched, so its progress goes
             // without asking; a cut one is the person's call.
-            return if (run.inPlace) RestoreAttempt.Gone else RestoreAttempt.Done(engine.restore(run.run))
+            return if (run.inPlace) RestoreAttempt.Gone else RestoreAttempt.Done(engine.restoreWith(run.run, password))
         }
         val handle = when (val opened = engine.open(picked.fd, picked.uri, picked.displayName, picked.onPrimaryStorage)) {
             is EngineResult.Ok -> opened.value.handle
@@ -455,7 +487,7 @@ class HomeViewModel(
             }
         }
         try {
-            val result = engine.restore(run.run)
+            val result = engine.restoreWith(run.run, password)
             // Every entry is out: nothing to put back, and nothing to drop
             // either, since Continue finishes it.
             if (result is EngineResult.Err && result.error.detail == ErrorDetail.AllExtracted) {

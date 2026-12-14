@@ -81,6 +81,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.hatchzip.app.ProState
 import dev.hatchzip.app.R
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.Progress
@@ -92,7 +93,7 @@ import java.util.Locale
 
 /** A scrolling column of screen content, centred and no wider than [MaxContent]. */
 @Composable
-private fun Body(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+internal fun Body(padding: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
     Box(
         Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopCenter,
@@ -119,7 +120,10 @@ fun HomeScreen(
     onKeepRun: () -> Unit = {},
     onChooseFolder: () -> Unit = {},
     onSkipFolder: () -> Unit = {},
+    onRestorePassword: (String) -> Unit = {},
+    onCancelRestorePassword: () -> Unit = {},
 ) {
+    state.askPassword?.let { ask -> RestorePasswordDialog(ask, onRestorePassword, onCancelRestorePassword) }
     state.askFolder?.let { (name) ->
         AlertDialog(
             onDismissRequest = onSkipFolder,
@@ -512,6 +516,17 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
     }
     val notes = buildList {
         if (plan.solidBlockBound) add(stringResource(R.string.check_solid_block))
+        if (plan.fileBoundBytes > 0 && plan.shortBy > 0) {
+            val size = formatBytes(plan.fileBoundBytes, locale)
+            val short = formatBytes(plan.shortBy, locale)
+            add(
+                if (plan.fileBoundParts > 1) {
+                    pluralStringResource(R.plurals.check_file_bound_parts, plan.fileBoundParts, size, plan.fileBoundParts, short)
+                } else {
+                    stringResource(R.string.check_file_bound, size, short)
+                },
+            )
+        }
         if (state.sharedReadOnly) add(stringResource(R.string.check_kept_shared))
         if (plan.keptForOtherVolume) add(stringResource(R.string.check_kept_other_volume))
         if (plan.keptNotInPlace) add(stringResource(R.string.check_kept_not_in_place))
@@ -539,6 +554,45 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
             }
         }
     }
+}
+
+/** Asks for the password a run's restore needs, as [PasswordPrompt] does for a new run. */
+@Composable
+private fun RestorePasswordDialog(ask: RestorePassword, onPassword: (String) -> Unit, onCancel: () -> Unit) {
+    // remember, never rememberSaveable: the password must not reach the
+    // saved instance state, which outlives the process.
+    var entered by remember(ask) { mutableStateOf("") }
+    val submit = { if (entered.isNotEmpty()) onPassword(entered) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        icon = { Icon(painterResource(R.drawable.ic_lock), contentDescription = null) },
+        title = { Text(stringResource(R.string.restore_password_title, ask.run.displayName)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(if (ask.wrong) R.string.check_password_wrong else R.string.check_password_needed),
+                    color = if (ask.wrong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    modifier = Announced,
+                )
+                OutlinedTextField(
+                    value = entered,
+                    onValueChange = { entered = it },
+                    label = { Text(stringResource(R.string.check_password)) },
+                    singleLine = true,
+                    isError = ask.wrong,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = submit, enabled = entered.isNotEmpty()) { Text(stringResource(R.string.action_continue)) }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.split_folder_cancel)) } },
+    )
 }
 
 @Composable
@@ -822,7 +876,14 @@ const val REPO_URL = "https://github.com/xevrion/hatchzip"
 const val HATCH_AUTHOR = "Xnick417x"
 
 @Composable
-fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit) {
+fun AboutScreen(
+    version: String,
+    onLicenseTexts: () -> Unit,
+    onBack: () -> Unit,
+    pro: ProState = ProState(owned = true, sells = false),
+    onAppearance: () -> Unit = {},
+    onPro: () -> Unit = {},
+) {
     val uri = LocalUriHandler.current
     val colors = MaterialTheme.colorScheme
     Page(stringResource(R.string.about_title), onBack = onBack) { padding ->
@@ -833,6 +894,13 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
                 Column {
                     Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall, modifier = Heading)
                     Text(stringResource(R.string.about_version, version), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+            }
+            Section {
+                NavRow(R.drawable.ic_palette, stringResource(R.string.appearance_title), stringResource(R.string.appearance_summary), onAppearance)
+                if (pro.sells) {
+                    val line = if (pro.owned) R.string.pro_summary_owned else R.string.pro_summary
+                    NavRow(R.drawable.ic_bolt, stringResource(R.string.pro_title), stringResource(line), onPro)
                 }
             }
             Section {
@@ -855,10 +923,28 @@ fun AboutScreen(version: String, onLicenseTexts: () -> Unit, onBack: () -> Unit)
                 Text(stringResource(R.string.about_rust), style = MaterialTheme.typography.titleSmall, color = colors.primary, modifier = Heading)
                 RUST_CRATES.forEach { NoticeRow(it) }
                 Text(stringResource(R.string.about_android_libs), style = MaterialTheme.typography.titleSmall, color = colors.primary, modifier = Heading)
-                JAVA_LIBRARIES.forEach { NoticeRow(it) }
+                (JAVA_LIBRARIES + STORE_LIBRARIES).forEach { NoticeRow(it) }
                 BigButton(stringResource(R.string.about_license_texts), onLicenseTexts, icon = R.drawable.ic_description, emphasis = Emphasis.Outlined)
+                // Play asks for the policy inside the app too. A browser opens
+                // it; the app itself still has no internet permission.
+                val context = LocalContext.current
+                BigButton(
+                    stringResource(R.string.about_privacy),
+                    { openPrivacyPolicy(context) },
+                    icon = R.drawable.ic_lock,
+                    emphasis = Emphasis.Outlined,
+                )
             }
         }
+    }
+}
+
+const val PRIVACY_URL = "https://hatchzip.dev/privacy.html"
+
+/** An ACTION_VIEW on the policy page; a phone with no browser does nothing. */
+private fun openPrivacyPolicy(context: android.content.Context) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(PRIVACY_URL)).addCategory(Intent.CATEGORY_BROWSABLE))
     }
 }
 

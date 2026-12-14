@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Play build adds Play Billing (build.gradle.kts). The billing AAR asks
+  for com.android.vending.BILLING only, but its datatransport dependencies
+  (transport-backend-cct, transport-runtime) declare INTERNET and
+  ACCESS_NETWORK_STATE, for the library's own usage logging. Billing itself
+  talks to the Play Store app over Binder, so both are removed: the app keeps
+  having no network permission. ci/check-permissions.sh fails the build if
+  either comes back.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+</manifest>

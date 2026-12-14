@@ -80,12 +80,19 @@
     <binary>hatchzip</binary>
     <binary>hatchzip-gui</binary>
     <mediatype>application/zip</mediatype>
+    <mediatype>application/x-zip-compressed</mediatype>
     <mediatype>application/x-7z-compressed</mediatype>
     <mediatype>application/x-tar</mediatype>
     <mediatype>application/x-compressed-tar</mediatype>
     <mediatype>application/x-bzip2-compressed-tar</mediatype>
     <mediatype>application/x-bzip-compressed-tar</mediatype>
     <mediatype>application/x-xz-compressed-tar</mediatype>
+    <mediatype>application/zstd</mediatype>
+    <mediatype>application/x-zstd-compressed-tar</mediatype>
+    <mediatype>application/gzip</mediatype>
+    <mediatype>application/x-bzip2</mediatype>
+    <mediatype>application/x-bzip</mediatype>
+    <mediatype>application/x-xz</mediatype>
   </provides>
 
   <supports>

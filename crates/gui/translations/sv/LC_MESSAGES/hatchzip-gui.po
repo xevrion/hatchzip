@@ -420,6 +420,9 @@ msgid_plural "the {} entries"
 msgstr[0] "den post"
 msgstr[1] "de {} poster"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Det sparade uppackningsförloppet har tagits bort. Arkivet har inte ändrats, eftersom inget hade packats upp från det än."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Det sparade uppackningsförloppet har tagits bort. Arkivet har inte ändrats. De uppackade filerna finns kvar i {}."
 
@@ -430,6 +433,26 @@ msgid "1 replaced file remains in {1}, since the file extracted at its path is n
 msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
 msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen som packades upp i dess ställe inte längre finns i arkivet."
 msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna som packades upp i deras ställe inte längre finns i arkivet."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen i dess ställe lämnades som den var."
+msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna i deras ställe lämnades som de var."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "En ersatt fil ligger kvar i {1} eftersom filen i dess ställe lämnades som den var eller inte längre finns i arkivet."
+msgstr[1] "{} ersatta filer ligger kvar i {} eftersom filerna i deras ställe lämnades som de var eller inte längre finns i arkivet."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "En fil som ändrades efter uppackningen lämnades som den var: {1}."
+msgstr[1] "{} filer som ändrades efter uppackningen lämnades som de var: {}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "En fil kunde inte kontrolleras mot arkivet och lämnades därför som den var: {1}."
+msgstr[1] "{} filer kunde inte kontrolleras mot arkivet och lämnades därför som de var: {}."
 
 msgid "link"
 msgstr "länk"
@@ -611,8 +634,11 @@ msgstr "Välj standardmapp för uppackning"
 msgid "Archive {} of {}"
 msgstr "Arkiv {} av {}"
 
-msgid "All {} archives completed."
-msgstr "Alla {} arkiv är klara."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} arkiv är klart."
+msgstr[1] "Alla {} arkiv är klara."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
@@ -896,3 +922,19 @@ msgstr "Förbereder en tillfällig kopia…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Det gick inte att öppna en tillfällig kopia. Arkivet ändrades inte."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Arkivet är en enda fil på {0} uppdelad på {1} volym. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+msgstr[1] "Arkivet är en enda fil på {0} uppdelad på {1} volymer. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "En fil på {0} i arkivet är uppdelad på {1} volym. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+msgstr[1] "En fil på {0} i arkivet är uppdelad på {1} volymer. Volymerna kan tas bort först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {2} eller packa upp till en annan enhet."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Arkivet är en enda fil på {0}. Dess utrymme i arkivet frigörs först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {1} eller packa upp till en annan enhet."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "En fil i arkivet är på {0}. Dess utrymme i arkivet frigörs först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {1} eller packa upp till en annan enhet."

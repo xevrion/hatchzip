@@ -80,6 +80,61 @@ pub fn of(units: &[Unit], out: &Path) -> Vec<Folder> {
     folders
 }
 
+/// Every folder, relative to the output, that the entries of `units` need:
+/// their parents and the folder entries themselves, deepest first.
+pub(crate) fn needed(units: &[Unit]) -> Vec<PathBuf> {
+    let mut folders = std::collections::HashSet::new();
+    for item in units.iter().flat_map(|u| &u.items) {
+        let own = match item.kind {
+            Kind::Dir => Some(item.path.as_path()),
+            _ => item.path.parent(),
+        };
+        for dir in own.into_iter().flat_map(Path::ancestors) {
+            if !dir.as_os_str().is_empty() {
+                folders.insert(dir.to_path_buf());
+            }
+        }
+    }
+    let mut folders: Vec<PathBuf> = folders.into_iter().collect();
+    folders.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    folders
+}
+
+/// The folders an extraction of `units` into `out` is about to create,
+/// found before it creates any: the empty path when `out` itself is not
+/// there yet, or else the highest folder of each branch inside it that is
+/// not there. Every folder below one of them is the run's too. Anything
+/// that is there, or can't be looked at, is someone else's; on a file
+/// system that ignores case, a folder spelled differently counts as there.
+pub(crate) fn made(units: &[Unit], out: &Path) -> Vec<PathBuf> {
+    let missing =
+        |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound);
+    if missing(out) {
+        return vec![PathBuf::new()];
+    }
+    let mut made: Vec<PathBuf> = Vec::new();
+    let mut ours = std::collections::HashSet::new();
+    // Shallowest first, so a folder's parent is decided before it is.
+    for dir in needed(units).into_iter().rev() {
+        let parent_ours = dir.parent().is_some_and(|p| ours.contains(p));
+        if parent_ours {
+            ours.insert(dir);
+        } else if missing(&out.join(&dir)) {
+            made.push(dir.clone());
+            ours.insert(dir);
+        }
+    }
+    made
+}
+
+/// Whether `dir`, relative to the output, is one of the folders [`made`]
+/// recorded or below one. A recorded path that could point outside the
+/// output is never taken.
+pub(crate) fn is_made(dir: &Path, made: &[PathBuf]) -> bool {
+    made.iter()
+        .any(|m| m.components().all(|c| matches!(c, Component::Normal(_))) && dir.starts_with(m))
+}
+
 /// Writes `folders` to `path`. Nothing is written when there are none.
 pub fn save(path: &Path, folders: &[Folder]) -> Result<Option<Saved>> {
     if folders.is_empty() {

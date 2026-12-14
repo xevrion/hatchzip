@@ -28,16 +28,14 @@ parallel with the rest of milestone 1, not after it.
 
 ## 0. What has to exist before the console
 
-- In-place extraction switched on in the build that goes to Play: `IN_PLACE`
-  in `crates/android/src/bridge.rs` is `false` on 2026-12-12. The listing
-  describes extracting in place, so a build without it must not be sent to
-  closed testing with this listing.
+- [x] In-place extraction switched on in the build that goes to Play: `IN_PLACE`
+  in `crates/android/src/bridge.rs` is `true` on 2026-12-14.
 - A release build of the app as an **Android App Bundle** (`.aab`), not only
   an APK. See [AAB](#aab-note-for-a5).
 - Target API level 36. See [Target API level](#target-api-level).
-- The privacy policy live at `https://hatchzip.dev/privacy.html`
-  ([privacy-policy.md](privacy-policy.md)).
-- The store graphics ([graphics.md](graphics.md)).
+- [x] The privacy policy live at `https://hatchzip.dev/privacy.html`
+  ([privacy-policy.md](privacy-policy.md)), from `site/privacy.html`.
+- [x] The store graphics ([graphics.md](graphics.md)), in `graphics/`.
 - A short screen recording for the foreground service declaration
   ([data-safety.md](data-safety.md#foreground-service-declaration)).
 
@@ -113,9 +111,9 @@ first.
 | App name | [listing/en-US/title.txt](listing/en-US/title.txt) |
 | Short description | [listing/en-US/short_description.txt](listing/en-US/short_description.txt) |
 | Full description | [listing/en-US/full_description.txt](listing/en-US/full_description.txt) |
-| App icon (512 x 512) | `packaging/play/icon-512.png`, still to make ([graphics.md](graphics.md#app-icon)). The launcher icon inside the app is already in the build ([graphics.md](graphics.md#launcher-icon-inside-the-app)); the Play icon uses the same drawing and background |
+| App icon (512 x 512) | [graphics/icon-512.png](graphics/icon-512.png), by `make-icon.sh` ([graphics.md](graphics.md#app-icon)): the launcher icon's drawing and background |
 | Feature graphic (1024 x 500) | [feature-graphic.png](feature-graphic.png), from [feature-graphic.svg](feature-graphic.svg) by `make-feature-graphic.sh` |
-| Phone screenshots | The `play-screenshots` artifact of the **play screenshots** workflow, `phoneScreenshots/01-start` to `04-done` ([Screenshots](#screenshots)) |
+| Phone screenshots | [graphics/phone/](graphics/phone/), in file name order ([graphics.md](graphics.md#phone-screenshots)) |
 | Video | None |
 
 **Grow users**, **Store presence**, **Store settings**:
@@ -125,7 +123,7 @@ first.
 | App or game | App |
 | Category | Tools |
 | Tags | Pick the closest from Play's list (for example "File manager"); decide on sight |
-| Email address | A public support address; decide which |
+| Email address | `hello@hatchzip.dev` |
 | Website | `https://hatchzip.dev` |
 | Phone number | Leave empty |
 
@@ -135,8 +133,12 @@ first.
 
 ### Screenshots
 
-Run **Actions**, **play screenshots**, **Run workflow** on `main` (or on the
-tag being released), and download the `play-screenshots` artifact. It holds
+The screenshots to upload are committed in [graphics/phone/](graphics/phone/),
+taken from the release build with the real engine on 2026-12-14
+([graphics.md](graphics.md#phone-screenshots)). To take a fresh set from
+the debug build instead: run **Actions**, **play screenshots**, **Run
+workflow** on `main` (or on the tag being released), and download the
+`play-screenshots` artifact. It holds
 four 1080 x 1920 PNGs without alpha, captured by
 [screenshots.sh](screenshots.sh) from the debug build on an Android 16
 emulator, plus the feature graphic. The debug build runs the fake engine, so
@@ -351,6 +353,23 @@ Source: [About Android App Bundles](https://developer.android.com/guide/app-bund
 The compressed APKs Play generates to install the app "must be no more than
 4 GB"; HatchZip is nowhere near that.
 
+Checked on 2026-12-14 with the AAB from android release run 49264473377
+(`main` 848f1761 plus the `restoreWith` check fix that #655 brings to
+`main`):
+
+- `bundletool validate` (1.18.3, the jar CI pins): exit code 0.
+- `bundletool dump manifest`: `targetSdkVersion="36"`,
+  `minSdkVersion="30"`, `compileSdkVersion="36"`, and the six permissions
+  in [data-safety.md](data-safety.md), no `INTERNET`.
+- `base/lib/` holds `libhatchzip_android.so` for `arm64-v8a`,
+  `armeabi-v7a` and `x86_64`; `file` reports it `stripped`.
+- Version code: a branch build carries `1014` (Cargo.toml's 0.1.14,
+  `-dev`), which is why only a tag's AAB goes to Play. `ci/version.sh`
+  gives `2000 0.2.0` for `refs/tags/v0.2.0` and `1015 0.1.15` for
+  `refs/tags/v0.1.15`. The first upload fixes the floor: after `v0.2.0`
+  (2000), a later `v0.1.x` tag could never go to Play.
+- AAB 12.1 MB, universal APK 19.2 MB.
+
 What the CI build task (A5) needs:
 
 - [x] `android-release.yml` builds the release AAB with `bundleRelease`
@@ -372,10 +391,26 @@ What the CI build task (A5) needs:
   attached to the GitHub release.
 - [x] Only a tag's AAB goes to Play: its version code comes from the tag, and
   a branch build carries the last release's code.
-- [ ] Native debug symbols: upload the unstripped `.so` symbols to Play
-  (**App bundle explorer**) so crash reports in Android vitals are readable.
-  The release profile strips them (`strip = true`), so CI keeps a copy of
-  the unstripped libraries as an artifact.
+- [ ] Native debug symbols, so native crashes in Android vitals show
+  function names. Not done on 2026-12-14: the workspace's release profile
+  has `strip = true`, so the `.so` files in the AAB carry no symbols, and CI
+  does not keep unstripped copies. Play Console warns about the missing
+  symbols on upload, but takes the bundle, so the first closed test can go
+  without them. Plan, a CI change for a later pull request
+  (source: [Include native symbols](https://developer.android.com/build/include-native-symbols),
+  read 2026-12-14):
+  1. Build the bridge for Android with symbols kept: in the `cargoNdk` task
+     of `android/app/build.gradle.kts`, set
+     `CARGO_PROFILE_RELEASE_STRIP=none` (only for that build, so the desktop
+     binaries stay stripped).
+  2. In the same file, `android { buildTypes { release { ndk {
+     debugSymbolLevel = "SYMBOL_TABLE" } } } }`. The Android Gradle plugin
+     then strips the `.so` files it packs and puts
+     `native-debug-symbols.zip` inside the AAB, which Play reads by itself;
+     nothing is uploaded by hand. Check the APK size stays the same and the
+     AAB holds `BUNDLE-METADATA/com.android.tools.build.debugsymbols/`.
+  3. `SYMBOL_TABLE` gives function names; `FULL` adds files and line
+     numbers, at a larger file (Google's limit is 1.6 GB).
 
 ## Milestone 2 additions
 
@@ -385,4 +420,14 @@ What the CI build task (A5) needs:
   India and $2.99 in the US, and check the per-country prices Play derives.
 - [ ] Redo Data safety and the content rating ([data-safety.md](data-safety.md#milestone-2-what-changes)),
   and the privacy policy ([privacy-policy.md](privacy-policy.md#milestone-2-play-billing)).
-- [ ] Test the purchase with license testers before release.
+- [ ] Test the purchase with license testers before release: buy, cancel,
+  a slow test card (pending, then approved and declined), Restore purchase on
+  a second phone, and a refund from Play Console (Pro goes on the next start).
+- [x] The app side (2026-12-14): `play` and `free` builds, Play Billing in
+  `play` only, the Pro screen and themes as the first thing Pro unlocks
+  (`android/app/src/main/java/dev/hatchzip/app/Pro.kt` lists what it unlocks).
+- [x] `INTERNET` and `ACCESS_NETWORK_STATE` removed from the Play build and
+  checked in CI ([data-safety.md](data-safety.md#milestone-2-what-changes)).
+- [ ] **Yash**: Open with and the share sheet are free today. Putting them
+  behind Pro is one line in `Pro.unlocks`; decide before release.
+- [ ] Batch extraction is not built yet; it joins `Pro.unlocks` when it is.

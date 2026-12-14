@@ -1385,7 +1385,7 @@ impl Storage {
         } else {
             self.later_file(index)
                 .unwrap_or_else(|| File::open(&self.parts[index].path))
-                .map(VolumeReader::Later)
+                .map(|file| VolumeReader::Later { file, offset: 0 })
         }
     }
 
@@ -1444,19 +1444,19 @@ impl Storage {
 
 enum VolumeReader<'a> {
     First { storage: &'a Storage, offset: u64 },
-    Later(File),
+    Later { file: File, offset: u64 },
 }
 
 impl Read for VolumeReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
+        let (n, offset) = match self {
             Self::First { storage, offset } => {
-                let n = platform::read_at(&storage.first(), buf, *offset)?;
-                *offset += n as u64;
-                Ok(n)
+                (platform::read_at(&storage.first(), buf, *offset)?, offset)
             }
-            Self::Later(file) => file.read(buf),
-        }
+            Self::Later { file, offset } => (platform::read_at(file, buf, *offset)?, offset),
+        };
+        *offset += n as u64;
+        Ok(n)
     }
 }
 
@@ -2708,5 +2708,43 @@ mod tests {
         assert_eq!(reads.fraction(), None);
         drop(storage);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn checksum_reader_reads_held_later_volumes_from_start() {
+        use sha2::{Digest, Sha256};
+
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("game.7z.001");
+        let p2 = dir.path().join("game.7z.002");
+        fs::write(&p1, b"first").unwrap();
+        fs::write(&p2, b"second").unwrap();
+
+        let first = File::open(&p1).unwrap();
+        let mut second = File::open(&p2).unwrap();
+        second.seek(SeekFrom::End(0)).unwrap();
+        let storage = Storage::open_held_parts(&first, &[p1, p2], vec![second], false).unwrap();
+
+        let mut whole = Vec::new();
+        storage.reader(None).read_to_end(&mut whole).unwrap();
+        assert_eq!(whole, b"firstsecond");
+
+        for _ in 0..2 {
+            let mut got = Vec::new();
+            storage
+                .checksum_reader(1)
+                .unwrap()
+                .read_to_end(&mut got)
+                .unwrap();
+            assert_eq!(got, b"second");
+        }
+
+        let hex: String = Sha256::digest(b"firstsecond")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let expected: crate::sha256::Sha256Sum = hex.parse().unwrap();
+        crate::sha256::check_sha256(&storage, &expected, &|| false).unwrap();
+        crate::sha256::check_sha256(&storage, &expected, &|| false).unwrap();
     }
 }

@@ -424,6 +424,9 @@ msgstr[0] "{} неизвлечённый элемент"
 msgstr[1] "{} неизвлечённых элемента"
 msgstr[2] "{} неизвлечённых элементов"
 
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Прогресс извлечения сброшен. Архив не был изменён, так как из него ещё ничего не было извлечено."
+
 msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
 msgstr "Прогресс извлечения сброшен. Архив не был изменён. Извлечённые файлы остаются в {}."
 
@@ -435,6 +438,30 @@ msgid_plural "{} replaced files remain in {}, since the files extracted at their
 msgstr[0] "{0} заменённый файл остался в {1}, так как файл, извлечённый по этому пути, больше не находится в архиве."
 msgstr[1] "{0} заменённых файла остались в {1}, так как файлы, извлечённые по их путям, больше не находятся в архиве."
 msgstr[2] "{0} заменённых файлов остались в {1}, так как файлы, извлечённые по их путям, больше не находятся в архиве."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "{0} заменённый файл остался в {1}, так как файл по этому пути оставлен как есть."
+msgstr[1] "{0} заменённых файла остались в {1}, так как файлы по их путям оставлены как есть."
+msgstr[2] "{0} заменённых файлов остались в {1}, так как файлы по их путям оставлены как есть."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "{0} заменённый файл остался в {1}, так как файл по этому пути оставлен как есть или больше не находится в архиве."
+msgstr[1] "{0} заменённых файла остались в {1}, так как файлы по их путям оставлены как есть или больше не находятся в архиве."
+msgstr[2] "{0} заменённых файлов остались в {1}, так как файлы по их путям оставлены как есть или больше не находятся в архиве."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "{0} файл, изменённый после извлечения, оставлен как есть: {1}."
+msgstr[1] "{0} файла, изменённых после извлечения, оставлены как есть: {1}."
+msgstr[2] "{0} файлов, изменённых после извлечения, оставлены как есть: {1}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "{0} файл не удалось сверить с архивом, поэтому он оставлен как есть: {1}."
+msgstr[1] "{0} файла не удалось сверить с архивом, поэтому они оставлены как есть: {1}."
+msgstr[2] "{0} файлов не удалось сверить с архивом, поэтому они оставлены как есть: {1}."
 
 msgid "link"
 msgstr "ссылка"
@@ -616,8 +643,12 @@ msgstr "Выбрать папку назначения по умолчанию"
 msgid "Archive {} of {}"
 msgstr "Архив {0} из {1}"
 
-msgid "All {} archives completed."
-msgstr "Все архивы обработаны ({})."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "Все архивы завершены ({})."
+msgstr[1] "Все архивы завершены ({})."
+msgstr[2] "Все архивы завершены ({})."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
@@ -913,3 +944,21 @@ msgstr "Подготовка временной копии…"
 
 msgid "Could not open a temporary copy. The archive was not changed."
 msgstr "Не удалось открыть временную копию. Архив не изменён."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Этот архив состоит из одного файла размером {0}, разбитого на {1} том. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[1] "Этот архив состоит из одного файла размером {0}, разбитого на {1} тома. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[2] "Этот архив состоит из одного файла размером {0}, разбитого на {1} томов. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Один файл размером {0} в этом архиве разбит на {1} том. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[1] "Один файл размером {0} в этом архиве разбит на {1} тома. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+msgstr[2] "Один файл размером {0} в этом архиве разбит на {1} томов. Тома можно удалить только после того, как этот файл будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {2} или извлеките архив на другой диск."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Этот архив состоит из одного файла размером {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Один файл в этом архиве занимает {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."

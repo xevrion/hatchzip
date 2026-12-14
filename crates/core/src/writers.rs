@@ -657,7 +657,8 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
         file.set_modified(t)?;
     }
     platform::apply_mode(&file, task.item.mode)?;
-    if platform::SYNC_EACH_FILE && !platform::DEFER_FILE_SYNC {
+    let defer = platform::defers_flush(task.item.mode);
+    if platform::SYNC_EACH_FILE && !defer {
         // Durable once the commit has run `platform::sync_batch`.
         platform::stage_file(&file, &task.out)
             .with_context(|| format!("flushing {}", platform::shown_path(&task.part)))?;
@@ -666,13 +667,8 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
     slow_for_test(task);
     // A deferred flush reopens the file by its new name, which flushes
     // that name as well.
-    engine::place(
-        &task.part,
-        &task.dest,
-        task.shared,
-        task.flush && !platform::DEFER_FILE_SYNC,
-    )?;
-    if platform::DEFER_FILE_SYNC {
+    engine::place(&task.part, &task.dest, task.shared, task.flush && !defer)?;
+    if defer {
         engine::defer_flush(unflushed, &task.item, &task.dest);
     }
     Ok(())
@@ -704,6 +700,11 @@ mod tests {
         let seen = AtomicU64::new(u64::MAX);
         let ran = run(2, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), false, false, false)?;
+            // A send or `done` that fails says only that the writer let go
+            // of the file's channel; the chunks queued in it may still be
+            // dropping on the writer's thread. So the count is read once the
+            // writer is done with the file, whichever way the file ended.
+            let finished = std::mem::replace(&mut file.finished, mpsc::sync_channel(1).1);
             // A send after the writer failed returns its failure.
             let mut met = false;
             for _ in 0..3 {
@@ -712,10 +713,10 @@ mod tests {
                     break;
                 }
             }
-            match file.done() {
-                Ok(finished) => finished.wait(),
-                Err(_) => met = true,
+            if file.done().is_err() {
+                met = true;
             }
+            Finished(finished).wait();
             seen.store(pool.in_flight(), Ordering::Relaxed);
             Ok(met)
         });

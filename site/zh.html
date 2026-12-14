@@ -168,6 +168,8 @@
 <pre><code>curl -fsSL https://raw.githubusercontent.com/xevrion/hatchzip/main/install.sh | sh</code></pre>
 <p>Windows（在 PowerShell 中）：</p>
 <pre><code>irm https://raw.githubusercontent.com/xevrion/hatchzip/main/install.ps1 | iex</code></pre>
+<p>也可以使用 winget，它通过与下载文件相同的安装程序安装应用和命令行工具：</p>
+<pre><code>winget install Xevrion.HatchZip</code></pre>
 <p>如果已安装 Rust，也可以运行 <code>cargo binstall hatchzip</code> 下载发布版本，或运行 <code>cargo install hatchzip</code> 从源代码构建。命令行工具也可以从 PyPI 安装（<code>pipx install hatchzip</code>，含 RAR 支持，适用于 Linux、macOS 和 Windows x64），或通过 Nix flake 运行（<code>nix run github:xevrion/hatchzip</code>）。</p>
 <p>然后运行 <code>hatchzip check game.zip</code> 查看能否放得下，运行 <code>hatchzip extract game.zip</code> 进行解压。也可以使用简短的命令名 <code>hz</code>，<code>man hatchzip</code> 提供完整手册。</p>
 <p><a href="https://github.com/xevrion/hatchzip/releases">所有版本</a></p>
@@ -270,7 +272,7 @@
 </main>
 
 <footer>
-<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。下载版本使用 UnRAR 解码 RAR，UnRAR 适用其自身的<a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-UNRAR">许可证（英文）</a>。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>。<a href="verify.html">校验下载文件（英文）</a>。<a href="code-signing.html">代码签名政策（英文）</a>。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>。</p>
+<p>HatchZip 采用 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-MIT">MIT</a> 或 <a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-APACHE">Apache-2.0</a> 许可证。下载版本使用 UnRAR 解码 RAR，UnRAR 适用其自身的<a href="https://github.com/xevrion/hatchzip/blob/main/LICENSE-UNRAR">许可证（英文）</a>。<a href="https://github.com/xevrion/hatchzip">GitHub 上的源代码</a>。<a href="verify.html">校验下载文件（英文）</a>。<a href="code-signing.html">代码签名政策（英文）</a>。<a href="privacy.html">Android 应用隐私政策（英文）</a>。<a href="https://github.com/xevrion/hatchzip/issues">报告问题</a>。</p>
 <p>由 <a href="https://xevrion.dev">Yash Bavadiya</a>（<a href="https://x.com/xevrion_the1">@xevrion_the1</a>）开发。</p>
 <p>HatchZip 仅通过 <a href="https://github.com/xevrion/hatchzip/releases">github.com/xevrion/hatchzip</a> 和本网站分发。其他使用该名称的网站（例如 hatchzip.com）与本项目无关。</p>
 </footer>
