@@ -549,6 +549,47 @@ fn paused_set_resumes(app_deleted: bool) {
     bridge.release(opened.handle);
 }
 
+/// A volume the run reported emptied is the app's from then on: the run
+/// never cuts it again, which on Android's shared storage fails with EIO
+/// once the app deleted the document. Here the app writes into it instead,
+/// and the bytes are still there when the run ends.
+#[test]
+fn an_emptied_volume_is_never_cut_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let files = stored_files(1100, 2_000);
+    let names = write_stored(&folder, &files, 256 << 10);
+    let mut bridge = Bridge::new(dir.path().join("state"));
+    bridge.in_place = true;
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    let out = dir.path().join("out");
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let emptied = loop {
+        let p = bridge.progress(&run);
+        if let Some(e) = p.parts_emptied.first() {
+            break e.uri.clone();
+        }
+        assert_eq!(p.state, RunState::Running, "{:?}", p.error);
+        assert!(Instant::now() < deadline, "no volume was ever emptied");
+        thread::sleep(Duration::from_millis(1));
+    };
+    let name = names.iter().find(|n| part_uri(n) == emptied).unwrap();
+    let path = folder.join(name);
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    fs::write(&path, b"the app's now").unwrap();
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Finished, "{:?}", end.error);
+    assert_tree(&out, &files);
+    assert_eq!(fs::read(&path).unwrap(), b"the app's now");
+    bridge.finish(&run).unwrap();
+    bridge.release(opened.handle);
+}
+
 /// The compressed set paused as early as it can be and continued by a new
 /// process. A compressed file has no resume point inside it, so the run
 /// goes on from the last file it committed.

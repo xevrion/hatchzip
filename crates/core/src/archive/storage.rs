@@ -103,6 +103,14 @@ impl EmptiedVolumes {
         }
     }
 
+    fn has(&self, index: usize) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|&(i, _)| i == index)
+    }
+
     /// Each emptied volume's index in the set (1 for the second volume)
     /// and file number, in the order they were emptied.
     pub fn list(&self) -> Vec<(usize, u64)> {
@@ -1316,7 +1324,12 @@ impl Storage {
         let part = &self.parts[i];
         // A volume handed over open is emptied through its handle, never
         // deleted by a name, which may now be another file's. Whoever handed
-        // it over deletes the document (see `docs/android.md`).
+        // it over deletes the document (see `docs/android.md`), so one
+        // emptied already is left alone: Android's shared storage answers
+        // EIO to a cut through the handle of a document deleted since.
+        if self.held && self.emptied.has(i) {
+            return Ok(());
+        }
         if let Some(file) = self.later_file(i) {
             return match file {
                 Ok(f) => {
