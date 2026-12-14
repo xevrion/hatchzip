@@ -2550,6 +2550,8 @@ fn extract_waiting(
         match session::wait_for_space(&out, more, Some(limit), &stop, &mut announce)? {
             Waited::Freed => {}
             Waited::Stopped => {
+                // The shortfall that started the wait is not why it ends.
+                events::clear_error();
                 if !opts.several {
                     say!("Extraction paused. Run the same command to resume.");
                 }
@@ -2650,6 +2652,7 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     // Installed once: a second handler can't be set in the same process.
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::Relaxed) {
+            events::exit_now(EXIT_PAUSED);
             std::process::exit(EXIT_PAUSED.into());
         }
         eprintln!(

@@ -25,6 +25,10 @@ static ARCHIVE: Mutex<String> = Mutex::new(String::new());
 /// The last error printed, until an `error` event carries it.
 static ERROR: Mutex<Option<String>> = Mutex::new(None);
 
+/// Held while a line is written, so a second Ctrl+C, which ends the process
+/// from the handler's thread, never cuts into one.
+static WRITING: Mutex<()> = Mutex::new(());
+
 /// How often `extracting` is sent at most, apart from the first and last.
 const EVERY: Duration = Duration::from_millis(250);
 
@@ -137,6 +141,7 @@ fn emit(event: Event) {
     if !on() {
         return;
     }
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = std::io::stdout().lock();
     // A reader that went away must not stop an extraction that is cutting
     // the archive: the run goes on, and its exit status still says how it
@@ -254,6 +259,23 @@ pub fn exit(code: u8) {
         exit_code: code,
         kind: kind(code),
     });
+}
+
+/// The `exit` line for a process that ends at once, from the Ctrl+C
+/// handler's thread, while another thread may be writing a line. It waits a
+/// moment for that line to end, and sends nothing if it does not.
+pub fn exit_now(code: u8) {
+    if !on() {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_millis(200);
+    while let Err(std::sync::TryLockError::WouldBlock) = WRITING.try_lock() {
+        if Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    exit(code);
 }
 
 /// `extracting` events for one run, sent from the engine's callbacks, which

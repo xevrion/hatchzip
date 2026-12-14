@@ -2517,10 +2517,10 @@ pub fn check_sfv(storage: &Storage, cancelled: &dyn Fn() -> bool) -> Result<Opti
     crate::sfv::check_volumes_cancellable(storage, cancelled)
 }
 
-/// Whether [`check_sfv`] finds an .sfv file to check the volumes against,
-/// so a front end can say what the read that follows is for.
+/// Whether [`check_sfv`] is going to read the volumes against an .sfv
+/// file, so a front end can say what the read that follows is for.
 pub fn finds_sfv(storage: &Storage) -> bool {
-    crate::sfv::find_sfv(storage).is_some()
+    !storage.sfv_checked() && crate::sfv::find_sfv(storage).is_some()
 }
 
 /// Compares the archive's bytes (all volumes joined, in order) with a

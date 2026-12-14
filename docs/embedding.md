@@ -84,7 +84,9 @@ Within schema 1, new event types and new fields may be added. Ignore event types
 
 Byte counts are integers. Paths are strings, with any name that is not valid Unicode shown with U+FFFD. `archive` is the archive as it was given, or its first volume for a split set.
 
-An extraction sends `planned`, then any `checking`, then `extracting` (at least twice: once at the start, then at most every 250 ms, and once at the end), then `done` or `error`. The last line is always `exit`, unless the process was killed.
+An extraction sends `planned`, then any `checking`, then `extracting` (at least twice: once at the start, then at most every 250 ms, and once at the end), then `done` or `error`. With `--wait-for-space`, a run that waits sends `waiting_for_space`, and when room is free it starts again from its progress files, with another `planned` (`state: "resuming"`) and `extracting` from there; `planned` can therefore come more than once for one archive. An archive whose earlier run extracted everything but stopped before cleaning up sends only `done`: nothing is left to plan or extract.
+
+The last line is `exit`. It is missing only when the process was killed, or after a second Ctrl+C when another line was being written and did not end within 200 ms.
 
 #### `planned`
 
@@ -103,7 +105,7 @@ The space plan, once the archive is opened and before anything is changed.
 | `in_place_needed_bytes` | Same, for extracting in place; `null` when that mode cannot be used |
 | `archive_kept_needed_bytes` | Same, for keeping the archive; `null` when that mode cannot be used |
 | `archive_kept` | Whether this run keeps the archive |
-| `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and nothing was changed |
+| `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and this run changed nothing; with `--wait-for-space`, a resumed run sends `waiting_for_space` instead and waits |
 
 #### `checking`
 
@@ -210,7 +212,7 @@ With several archives, the status is that of the first one that did not complete
 
 HatchZip writes every file under a temporary name, flushes it to the disk, renames it, flushes again, and records it in its progress files before it removes the archive data it came from. At every step, a crash, a power cut or a killed process leaves a state the next run continues from; the test suite kills the process at each of those steps and compares every file afterwards. There is no step, the final renames included, where stopping it loses data.
 
-- **To pause**, send it what Ctrl+C sends: `SIGINT` on Linux and macOS, or on Windows `CTRL_BREAK_EVENT` with `GenerateConsoleCtrlEvent` to a process started with `CREATE_NEW_PROCESS_GROUP` in a console it shares with you. It finishes the files it is writing, saves, sends `error` with `paused` and exits with 130. A second signal exits at once, which is also safe.
+- **To pause**, send it what Ctrl+C sends: `SIGINT` on Linux and macOS, or on Windows `CTRL_BREAK_EVENT` with `GenerateConsoleCtrlEvent` to a process started with `CREATE_NEW_PROCESS_GROUP` in a console it shares with you. It finishes the files it is writing, saves, sends `error` with `paused` and exits with 130. A second signal exits at once, which is also safe; it still writes the `exit` line with `paused`, though no `error` line.
 - **To stop at once**, kill it (`SIGKILL`, `TerminateProcess`, `Process.Kill`). The files being written when it stopped are written again by the next run.
 - **To continue**, after any of these or after your own program crashed, run the same command again. `planned` then has `state: "resuming"`. `hatchzip check <archive> --json` shows the same without changing anything.
 - **To give up**, run `hatchzip restore <archive>`: what is left becomes a normal archive of the entries not yet extracted, which other programs open. The extracted files stay.
