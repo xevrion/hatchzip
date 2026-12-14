@@ -173,6 +173,7 @@
     <string name="queue_open">Abrir cola</string>
     <string name="queue_pro_title">Varios archivos a la vez</string>
     <string name="queue_pro_see">Ver Pro</string>
+    <string name="queue_busy">Todavía hay una cola sin terminar. Continúala o detenla antes de elegir varios archivos de nuevo.</string>
     <string name="action_cancel">Cancelar</string>
     <plurals name="queue_ready_title">
         <item quantity="one">%d archivo</item>

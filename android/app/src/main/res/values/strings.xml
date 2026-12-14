@@ -201,6 +201,7 @@
     <string name="queue_open">Open queue</string>
     <string name="queue_pro_title">Several archives at once</string>
     <string name="queue_pro_see">See Pro</string>
+    <string name="queue_busy">A queue is still unfinished. Continue it or stop it before picking several archives again.</string>
     <string name="action_cancel">Cancel</string>
     <plurals name="queue_ready_title">
         <item quantity="one">%d archive</item>

@@ -1,6 +1,10 @@
 package dev.hatchzip.app
 
+import dev.hatchzip.app.engine.ArchiveHandle
+import dev.hatchzip.app.engine.Engine
 import dev.hatchzip.app.engine.EngineError
+import dev.hatchzip.app.engine.EngineResult
+import dev.hatchzip.app.engine.SpacePlan
 import dev.hatchzip.app.engine.ErrorDetail
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.FakeEngine
@@ -161,9 +165,14 @@ class QueueControllerTest {
         passwords = mapOf("secret.zip" to SECRET),
     )
 
-    private class App(val engine: FakeEngine, val runs: RunController, val queue: QueueController, val finished: MutableList<Queue>)
+    private class App(val engine: Engine, val runs: RunController, val queue: QueueController, val finished: MutableList<Queue>)
 
-    private fun TestScope.app(grants: TestGrants, documents: DocumentOpener, engine: FakeEngine = engine()): App {
+    private fun TestScope.app(
+        grants: TestGrants,
+        documents: DocumentOpener,
+        engine: Engine = engine(),
+        store: QueueStore = this@QueueControllerTest.store,
+    ): App {
         val finished = mutableListOf<Queue>()
         lateinit var queue: QueueController
         val runs = RunController(engine, grants, dispatcher, backgroundScope) { queue.settled(it) }
@@ -397,5 +406,176 @@ class QueueControllerTest {
         settle()
 
         assertEquals(listOf(true, true), settled)
+    }
+
+    /** Calls [onPlan] as an archive is planned, the moment a queue hands over to its next archive. */
+    private class Planning(private val inner: Engine) : Engine by inner {
+        var onPlan: () -> Unit = {}
+
+        override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> {
+            onPlan()
+            onPlan = {}
+            return inner.plan(archive, outputDir, password, otherVolume)
+        }
+    }
+
+    /**
+     * Paused while the next archive is planned: nothing starts, the archive
+     * waits as it was with its grant, and the queue can be stopped once
+     * that is settled, which gives the grant back.
+     */
+    @Test
+    fun pausingWhileAnArchiveIsOpenedStartsNothing() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onPlan = { app.queue.pause() }
+        app.queue.create(listOf(uri("a.zip"), uri("b.zip")))
+        app.queue.start()
+        settle()
+
+        val q = app.queue.state.value!!
+        assertTrue(q.waitingToContinue)
+        assertEquals(listOf(ItemState.Waiting, ItemState.Waiting), q.items.map { it.state })
+        assertTrue(engine.listRuns().isEmpty())
+        assertNull(app.runs.running)
+        assertFalse(app.queue.working.value)
+        assertEquals(descriptors.sizes.keys, descriptors.closed.toSet())
+        assertEquals(setOf(uri("a.zip"), uri("b.zip")), grants.held)
+
+        app.queue.clear()
+        settle()
+        assertTrue(grants.held.isEmpty())
+    }
+
+    /** Stop is refused while an archive is being opened: its grant is not dropped under a run about to start. */
+    @Test
+    fun stoppingWhileAnArchiveIsOpenedIsRefused() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onPlan = {
+            app.queue.pause()
+            app.queue.clear()
+        }
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        runCurrent()
+
+        assertEquals(listOf(ItemState.Waiting), app.queue.state.value?.items?.map { it.state })
+        assertEquals(setOf(uri("a.zip")), grants.held)
+        // Continued, it extracts as if nothing happened.
+        app.queue.start()
+        settle()
+        assertEquals(listOf(ItemState.Extracted), app.queue.state.value?.items?.map { it.state })
+    }
+
+    /** A run started on its own while the next archive was planned: the queue starts no second run, and pauses. */
+    @Test
+    fun aRunStartedElsewhereDuringTheHandoffPausesTheQueue() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onPlan = {
+            descriptors.sizes[1] = 100 * MB
+            val other = (engine.open(1, uri("other.zip"), "other.zip", false) as EngineResult.Ok).value
+            val run = (engine.start(other.handle, "$PARENT/other") as EngineResult.Ok).value
+            app.runs.adopt(dev.hatchzip.app.ui.StartedRun(run, other.handle, "other.zip", uri("other.zip"), "$PARENT/other"))
+        }
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        runCurrent()
+
+        assertTrue(app.queue.state.value!!.waitingToContinue)
+        assertEquals(listOf("other.zip"), engine.listRuns().map { it.displayName })
+    }
+
+    /** The startup sweep, asking while the file is still being read, waits for it and keeps the queue's grants. */
+    @Test
+    fun theSweepWaitsForTheSavedQueue() = runTest(dispatcher) {
+        store.save(Queue(listOf(QueueItem(uri("a.zip"), "a.zip", true)), started = true, paused = true))
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val slow = object : QueueStore(File(dir, "queue.json")) {
+            override fun load(): Queue? {
+                reading.countDown()
+                release.await()
+                return super.load()
+            }
+        }
+        val grants = TestGrants(uri("a.zip"))
+        val app = app(grants, TestDocumentOpener(grants, descriptors), store = slow)
+        val loader = Thread { app.queue.load() }.apply { start() }
+        reading.await()
+        var swept: Set<String>? = null
+        val sweeper = Thread { swept = app.queue.grantUris() }.apply { start() }
+        sweeper.join(200)
+        assertTrue("the sweep went ahead without the queue", sweeper.isAlive)
+        release.countDown()
+        loader.join()
+        sweeper.join()
+
+        assertEquals(setOf(uri("a.zip")), swept)
+        assertTrue(GrantsInUse.holds(uri("a.zip")))
+    }
+
+    /** A queue that can't be written (a full disk) goes on in memory instead of ending the app. */
+    @Test
+    fun aFailedSaveKeepsTheQueueGoing() = runTest(dispatcher) {
+        val full = object : QueueStore(File(dir, "queue.json")) {
+            override fun save(queue: Queue?) {
+                throw java.io.IOException("No space left on device")
+            }
+        }
+        val grants = TestGrants()
+        val app = app(grants, TestDocumentOpener(grants, descriptors), store = full)
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        settle()
+
+        assertEquals(listOf(ItemState.Extracted), app.queue.state.value?.items?.map { it.state })
+    }
+
+    /**
+     * Killed after a run settled, before the queue wrote it down: the run's
+     * record is gone, and so is the archive it emptied. That item extracted.
+     */
+    @Test
+    fun aRunThatEndedBeforeTheQueueSavedCountsAsExtracted() = runTest(dispatcher) {
+        store.save(
+            Queue(
+                listOf(QueueItem(uri("a.zip"), "a.zip", true, ItemState.Going, run = "run-9"), QueueItem(uri("b.zip"), "b.zip", true)),
+                started = true,
+            ),
+        )
+        val grants = TestGrants(uri("a.zip"), uri("b.zip"))
+        val documents = TestDocumentOpener(grants, descriptors)
+        documents.gone += uri("a.zip")
+        val app = app(grants, documents)
+        app.queue.load()
+        app.queue.start()
+        settle()
+
+        assertEquals(listOf(ItemState.Extracted, ItemState.Extracted), app.queue.state.value?.items?.map { it.state })
+    }
+
+    /** The end of each run is written as it settles, not only when the loop hears of it. */
+    @Test
+    fun theEndOfARunIsSavedAsItSettles() = runTest(dispatcher) {
+        val grants = TestGrants()
+        lateinit var queue: QueueController
+        var savedAtSettle: Queue? = null
+        val engine = engine()
+        val runs = RunController(engine, grants, dispatcher, backgroundScope) {
+            queue.settled(it)
+            savedAtSettle = store.load()
+        }
+        queue = QueueController(engine, grants, TestDocumentOpener(grants, descriptors), outputs, runs, store, dispatcher, backgroundScope)
+        queue.create(listOf(uri("a.zip"), uri("b.zip")))
+        queue.start()
+        advanceTimeBy(3_000)
+        runCurrent()
+
+        assertEquals(ItemState.Extracted, savedAtSettle?.items?.first()?.state)
     }
 }

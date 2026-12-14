@@ -6,6 +6,8 @@ import dev.hatchzip.app.engine.ErrorKind
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 
 /** Where an archive in a queue stands. */
 enum class ItemState { Waiting, Going, Extracted, Skipped }
@@ -116,9 +118,9 @@ data class Queue(
     }
 }
 
-/** The queue's file, written whole to a temporary file and renamed over it. */
-class QueueStore(private val file: File) {
-    fun load(): Queue? = try {
+/** The queue's file, written whole to a temporary file and renamed over it. Open for tests. */
+open class QueueStore(private val file: File) {
+    open fun load(): Queue? = try {
         if (file.isFile) decode(JSONObject(file.readText())) else null
     } catch (e: Exception) {
         // A file this build can't read: a queue can be picked again, and
@@ -126,7 +128,7 @@ class QueueStore(private val file: File) {
         null
     }
 
-    fun save(queue: Queue?) {
+    open fun save(queue: Queue?) {
         if (queue == null) {
             file.delete()
             return
@@ -138,6 +140,13 @@ class QueueStore(private val file: File) {
             out.fd.sync()
         }
         if (!tmp.renameTo(file)) error("could not write $file")
+        // The rename is only durable once the folder is: without this a
+        // power cut can bring back the queue as it was before.
+        try {
+            FileChannel.open(file.parentFile!!.toPath(), StandardOpenOption.READ).use { it.force(true) }
+        } catch (_: Exception) {
+            // Not every filesystem lets a folder be opened for this.
+        }
     }
 
     companion object {

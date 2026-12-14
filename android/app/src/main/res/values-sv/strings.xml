@@ -169,6 +169,7 @@
     <string name="queue_open">Öppna kön</string>
     <string name="queue_pro_title">Flera arkiv på en gång</string>
     <string name="queue_pro_see">Visa Pro</string>
+    <string name="queue_busy">En kö är inte klar än. Fortsätt eller stoppa den innan du väljer flera arkiv igen.</string>
     <string name="action_cancel">Avbryt</string>
     <plurals name="queue_ready_title">
         <item quantity="one">%d arkiv</item>

@@ -169,6 +169,7 @@
     <string name="queue_open">कतार खोलें</string>
     <string name="queue_pro_title">एक साथ कई आर्काइव</string>
     <string name="queue_pro_see">Pro देखें</string>
+    <string name="queue_busy">एक कतार अभी अधूरी है। फिर से कई आर्काइव चुनने से पहले उसे जारी रखें या बंद करें।</string>
     <string name="action_cancel">रद्द करें</string>
     <plurals name="queue_ready_title">
         <item quantity="one">%d आर्काइव</item>

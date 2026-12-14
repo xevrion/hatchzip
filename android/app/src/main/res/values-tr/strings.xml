@@ -169,6 +169,7 @@
     <string name="queue_open">Sırayı aç</string>
     <string name="queue_pro_title">Aynı anda birden çok arşiv</string>
     <string name="queue_pro_see">Pro\'ya bak</string>
+    <string name="queue_busy">Tamamlanmamış bir sıra var. Yeniden birden çok arşiv seçmeden önce devam ettirin veya durdurun.</string>
     <string name="action_cancel">İptal</string>
     <plurals name="queue_ready_title">
         <item quantity="one">%d arşiv</item>

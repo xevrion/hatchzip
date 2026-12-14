@@ -292,7 +292,9 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         }
     }
     val startIfIdle = { start: () -> Unit ->
-        if (app.queue.state.value?.going == true) {
+        // Also while the queue is still letting go of an archive it was
+        // opening when paused: a run started then would be a second one.
+        if (app.queue.state.value?.going == true || app.queue.working.value) {
             showQueue()
             false
         } else {
@@ -310,8 +312,8 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             !Pro.allows(ProFeature.Batch, app.pro.state.value.owned) -> homeVm.askPro(uris.size)
             // An unfinished queue is shown; a new one replaces one that finished.
             else -> scope.launch {
-                app.queue.create(uris)
-                showQueue()
+                // An unfinished queue stays: Start says why, under its card.
+                if (app.queue.create(uris)) showQueue() else homeVm.showMessage(Message.Text(R.string.queue_busy))
             }
         }
     }
@@ -493,6 +495,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         }
         Screen.Queue -> {
             val active by app.runs.state.collectAsStateWithLifecycle()
+            val working by app.queue.working.collectAsStateWithLifecycle()
             // Kept while the screen animates out after Done cleared the queue.
             var last by remember { mutableStateOf(queue) }
             queue?.let { last = it }
@@ -505,7 +508,8 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                     state = QueueScreenState(
                         q,
                         progress = ours?.progress,
-                        pausing = ours != null && ours.running && (ours.pausing || q.paused),
+                        // Its run winds down, or the archive it was opening is let go.
+                        pausing = (ours != null && ours.running && (ours.pausing || q.paused)) || (q.paused && working),
                     ),
                     onStart = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&

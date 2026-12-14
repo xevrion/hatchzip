@@ -165,6 +165,7 @@
     <string name="queue_open">打开队列</string>
     <string name="queue_pro_title">一次处理多个压缩包</string>
     <string name="queue_pro_see">查看 Pro</string>
+    <string name="queue_busy">还有一个未完成的队列。请先继续或停止它，再重新选择多个压缩包。</string>
     <string name="action_cancel">取消</string>
     <plurals name="queue_ready_title">
         <item quantity="other">%d 个压缩包</item>

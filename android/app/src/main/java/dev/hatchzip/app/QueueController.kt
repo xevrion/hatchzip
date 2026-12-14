@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.FileNotFoundException
 
 /**
  * Runs a [Queue]: each archive is opened, planned and started as its own
@@ -50,7 +51,23 @@ class QueueController(
     val state: StateFlow<Queue?> = _state.asStateFlow()
 
     private var loaded = false
+    private val loadLock = Any()
     private var loop: Job? = null
+
+    /**
+     * Held while the queue's state changes in a way a run depends on: pause,
+     * clear, and the check that the queue still goes right before a run starts.
+     */
+    private val gate = Any()
+
+    private val _working = MutableStateFlow(false)
+
+    /**
+     * The queue's loop is running: opening or planning the next archive, or
+     * waiting on its run. True for a moment after a pause too, until what is
+     * in flight has stopped. The service stays and Stop waits while it is.
+     */
+    val working: StateFlow<Boolean> = _working.asStateFlow()
 
     /** Counts [start] calls, so a run seen pausing after Continue was pressed doesn't pause the queue again. */
     @Volatile private var continues = 0
@@ -64,14 +81,13 @@ class QueueController(
      * was going when the process died comes back paused: nothing goes on
      * unseen, as for a single run (docs/android.md).
      */
-    fun load() {
-        synchronized(this) {
-            if (loaded) return
-            loaded = true
-        }
-        val q = store.load()?.let { if (it.started && !it.finished) it.copy(paused = true) else it } ?: return
-        q.grantUris.forEach(GrantsInUse::hold)
-        _state.compareAndSet(null, q)
+    fun load(): Unit = synchronized(loadLock) {
+        // Every caller waits for the file to be read: the startup sweep keeps
+        // only what this returns, and would drop a queue read a moment later.
+        if (loaded) return
+        val q = store.load()?.let { if (it.started && !it.finished) it.copy(paused = true) else it }
+        loaded = true
+        if (q != null && _state.compareAndSet(null, q)) q.grantUris.forEach(GrantsInUse::hold)
     }
 
     /** The persisted grants the queue still needs; the startup sweep keeps them. */
@@ -119,7 +135,7 @@ class QueueController(
     }
 
     /** Starts the queue, or continues a paused one, with the service. From the app in front. */
-    fun start() {
+    fun start(): Unit = synchronized(gate) {
         val q = _state.value ?: return
         // Not while a run still winds down to its pause: the queue would
         // go on and then see that run stop.
@@ -132,7 +148,24 @@ class QueueController(
             return
         }
         saveLater()
-        if (loop?.isActive != true) loop = scope.launch { runQueue() }
+        // A loop still in flight from before the pause goes on by itself.
+        if (!_working.value) {
+            _working.value = true
+            loop = scope.launch { runLoop() }
+        }
+    }
+
+    /** Runs the queue until it stops going; ends [working] under [gate], so [start] never finds a loop about to end. */
+    private suspend fun runLoop() {
+        while (true) {
+            runQueue()
+            synchronized(gate) {
+                if (_state.value?.going != true) {
+                    _working.value = false
+                    return
+                }
+            }
+        }
     }
 
     /**
@@ -140,7 +173,7 @@ class QueueController(
      * the journal commit, and no other starts. Cheap enough for the main
      * thread, as Service.onTimeout needs.
      */
-    fun pause() {
+    fun pause(): Unit = synchronized(gate) {
         val q = _state.value ?: return
         if (!q.going) return
         _state.value = q.copy(paused = true)
@@ -152,11 +185,12 @@ class QueueController(
     /**
      * Ends the queue: archives that never started are let go, with their
      * grants. A paused run it started stays on the Start screen with its
-     * grant, to continue or restore there. Not while it is going.
+     * grant, to continue or restore there. Not while it is going, nor while
+     * an archive it was opening when paused is still being let go.
      */
-    fun clear() {
+    fun clear(): Unit = synchronized(gate) {
         val q = _state.value ?: return
-        if (q.going) return
+        if (q.going || _working.value) return
         _state.value = null
         scope.launch(io + NonCancellable) {
             dropAll(q)
@@ -171,6 +205,20 @@ class QueueController(
      */
     fun settled(a: ActiveRun): Boolean {
         val waiter = synchronized(waiting) { waiting.remove(a.run.run.id) }
+        // Written here, on the settling thread, before the loop hears of it:
+        // the engine has dropped the run's record, and a process killed now
+        // must not find the item still waiting on a run that is gone.
+        if (waiter != null) {
+            val ended = when (a.progress.state) {
+                RunState.Finished -> ItemState.Extracted to null
+                RunState.Failed -> ItemState.Skipped to Skip(SkipReason.Stopped, error = a.progress.error)
+                RunState.Paused, RunState.Running -> null
+            }
+            ended?.let { (state, skip) ->
+                _state.update { q -> q?.copy(items = q.items.map { if (it.run == a.run.run.id) it.copy(state = state, skip = skip) else it }) }
+                save()
+            }
+        }
         waiter?.complete(a)
         return waiter != null || owns(a.run.run.id)
     }
@@ -191,6 +239,14 @@ class QueueController(
             when (val b = withContext(io + NonCancellable) { begin(item) }) {
                 is Begun.Skipped -> end(item.uri, ItemState.Skipped, b.skip)
                 Begun.Extracted -> end(item.uri, ItemState.Extracted)
+                // Paused, or a run started elsewhere, while it was being
+                // opened: nothing started, and it waits as it was.
+                Begun.Deferred -> {
+                    mark(item.uri) { if (it.run == null) it.copy(state = ItemState.Waiting) else it }
+                    _state.update { it?.copy(paused = true) }
+                    saveLater()
+                    return
+                }
                 is Begun.Started -> {
                     val waiter = CompletableDeferred<ActiveRun>()
                     synchronized(waiting) { waiting[b.run.run.id] = waiter }
@@ -229,6 +285,9 @@ class QueueController(
 
         /** Its run finished while the app was closed; the Start screen settles it. */
         data object Extracted : Begun
+
+        /** The queue stopped going while the archive was opened; nothing started. */
+        data object Deferred : Begun
     }
 
     /**
@@ -239,7 +298,10 @@ class QueueController(
         val continuing = item.run != null
         if (continuing) {
             val record = engine.listRuns().firstOrNull { it.run.id == item.run }
-                ?: return Begun.Skipped(Skip(SkipReason.EndedElsewhere))
+                // Settled and its record dropped before the queue wrote it
+                // down (killed in between): an archive emptied in place is
+                // gone by then, so that is an extraction that ended.
+                ?: return if (documentGone(item)) Begun.Extracted else Begun.Skipped(Skip(SkipReason.EndedElsewhere))
             if (record.finished) return Begun.Extracted
         }
         val picked = try {
@@ -285,7 +347,16 @@ class QueueController(
         }
         if (plan.refusedNames.isNotEmpty()) return skipped(Skip(SkipReason.RefusedNames, detail = plan.refusedNames.joinToString("\n")))
         if (!plan.fits) return skipped(Skip(SkipReason.NoSpace, bytes = plan.shortBy))
-        return when (val r = engine.start(opened.handle, dir, null)) {
+        // Checked under the gate that Pause and Stop take: a pause or a
+        // single run that came while this archive was planned (which can
+        // take long) starts nothing, so no run goes on without the queue.
+        val started = synchronized(gate) {
+            if (_state.value?.going != true || runs.going != null) null else engine.start(opened.handle, dir, null)
+        } ?: run {
+            engine.release(opened.handle)
+            return Begun.Deferred
+        }
+        return when (val r = started) {
             is EngineResult.Ok -> Begun.Started(
                 StartedRun(r.value, opened.handle, opened.displayName, item.uri, plan.outputDir, archiveBytes = opened.sizeBytes),
             )
@@ -324,6 +395,25 @@ class QueueController(
         scope.launch(io + NonCancellable) { save() }
     }
 
-    /** Writes what the queue is now; saves made out of order still end with the latest. */
-    private fun save() = synchronized(saveLock) { store.save(_state.value) }
+    /** Whether [item]'s document no longer exists. */
+    private fun documentGone(item: QueueItem): Boolean = try {
+        val picked = if (item.persisted) documents.open(item.uri, takeGrant = false, continuing = true) else documents.openReadOnly(item.uri)
+        documents.discard(picked)
+        false
+    } catch (e: Exception) {
+        generateSequence<Throwable>(e) { it.cause }.any { it is FileNotFoundException }
+    }
+
+    /**
+     * Writes what the queue is now; saves made out of order still end with
+     * the latest. A failed write (a full disk) keeps the queue in memory and
+     * is tried again with the next change, rather than ending the app.
+     */
+    private fun save() = synchronized(saveLock) {
+        try {
+            store.save(_state.value)
+        } catch (e: Exception) {
+            System.err.println("HatchZip: could not save the queue: $e")
+        }
+    }
 }

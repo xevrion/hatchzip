@@ -54,8 +54,11 @@ class ExtractionService : Service() {
     private val queue get() = app.queue
     private var shownPosition = 0
 
-    /** A run is going, or a queue is, which may be between two runs. */
-    private fun busy(): Boolean = runs.state.value?.running == true || queue.state.value?.going == true
+    /**
+     * A run is going, or a queue is, which may be between two runs, or its
+     * loop is still letting go of an archive it was opening when paused.
+     */
+    private fun busy(): Boolean = runs.state.value?.running == true || queue.state.value?.going == true || queue.working.value
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,7 +93,7 @@ class ExtractionService : Service() {
         manager().cancel(BootReceiver.NOTIFICATION_ID)
         if (watching == null) {
             watching = scope.launch {
-                combine(runs.state, queue.state) { _, _ -> busy() }.collect { busy ->
+                combine(runs.state, queue.state, queue.working) { _, _, _ -> busy() }.collect { busy ->
                     if (!busy) {
                         stop()
                         return@collect

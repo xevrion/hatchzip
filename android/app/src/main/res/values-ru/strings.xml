@@ -177,6 +177,7 @@
     <string name="queue_open">Открыть очередь</string>
     <string name="queue_pro_title">Несколько архивов сразу</string>
     <string name="queue_pro_see">Подробнее о Pro</string>
+    <string name="queue_busy">Очередь ещё не завершена. Продолжите или остановите её, прежде чем снова выбирать несколько архивов.</string>
     <string name="action_cancel">Отмена</string>
     <plurals name="queue_ready_title">
         <item quantity="one">%d архив</item>

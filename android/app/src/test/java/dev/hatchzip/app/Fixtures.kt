@@ -39,8 +39,11 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
     private var nextFd = 100
     val discarded = mutableListOf<PickedArchive>()
 
-    /** Documents that can't be read, as a moved or deleted one. */
+    /** Documents that can't be read, as a moved one. */
     val unreadable = mutableSetOf<String>()
+
+    /** Documents that no longer exist, as an archive deleted once emptied. */
+    val gone = mutableSetOf<String>()
 
     override fun hold(uri: String): Held {
         if (uri in unreadable) throw OpenFailed(R.string.open_failed)
@@ -51,6 +54,7 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
 
     override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
         if (uri in unreadable) throw OpenFailed(R.string.open_failed)
+        if (uri in gone) throw OpenFailed(R.string.open_failed, java.io.FileNotFoundException(uri))
         val fd = nextFd++
         descriptors.sizes[fd] = 100 * MB
         val taken = if (takeGrant && uri !in grants.held) GRANT_READ_WRITE else 0
