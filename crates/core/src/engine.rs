@@ -6943,7 +6943,10 @@ impl DiskSink<'_> {
                         Ok(())
                     });
                 }
-                let target = PathBuf::from(String::from_utf8(target)?);
+                // Refused now, as the streaming path does: the link is made
+                // at the end, when the archive bytes it came from are gone.
+                let target = link_target(Some(target))
+                    .with_context(|| format!("'{}'", item.path.display()))?;
                 self.links.push(Link {
                     path: item.path.clone(),
                     target,

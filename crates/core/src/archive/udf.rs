@@ -26,6 +26,8 @@ const ANCHOR: u64 = 256;
 const MOST_DEPTH: usize = 64;
 const MOST_ENTRIES: usize = 4_000_000;
 const MOST_EXTENTS: usize = 1_000_000;
+/// For all files together, so a damaged image can't take all memory.
+const MOST_ALL_EXTENTS: usize = 4_000_000;
 
 /// A file identifier record as it lies in the image, for restore to mark it
 /// deleted: its bytes and where each of them is.
@@ -33,6 +35,9 @@ const MOST_EXTENTS: usize = 1_000_000;
 pub(crate) struct Fid {
     bytes: Vec<u8>,
     at: Vec<u64>,
+    /// The folder's file entry, when the record lies inside it: its CRC
+    /// covers the record, so it needs [`reseal`] once records change.
+    pub(crate) entry: Option<u64>,
 }
 
 impl Fid {
@@ -52,6 +57,30 @@ impl Fid {
             .map(|i| (self.at[i], vec![b[i]]))
             .collect()
     }
+}
+
+/// The CRC and checksum of the file entry at `at` once `patches` are
+/// written over it.
+pub(crate) fn reseal(
+    reader: &mut Reader,
+    len: u64,
+    at: u64,
+    patches: &[(u64, Vec<u8>)],
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let mut d = read_at(reader, at, SECTOR, len)?;
+    for (p, bytes) in patches {
+        for (i, &b) in bytes.iter().enumerate() {
+            if let Some(o) = (p + i as u64).checked_sub(at).filter(|&o| o < SECTOR) {
+                d[o as usize] = b;
+            }
+        }
+    }
+    let crc_len = le16(&d[10..]) as usize;
+    let crc = crc_itu(&d[16..(16 + crc_len).min(d.len())]).to_le_bytes();
+    d[8] = crc[0];
+    d[9] = crc[1];
+    let sum = tag_checksum(&d);
+    Ok(vec![(at + 8, crc.to_vec()), (at + 4, vec![sum])])
 }
 
 fn tag_checksum(tag: &[u8]) -> u8 {
@@ -128,6 +157,9 @@ pub(crate) fn scan(
     if tag_id(&anchor) != 2 {
         bail!(damaged("its UDF anchor is missing"));
     }
+    // A partition may start below it; a cut must not reach it while
+    // anything is left, or a resumed run could not find the files.
+    *metadata_end = (*metadata_end).max((ANCHOR + 1) * SECTOR);
     let (vds_len, vds_at) = (le32(&anchor[16..]) as u64, le32(&anchor[20..]) as u64);
     let mut partitions: Vec<(u16, u64)> = Vec::new();
     let mut lvd = None;
@@ -215,6 +247,7 @@ pub(crate) fn scan(
     }
     let (root_block, root_part) = (le32(&fsd[404..]), le16(&fsd[408..]));
     let mut found = Vec::new();
+    let mut all_extents = 0;
     let mut seen = HashSet::new();
     let mut stack = vec![(root_part, root_block, PathBuf::new(), 0usize)];
     while let Some((part, block, prefix, depth)) = stack.pop() {
@@ -249,6 +282,7 @@ pub(crate) fn scan(
             let fid = Fid {
                 bytes: rec.to_vec(),
                 at: (off..off + rec.len()).map(|o| place_in(&map, o)).collect(),
+                entry: dir.embedded.as_ref().map(|_| dir.at),
             };
             let (child_block, child_part) = (le32(&rec[24..]), le16(&rec[28..]));
             off += total;
@@ -271,6 +305,10 @@ pub(crate) fn scan(
                 )
             })?;
             let entry = Entry::read(reader, &volume, child_part, child_block, len, metadata_end)?;
+            all_extents += entry.extents.len();
+            if all_extents > MOST_ALL_EXTENTS {
+                bail!(damaged("its files have too many extents"));
+            }
             let (kind, extents, size, target) = match entry.file_type {
                 4 => {
                     stack.push((child_part, child_block, path.clone(), depth + 1));
@@ -316,6 +354,52 @@ pub(crate) fn closing_anchor(reader: &mut Reader, len: u64, at: u64) -> Result<V
     anchor[12..16].copy_from_slice(&at.to_le_bytes());
     anchor[4] = tag_checksum(&anchor);
     Ok(anchor)
+}
+
+/// The partition descriptors that reach past sector `end`, cut to end
+/// there, so a restored image claims no blocks it no longer holds. Both
+/// descriptor sequences are patched, the reserve one where it is kept.
+pub(crate) fn partitions_ending_at(
+    reader: &mut Reader,
+    len: u64,
+    end: u64,
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let anchor = read_at(reader, ANCHOR * SECTOR, SECTOR, len)?;
+    let mut patches = Vec::new();
+    let mut seen = HashSet::new();
+    for field in [16, 24] {
+        let (vds_len, vds_at) = (
+            le32(&anchor[field..]) as u64,
+            le32(&anchor[field + 4..]) as u64,
+        );
+        for n in 0..(vds_len / SECTOR).min(64) {
+            let at = (vds_at + n) * SECTOR;
+            if at + SECTOR > end * SECTOR || !seen.insert(at) {
+                break;
+            }
+            let mut d = read_at(reader, at, SECTOR, len)?;
+            match tag_id(&d) {
+                5 => {}
+                8 => break,
+                _ => continue,
+            }
+            let start = le32(&d[188..]) as u64;
+            if start + le32(&d[192..]) as u64 <= end {
+                continue;
+            }
+            let blocks = u32::try_from(end.saturating_sub(start))
+                .map_err(|_| damaged("it is larger than UDF allows"))?;
+            d[192..196].copy_from_slice(&blocks.to_le_bytes());
+            let crc_len = le16(&d[10..]) as usize;
+            let crc = crc_itu(&d[16..(16 + crc_len).min(d.len())]).to_le_bytes();
+            d[8..10].copy_from_slice(&crc);
+            d[4] = tag_checksum(&d);
+            patches.push((at + 4, vec![d[4]]));
+            patches.push((at + 8, crc.to_vec()));
+            patches.push((at + 192, blocks.to_le_bytes().to_vec()));
+        }
+    }
+    Ok(patches)
 }
 
 /// Where byte `offset` of a folder's data lies in the image.
@@ -397,6 +481,11 @@ struct Entry {
     mtime: Option<SystemTime>,
     extents: Vec<(u64, u64)>,
     embedded: Option<Vec<u8>>,
+    /// Where embedded data lies in the image, for restore to find a
+    /// folder's records there.
+    embedded_at: u64,
+    /// Where the entry itself lies.
+    at: u64,
 }
 
 impl Entry {
@@ -436,6 +525,8 @@ impl Entry {
             mtime: timestamp(&d[mtime_at..mtime_at + 12]),
             extents: Vec::new(),
             embedded: None,
+            embedded_at: at + ads_at as u64,
+            at,
         };
         if ad_kind == 3 {
             let mut bytes = ads;
@@ -513,7 +604,8 @@ impl Entry {
         budget: &mut u64,
     ) -> Result<(Vec<u8>, Stretches)> {
         if let Some(bytes) = &self.embedded {
-            return Ok((bytes.clone(), Vec::new()));
+            let map = vec![(0, self.embedded_at, bytes.len() as u64)];
+            return Ok((bytes.clone(), map));
         }
         *budget = budget
             .checked_sub(self.size)
