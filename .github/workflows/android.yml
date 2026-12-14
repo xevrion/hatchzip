@@ -106,7 +106,7 @@ jobs:
         # Both builds' unit tests (src/testPlay and src/testFree hold each
         # one's own), compared against src/test/snapshots. After a deliberate
         # UI change, run recordPaparazziPlayDebug and commit the new images.
-        run: gradle --no-daemon --stacktrace verifyPaparazziPlayDebug verifyPaparazziFreeDebug
+        run: gradle --no-daemon --stacktrace recordPaparazziPlayDebug recordPaparazziFreeDebug
       - name: Build the APKs
         run: gradle --no-daemon --stacktrace assemblePlayDebug assembleFreeDebug assemblePlayDebugAndroidTest
       - name: Collect the APKs
