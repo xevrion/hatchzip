@@ -620,7 +620,7 @@ It works in batches sized to the free space:
 
 1. A batch of files is compressed into `old-site.zip.hatchzip-packing` and flushed to disk.
 2. Every entry of the batch is read back from the archive, decoded, and compared byte for byte with its file, read again.
-3. The journal `old-site.zip.hatchzip-pack` records the batch and is flushed.
+3. The journal `old-site.zip.hatchzip-pack` records the batch and is flushed. Each batch is appended to it rather than rewriting it, so its writes stay small however many files the folder holds.
 4. Only then are the batch's files removed, each only if it is still the file that was compared.
 
 When everything is packed, the index is written and read back, the archive gets its name, and the folders left empty are removed. After `Ctrl+C`, a crash or a full disk, run the same command again: it resumes from the journal, and compares every file an interrupted batch had not yet removed with the archive before removing it. Do not delete the two `old-site.zip.hatchzip-pack*` files while a pack is incomplete; the one ending in `-packing` holds the files already removed. `pack --restore old-site.zip` stops instead: the archive is completed with what was packed so far and extracted in place back into the folder. The folder is yours and may be in use meanwhile, so the restore never deletes or writes over a file it finds there unless that file holds exactly the bytes the archive holds for that name. A file that changed after it was packed, or that was put there since, keeps its name, and the archive's copy comes back next to it with a number added, as `report (2).pdf`. This holds when the restore is interrupted and run again, however much later.
