@@ -1017,7 +1017,10 @@ fn no_restart_points(block: &BlockRestarts) -> String {
     let unsearched = |why: &str| format!("was not searched for restart points: {why}");
     match Why::of(&block.restarts) {
         Some(Why::Lzma) => "has no restart points: LZMA data has none".into(),
-        Some(Why::Filter) => unsearched("a filter sits in front of its LZMA2 data"),
+        Some(Why::Filter) => unsearched(&format!(
+            "a filter in {} sits in front of its LZMA2 data that a restart cannot carry",
+            block.method
+        )),
         Some(Why::Bcj2) => unsearched("it uses BCJ2"),
         Some(Why::Encrypted) => unsearched("it is encrypted"),
         Some(Why::OtherMethod) => unsearched(&format!("it uses {}", block.method)),
@@ -1379,7 +1382,7 @@ fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
             });
         }
     }
-    if let Err(e) = verify(&job, false) {
+    if let Err(e) = verify(&job, false, "Verifying") {
         eprintln!("{ERROR}error:{ERROR:#} {e:#}");
         parts_to_get_again(&e);
         return Ok(EXIT_DAMAGED);
@@ -2779,17 +2782,7 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
 /// never with `--quiet`, in CI, with `HATCHZIP_NO_SUPPORT=1`, or when
 /// standard error goes to a file or a pipe, so scripts never see it.
 fn thank(freed: u64) {
-    let off = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
-    // Debug builds let the tests stand in for a terminal; release builds
-    // always ask the real one.
-    let terminal = io::stderr().is_terminal()
-        || (cfg!(debug_assertions) && off("HATCHZIP_TEST_STDERR_IS_TERMINAL"));
-    if QUIET.load(Ordering::Relaxed)
-        || !terminal
-        || off("CI")
-        || off("HATCHZIP_NO_SUPPORT")
-        || !hatchzip_core::support::claim(freed)
-    {
+    if !for_a_person() || env_on("HATCHZIP_NO_SUPPORT") || !hatchzip_core::support::claim(freed) {
         return;
     }
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"]
@@ -2801,6 +2794,42 @@ fn thank(freed: u64) {
         human(freed),
         hatchzip_core::support::page(&language, "cli")
     );
+}
+
+fn env_on(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// A person reads standard error: not `--quiet`, not CI, and not a file or
+/// a pipe, so scripts never see what is said only to people.
+fn for_a_person() -> bool {
+    // Debug builds let the tests stand in for a terminal; release builds
+    // always ask the real one.
+    let terminal = io::stderr().is_terminal()
+        || (cfg!(debug_assertions) && env_on("HATCHZIP_TEST_STDERR_IS_TERMINAL"));
+    !QUIET.load(Ordering::Relaxed) && terminal && !env_on("CI")
+}
+
+/// Before the first extraction that removes its archive, two lines on what
+/// happens if the computer stops halfway, once ever (a record in the state
+/// folder, written once the run has started), and only for a person at a
+/// terminal, as [`thank`]. Says whether it printed it.
+fn safety_note() -> bool {
+    if !for_a_person() || !hatchzip_core::support::safety_note_due() {
+        return false;
+    }
+    eprintln!(
+        "{DIM}Archive data is deleted only after what was extracted from it is on disk and read \
+         back. If the computer crashes or loses power, run the same command again to \
+         continue.{DIM:#}"
+    );
+    eprintln!(
+        "{DIM}To stop for good, `hatchzip restore` on the same archive turns what is left back \
+         into a normal archive in most cases. When it can't, partway through a compressed tar, \
+         a 7z solid block or a large file, it says so before changing anything, and the \
+         extraction has to be finished. Shown once: https://hatchzip.dev/#crash{DIM:#}"
+    );
+    true
 }
 
 /// What the nested phase did when one archive stopped it. The command that
@@ -2969,6 +2998,9 @@ fn extract(
     let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
     let (state, paths) = open(archive, output, only.as_deref(), true, secret, volumes)?;
     let mut kept: Vec<PathBuf> = Vec::new();
+    // With --verify-first the bar fills twice, so each pass is named and
+    // the second doesn't read as a restart (issue #154).
+    let mut checked_first = false;
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
             skip_sha256_note(opts, None);
@@ -3140,15 +3172,17 @@ fn extract(
                 }
                 None => {}
             }
-            if opts.verify_first
-                && let Err(e) = verify(&job, opts.skip_damaged)
-            {
-                eprintln!("{ERROR}error:{ERROR:#} {e:#}");
-                parts_to_get_again(&e);
-                return Ok(Ended::Stopped {
-                    code: EXIT_DAMAGED,
-                    saved: false,
-                });
+            if opts.verify_first {
+                if let Err(e) = verify(&job, opts.skip_damaged, "Step 1/2 checking") {
+                    eprintln!("{ERROR}error:{ERROR:#} {e:#}");
+                    parts_to_get_again(&e);
+                    return Ok(Ended::Stopped {
+                        code: EXIT_DAMAGED,
+                        saved: false,
+                    });
+                }
+                say!("{GOOD}Archive checked.{GOOD:#} Nothing was changed. Step 2 extracts it.");
+                checked_first = true;
             }
             match check_sfv(&job.storage) {
                 Ok(Some(sfv)) => {
@@ -3168,6 +3202,7 @@ fn extract(
                     });
                 }
             }
+            let noted = !opts.keep && safety_note();
             // Nothing is removed when the archive is kept, so there is
             // nothing to confirm.
             if !opts.yes && !opts.keep {
@@ -3185,6 +3220,9 @@ fn extract(
             let replace =
                 (opts.replace || opts.skip_existing || opts.keep_both).then_some(&choices);
             let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            if noted {
+                hatchzip_core::support::safety_note_seen();
+            }
             if opts.skip_damaged
                 && let Err(e) = session::skip_damaged(&mut job, &mut journal, &paths)
             {
@@ -3203,7 +3241,14 @@ fn extract(
     // What the run frees by the end, for the thank-you line. A kept
     // archive frees nothing.
     let freed = if keep { 0 } else { job.storage.original_len() };
-    let bar = progress_bar(journal.total_size, "Extracting");
+    let bar = progress_bar(
+        journal.total_size,
+        if checked_first {
+            "Step 2/2 extracting"
+        } else {
+            "Extracting"
+        },
+    );
     bar.set_position(journal.total_size.saturating_sub(job.remaining_size()));
     if !keep {
         bar.set_message(format!("archive: {}", human(journal.committed_len)));
@@ -3331,8 +3376,8 @@ fn extract(
 /// damage the run is going to go past is listed instead of refused, so the
 /// person sees it before confirming; anything the run would stop at is still
 /// an error here.
-fn verify(job: &Job, skip_damaged: bool) -> Result<()> {
-    let bar = progress_bar(job.remaining_size(), "Verifying");
+fn verify(job: &Job, skip_damaged: bool, prefix: &'static str) -> Result<()> {
+    let bar = progress_bar(job.remaining_size(), prefix);
     let b = bar.clone();
     let result = if skip_damaged {
         job.verify_skipping(&move |n| b.inc(n))
@@ -3370,33 +3415,37 @@ fn parts_to_get_again(e: &anyhow::Error) {
     let Some(found) = e.chain().find_map(|c| c.downcast_ref::<DamageFound>()) else {
         return;
     };
-    if found.parts.is_empty() {
-        return;
+    let located = &found.parts;
+    if located.iter().any(DamagedParts::whole_set) {
+        eprintln!(
+            "The damaged data could be in any part of the set. Download the whole set again. \
+             Nothing was modified."
+        );
+    } else if !located.is_empty() {
+        let named: Vec<String> = located
+            .iter()
+            .map(|p| match p.names.as_slice() {
+                [one] => one.clone(),
+                [first, .., last] => format!("one of {first} to {last}"),
+                [] => String::new(),
+            })
+            .collect();
+        eprintln!("Damaged parts: {}.", named.join(", "));
+        let files: usize = located.iter().map(|p| p.names.len()).sum();
+        let span = if located.iter().all(|p| p.pinned()) {
+            ""
+        } else {
+            " Where the damaged data reaches across several parts, get each of them."
+        };
+        let (what, it, copy) = match files {
+            1 => ("that part", "it", "copy"),
+            _ => ("those parts", "them", "copies"),
+        };
+        eprintln!(
+            "Download {what} again, put {it} in place of the damaged {copy}, and run this again; \
+             the other parts can stay.{span} Nothing was modified."
+        );
     }
-    let named: Vec<String> = found
-        .parts
-        .iter()
-        .map(|p| match p.names.as_slice() {
-            [one] => one.clone(),
-            [first, .., last] => format!("one of {first} to {last}"),
-            [] => String::new(),
-        })
-        .collect();
-    eprintln!("Damaged parts: {}.", named.join(", "));
-    let files: usize = found.parts.iter().map(|p| p.names.len()).sum();
-    let span = if found.parts.iter().all(DamagedParts::pinned) {
-        ""
-    } else {
-        " Where the damaged data reaches across several parts, get each of them."
-    };
-    let (what, it, copy) = match files {
-        1 => ("that part", "it", "copy"),
-        _ => ("those parts", "them", "copies"),
-    };
-    eprintln!(
-        "Download {what} again, put {it} in place of the damaged {copy}, and run this again; the \
-         other parts can stay.{span} Nothing was modified."
-    );
 }
 
 /// After an extraction stopped at damage in a split set: where the damage
@@ -3404,15 +3453,22 @@ fn parts_to_get_again(e: &anyhow::Error) {
 /// resume only goes on with the parts the extraction began with, so a new
 /// copy can't be put in its place once the archive is being cut.
 fn damaged_part_kept(parts: &DamagedParts, keep: bool) {
-    let (where_, it) = match parts.pinned() {
-        true => (
+    let (where_, it) = if parts.whole_set() {
+        (
+            "The damaged data could be in any part of the set. None of them was removed."
+                .to_string(),
+            "them",
+        )
+    } else if parts.pinned() {
+        (
             format!(
                 "The damaged data is in part {} of {}, {}, which was not removed.",
                 parts.first, parts.of, parts.names[0]
             ),
             "it",
-        ),
-        false => (
+        )
+    } else {
+        (
             format!(
                 "The damaged data is in parts {} to {} of {}, {} to {}, and which of them holds \
                  it cannot be told. None of them was removed.",
@@ -3423,7 +3479,7 @@ fn damaged_part_kept(parts: &DamagedParts, keep: bool) {
                 parts.names[parts.names.len() - 1]
             ),
             "them",
-        ),
+        )
     };
     let swap = match keep {
         true => String::new(),

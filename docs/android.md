@@ -110,11 +110,11 @@ The application ID is `dev.hatchzip.app`, next to the probe's `dev.hatchzip.prob
 
 ### Grants and their release
 
-Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps one grant per unfinished run, two when the person chose its output folder, and none otherwise:
+Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps one grant per unfinished run, two when the person chose its output folder, one per archive a queue has not finished, and none otherwise:
 
 - A grant is released (`releasePersistableUriPermission`) when its run ends: finished, restored, or abandoned by the person.
-- On every start the app compares `persistedUriPermissions` with its run records and releases any grant no record names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
-- Milestone 1 allows one run at a time, so the app holds at most two grants: the document's, or for a split set its folder's, and the output folder's when one was chosen.
+- On every start the app compares `persistedUriPermissions` with its run records and the saved queue, and releases any grant neither names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
+- One run goes at a time. Without a queue the app holds at most two grants: the document's, or for a split set its folder's, and the output folder's when one was chosen. A queue holds one per archive left in it, and never takes more than leave the app at 500 in all ([Queue](#queue)).
 - A grant a screen or the watched run is using, which the engine's run records can't show yet, is counted in `GrantsInUse`, and nothing releases it while the count is above zero.
 
 ### Output folder
@@ -156,6 +156,18 @@ A split set (`game.7z.001`, `game.7z.002`, ..., `game.zip.001`, ..., or a split 
 6. The tree grant is released when the run ends (finished, restored, or dropped), unless another recorded run names the same folder: two sets in one folder share its grant (`releaseUnlessARunHolds`).
 
 A split set extracted in place is not restored: its emptied volumes are gone, and a split ZIP's index would need a new file in the folder. Restore says so and the run can be continued or dropped. A split set extracted while kept is dropped as a single kept archive is.
+
+### Queue
+
+Several archives picked at once (`OpenMultipleDocuments`) or shared at once (`ACTION_SEND_MULTIPLE`) make a queue (`Queue.kt`, `QueueController.kt`). Starting a queue of more than one archive is HatchZip Pro (`ProFeature.Batch`); one archive goes to the Check screen as before, and continuing a paused queue is never locked.
+
+1. Picking takes a persisted grant on each document without opening it (`DocumentOpener.hold`). A document another app shared without a persistable grant is kept on a one-time grant and opened read only, so its archive is kept. Grants already held are counted first, and archives past 500 in all are left out of the queue and counted on the Queue screen, so a queue never pushes an unfinished run's grant out of Android's 512.
+2. The Queue screen lists them. Extract starts the foreground service, then each archive in turn goes through what the Check screen does, without asking anything: open, plan into `Download/HatchZip/<name>`, and start only if it fits. An archive that is not an archive by name, one volume of a split set, encrypted, refused by the engine, or bigger than the free space is skipped with the reason, and the next one starts.
+3. Each run is an ordinary run: `RunController` watches it, deletes the emptied archive and settles it. The queue waits for it to settle before it opens the next. A run that fails is skipped and stays on the Start screen to continue or restore, with its grant.
+4. One notification for the whole queue, with "3 of 12" as its subtext and Pause. A queue's runs post no end notification each; the queue posts one when its last archive has ended.
+5. Pause, Android's 6 hour limit and a refused service pause the queue with its run, at the run's batch boundary. Continue goes on with that same run (the item records its run ID), then the rest. The check that the queue still goes and no other run does is made under the same lock as Pause and Stop, right before the engine starts a run, so a pause while the next archive is opened or planned starts nothing; Stop waits until that archive is let go. The lock is held for that check only, never across the engine's start, which reads the archive again: Pause comes from the main thread. A pause during the start pauses the new run as soon as it is adopted.
+6. The queue is written to `queue.json` in the no-backup folder after every change, with the reason for every skip. After the process dies or the phone restarts, it comes back paused, never going on unseen, and the boot notice is posted for it too. A run of the queue continued, restored or dropped from the Start screen meanwhile is not started again: its item says so.
+7. Stop queue (paused) and Done (finished) let go of the archives that never started, with their grants.
 
 ## Journal, state and lock
 
@@ -424,7 +436,7 @@ Out:
 
 - RAR.
 - "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
-- Extracting several archives at once.
+- Extracting several archives at once, added after milestone 1 as a [queue](#queue) (Pro).
 - Google Play and F-Droid.
 
 ## Milestone 2: Pack
