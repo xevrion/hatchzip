@@ -1020,7 +1020,7 @@ fn no_restart_points(block: &BlockRestarts) -> String {
             "a filter in {} sits in front of its LZMA2 data that a restart cannot carry",
             block.method
         )),
-        Some(Why::Bcj2) => unsearched("it uses BCJ2"),
+        Some(Why::Bcj2) => unsearched("it uses BCJ2 in a chain other than the one 7-Zip writes"),
         Some(Why::Encrypted) => unsearched("it is encrypted"),
         Some(Why::OtherMethod) => unsearched(&format!("it uses {}", block.method)),
         // All that is known: the bytes did not read as the header says they

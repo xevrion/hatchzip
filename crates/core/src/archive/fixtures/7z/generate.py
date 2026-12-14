@@ -117,6 +117,25 @@ def x86_jcc_code(length, seed):
     return bytes(out[:length])
 
 
+def x86_repeating_code(length):
+    """Code that repeats with calls and jumps to the same few absolute
+    addresses, which BCJ2 turns into identical CALL and JUMP entries: large,
+    as a block must be to be streamed, but compressing to little."""
+    out = bytearray()
+    targets = [0x1000 * i for i in range(1, 9)]
+    i = 0
+    while len(out) < length:
+        out += b"\x55\x48\x89\xe5\x48\x83\xec\x20"
+        rel = (targets[i % 8] - (len(out) + 5)) & 0xFFFFFFFF
+        out += b"\xe8" + rel.to_bytes(4, "little")
+        out += b"\x31\xc0\x0f\x1f\x40\x00"
+        rel = (targets[(i + 3) % 8] - (len(out) + 6)) & 0xFFFFFFFF
+        out += b"\x0f\x84" + rel.to_bytes(4, "little")
+        out += b"\x48\x8b\x45\xf8\xc9\xc3"
+        i += 1
+    return bytes(out[:length])
+
+
 def arm64_code(length, seed):
     """The same in ARM64: BL and ADRP among other instructions."""
     x = seed
@@ -214,6 +233,11 @@ make("bcj2-resets.7z", {"game/tool.exe": x86_jcc_code(200_000, 32), "game/notes.
 make("bcj2-link.7z", {"game/tool.exe": x86_jcc_code(200_000, 34)},
      "-snl", "-m0=BCJ2", "-m1=LZMA2:d=64k:c=64k", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
      "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4", links={"game/link": "tool.exe"})
+# A BCJ2 block large enough for crates/cli/tests/sevenz_stream.rs to stream
+# with its 1 MiB step, with a dictionary reset every 1 MiB of MAIN.
+make("bcj2-stream.7z", {"game/tool.exe": x86_repeating_code(3 << 20), "game/notes.txt": text(200_000, 35)},
+     "-m0=BCJ2", "-m1=LZMA2:d=1m:c=1m", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
+     "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4")
 # 256 MiB of zeros, more than a block may hold in memory while it is decoded
 # on several threads (crates/core/tests/sevenz_memory.rs).
 ZEROS = {"game/zeros.bin": bytes(256 << 20)}

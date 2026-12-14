@@ -318,6 +318,74 @@ fn a_block_with_a_filter_survives_crashes_at_its_points() {
     }
 }
 
+/// A BCJ2 block, which 7-Zip's Ultra level gives executables, is streamed
+/// too: MAIN is freed behind each restart point, while CALL, JUMP and RC
+/// stay until the block commits and are read again on a resume. The block
+/// is made by 7-Zip (`bcj2-stream.7z` in the core's 7z fixtures; its writer
+/// here has no BCJ2), and what it holds is what sevenz-rust2's own decode
+/// gives.
+#[test]
+fn a_bcj2_block_survives_crashes_at_its_points() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/archive/fixtures/7z/bcj2-stream.7z");
+    let mut files = Files::new();
+    sevenz_rust2::ArchiveReader::open(&fixture, sevenz_rust2::Password::empty())
+        .unwrap()
+        .for_each_entries(|entry, data| {
+            if !entry.is_directory() {
+                let mut bytes = Vec::new();
+                data.read_to_end(&mut bytes)?;
+                files.insert(entry.name().to_string(), bytes);
+            }
+            Ok(true)
+        })
+        .unwrap();
+    assert!(files["game/tool.exe"].len() > 3_000_000);
+
+    for after in ["0", "1"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("bcj2.7z");
+        fs::copy(&fixture, &archive).unwrap();
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let what = format!("bcj2 after {after}");
+        let check = check_json(&archive, &stream_env(&[]));
+        let blocks = check["solid_blocks"].as_array().unwrap();
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b["restart_points"].as_u64() > Some(0)),
+            "{what}: {check}"
+        );
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ]),
+        );
+        assert!(!crashed.status.success(), "{what} should have crashed");
+        check_crashed(&archive, &original, true, &what);
+        // The point holds the BCJ2 decoder's state, tagged 0xB2.
+        let window = &journal(&archive)["resume"]["stream"]["window"];
+        assert!(
+            window.as_str().is_some_and(|w| w.starts_with("b2")),
+            "{what}: {window}"
+        );
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        for (name, data) in &files {
+            let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{what}: {name}: {e}"));
+            assert!(
+                got == *data,
+                "{what}: {name} differs from sevenz-rust2's decode"
+            );
+        }
+        assert_consumed(&archive);
+    }
+}
+
 /// The verify pass, the commit of the streamed block and the commit of the
 /// block after it are crash points too.
 #[test]

@@ -64,6 +64,11 @@ pub trait SolidStream: Send + Sync {
     fn verified(&self) -> bool {
         true
     }
+    /// The first archive byte a walk's points may free, if not the unit's
+    /// start: what lies before it is freed only when the unit commits.
+    fn punch_floor(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The walk a [`SolidStream`] produces: the tar's events and, at the
@@ -686,7 +691,8 @@ pub enum Unmapped {
     /// A filter sits in front of the LZMA2 data that a restart cannot
     /// carry: RISC-V, a BCJ filter given a start offset, or more than one.
     Filter,
-    /// BCJ2 reads four packed streams at once.
+    /// BCJ2 in a chain other than 7-Zip's: BCJ2 fed by LZMA2 (MAIN), two
+    /// LZMA coders and a stored stream, which is searched as MAIN.
     Bcj2,
     Encrypted,
     /// Any other method, such as PPMd or Bzip2.

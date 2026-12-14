@@ -583,6 +583,7 @@ impl<R: Read + Seek> Walker<R> {
     /// Decodes `block` from its start, or from the point `from` names. A
     /// resume point that does not match the block is refused before
     /// anything is read.
+    #[cfg(test)]
     pub(super) fn new(reader: R, block: Block, from: Option<&Resume>) -> Result<Self> {
         Self::with_sides(reader, None, block, from)
     }
@@ -1195,21 +1196,25 @@ pub(super) fn first_left<'a>(
     Err(mismatch())
 }
 
-/// What a walk measures, as `walk_scan` counts it for a compressed tar but
-/// with packed bytes counted from `began`, where the walk started: for
-/// tests to check [`Block::profile`] against the walk's own events.
-#[cfg(test)]
-pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u64, i128, u64) {
+/// What a walk measures to its end, as `walk_scan` counts it for a
+/// compressed tar but with packed bytes counted from `began`, where the
+/// walk started and the first punch would start. A BCJ2 block's profile is
+/// this, since where its points fall in the output takes decoding to know;
+/// tests check [`Block::profile`] against it.
+pub(super) fn profile_of(w: &mut dyn SolidWalker, began: u64) -> Result<Profile> {
     let mut p = Profile::default();
     let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
     loop {
-        match w.next(70_000).unwrap() {
+        match w.next(BUF)? {
             Event::Entry { item, .. } if item.kind == Kind::File => size = item.size,
             Event::Entry { item, .. } => p.links += item.size.next_multiple_of(4096),
             Event::Data(d) => out += d.len() as u64,
             Event::FileEnd => out += size.next_multiple_of(4096) - size,
             Event::Point => {
-                let consumed = w.point_byte().unwrap() - began;
+                let consumed = w
+                    .point_byte()
+                    .ok_or_else(|| anyhow!("the 7z block's walk stopped outside a point"))?
+                    .saturating_sub(began);
                 p.lead = p.lead.max(out as i128 - consumed as i128);
                 p.gap = p.gap.max(out - last);
                 last = out;
@@ -1217,7 +1222,27 @@ pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u6
             Event::End => break,
         }
     }
-    (out, p.links, p.lead, p.gap.max(out - last))
+    p.gap = p.gap.max(out - last);
+    p.files = out;
+    Ok(p)
+}
+
+/// [`profile_of`] as the tests compare it.
+#[cfg(test)]
+pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u64, i128, u64) {
+    profile_of(w, began).unwrap().key()
+}
+
+/// Where in a block's LZMA2 stream the resume point `r` lies: its output
+/// offset, or for a BCJ2 block (`bcj2`), the offset in MAIN its `window`
+/// records. `None` if a BCJ2 point's window does not read as one.
+pub(super) fn lzma2_offset(r: &Resume, bcj2: bool) -> Option<u64> {
+    let s = point_of(r).ok()?;
+    if !bcj2 {
+        return Some(s.tar_pos);
+    }
+    let p = Bcj2Point::decode(&s.window)?;
+    (p.output == s.tar_pos && Bcj2::resume(&p.state).is_ok()).then_some(p.main)
 }
 
 #[cfg(test)]

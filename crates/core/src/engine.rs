@@ -2126,10 +2126,16 @@ impl Job {
             None => (p.files + p.links).saturating_add(more),
         } as i128;
         // Assumed punched already, as for a single streamed file. The
-        // unit's own bytes start at its start, not at the archive's.
-        let freed =
-            self.resumed(i)
-                .map_or(0, |r| (r.bit / 8).saturating_sub(self.units[i].start)) as i128;
+        // unit's own bytes start at its start, not at the archive's, and
+        // its punches where the stream says they may.
+        let floor = self
+            .solid_of(i)
+            .and_then(|s| s.punch_floor())
+            .unwrap_or(self.units[i].start)
+            .max(self.units[i].start);
+        let freed = self
+            .resumed(i)
+            .map_or(0, |r| (r.bit / 8).saturating_sub(floor)) as i128;
         let net = if reclaims {
             out_left - (span - freed)
         } else {
@@ -4505,8 +4511,11 @@ impl Run<'_> {
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
-        let profile = match self.job.solid_of(i) {
-            Some(s) => s.profile().clone(),
+        let (profile, floor) = match self.job.solid_of(i) {
+            Some(s) => (
+                s.profile().clone(),
+                s.punch_floor().unwrap_or(unit).max(unit),
+            ),
             None => bail!("the archive is not a compressed stream"),
         };
         let mut left = match self.job.only {
@@ -4518,8 +4527,9 @@ impl Run<'_> {
         // This run hasn't punched anything yet. Its first punch starts at the
         // unit's start (0 for a compressed tar, which is the whole archive),
         // in case the last run stopped between journaling a point and
-        // punching up to it.
-        let mut punched = unit;
+        // punching up to it; or further in, where the stream says what lies
+        // before is freed only when the unit commits.
+        let mut punched = floor;
         let mut since_point = 0u64;
         let mut checked = 0u64;
         let mut open: Option<Open> = None;
@@ -4811,7 +4821,7 @@ impl Run<'_> {
                         &mut dirs,
                         out,
                         punching,
-                        &mut punched,
+                        (&mut punched, floor),
                         &written,
                         end,
                     ) {
@@ -4868,7 +4878,7 @@ impl Run<'_> {
         dirs: &mut HashSet<PathBuf>,
         out: &Path,
         punching: Option<Punch>,
-        punched: &mut u64,
+        (punched, floor): (&mut u64, u64),
         written: &[Written],
         unit_end: u64,
     ) -> Result<Option<Punch>> {
@@ -4908,7 +4918,8 @@ impl Run<'_> {
         read_back(written, self.checking(out), false)?;
 
         let byte = point.bit / 8;
-        let start = point.unit;
+        // Where the unit's punches may start: its start, or further in.
+        let start = floor;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
         self.note_held()?;
