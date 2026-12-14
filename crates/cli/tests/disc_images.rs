@@ -70,6 +70,8 @@ struct Iso {
     mbr: bool,
     appended: usize,
     associated: bool,
+    /// Every file record gets a file unit size, as interleaved files have.
+    interleaved: bool,
 }
 
 /// One directory record. `extent` is a sector number.
@@ -175,7 +177,11 @@ fn iso_of(files: &Files, opts: Iso) -> Vec<u8> {
             let (extent, size) = at(&path, is_dir);
             let flags = if is_dir { 2 } else { 0 };
             let su = if joliet_tree { Vec::new() } else { su(false) };
-            rs.push(record(extent, size, flags, &name, &su));
+            let mut r = record(extent, size, flags, &name, &su);
+            if opts.interleaved && !is_dir {
+                r[26] = 1;
+            }
+            rs.push(r);
         }
         rs
     };
@@ -321,7 +327,14 @@ fn fid(chars: u8, name: &[u8], block: u32, location: u32) -> Vec<u8> {
 }
 
 /// A file entry: a folder (4) or file (5) whose data is one short extent.
-fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
+/// `embedded` data is kept in the entry itself instead.
+fn file_entry(
+    kind: u8,
+    size: usize,
+    data_block: u32,
+    block: u32,
+    embedded: Option<&[u8]>,
+) -> Vec<u8> {
     let mut e = vec![0u8; SECTOR];
     e[20..22].copy_from_slice(&le16(4));
     e[24..26].copy_from_slice(&le16(1));
@@ -334,12 +347,20 @@ fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
     e[64..72].copy_from_slice(&(size.div_ceil(SECTOR) as u64).to_le_bytes());
     let time = [0x00, 0x10, 0xE8, 0x07, 3, 1, 12, 0, 0, 0, 0, 0];
     e[84..96].copy_from_slice(&time);
-    let ad = if size > 0 { 8 } else { 0 };
+    let ad = match embedded {
+        Some(bytes) => {
+            e[34] = 3;
+            e[176..176 + bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        }
+        None if size > 0 => {
+            e[176..180].copy_from_slice(&le32(size as u32));
+            e[180..184].copy_from_slice(&le32(data_block));
+            8
+        }
+        None => 0,
+    };
     e[172..176].copy_from_slice(&le32(ad as u32));
-    if size > 0 {
-        e[176..180].copy_from_slice(&le32(size as u32));
-        e[180..184].copy_from_slice(&le32(data_block));
-    }
     tag(&mut e, 261, block, 176 + ad - 16);
     e
 }
@@ -348,13 +369,19 @@ fn file_entry(kind: u8, size: usize, data_block: u32, block: u32) -> Vec<u8> {
 /// one physical partition holding the file set, the entries, the folders
 /// and then the data.
 fn udf_of(files: &Files) -> Vec<u8> {
-    udf_with_links(files, &[])
+    udf_at(files, 260, &[], false)
 }
 
 /// [`udf_of`] with symbolic links, each a path and the bytes of its
 /// target. Their data lies after the files', as hdiutil writes it.
 fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    const PARTITION: usize = 260;
+    udf_at(files, 260, links, false)
+}
+
+/// [`udf_with_links`] with its partition at sector `partition`. One starting
+/// below 256 must end there too, past what the anchor needs. With `embed`,
+/// each folder's records lie in its file entry.
+fn udf_at(files: &Files, partition: usize, links: &[(&str, Vec<u8>)], embed: bool) -> Vec<u8> {
     let dirs: Vec<String> = folders_of(files).into_iter().collect();
     let entries: Vec<(String, bool)> = dirs
         .iter()
@@ -387,22 +414,35 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
         dirs.iter().map(|d| (d.clone(), dir_bytes(d, 0))).collect();
     contents.extend(files.iter().map(|(p, d)| (p.clone(), d.clone())));
     contents.extend(links.iter().map(|(p, d)| (p.to_string(), d.clone())));
-    for (path, data) in &contents {
+    for (n, (path, data)) in contents.iter().enumerate() {
+        if embed && n < dirs.len() {
+            data_block.insert(path.clone(), entry_block[path.as_str()]);
+            continue;
+        }
         data_block.insert(path.clone(), next);
         next += data.len().div_ceil(SECTOR) as u32;
     }
     for (path, data) in contents.iter_mut().take(dirs.len()) {
         *data = dir_bytes(path, data_block[path.as_str()]);
+        assert!(
+            !embed || data.len() <= SECTOR - 176,
+            "{path} doesn't fit its entry"
+        );
     }
     let blocks = next as usize;
-    let mut image = vec![0u8; (PARTITION + blocks + 1) * SECTOR];
+    assert!(
+        partition > 256 || partition + blocks <= 256,
+        "data over the anchor"
+    );
+    let last = (partition + blocks).max(257);
+    let mut image = vec![0u8; (last + 1) * SECTOR];
     for (n, id) in [b"BEA01", b"NSR02", b"TEA01"].into_iter().enumerate() {
         put(&mut image, (16 + n) * SECTOR + 1, id);
         put(&mut image, (16 + n) * SECTOR + 6, &[1]);
     }
     let mut pd = vec![0u8; 512];
     pd[22..24].copy_from_slice(&le16(0));
-    pd[188..192].copy_from_slice(&le32(PARTITION as u32));
+    pd[188..192].copy_from_slice(&le32(partition as u32));
     pd[192..196].copy_from_slice(&le32(blocks as u32));
     tag(&mut pd, 5, 32, 512 - 16);
     put(&mut image, 32 * SECTOR, &pd);
@@ -418,7 +458,6 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
     tag(&mut td, 8, 34, 512 - 16);
     put(&mut image, 34 * SECTOR, &td);
     // Anchors at 256 and in the last sector, which 7-Zip expects as well.
-    let last = PARTITION + blocks;
     for location in [256, last] {
         let mut anchor = vec![0u8; 512];
         for at in [16, 24] {
@@ -432,7 +471,7 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
     fsd[400..404].copy_from_slice(&le32(SECTOR as u32));
     fsd[404..408].copy_from_slice(&le32(entry_block[""]));
     tag(&mut fsd, 256, 0, 512 - 16);
-    put(&mut image, PARTITION * SECTOR, &fsd);
+    put(&mut image, partition * SECTOR, &fsd);
     for (path, data) in &contents {
         let is_dir = dirs.contains(path) && !files.contains_key(path);
         let block = entry_block[path.as_str()];
@@ -442,11 +481,15 @@ fn udf_with_links(files: &Files, links: &[(&str, Vec<u8>)]) -> Vec<u8> {
             (_, true) => 12,
             _ => 5,
         };
-        let entry = file_entry(kind, data.len(), data_block[path], block);
-        put(&mut image, (PARTITION + block as usize) * SECTOR, &entry);
+        let embedded = (embed && is_dir).then_some(data.as_slice());
+        let entry = file_entry(kind, data.len(), data_block[path], block, embedded);
+        put(&mut image, (partition + block as usize) * SECTOR, &entry);
+        if embedded.is_some() {
+            continue;
+        }
         put(
             &mut image,
-            (PARTITION + data_block[path] as usize) * SECTOR,
+            (partition + data_block[path] as usize) * SECTOR,
             data,
         );
     }
@@ -532,6 +575,18 @@ fn crash_restore_extract(archive: &Path, files: &Files, after: u32) {
     for p in side_files(archive) {
         assert!(!p.exists(), "{} should be removed", p.display());
     }
+    // A UDF partition ends inside the restored image, or older 7-Zip
+    // finds the image cut short.
+    let image = fs::read(archive).unwrap();
+    let pd = &image[32 * SECTOR..33 * SECTOR];
+    if image[16 * SECTOR + 1..16 * SECTOR + 6] == *b"BEA01" && pd[0] == 5 {
+        let start = u32::from_le_bytes(pd[188..192].try_into().unwrap()) as usize;
+        let blocks = u32::from_le_bytes(pd[192..196].try_into().unwrap()) as usize;
+        assert!(
+            (start + blocks) * SECTOR < image.len(),
+            "after {after}: the partition runs past the restored image"
+        );
+    }
     // 7-Zip, where installed, reads the restored archive as a whole one.
     if let Ok(t) = Command::new("7z").args(["t", a]).output() {
         assert!(
@@ -609,6 +664,16 @@ fn a_udf_image_with_folders_is_restored_at_every_kill_point() {
     for after in 1..4 {
         let tmp = TempDir::new().unwrap();
         let archive = write(tmp.path(), "game.iso", &udf_of(&files));
+        crash_restore_extract(&archive, &files, after);
+    }
+}
+
+#[test]
+fn a_udf_image_with_folders_in_their_entries_is_restored() {
+    let files = disc_files();
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &udf_at(&files, 260, &[], true));
         crash_restore_extract(&archive, &files, after);
     }
 }
@@ -798,4 +863,51 @@ fn a_udf_link_with_no_readable_target_is_refused() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("broken"), "{stderr}");
     assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
+}
+
+#[test]
+fn an_interleaved_file_is_refused_even_kept() {
+    let files = disc_files();
+    let tmp = TempDir::new().unwrap();
+    let opts = Iso {
+        interleaved: true,
+        ..Iso::default()
+    };
+    let bytes = iso_of(&files, opts);
+    let archive = write(tmp.path(), "game.iso", &bytes);
+    let out = tmp.path().join("out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    for keep in [false, true] {
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        let refused = hatchzip(&args, &[]);
+        assert!(!refused.status.success(), "keep {keep}: extracted");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("interleaved"), "{stderr}");
+        assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
+    }
+}
+
+#[test]
+fn a_udf_partition_around_the_anchor_is_refused_in_place() {
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(60_000, 4));
+    files.insert("b.bin".into(), noise(50_000, 5));
+    let tmp = TempDir::new().unwrap();
+    let bytes = udf_at(&files, 40, &[], false);
+    let archive = write(tmp.path(), "game.iso", &bytes);
+    let out = tmp.path().join("out");
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "extracted in place");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("anchor"), "{stderr}");
+    assert!(fs::read(&archive).unwrap() == bytes, "the image changed");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+        &[],
+    ));
+    assert_eq!(files_in(&out), files);
 }

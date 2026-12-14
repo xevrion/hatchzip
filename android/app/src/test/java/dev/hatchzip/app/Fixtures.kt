@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import dev.hatchzip.app.engine.FakeEngine
+import dev.hatchzip.app.ui.OpenFailed
 
 /** Descriptors as numbers with sizes; remembers which were closed. */
 class TestDescriptors : FakeEngine.Descriptors {
@@ -29,6 +30,8 @@ class TestGrants(vararg held: String) : Grants {
     }
 
     override fun holds(uri: String): Boolean = uri in held
+
+    override fun count(): Int = held.size
 }
 
 /** Opens documents as numbered descriptors; a grant taken is added to [grants]. */
@@ -36,7 +39,22 @@ class TestDocumentOpener(private val grants: TestGrants, private val descriptors
     private var nextFd = 100
     val discarded = mutableListOf<PickedArchive>()
 
+    /** Documents that can't be read, as a moved one. */
+    val unreadable = mutableSetOf<String>()
+
+    /** Documents that no longer exist, as an archive deleted once emptied. */
+    val gone = mutableSetOf<String>()
+
+    override fun hold(uri: String): Held {
+        if (uri in unreadable) throw OpenFailed(R.string.open_failed)
+        val taken = if (uri !in grants.held) GRANT_READ_WRITE else 0
+        grants.held += uri
+        return Held(uri, uri.substringAfterLast('/'), persisted = true, grantModesTaken = taken)
+    }
+
     override fun open(uri: String, takeGrant: Boolean, continuing: Boolean): PickedArchive {
+        if (uri in unreadable) throw OpenFailed(R.string.open_failed)
+        if (uri in gone) throw OpenFailed(R.string.open_failed, java.io.FileNotFoundException(uri))
         val fd = nextFd++
         descriptors.sizes[fd] = 100 * MB
         val taken = if (takeGrant && uri !in grants.held) GRANT_READ_WRITE else 0

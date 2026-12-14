@@ -377,9 +377,12 @@ fn flush_drive_cache(folder: &File) -> io::Result<()> {
 
 /// Whether `syncfs` on a file system of this kind writes the batch out to
 /// the drive without asking the drive to empty its own write cache. On ext4,
-/// XFS and Btrfs its `sync_fs` step does; FAT has no such step, and exFAT's
-/// does not always issue one. There a file's `fsync` (`fat_file_fsync`,
-/// `exfat_file_fsync`) ends with a cache flush of the whole device, and so
+/// XFS and Btrfs its `sync_fs` step does. FAT has no such step; exFAT had
+/// one until it was removed, and that one flushed the cache only when it
+/// changed the volume's dirty flag. `syncfs` then only writes and waits
+/// (`sync_filesystem` in `fs/sync.c`). There a file's `fsync`
+/// (`fat_file_fsync`, `exfat_file_fsync`, which folders use as well) ends
+/// with `blkdev_issue_flush`, a cache flush of the whole device, and so
 /// does one of the output folder: once `syncfs` has waited for every write,
 /// that one flush covers the batch, as one per file would.
 #[cfg(target_os = "linux")]

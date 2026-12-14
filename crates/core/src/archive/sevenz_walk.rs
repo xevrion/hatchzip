@@ -1,13 +1,23 @@
-//! Our own decode of a 7z block that is LZMA2 and nothing else, as a
-//! [`SolidWalker`]: from the block's start or from a chunk that resets the
-//! dictionary, the block's output split into its files by the header's
-//! sizes, each file's CRC-32 checked as it ends.
+//! Our own decode of a 7z block that is LZMA2, alone or behind one of the
+//! filters in [`sevenz_filter`], as a [`SolidWalker`]: from the block's
+//! start or from a chunk that resets the dictionary, the block's output
+//! split into its files by the header's sizes, each file's CRC-32 checked
+//! as it ends.
 //!
 //! sevenz-rust2's `BlockDecoder` can only begin at the start of a block, so
 //! a block that restarts in the middle needs a chain of our own. This one
 //! is small because only lzma-rust2's `Lzma2Reader::new` is used, which is
-//! all a fresh decoder needs at a reset chunk: nothing from before it.
+//! all a fresh decoder needs at a reset chunk: nothing from before it. A
+//! filter after it needs its few bytes of state at the point, which the
+//! point saves in its `window`.
+//!
+//! LZMA2's output reaches a point before the filter's does: the filter may
+//! hold the last bytes before it back until it sees what follows. So with a
+//! filter the packed bytes are checked, and the filter's state saved, when
+//! LZMA2's output reaches the point, and the point is handed out when the
+//! filter's output reaches it too.
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +25,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
 
 use super::lzma2;
+use super::sevenz_filter::{self, Decoder};
 use super::targz::{BUF, CodecKind, Event, Profile, StreamPoint, TarAt};
 use super::{Item, Kind, SolidWalker, WrongChecksum};
 use crate::fsutil;
@@ -42,6 +53,8 @@ pub(super) struct Block {
     pub output: u64,
     /// The dictionary size the coder's property byte names.
     pub dict: u32,
+    /// The filter LZMA2's output goes through, if any.
+    pub filter: Option<sevenz_filter::Kind>,
     /// The stream's restart points, from [`lzma2::map`].
     pub points: Vec<lzma2::Point>,
     pub files: Vec<File>,
@@ -287,9 +300,70 @@ pub(super) struct Walker<R: Read> {
     resumed: Option<(u64, u32)>,
     open: Option<Open>,
     next_point: usize,
-    /// The point the last `Point` event stood for.
+    /// The point the last `Point` event stood for, and the filter's state
+    /// there (empty without a filter).
     at: Option<lzma2::Point>,
+    state: Vec<u8>,
     ended: bool,
+    filter: Option<Filter>,
+}
+
+/// A block's filter, and where the LZMA2 output it is given stands.
+struct Filter {
+    decoder: Decoder,
+    /// Offset in the block of the next byte LZMA2 hands the filter.
+    fed: u64,
+    /// The next of the block's points LZMA2's output has to reach.
+    next: usize,
+    /// Points LZMA2's output has reached, checked there, with the filter's
+    /// state at each, waiting for the filter's output to reach them.
+    reached: VecDeque<(lzma2::Point, Vec<u8>)>,
+    input: Vec<u8>,
+}
+
+/// Checks that `decoder` stands exactly at the point `p` of the block that
+/// starts at `start`, before anything past it is read, and records the
+/// packed bytes read since the last point in `sums`, held to `expect` if an
+/// earlier walk said what they were.
+fn reach<R: Read>(
+    decoder: &mut Lzma2Reader<io::Take<Tally<R>>>,
+    start: u64,
+    p: lzma2::Point,
+    sums: &mut Sums,
+    expect: Option<&[(u64, u32)]>,
+    expected: &mut usize,
+) -> Result<()> {
+    let at = start + p.packed;
+    let tally = decoder.inner_mut().get_mut();
+    if tally.pos != at {
+        bail!(
+            "the 7z block's decoder stopped at byte {} of the archive, not at the restart \
+             point at byte {at}",
+            tally.pos
+        );
+    }
+    let sum = std::mem::take(&mut tally.crc).finalize();
+    if let Some(ranges) = expect {
+        if ranges.get(*expected) != Some(&(at, sum)) {
+            return Err(anyhow::Error::new(ReadChanged));
+        }
+        *expected += 1;
+    }
+    // The chunk map says a chunk that resets the dictionary starts
+    // here, but it read the archive separately. The decoder's own read
+    // has to agree, or a resume from here would not decode.
+    // It also has to be where a chunk starts by the walk's own parse of
+    // the headers, in the archive and in the output: a byte inside a
+    // stored chunk's data can be 0x01, and the decoder reads an LZMA
+    // chunk whole before it hands out any of its output, so a map one
+    // byte short in the output still finds the packed position right.
+    // The walk's own output is at the point already.
+    let control = tally.peek().context("reading the 7z block")?;
+    if !tally.chunks.header_begins(at, p.output) || !(control == 0x01 || control >= 0xE0) {
+        return Err(anyhow::Error::new(ReadChanged));
+    }
+    sums.ranges.push((at, sum));
+    Ok(())
 }
 
 impl<R: Read + Seek> Walker<R> {
@@ -329,6 +403,24 @@ impl<R: Read + Seek> Walker<R> {
             }
         }
         let next_point = block.points.partition_point(|p| p.output <= out);
+        let window = match from {
+            Some(r) => &point_of(r)?.window[..],
+            None => &[],
+        };
+        let filter = match block.filter {
+            None if !window.is_empty() => return Err(mismatch()),
+            None => None,
+            Some(kind) => Some(Filter {
+                decoder: match from {
+                    Some(_) => Decoder::resume(kind, out, window).map_err(|_| mismatch())?,
+                    None => Decoder::new(kind),
+                },
+                fed: out,
+                next: next_point,
+                reached: VecDeque::new(),
+                input: vec![0; BUF],
+            }),
+        };
 
         let began = block
             .start
@@ -371,7 +463,9 @@ impl<R: Read + Seek> Walker<R> {
             open: None,
             next_point,
             at: None,
+            state: Vec::new(),
             ended: false,
+            filter,
         })
     }
 
@@ -403,39 +497,106 @@ impl<R: Read + Seek> Walker<R> {
             Some(p) if p.output == self.out => *p,
             _ => return Ok(false),
         };
-        let at = self.block.start + p.packed;
-        let tally = self.decoder.inner_mut().get_mut();
-        if tally.pos != at {
-            bail!(
-                "the 7z block's decoder stopped at byte {} of the archive, not at the restart \
-                 point at byte {at}",
-                tally.pos
-            );
-        }
-        let sum = std::mem::take(&mut tally.crc).finalize();
-        if let Some(ranges) = &self.expect {
-            if ranges.get(self.expected) != Some(&(at, sum)) {
-                return Err(anyhow::Error::new(ReadChanged));
+        match &mut self.filter {
+            // Points inside a link's target are reached and passed over.
+            Some(f) => {
+                while f.reached.front().is_some_and(|(q, _)| q.output < p.output) {
+                    f.reached.pop_front();
+                }
+                match f.reached.pop_front() {
+                    Some((q, state)) if q == p => self.state = state,
+                    _ => bail!(
+                        "the 7z block's filter reached a restart point its LZMA2 data did not"
+                    ),
+                }
             }
-            self.expected += 1;
+            None => reach(
+                &mut self.decoder,
+                self.block.start,
+                p,
+                &mut self.sums,
+                self.expect.as_deref(),
+                &mut self.expected,
+            )?,
         }
-        // The chunk map says a chunk that resets the dictionary starts
-        // here, but it read the archive separately. The decoder's own read
-        // has to agree, or a resume from here would not decode.
-        // It also has to be where a chunk starts by the walk's own parse of
-        // the headers, in the archive and in the output: a byte inside a
-        // stored chunk's data can be 0x01, and the decoder reads an LZMA
-        // chunk whole before it hands out any of its output, so a map one
-        // byte short in the output still finds the packed position right.
-        // The walk's own output is at the point already (`p.output == out`).
-        let control = tally.peek().context("reading the 7z block")?;
-        if !tally.chunks.header_begins(at, p.output) || !(control == 0x01 || control >= 0xE0) {
-            return Err(anyhow::Error::new(ReadChanged));
-        }
-        self.sums.ranges.push((at, sum));
         self.at = Some(p);
         self.next_point += 1;
         Ok(true)
+    }
+
+    /// The block's next bytes of output, as many as fit in `buf` and are
+    /// ready: LZMA2's, through the filter if the block has one. Zero once
+    /// the block ends.
+    fn read_out(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let Some(f) = self.filter.as_mut() else {
+            return self.decoder.read(buf).context("decoding a 7z block");
+        };
+        loop {
+            let n = f.decoder.take(buf);
+            if n > 0 || buf.is_empty() || f.decoder.ended() {
+                return Ok(n);
+            }
+            // LZMA2's output stops at each point, to be checked there.
+            let want = match self.block.points.get(f.next) {
+                Some(p) => clamp(p.output - f.fed).min(f.input.len()),
+                None => f.input.len(),
+            };
+            let got = self
+                .decoder
+                .read(&mut f.input[..want])
+                .context("decoding a 7z block")?;
+            if got == 0 {
+                f.decoder.finish();
+                continue;
+            }
+            f.fed += got as u64;
+            f.decoder.feed(&f.input[..got]);
+            while let Some(&p) = self.block.points.get(f.next).filter(|p| p.output <= f.fed) {
+                f.next += 1;
+                if p.output < f.fed {
+                    continue;
+                }
+                reach(
+                    &mut self.decoder,
+                    self.block.start,
+                    p,
+                    &mut self.sums,
+                    self.expect.as_deref(),
+                    &mut self.expected,
+                )?;
+                // A run resumed here starts its filter from this state, so
+                // that one has to go on exactly as this one does, or the
+                // point is not taken.
+                let state = f.decoder.state();
+                let resumed = Decoder::resume(f.decoder.kind(), p.output, &state)?;
+                if !f.decoder.continues(&resumed) {
+                    bail!(
+                        "the state of the 7z block's filter at byte {} of its output could \
+                         not be saved",
+                        p.output
+                    );
+                }
+                f.reached.push_back((p, state));
+            }
+        }
+    }
+
+    /// Exactly `buf.len()` bytes of the block's output.
+    fn read_exact_out(&mut self, buf: &mut [u8]) -> Result<()> {
+        if self.filter.is_none() {
+            return self.decoder.read_exact(buf).context("decoding a 7z block");
+        }
+        let mut got = 0;
+        while got < buf.len() {
+            match self.read_out(&mut buf[got..])? {
+                0 => {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+                        .context("decoding a 7z block");
+                }
+                n => got += n,
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn next(&mut self, max: usize) -> Result<Event<'_>> {
@@ -457,10 +618,11 @@ impl<R: Read + Seek> Walker<R> {
             if let Some(p) = self.block.points.get(self.next_point) {
                 n = n.min(clamp(p.output - self.out));
             }
-            let n = self
-                .decoder
-                .read(&mut self.buf[..n.max(1)])
-                .context("decoding a 7z block")?;
+            let mut buf = std::mem::take(&mut self.buf);
+            let read = self.read_out(&mut buf[..n.max(1)]);
+            self.buf = buf;
+            let n = read?;
+            let open = self.open.as_mut().expect("checked above");
             if n == 0 {
                 return Err(WrongLength("the 7z block ends before its files do").into());
             }
@@ -473,12 +635,7 @@ impl<R: Read + Seek> Walker<R> {
         if self.next_file == self.block.files.len() {
             if !self.ended {
                 let mut more = [0u8; 1];
-                if self
-                    .decoder
-                    .read(&mut more)
-                    .context("decoding a 7z block")?
-                    != 0
-                {
+                if self.read_out(&mut more)? != 0 {
                     return Err(WrongLength("the 7z block holds more than its files").into());
                 }
                 self.ended = true;
@@ -517,9 +674,7 @@ impl<R: Read + Seek> Walker<R> {
                     );
                 }
                 let mut target = vec![0; item.size as usize];
-                self.decoder
-                    .read_exact(&mut target)
-                    .context("decoding a 7z block")?;
+                self.read_exact_out(&mut target)?;
                 self.out += item.size;
                 let crc = self.block.files[index].crc;
                 if crc.is_some_and(|crc| crc != crc32fast::hash(&target)) {
@@ -585,7 +740,7 @@ impl<R: Read + Seek> Walker<R> {
                 member_start: false,
                 member_crc: 0,
                 member_len: 0,
-                window: Vec::new(),
+                window: self.state.clone(),
                 block: 0,
                 level: None,
                 combined_crc: None,
@@ -760,6 +915,7 @@ mod tests {
             len: stream.len() as u64,
             output: 3000,
             dict: 4096,
+            filter: None,
             points,
             files,
         };
