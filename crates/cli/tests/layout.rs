@@ -1712,3 +1712,43 @@ fn the_android_rules_apply_only_when_forced() {
     assert!(run.status.success(), "{run:?}");
     assert_eq!(fs::read(out.join("a:b.txt")).unwrap(), b"a\n");
 }
+
+/// A newline in an entry name is shown escaped in a refusal, so the message
+/// stays on one line and the rest of the name can't pass for other text.
+/// Windows refuses such a name for its own reason.
+#[cfg(unix)]
+#[test]
+fn refusals_show_a_newline_in_a_name_escaped() {
+    let tmp = TempDir::new().unwrap();
+    let dup_tar = tar_bytes(&[Tar::File("a\nb.txt", b"1"), Tar::File("a\nb.txt", b"2")]);
+    let case_tar = tar_bytes(&[Tar::File("A\nx.txt", b"1"), Tar::File("a\nx.txt", b"2")]);
+    let mut z = ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["a\nb.txt", "a\nx.txt"] {
+        z.start_file(name, stored()).unwrap();
+        z.write_all(b"x").unwrap();
+    }
+    let mut dup_zip = z.finish().unwrap().into_inner();
+    for i in 0..dup_zip.len() - 7 {
+        if &dup_zip[i..i + 7] == b"a\nx.txt" {
+            dup_zip[i..i + 7].copy_from_slice(b"a\nb.txt");
+        }
+    }
+    let dup = "'a\\nb.txt' appears more than once in the archive";
+    let ignore_case = [("HATCHZIP_IGNORE_CASE", "1")];
+    for (name, bytes, env, says) in [
+        ("dup.tar", dup_tar, &[][..], dup),
+        ("dup.zip", dup_zip, &[][..], dup),
+        (
+            "case.tar",
+            case_tar,
+            &ignore_case[..],
+            "'A\\nx.txt' and 'a\\nx.txt' differ only in case",
+        ),
+    ] {
+        let archive = write(tmp.path(), name, bytes);
+        let run = hatchzip(&["check", archive.to_str().unwrap()], env);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name}: {stderr}");
+        assert!(stderr.lines().any(|l| l.contains(says)), "{name}: {stderr}");
+    }
+}

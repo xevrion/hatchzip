@@ -40,6 +40,7 @@ pub use engine::human;
 /// plan rounds every file up to. Public for the command line's tests only.
 #[doc(hidden)]
 pub use fsutil::allocation_unit;
+pub use listing::one_line;
 /// A path as people should read it: without the `\\?\` prefix Windows paths
 /// carry inside the engine.
 pub use platform::shown_path;

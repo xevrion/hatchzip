@@ -14,6 +14,7 @@ use crate::archive::storage::{self, Reads, Storage};
 use crate::engine::Job;
 use crate::fsutil;
 use crate::journal::{HeldIdentity, Journal, Paths, Plan};
+use crate::one_line;
 
 /// Names the folder where extraction and pack records are kept, for a
 /// system with no such folder of its own: Android has none until the app
@@ -555,7 +556,7 @@ pub(crate) fn check_held_own_files(job: &Job, paths: &Paths, out: &Path) -> Resu
             bail!(
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
                  destination. Nothing was modified",
-                item.path.display(),
+                one_line(&item.path),
                 crate::platform::shown_path(&dest)
             );
         }
@@ -1354,8 +1355,8 @@ pub(crate) fn no_links_on_the_way(units: &[Unit], out: &Path) -> Result<()> {
             if fs::symlink_metadata(out.join(parent)).is_ok_and(|m| m.is_symlink()) {
                 bail!(
                     "{} is a link, and '{}' would be extracted through it. Nothing was modified",
-                    out.join(parent).display(),
-                    item.path.display()
+                    one_line(out.join(parent)),
+                    one_line(&item.path)
                 );
             }
         }
@@ -1371,7 +1372,7 @@ pub(crate) fn check_path_lengths(units: &[Unit], out: &Path) -> Result<()> {
             bail!(
                 "'{}' cannot be created in {}: the full path would be longer than this system \
                  allows. The archive was not modified. Extract to a folder with a shorter path",
-                item.path.display(),
+                one_line(&item.path),
                 out.display()
             );
         }
@@ -1554,8 +1555,8 @@ fn check_collisions(job: &Job, out: &Path) -> Result<()> {
                 "{} already exists. HatchZip may write '{}' under that name while extracting and \
                  does not replace a file it did not create. Move it or choose another destination. \
                  Nothing was modified",
-                part.display(),
-                item.path.display()
+                one_line(&part),
+                one_line(&item.path)
             );
         }
         if let Ok(meta) = fs::symlink_metadata(&dest) {
@@ -1645,7 +1646,7 @@ fn check_own_files(job: &Job, out: &Path) -> Result<()> {
             bail!(
                 "'{}' would be extracted onto {}, one of the archive's own files. Choose another \
                  destination. Nothing was modified",
-                item.path.display(),
+                one_line(&item.path),
                 crate::platform::shown_path(&dest)
             );
         }
@@ -2163,8 +2164,8 @@ pub(crate) fn reconcile(
             "{} is a folder, and the archive's file '{}' goes back at that path. A folder is \
              never moved or written over, so nothing more was put back. Move or rename that \
              folder, then run the same command again",
-            out.join(&item.path).display(),
-            item.path.display()
+            one_line(out.join(&item.path)),
+            one_line(&item.path)
         );
     }
     let mut found = crate::replace::found(job, &out);
