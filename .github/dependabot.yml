@@ -36,6 +36,25 @@ updates:
           - minor
           - patch
 
+  # The Android app's Gradle plugins and libraries (android/app). Same
+  # weekly grouping and cooldown as the crates.
+  - package-ecosystem: gradle
+    directory: /android/app
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
   # Actions are pinned to commit SHAs, so this is what keeps those pins current.
   # A new action version waits two weeks, as the workflows' pins do.
   - package-ecosystem: github-actions
