@@ -700,6 +700,11 @@ mod tests {
         let seen = AtomicU64::new(u64::MAX);
         let ran = run(2, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), false, false, false)?;
+            // A send or `done` that fails says only that the writer let go
+            // of the file's channel; the chunks queued in it may still be
+            // dropping on the writer's thread. So the count is read once the
+            // writer is done with the file, whichever way the file ended.
+            let finished = std::mem::replace(&mut file.finished, mpsc::sync_channel(1).1);
             // A send after the writer failed returns its failure.
             let mut met = false;
             for _ in 0..3 {
@@ -708,10 +713,10 @@ mod tests {
                     break;
                 }
             }
-            match file.done() {
-                Ok(finished) => finished.wait(),
-                Err(_) => met = true,
+            if file.done().is_err() {
+                met = true;
             }
+            Finished(finished).wait();
             seen.store(pool.in_flight(), Ordering::Relaxed);
             Ok(met)
         });

@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
@@ -33,9 +33,12 @@ pub fn available_space(path: &Path) -> Result<u64> {
 /// waits, and a look that lands between the truncate and the write finds it
 /// empty. Taking the real disk's free space then let a waiting run go on,
 /// or a plan fit, at a random moment, so it reads again until the file
-/// holds a number.
+/// holds a number. The limit is time, not tries: on a loaded Linux CI
+/// runner a rewrite kept the file empty through a second's worth of tries.
+/// Only a file left empty or holding something else for half a minute is
+/// an error.
 fn free_file(file: &Path) -> Result<u64> {
-    let mut tries = 0;
+    let start = Instant::now();
     loop {
         if let Some(free) = fs::read_to_string(file)
             .ok()
@@ -43,8 +46,7 @@ fn free_file(file: &Path) -> Result<u64> {
         {
             return Ok(free);
         }
-        tries += 1;
-        if tries == 1000 {
+        if start.elapsed() > Duration::from_secs(30) {
             anyhow::bail!("no free space in {}", file.display());
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -808,6 +810,24 @@ mod tests {
             assert!(free <= 1, "{free}");
         }
         done.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+    }
+
+    /// A rewrite that stalls between its truncate and its write for longer
+    /// than a second, as one did on a loaded CI runner, is waited out.
+    #[test]
+    fn a_rewrite_that_stalls_is_waited_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("free");
+        fs::write(&file, "").unwrap();
+        let writer = {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                fs::write(&file, "7").unwrap();
+            })
+        };
+        assert_eq!(free_file(&file).unwrap(), 7);
         writer.join().unwrap();
     }
 }
