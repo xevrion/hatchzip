@@ -1130,30 +1130,45 @@ struct SevenZWorker<'a> {
 }
 
 impl SevenZWorker<'_> {
-    /// The threads `unit`'s block is decoded on. lzma-rust2's LZMA2 decoder
-    /// on several threads reads on and decodes ahead of what it hands out
-    /// for as long as its threads keep up, and holds all of it: a block of
-    /// 256 MiB of zeros, written by 7-Zip on 4 threads with a dictionary
-    /// reset every 4 MiB, took 415 MB, and a run of output between two
-    /// resets, all of a block written on one thread, is decoded whole into
-    /// memory before any of it is handed out. So only a block whose packed and decoded bytes,
-    /// times the blocks decoded at once, fit in
-    /// `platform::DECODE_AHEAD_BYTES` gets several; a larger one is decoded
-    /// on one thread, which holds its dictionary and a buffer.
+    /// The threads `unit`'s block is decoded on: see [`decode_threads`].
     fn threads_for(&self, unit: &Unit) -> u32 {
-        if self.threads < 2 {
-            return self.threads;
-        }
-        let at_once = (crate::engine::cores() / self.threads as usize).max(1) as u64;
         let held = unit
             .size()
-            .saturating_add(self.fmt.packed_len(unit.key).unwrap_or(u64::MAX))
-            .saturating_mul(at_once);
-        if held <= crate::platform::DECODE_AHEAD_BYTES {
-            self.threads
-        } else {
-            1
-        }
+            .saturating_add(self.fmt.packed_len(unit.key).unwrap_or(u64::MAX));
+        decode_threads(
+            self.threads,
+            crate::engine::cores(),
+            self.fmt.archive.blocks.len(),
+            held,
+            crate::platform::DECODE_AHEAD_BYTES,
+        )
+    }
+}
+
+/// How many of `threads` a block whose packed and decoded bytes add up to
+/// `held` is decoded on. lzma-rust2's LZMA2 decoder on several threads reads
+/// on and decodes ahead of what it hands out for as long as its threads keep
+/// up, and holds all of it: a block of 256 MiB of zeros, written by 7-Zip on
+/// 4 threads with a dictionary reset every 4 MiB, took 420 MB, and a run of
+/// output between two resets, all of a block written on one thread, is
+/// decoded whole into memory before any of it is handed out. So only a block
+/// that fits in `budget` together with the others decoded at the same time
+/// gets several; a larger one is decoded on one thread, which holds its
+/// dictionary and a buffer.
+///
+/// A run that gives each unit `threads` of `cores` decodes at most
+/// `cores / threads` units at once, and at most `blocks` of them hold data:
+/// the unit of folders and empty files the engine also counts decodes
+/// nothing.
+fn decode_threads(threads: u32, cores: usize, blocks: usize, held: u64, budget: u64) -> u32 {
+    if threads < 2 {
+        return threads;
+    }
+    let at_once = (cores / threads as usize).clamp(1, blocks.max(1)) as u64;
+    if held.saturating_mul(at_once) <= budget {
+        threads
+    } else {
+        1
     }
 }
 
@@ -1382,6 +1397,22 @@ mod tests {
 
     use super::super::sevenz_walk;
     use super::*;
+
+    /// A one-block archive with a folder entry is two units to the engine,
+    /// so its block gets half the cores; it is still the only block decoded
+    /// at a time and is charged once, as it is without the folder entry.
+    #[test]
+    fn the_unit_without_data_does_not_count_against_the_budget() {
+        const MIB: u64 = 1 << 20;
+        let held = 132 * MIB + 40 * MIB;
+        assert_eq!(decode_threads(12, 12, 1, held, 192 * MIB), 12);
+        assert_eq!(decode_threads(6, 12, 1, held, 192 * MIB), 6);
+        // Two blocks with data that may run side by side are charged twice.
+        assert_eq!(decode_threads(6, 12, 2, held, 192 * MIB), 1);
+        // A block too large alone, and one thread given, stay at one.
+        assert_eq!(decode_threads(12, 12, 1, 193 * MIB, 192 * MIB), 1);
+        assert_eq!(decode_threads(1, 12, 1, MIB, 192 * MIB), 1);
+    }
 
     /// Every byte of an entry is handed on before a checksum that does not
     /// match is reported, in place of the read that would have said the
