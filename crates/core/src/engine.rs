@@ -314,6 +314,9 @@ struct Only {
     /// The unit as the archive has it, for each unit that also holds entries
     /// left out: a solid block decodes only whole, in order.
     whole: HashMap<u64, Unit>,
+    /// Where every unit began before the selection dropped those it has
+    /// nothing in: see [`Job::damaged_parts`].
+    starts: Vec<u64>,
 }
 
 /// Whether `path` is one of `only` or lies inside a folder among them.
@@ -1543,6 +1546,7 @@ impl Job {
     /// Drops every unit with nothing in `paths`, and every item outside it
     /// from the units left, keeping the whole of a unit that loses some.
     fn restrict(&mut self, paths: Vec<PathBuf>) {
+        let starts = self.units.iter().map(|u| u.start).collect();
         let mut whole = HashMap::new();
         self.units.retain_mut(|u| {
             let picked = u.items.iter().filter(|i| picks(&paths, &i.path)).count();
@@ -1555,7 +1559,11 @@ impl Job {
             }
             true
         });
-        self.only = Some(Only { paths, whole });
+        self.only = Some(Only {
+            paths,
+            whole,
+            starts,
+        });
     }
 
     /// The entries this job is limited to, if it is: what the journal
@@ -1824,16 +1832,26 @@ impl Job {
 
     /// The parts of a split set that hold `unit`'s bytes, from its start to
     /// the next unit's, or to where the data ends. `None` for an archive in
-    /// one file.
+    /// one file, and for an encrypted unit its format does not vouch for
+    /// ([`Format::damage_proof`]): a ZIP entry or 7z block, where a wrong
+    /// password fails the same way as damage and the part named could be
+    /// one that is fine. ZipCrypto's check byte lets a wrong password
+    /// through 1 time in 256, and 7z has no check. A RAR file whose
+    /// password its check value proved is vouched for.
     pub fn damaged_parts(&self, unit: &Unit) -> Option<archive::DamagedParts> {
         let parts = self.storage.parts();
-        if parts.len() < 2 {
+        let unproven = unit.encrypted && self.format.damage_proof(unit).is_none();
+        if parts.len() < 2 || unproven {
             return None;
         }
-        let end = self
-            .units
-            .iter()
-            .map(|u| u.start)
+        // A selection drops the units it has nothing in; the unit's bytes
+        // still end where the next unit of the archive begins.
+        let starts: Vec<u64> = match &self.only {
+            Some(only) => only.starts.clone(),
+            None => self.units.iter().map(|u| u.start).collect(),
+        };
+        let end = starts
+            .into_iter()
             .filter(|&s| s > unit.start)
             .min()
             .unwrap_or(self.tail_start.min(self.top))

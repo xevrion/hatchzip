@@ -18,8 +18,10 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use sevenz_rust2::encoder_options::Lzma2Options;
-use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+use sevenz_rust2::encoder_options::{DeltaOptions, Lzma2Options};
+use sevenz_rust2::{
+    ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, SourceReader,
+};
 use tempfile::TempDir;
 
 const STEP: &str = "1048576";
@@ -83,13 +85,27 @@ const LINK: u32 = 0o120_777;
 /// One solid block per prefix, in this order, with the Unix modes `modes`
 /// gives some files: [`LINK`] makes one a symlink.
 fn build_blocks(dir: &Path, files: &Files, blocks: &[&str], modes: &[(&str, u32)]) -> PathBuf {
+    build_filtered(dir, files, blocks, modes, None)
+}
+
+/// [`build_blocks`], with `filter` in front of LZMA2 in every block.
+fn build_filtered(
+    dir: &Path,
+    files: &Files,
+    blocks: &[&str],
+    modes: &[(&str, u32)],
+    filter: Option<EncoderConfiguration>,
+) -> PathBuf {
     let path = dir.join("game.7z");
     let mut w = ArchiveWriter::create(&path).unwrap();
     // Two threads, not one: lzma-rust2 0.26's single-threaded writer given a
     // chunk size writes data that neither it nor 7-Zip decodes ("Data
     // Error" from `7zz t`). Its multi-threaded writer cuts the input the
-    // same way and gets it right.
-    w.set_content_methods(vec![Lzma2Options::from_level_mt(1, 2, CHUNK).into()]);
+    // same way and gets it right. The first method writes the archive, so a
+    // filter, which the input goes through first, comes after it.
+    let mut methods = vec![Lzma2Options::from_level_mt(1, 2, CHUNK).into()];
+    methods.extend(filter);
+    w.set_content_methods(methods);
     w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(EMPTY_DIR), None)
         .unwrap();
     for prefix in blocks {
@@ -229,6 +245,72 @@ fn a_streamed_block_survives_a_crash_at_every_step_of_a_resume_point() {
             assert!(!crashed.status.success(), "{what} should have crashed");
             check_crashed(&archive, &original, point == "stream-after-punch", &what);
 
+            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A block with a filter in front of LZMA2, as 7-Zip writes executables
+/// (BCJ, ARM64) and tables of numbers (Delta), is streamed too: its points
+/// carry the filter's state, and a run resumed from one gives the same
+/// bytes as one that never stopped.
+#[test]
+fn a_block_with_a_filter_survives_crashes_at_its_points() {
+    let files = files();
+    for name in ["bcj", "arm64", "delta"] {
+        let filter = || -> EncoderConfiguration {
+            match name {
+                "bcj" => EncoderMethod::BCJ_X86_FILTER.into(),
+                "arm64" => EncoderMethod::BCJ_ARM64_FILTER.into(),
+                _ => DeltaOptions::from_distance(4).into(),
+            }
+        };
+        for after in ["0", "3", "6"] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build_filtered(
+                tmp.path(),
+                &files,
+                &["a/", "game/", "z/"],
+                &[],
+                Some(filter()),
+            );
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let what = format!("{name} after {after}");
+            let check = check_json(&archive, &stream_env(&[]));
+            let blocks = check["solid_blocks"].as_array().unwrap();
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b["restart_points"].as_u64() > Some(0)),
+                "{what}: {check}"
+            );
+            // Then once more from the point it left, a point later.
+            for (point, punched, after) in [
+                ("stream-after-punch", true, after),
+                ("stream-after-journal", false, "1"),
+            ] {
+                let crashed = extract(
+                    &archive,
+                    &out,
+                    &stream_env(&[
+                        ("HATCHZIP_CRASH_AT", point),
+                        ("HATCHZIP_CRASH_AFTER", after),
+                    ]),
+                );
+                assert!(
+                    !crashed.status.success(),
+                    "{what}: {point} should have crashed"
+                );
+                check_crashed(&archive, &original, punched, &what);
+                let window = &journal(&archive)["resume"]["stream"]["window"];
+                assert!(
+                    window.as_str().is_some_and(|w| !w.is_empty()),
+                    "{what}: no filter state in the point: {window}"
+                );
+            }
             assert_ok(&extract(&archive, &out, &stream_env(&[])));
             assert_tree(&out, &files);
             assert_consumed(&archive);
