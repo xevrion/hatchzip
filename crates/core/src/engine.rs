@@ -2550,13 +2550,16 @@ pub(crate) const PIPE_PART_SUFFIX: &str = ".hatchzip-pipe";
 /// and to a split ZIP's `.zip` for its stub; see [`crate::journal::Paths`].
 /// `.hatchzip-pack` is kept for the journal of a pack that removes its
 /// sources, so no archive can bring one along before that exists.
-pub(crate) const PROGRESS_SUFFIXES: [&str; 6] = [
+pub(crate) const PROGRESS_SUFFIXES: [&str; 8] = [
     ".hatchzip",
     ".hatchzip-tail",
     ".hatchzip-folders",
     ".hatchzip-pack",
     ".hatchzip-state-0",
     ".hatchzip-state-1",
+    // Where a snapshot file is written before it is renamed into place.
+    ".hatchzip-state-0.tmp",
+    ".hatchzip-state-1.tmp",
 ];
 
 pub(crate) fn part_path(dest: &Path) -> PathBuf {
@@ -4996,11 +4999,17 @@ impl Run<'_> {
                     }
                     since_point = 0;
                     checked = 0;
+                    // The next point inside an xz block writes one more
+                    // snapshot file before the one in force goes: half of
+                    // the two the space plan counts.
+                    let next_state = new_slot.map_or(0, |_| profile.side / 2);
                     self.ensure_room(
                         out,
                         "the archive",
                         left,
-                        self.job.punch_kept(i, punching),
+                        self.job
+                            .punch_kept(i, punching)
+                            .map(|k| k.saturating_add(next_state)),
                         0,
                     )?;
                 }

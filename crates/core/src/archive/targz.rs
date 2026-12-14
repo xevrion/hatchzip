@@ -101,7 +101,12 @@ pub struct StreamPoint {
 /// A point inside an xz block: what the decoder needs besides the archive
 /// bytes from the point on. See docs/how-it-works.md, "Inside one xz block
 /// or zstd frame".
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+///
+/// Two are equal when the journal would record them the same: `state_file`
+/// is where a load found the snapshot, not part of the point. A held run
+/// compares the journal it loaded with the one on the disk, parsed afresh,
+/// and must find them the same.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Inside {
     /// The block's output before the point.
     pub out: u64,
@@ -130,6 +135,33 @@ pub struct Inside {
     #[serde(skip)]
     pub state_file: Option<PathBuf>,
 }
+
+impl PartialEq for Inside {
+    fn eq(&self, other: &Self) -> bool {
+        // Every recorded field; `state_file` is left out on purpose.
+        let Self {
+            out,
+            check,
+            dict,
+            slot,
+            len,
+            sha256,
+            next_len,
+            next_sha256,
+            state_file: _,
+        } = self;
+        *out == other.out
+            && *check == other.check
+            && *dict == other.dict
+            && *slot == other.slot
+            && *len == other.len
+            && *sha256 == other.sha256
+            && *next_len == other.next_len
+            && *next_sha256 == other.next_sha256
+    }
+}
+
+impl Eq for Inside {}
 
 /// Which compressed-stream codec owns a resume point. The stream state it
 /// carries belongs to exactly one; a point read under another kind is
