@@ -200,7 +200,9 @@ fn zip_bytes(files: &Files) -> Vec<u8> {
 /// Where an entry's data lies in the archive: its start and length.
 fn data_of(zip: &[u8], name: &str) -> (usize, usize) {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
-    let entry = archive.by_name(name).unwrap();
+    // Raw, so an encrypted entry needs no password.
+    let index = archive.index_for_name(name).unwrap();
+    let entry = archive.by_index_raw(index).unwrap();
     (
         entry.data_start().unwrap() as usize,
         entry.compressed_size() as usize,
@@ -2332,7 +2334,8 @@ fn a_pending_link_at_a_damaged_name_refuses_the_flag_on_resume() {
 /// Where an entry's unit begins in the ZIP: its local header.
 fn header_of(zip: &[u8], name: &str) -> usize {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
-    archive.by_name(name).unwrap().header_start() as usize
+    let index = archive.index_for_name(name).unwrap();
+    archive.by_index_raw(index).unwrap().header_start() as usize
 }
 
 /// `bytes` cut at `cuts` into a `.001` set next to `base`.
@@ -2515,4 +2518,96 @@ fn a_7z_set_names_the_part_of_the_damaged_block() {
     assert!(said.contains("Damaged parts: game.7z.002."), "{said}");
     assert!(said.contains("Download that part again"), "{said}");
     assert_eq!(snapshot(&parts[0]), before);
+}
+
+/// An encrypted entry's checks fail the same way with a wrong password as
+/// with damage, so no part is named for it: that could send someone to
+/// download a part that is fine. ZipCrypto, whose check byte lets a wrong
+/// password through 1 time in 256, fails the CRC-32 as damage does.
+#[test]
+fn no_part_is_named_for_an_encrypted_entry() {
+    use zip::unstable::write::FileOptionsExt;
+
+    let tmp = scratch();
+    let files = zip_files();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in &files {
+        let opts = SimpleFileOptions::default()
+            .compression_method(method_of(name))
+            .with_deprecated_encryption(b"secret")
+            .unwrap();
+        w.start_file(name, opts).unwrap();
+        w.write_all(data).unwrap();
+    }
+    let mut bytes = w.finish().unwrap().into_inner();
+    let (start, len) = data_of(&bytes, STORED);
+    bytes[start + len / 2] ^= 0x55;
+    let archive = tmp.path().join("game.zip");
+    let cuts = [
+        header_of(&bytes, STORED),
+        header_of(&bytes, "game/empty.txt"),
+    ];
+    let parts = split_at(&bytes, &archive, &cuts);
+    let before = snapshot(&parts[0]);
+    let run = hatchzip(
+        &["test", parts[0].to_str().unwrap(), "--password", "secret"],
+        &[],
+    );
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(4), "{said}");
+    assert!(said.contains(STORED), "{said}");
+    // A ZIP vouches for no encrypted entry's data, so its failure is not
+    // taken for damage at all, and no part is named.
+    assert!(!said.contains("the damaged data is in"), "{said}");
+    assert!(!said.contains("Damaged parts"), "{said}");
+    assert!(!said.contains("game.zip.002"), "{said}");
+    assert_eq!(snapshot(&parts[0]), before);
+}
+
+/// With --only the units left out are dropped, but the damaged unit's
+/// bytes still end where the archive's next unit begins, not at the next
+/// one selected.
+#[test]
+fn a_selection_names_only_the_part_the_unit_is_in() {
+    let (case, parts) = damaged_parts_case();
+    let run = extract_with(
+        &parts[0],
+        &case.out,
+        &["--only", STORED, "--only", "game/z-last.txt"],
+        &[],
+    );
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("The damaged data is in part 3 of 4, game.zip.003, which was not removed."),
+        "{said}"
+    );
+    assert!(!said.contains("parts 3 to 4"), "{said}");
+}
+
+/// Data that reaches across every part of a set is said in one line, not
+/// as a list of the parts.
+#[test]
+fn damage_across_the_whole_set_says_so() {
+    let case = damaged_zip();
+    let bytes = fs::read(&case.archive).unwrap();
+    fs::remove_file(&case.archive).unwrap();
+    let (start, len) = data_of(&bytes, STORED);
+    // Three parts, the stored entry's unit reaching into each.
+    let header = header_of(&bytes, STORED);
+    let parts = split_at(&bytes, &case.archive, &[header + 10, start + len / 4]);
+    let run = hatchzip(&["test", parts[0].to_str().unwrap()], &[]);
+    let said = text(&run);
+    assert_eq!(run.status.code(), Some(4), "{said}");
+    assert!(
+        said.contains("the damaged data could be in any of the set's 3 parts"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "The damaged data could be in any part of the set. Download the whole set again."
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("Damaged parts:"), "{said}");
 }
