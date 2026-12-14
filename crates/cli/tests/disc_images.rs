@@ -732,6 +732,7 @@ fn an_ar_archive_is_restored_at_every_kill_point() {
 }
 
 /// ECMA-167 path components: a parent, then a name.
+#[cfg(unix)]
 fn components(parent: bool, name: &str) -> Vec<u8> {
     let mut out = Vec::new();
     if parent {
