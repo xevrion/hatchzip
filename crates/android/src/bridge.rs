@@ -33,12 +33,11 @@ const IN_PLACE: bool = true;
 /// The folder under the state folder that holds one folder per run.
 const RUNS: &str = "runs";
 const RECORD: &str = "record.json";
-/// What a run has extracted, in output bytes, as of when it stopped or a
-/// few seconds before it was killed: the Start screen's card shows the same
-/// "out" as the Progress screen did, which the journal alone can't give.
+/// What a run had extracted, in output bytes, when it stopped: the Start
+/// screen's card shows the same "out" as the Progress screen did, which the
+/// journal alone can't give. Read only while it is newer than the journal;
+/// after a kill the journal's own numbers are shown.
 const OUT: &str = "out.json";
-/// How often a running run writes [`OUT`] as the app polls it.
-const OUT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the app can act on without reading the message. The names match
 /// the Kotlin `ErrorKind`.
@@ -617,9 +616,8 @@ struct Slot {
     /// What the engine has emptied of a split set; see [`Archive::emptied_parts`].
     emptied: Arc<EmptiedVolumes>,
     end: Mutex<(RunState, Option<BridgeError>, Ended)>,
-    /// Where [`Slot::save_out`] writes, and when it last did; `None` for a
-    /// run that is already over.
-    out: Option<(PathBuf, Mutex<Option<std::time::Instant>>)>,
+    /// Where [`Slot::save_out`] writes; `None` for a run that is already over.
+    out: Option<PathBuf>,
 }
 
 /// [`OUT`]'s contents.
@@ -679,22 +677,16 @@ impl Slot {
             held,
             emptied: job.storage.emptied_volumes(),
             end: Mutex::new((RunState::Running, None, Ended::default())),
-            out: Some((run_dir.join(OUT), Mutex::new(None))),
+            out: Some(run_dir.join(OUT)),
         }
     }
 
-    /// Writes what is out to [`OUT`]: always when `now`, else at most every
-    /// [`OUT_EVERY`]. Not flushed: it only feeds the Start screen's card, and
-    /// a file lost to a power cut falls back to the journal's numbers.
-    fn save_out(&self, now: bool) {
-        let Some((path, saved)) = &self.out else {
+    /// Writes what is out to [`OUT`]. Not flushed: it only feeds the Start
+    /// screen's card, and one lost to a power cut leaves the journal's numbers.
+    fn save_out(&self) {
+        let Some(path) = &self.out else {
             return;
         };
-        let mut saved = lock(saved);
-        if !now && saved.is_some_and(|t| t.elapsed() < OUT_EVERY) {
-            return;
-        }
-        *saved = Some(std::time::Instant::now());
         let total = self.total.load(Ordering::Relaxed);
         let out = Out {
             done: self.done.load(Ordering::Relaxed).min(total),
@@ -754,11 +746,6 @@ impl Slot {
 
     fn snapshot(&self) -> Snapshot {
         let (state, error, ended) = lock(&self.end).clone();
-        // The app polls a running run every quarter second: often enough to
-        // keep [`OUT`] a few seconds behind, for a process killed meanwhile.
-        if state == RunState::Running {
-            self.save_out(false);
-        }
         let done = self.done.load(Ordering::Relaxed);
         let total = self.total.load(Ordering::Relaxed);
         let files_total = self.files_total;
@@ -1222,9 +1209,7 @@ impl Bridge {
                 let (journal, _) = Journal::load(&paths).ok()?;
                 let original = journal_original_len(&journal);
                 let freed = journal_done(&journal, original);
-                let out = fs::read(self.run_dir(&key).join(OUT))
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Out>(&b).ok())
+                let out = read_out(&self.run_dir(&key).join(OUT), &paths.journal)
                     .filter(|o| o.total == journal.total_size);
                 let (done, total) = out.map_or((freed, original), |o| (o.done, o.total));
                 Some(Unfinished {
@@ -1659,11 +1644,22 @@ fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::
             // out. Written before the run is seen stopped, so the app's
             // listing right after never finds an older number.
             if end.0 != RunState::Finished {
-                slot.save_out(true);
+                slot.save_out();
             }
             *lock(&slot.end) = end;
         })?;
     Ok(())
+}
+
+/// [`OUT`], when it was written after the journal's last save: a run that
+/// was killed, or continued and committed since, has an older one.
+fn read_out(out: &Path, journal: &Path) -> Option<Out> {
+    let written = fs::metadata(out).and_then(|m| m.modified()).ok()?;
+    let saved = fs::metadata(journal).and_then(|m| m.modified()).ok()?;
+    if written < saved {
+        return None;
+    }
+    serde_json::from_slice(&fs::read(out).ok()?).ok()
 }
 
 fn journal_original_len(journal: &Journal) -> u64 {

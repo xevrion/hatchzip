@@ -635,7 +635,7 @@ fn a_paused_kept_run_is_listed_with_what_is_out() {
     let slot = s.bridge.slot(&run).unwrap();
     let half = paused.bytes_total / 2;
     slot.done.store(half, Ordering::Relaxed);
-    slot.save_out(true);
+    slot.save_out();
     let listed = s.bridge.list_runs();
     assert_eq!(listed[0].bytes_done, half);
     assert_eq!(listed[0].bytes_freed, 0);
