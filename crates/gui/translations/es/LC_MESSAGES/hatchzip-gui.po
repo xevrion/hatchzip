@@ -611,8 +611,11 @@ msgstr "Seleccionar la carpeta de destino predeterminada"
 msgid "Archive {} of {}"
 msgstr "Archivo {0} de {1}"
 
-msgid "All {} archives completed."
-msgstr "Se han completado los {} archivos."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "Se ha completado {} archivo."
+msgstr[1] "Se han completado los {} archivos."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."

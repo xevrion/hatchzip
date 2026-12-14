@@ -611,8 +611,11 @@ msgstr "डिफ़ॉल्ट गंतव्य फ़ोल्डर चु
 msgid "Archive {} of {}"
 msgstr "{1} में से आर्काइव {0}"
 
-msgid "All {} archives completed."
-msgstr "सभी {} आर्काइव पूरे हुए।"
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} आर्काइव पूरा हुआ।"
+msgstr[1] "सभी {} आर्काइव पूरे हुए।"
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."

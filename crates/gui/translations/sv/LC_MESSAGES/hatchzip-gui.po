@@ -611,8 +611,11 @@ msgstr "Välj standardmapp för uppackning"
 msgid "Archive {} of {}"
 msgstr "Arkiv {} av {}"
 
-msgid "All {} archives completed."
-msgstr "Alla {} arkiv är klara."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} arkiv är klart."
+msgstr[1] "Alla {} arkiv är klara."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."

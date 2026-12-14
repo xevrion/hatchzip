@@ -643,8 +643,15 @@ msgstr "تحديد مجلد الوجهة الافتراضي"
 msgid "Archive {} of {}"
 msgstr "الأرشيف {0} من {1}"
 
-msgid "All {} archives completed."
-msgstr "اكتملت كل الأرشيفات ({})."
+# Draft: needs a native speaker's check.
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "اكتملت كل الأرشيفات ({})."
+msgstr[1] "اكتمل الأرشيف."
+msgstr[2] "اكتمل الأرشيفان كلاهما."
+msgstr[3] "اكتملت كل الأرشيفات ({})."
+msgstr[4] "اكتملت كل الأرشيفات ({})."
+msgstr[5] "اكتملت كل الأرشيفات ({})."
 
 msgid "Archive {} of {}. 1 more archive has not started."
 msgid_plural "Archive {} of {}. {} more archives have not started."
