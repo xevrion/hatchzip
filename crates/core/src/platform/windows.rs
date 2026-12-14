@@ -2581,18 +2581,18 @@ mod tests {
             std::thread::sleep(Duration::from_millis(400));
             drop(held);
         });
-        crate::platform::flush_files(&files).unwrap();
+        crate::platform::flush_files(&files, tmp.path()).unwrap();
         release.join().unwrap();
 
         let held = hold();
         let started = Instant::now();
-        let (i, e) = crate::platform::flush_files(&files).unwrap_err();
+        let (i, e) = crate::platform::flush_files(&files, tmp.path()).unwrap_err();
         assert!(started.elapsed() >= Duration::from_millis(2000));
         assert_eq!(i, 1);
         assert_eq!(e.raw_os_error(), Some(super::ERROR_SHARING_VIOLATION));
         assert_eq!(super::unread_cause(&e), crate::platform::Unread::Held);
         drop(held);
-        crate::platform::flush_files(&files).unwrap();
+        crate::platform::flush_files(&files, tmp.path()).unwrap();
     }
 
     /// The same for bytes another handle has locked, which fail the read
