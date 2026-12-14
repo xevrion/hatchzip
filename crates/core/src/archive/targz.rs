@@ -123,10 +123,12 @@ pub struct Inside {
     pub next_len: u64,
     #[serde(with = "hex")]
     pub next_sha256: Vec<u8>,
-    /// The state itself, read from the snapshot file and checked when the
-    /// journal is loaded. Never written into the journal.
+    /// Where the snapshot file is, set when the journal is loaded. It is
+    /// read and checked only by a walk that decodes from the point, so a
+    /// restore, or a look at the journal, works without it. Never written
+    /// into the journal.
     #[serde(skip)]
-    pub state: Option<Arc<Vec<u8>>>,
+    pub state_file: Option<PathBuf>,
 }
 
 /// Which compressed-stream codec owns a resume point. The stream state it

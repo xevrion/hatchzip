@@ -764,6 +764,13 @@ fn a_missing_or_changed_snapshot_file_stops_the_resume_unchanged() {
     unchanged("cut short");
     fs::remove_file(&state).unwrap();
     unchanged("missing");
+    // Restore never decodes from the point, so it does not need the file:
+    // it refuses a partly freed tar.xz for its own reason.
+    let run = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("cannot be restored"), "{stderr}");
+    assert!(!stderr.contains(&*state.to_string_lossy()), "{stderr}");
 
     fs::write(&state, &saved).unwrap();
     assert_ok(&extract(&archive, &out, &stream_env(&[])));

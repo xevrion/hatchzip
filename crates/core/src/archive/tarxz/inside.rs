@@ -26,8 +26,9 @@ use super::{Block, Check, Filter, dict_for};
 /// is about this large, kept twice on the disk (the file in force and the
 /// one being written), and in memory up to four times for a moment while
 /// it is checked (the running decoder's, what was read back, the second
-/// decoder's, and what that one saves back to).
-pub(super) const MAX_DICT: u32 = 64 << 20;
+/// decoder's, and what that one saves back to): 64 MiB on a 64-bit desktop,
+/// 16 MiB on Android and in 32-bit builds.
+pub(super) const MAX_DICT: u32 = crate::platform::SNAPSHOT_DICT_MAX;
 
 /// The LZMA state besides the dictionary is under 30 KiB; this covers it
 /// with room to spare in the space plan.
@@ -129,6 +130,36 @@ mod real {
         failed: bool,
     }
 
+    /// The decoder state the resume point names, from its snapshot file,
+    /// checked against the length and SHA-256 the journal recorded. Without
+    /// it nothing after the point can be decoded, and the archive bytes
+    /// before the point may be gone, so a missing or changed file stops the
+    /// walk here, before anything is touched.
+    fn read_state(inside: &Inside) -> Result<Vec<u8>> {
+        let path = inside
+            .state_file
+            .as_ref()
+            .ok_or_else(|| anyhow!("the journal's resume point names no snapshot file"))?;
+        let lost = |why: &str| {
+            anyhow!(
+                "{} {why}. It holds what the extraction needs to go on from where it stopped, \
+                 and the archive before that point is already freed: put the file back to go \
+                 on, as without it this extraction cannot be completed. The files extracted \
+                 before that point are in the output folder; nothing was modified",
+                path.display()
+            )
+        };
+        let state = match std::fs::read(path) {
+            Ok(state) => state,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(lost("is missing")),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        if state.len() as u64 != inside.len || Sha256::digest(&state)[..] != inside.sha256[..] {
+            return Err(lost("does not match the journal"));
+        }
+        Ok(state)
+    }
+
     fn source(storage: &Arc<Storage>, from: u64, end: u64) -> Result<Bytes> {
         let mut reader = storage.reader(None);
         std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(from))
@@ -165,11 +196,8 @@ mod real {
             end: u64,
             inside: &Inside,
         ) -> Result<Self> {
-            let state = inside
-                .state
-                .as_ref()
-                .ok_or_else(|| anyhow!("the journal's resume point has no decoder state"))?;
-            let reader = Lzma2Reader::restore(source(storage, from, end)?, inside.dict, state)
+            let state = read_state(inside)?;
+            let reader = Lzma2Reader::restore(source(storage, from, end)?, inside.dict, &state)
                 .map_err(|e| {
                     anyhow!(
                         "the decoder state the journal names does not load ({e}); the \
@@ -288,7 +316,7 @@ mod real {
                     sha256,
                     next_len: next as u64,
                     next_sha256,
-                    state: None,
+                    state_file: None,
                 },
             ));
             Ok(true)
