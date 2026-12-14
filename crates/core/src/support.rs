@@ -56,21 +56,23 @@ fn record(name: &str) -> Option<PathBuf> {
     Some(crate::chosen::state_dir()?.join(name))
 }
 
-/// True the first time it is asked, across runs of the command line: the
-/// note on what happens after a crash, printed before the first extraction
-/// that removes its archive. Without a state folder, or when the record
-/// can't be written, it says no: better never shown than shown on every run.
-pub fn first_safety_note() -> bool {
+/// Whether the command line has yet to print its note on what happens after
+/// a crash, before the first extraction that removes its archive. Without a
+/// state folder it says no: better never shown than shown on every run.
+pub fn safety_note_due() -> bool {
+    record("safety-note-shown").is_some_and(|f| !f.exists())
+}
+
+/// Records that the note was printed and the run it came before went
+/// ahead, so a run turned down at the question can show it again.
+pub fn safety_note_seen() {
     let Some(file) = record("safety-note-shown") else {
-        return false;
+        return;
     };
-    if file.exists() {
-        return false;
-    }
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(&file, now().to_string()).is_ok()
+    let _ = std::fs::write(&file, now().to_string());
 }
 
 /// [`MIN_FREED`], which debug builds let the tests lower, since they can't

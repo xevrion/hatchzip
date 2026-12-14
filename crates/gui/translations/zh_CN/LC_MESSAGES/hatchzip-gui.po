@@ -353,14 +353,14 @@ msgstr "第 2 步，共 2 步：正在解压。压缩包已通过校验。"
 msgid "If something goes wrong"
 msgstr "万一出了问题"
 
-msgid "Each part of the archive is deleted only after the files from it are saved to disk and read back."
-msgstr "压缩包的每一部分，都要等其中的文件保存到磁盘并读回之后才会删除。"
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "压缩包中的数据，都要等从中解压出的内容保存到磁盘并读回之后才会删除。"
 
-msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction. It continues where it stopped."
-msgstr "如果电脑崩溃或断电，再次打开压缩包并选择“继续解压”，它会从中断处继续。"
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "如果电脑崩溃或断电，再次打开压缩包并选择“继续解压”或“完成”，它会从中断处继续。"
 
-msgid "To stop for good, Restore archive turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead."
-msgstr "如果想彻底停止，“恢复压缩包”会把剩下的部分恢复为普通压缩包，已解压的文件保留不动。如果停在某个大文件的中途，则必须完成解压。"
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "如果想彻底停止，“恢复压缩包”在大多数情况下会把剩下的部分恢复为普通压缩包，已解压的文件保留不动。如果停在压缩的 tar、7z 固实块或某个大文件的中途，则无法恢复：它会在更改任何内容之前说明，必须完成解压。"
 
 msgid "How it works"
 msgstr "工作原理"

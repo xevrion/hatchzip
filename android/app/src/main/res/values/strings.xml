@@ -134,7 +134,7 @@
     <string name="action_open_folder">Open folder</string>
     <string name="check_archive_removed">The archive is removed as it empties, so its space comes back.</string>
     <string name="check_archive_kept">The archive is kept as it is.</string>
-    <string name="check_crash_safety">Each part of the archive is deleted only after its files are saved. If the phone switches off, open HatchZip and tap Continue to go on where it stopped, or Restore to turn what is left back into an archive, unless a large file was partly extracted.</string>
+    <string name="check_crash_safety">Archive data is deleted only after what came out of it is saved. If the phone switches off, open HatchZip and tap Continue to go on where it stopped. Restore turns what is left back into an archive in most cases; when it can\'t, partway through a compressed tar, a 7z solid block or a large file, or for a split archive, it says so and the extraction has to be finished.</string>
     <string name="progress_archive_removed">The archive was removed.</string>
     <string name="progress_archive_kept">The archive was kept.</string>
     <plurals name="progress_files_out">

@@ -767,7 +767,7 @@ After an extraction that frees 5 GB or more, the command line may print one line
 
 ### Note before the first extraction
 
-Before the first extraction that removes its archive, the command line prints two lines on standard error saying what happens if the computer stops halfway: run the same command again to continue, or `hatchzip restore` to turn what is left back into an archive. It is printed once ever, recorded in the same state folder, under the same conditions as the support line (a terminal, no `--quiet`, no `CI`). The desktop app shows the same three points once, before its first such extraction, with "Don't show this again".
+Before the first extraction that removes its archive, the command line prints two lines on standard error saying what happens if the computer stops halfway: run the same command again to continue, or `hatchzip restore` to turn what is left back into an archive. Restore does that in most cases; when it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished. The note is printed once ever, recorded in the same state folder once the run it came before has started (a run turned down at the question shows it again), under the same conditions as the support line (a terminal, no `--quiet`, no `CI`). The desktop app shows the same three points once, before its first such extraction, with "Don't show this again".
 
 ### Exit status
 

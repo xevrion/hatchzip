@@ -104,7 +104,7 @@
     <string name="action_open_folder">Klasörü aç</string>
     <string name="check_archive_removed">Arşiv boşaldıkça kaldırılır, böylece alanı geri gelir.</string>
     <string name="check_archive_kept">Arşiv olduğu gibi tutulur.</string>
-    <string name="check_crash_safety">Arşivin her bölümü, ancak dosyaları kaydedildikten sonra silinir. Telefon kapanırsa HatchZip\'i açıp kaldığı yerden sürdürmek için Devam et\'e, kalanı yeniden arşive dönüştürmek için Geri yükle\'ye dokunun; büyük bir dosya yarım çıkarıldıysa geri yükleme yapılamaz.</string>
+    <string name="check_crash_safety">Arşiv verileri, ancak ondan çıkanlar kaydedildikten sonra silinir. Telefon kapanırsa HatchZip\'i açıp kaldığı yerden sürdürmek için Devam et\'e dokunun. Geri yükle, çoğu durumda kalanı yeniden arşive dönüştürür; sıkıştırılmış bir tar, bir 7z katı bloğu ya da büyük bir dosyanın ortasında olduğu gibi veya bölünmüş bir arşivde bunu yapamadığında bunu söyler ve çıkarma tamamlanmalıdır.</string>
     <string name="progress_archive_removed">Arşiv kaldırıldı.</string>
     <string name="progress_archive_kept">Arşiv tutuldu.</string>
     <plurals name="progress_files_out">

@@ -389,8 +389,6 @@ fn one(kind: TaskKind, archive: &Path) -> TaskArgs {
     }
 }
 
-/// The small window stays open when it is done, so a flow can read and
-/// capture the finished state.
 /// Settings for a flow that extracts in place but is not about the note
 /// shown before the first such run.
 fn seen_safety_note() -> Settings {
@@ -400,6 +398,8 @@ fn seen_safety_note() -> Settings {
     }
 }
 
+/// The small window stays open when it is done, so a flow can read and
+/// capture the finished state.
 fn stay_open() -> Settings {
     Settings {
         close_when_done: false,

@@ -2809,21 +2809,24 @@ fn for_a_person() -> bool {
 
 /// Before the first extraction that removes its archive, two lines on what
 /// happens if the computer stops halfway, once ever (a record in the state
-/// folder), and only for a person at a terminal, as [`thank`].
-fn safety_note() {
-    if !for_a_person() || !hatchzip_core::support::first_safety_note() {
-        return;
+/// folder, written once the run has started), and only for a person at a
+/// terminal, as [`thank`]. Says whether it printed it.
+fn safety_note() -> bool {
+    if !for_a_person() || !hatchzip_core::support::safety_note_due() {
+        return false;
     }
     eprintln!(
-        "{DIM}Each part of the archive is deleted only after the files from it are on disk and \
-         read back. If the computer crashes or loses power, run the same command again to \
+        "{DIM}Archive data is deleted only after what was extracted from it is on disk and read \
+         back. If the computer crashes or loses power, run the same command again to \
          continue.{DIM:#}"
     );
     eprintln!(
         "{DIM}To stop for good, `hatchzip restore` on the same archive turns what is left back \
-         into a normal archive, unless a large file was partly extracted. Shown once: \
-         https://hatchzip.dev/#crash{DIM:#}"
+         into a normal archive in most cases. When it can't, partway through a compressed tar, \
+         a 7z solid block or a large file, it says so before changing anything, and the \
+         extraction has to be finished. Shown once: https://hatchzip.dev/#crash{DIM:#}"
     );
+    true
 }
 
 /// What the nested phase did when one archive stopped it. The command that
@@ -3196,9 +3199,7 @@ fn extract(
                     });
                 }
             }
-            if !opts.keep {
-                safety_note();
-            }
+            let noted = !opts.keep && safety_note();
             // Nothing is removed when the archive is kept, so there is
             // nothing to confirm.
             if !opts.yes && !opts.keep {
@@ -3216,6 +3217,9 @@ fn extract(
             let replace =
                 (opts.replace || opts.skip_existing || opts.keep_both).then_some(&choices);
             let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            if noted {
+                hatchzip_core::support::safety_note_seen();
+            }
             if opts.skip_damaged
                 && let Err(e) = session::skip_damaged(&mut job, &mut journal, &paths)
             {

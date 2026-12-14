@@ -351,14 +351,14 @@ msgstr "Adım 2/2: çıkarılıyor. Arşiv denetimi geçti."
 msgid "If something goes wrong"
 msgstr "Bir şeyler ters giderse"
 
-msgid "Each part of the archive is deleted only after the files from it are saved to disk and read back."
-msgstr "Arşivin her bölümü, ondaki dosyalar diske kaydedilip geri okunduktan sonra silinir."
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Arşiv verileri, ancak ondan çıkarılanlar diske kaydedilip geri okunduktan sonra silinir."
 
-msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction. It continues where it stopped."
-msgstr "Bilgisayar çökerse ya da elektrik kesilirse arşivi yeniden açıp \"Çıkarmaya devam et\" seçeneğini seçin. Kaldığı yerden sürer."
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Bilgisayar çökerse ya da elektrik kesilirse arşivi yeniden açıp \"Çıkarmaya devam et\" ya da \"Bitir\" seçeneğini seçin. Kaldığı yerden sürer."
 
-msgid "To stop for good, Restore archive turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead."
-msgstr "Tamamen durdurmak için \"Arşivi restore et\", kalanı yeniden normal bir arşive dönüştürür ve çıkarılmış dosyalar yerinde kalır. Büyük bir dosyanın ortasında duran bir çıkarma ise tamamlanmalıdır."
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Tamamen durdurmak için \"Arşivi restore et\", çoğu durumda kalanı yeniden normal bir arşive dönüştürür ve çıkarılmış dosyalar yerinde kalır. Sıkıştırılmış bir tar, bir 7z katı bloğu ya da büyük bir dosyanın ortasında olduğu gibi bunu yapamadığında, hiçbir şeyi değiştirmeden önce bunu söyler ve çıkarma tamamlanmalıdır."
 
 msgid "How it works"
 msgstr "Nasıl çalışır"
