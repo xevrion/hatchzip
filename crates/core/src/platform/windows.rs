@@ -1820,6 +1820,11 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
     Ok((u64::from(high) << 32) | u64::from(low))
 }
 
+/// The largest allocation unit the space plan believes. Windows reports the
+/// volume's real cluster size, which reaches 2 MiB on NTFS and 32 MiB on
+/// exFAT, so nothing short of exFAT's largest is capped.
+pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
+
 /// The cluster size of the volume holding `dir`: a file of one byte that
 /// NTFS doesn't keep inside its file record takes this much. It is the
 /// figure `GetDiskFreeSpaceW` gives, asked of an open handle instead of a

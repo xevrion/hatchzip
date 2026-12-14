@@ -388,6 +388,12 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.blocks() * 512)
 }
 
+/// The largest allocation unit the space plan believes from `statvfs`. Some
+/// file systems report a record or transfer size there instead, such as
+/// ZFS's 128 KiB to 16 MiB records or CephFS's 4 MiB objects, and a small
+/// file takes far less. exFAT's 128 KiB clusters on large drives are real.
+pub const MAX_ALLOCATION_UNIT: u64 = 1 << 20;
+
 /// The unit the file system holding `dir` allocates file data in: a file of
 /// one byte takes this much. `statvfs` reports it as `f_frsize`; some file
 /// systems leave that zero and give `f_bsize` alone.
