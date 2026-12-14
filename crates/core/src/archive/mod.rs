@@ -709,6 +709,15 @@ pub trait Format: Send + Sync {
         PasswordCheck::Sample
     }
 
+    /// For [`PasswordCheck::Sample`]: whether decoding the start of `unit`
+    /// with a wrong password fails, because the decrypted bytes go through
+    /// a decompressor that refuses garbage. Data that is only decrypted
+    /// decodes with any password until its checksum, so the engine reads
+    /// its first file to the end instead.
+    fn sample_proves(&self, _unit: &Unit) -> bool {
+        true
+    }
+
     /// Finds out which of the encodings a password may have is right, for
     /// the workers made afterwards, from `unit`, writing nothing. A unit of
     /// more than `limit` bytes is not decoded for that.

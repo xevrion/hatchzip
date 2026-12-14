@@ -981,6 +981,33 @@ impl Format for SevenZ {
         *self.checks.proofs.get(unit.key)?
     }
 
+    /// A block of AES with only Copy and filters under it (`7z -mx0 -p`)
+    /// decodes with any password; only the CRC at a file's end tells.
+    fn sample_proves(&self, unit: &Unit) -> bool {
+        use sevenz_rust2::EncoderMethod as Method;
+        let only_decrypted = |id: &[u8]| {
+            id == AES
+                || [
+                    Method::ID_COPY,
+                    Method::ID_DELTA,
+                    Method::ID_BCJ_X86,
+                    Method::ID_BCJ_PPC,
+                    Method::ID_BCJ_IA64,
+                    Method::ID_BCJ_ARM,
+                    Method::ID_BCJ_ARM64,
+                    Method::ID_BCJ_ARM_THUMB,
+                    Method::ID_BCJ_SPARC,
+                    Method::ID_BCJ_RISCV,
+                ]
+                .contains(&id)
+        };
+        self.archive.blocks.get(unit.key).is_none_or(|b| {
+            !b.coders
+                .iter()
+                .all(|c| only_decrypted(c.encoder_method_id()))
+        })
+    }
+
     /// A block that is LZMA2, alone or behind a filter `sevenz_filter`
     /// restarts, whose chunks reset the dictionary somewhere after its
     /// start, and that is large enough for the engine to stream at all. Which of those blocks a run streams is
