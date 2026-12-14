@@ -429,7 +429,7 @@ Out:
 
 ## Milestone 2: Pack
 
-Status: design, nothing built. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
+Status: design approved on 2026-12-15, nothing built. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
 
 The engine is `crates/core/src/pack/remove.rs` as it is on the desktop: batches of at most 512 files or 2 GiB, sized to the free space; each batch written after the last committed byte, flushed, read back and compared byte for byte with its source read again, journaled, and only then removed. Resume cuts the archive back to the journal's committed length and compares every committed entry whose source is still there before removing it. `finish` closes the archive with what is in it; `restore` finishes it and extracts it back into the folder. What changes on Android is how sources are listed, read and removed.
 
@@ -458,7 +458,7 @@ Left out of every pack and never touched: `.trashed-*` and `.pending-*` files (M
 
 `Download/HatchZip/<folder name>.zip`, numbered on a clash (`Camera (2).zip`), created by path as milestone 1's output folder is. It is written as `<name>.zip.hatchzip-packing` and renamed when complete, exactly as the desktop does (`name_archive`). Same volume as the sources, so every removal frees room for the next batch. A folder the person chooses works as in [A folder the person chooses](#a-folder-the-person-chooses), primary storage only.
 
-The pack journal stays where the desktop puts it, next to the archive (`<name>.zip.hatchzip-pack`), not in app-private storage. It is saved once per batch, so the FUSE cost of a flush (about 3 to 5 ms) does not matter, and it survives an uninstall: with app-private state, uninstalling mid-pack would strand photos that exist only in an archive with no central directory. With it beside the archive, the app reinstalled, or `hatchzip pack --finish` on a computer over USB, can close the archive. The lock and the run record (tree URI, document IDs of the removals pending) stay in app-private storage, the lock through #303's stand-in since `flock` answers `ENOSYS`. Open question below.
+The pack journal stays where the desktop puts it, next to the archive (`<name>.zip.hatchzip-pack`), not in app-private storage. It is saved once per batch, so the FUSE cost of a flush (about 3 to 5 ms) does not matter, and it survives an uninstall: with app-private state, uninstalling mid-pack would strand photos that exist only in an archive with no central directory. With it beside the archive, the app reinstalled, or `hatchzip pack --finish` on a computer over USB, can close the archive. The lock and the run record (tree URI, document IDs of the removals pending) stay in app-private storage, the lock through #303's stand-in since `flock` answers `ENOSYS`.
 
 ### Store, not deflate
 
@@ -547,9 +547,11 @@ A probe in `android/probe` before any product code, run in its CI emulator job o
 
 Each needs a fresh review; 2, 4 and 5 remove files, so they get two.
 
-### Open questions for Yash
+### Decisions
 
-1. Pro or free? Proposed: Pro, with Continue, Finish and Restore always free.
-2. Journal next to the archive (survives uninstall, can be finished on a computer) or in app-private storage like an extraction's? Proposed: next to the archive.
-3. Store by default with a "Compress" switch, or no switch at all in the first version?
-4. Primary storage only at first, SD cards after the phones are measured?
+Taken by the maintainer on 2026-12-15:
+
+1. Starting a pack is Pro in the Play build. Continue, Finish here and Restore are never locked.
+2. The journal goes next to the archive in `Download/HatchZip/`.
+3. Store by default, with a "Compress" switch that is off by default.
+4. Primary storage only; SD cards come later, after the phones are measured.
