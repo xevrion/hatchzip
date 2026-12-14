@@ -31,6 +31,7 @@ pub mod salvage;
 pub mod session;
 mod sfv;
 pub mod sha256;
+mod sparse;
 pub mod stream;
 pub mod support;
 pub mod writers;

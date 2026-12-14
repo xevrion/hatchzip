@@ -7,8 +7,8 @@
 //!
 //! A resume point is always inside that one file, so it is journaled as a
 //! [`TarAt::File`] at data offset 0, with the decoded offset as both the
-//! tar position and the bytes written. Nothing in the journal or the engine
-//! needs to know the stream is not a tar.
+//! tar position and the bytes written. The engine can leave holes in the
+//! output, but the journal still counts the full length.
 
 use std::path::{Component, Path, PathBuf};
 
