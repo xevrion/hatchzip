@@ -411,12 +411,77 @@ class QueueControllerTest {
     /** Calls [onPlan] as an archive is planned, the moment a queue hands over to its next archive. */
     private class Planning(private val inner: Engine) : Engine by inner {
         var onPlan: () -> Unit = {}
+        var onStart: () -> Unit = {}
+        var onRelease: () -> Unit = {}
 
         override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> {
             onPlan()
             onPlan = {}
             return inner.plan(archive, outputDir, password, otherVolume)
         }
+
+        override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> {
+            onStart()
+            onStart = {}
+            return inner.start(archive, outputDir, password, outputTreeUri, otherVolume)
+        }
+
+        override fun release(archive: ArchiveHandle) {
+            onRelease()
+            onRelease = {}
+            inner.release(archive)
+        }
+    }
+
+    /**
+     * Pause pressed on the main thread while the engine starts the next run,
+     * which can take as long as reading the archive again: Pause returns at
+     * once (no ANR, and Service.onTimeout returns in time), and the run that
+     * started is paused through RunController as soon as it is adopted.
+     */
+    @Test
+    fun pauseDoesNotWaitForARunToStart() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        var returned = false
+        engine.onStart = {
+            // The start is in progress on this thread; Pause comes from another.
+            val main = Thread { app.queue.pause() }.apply { start() }
+            main.join(1_000)
+            returned = !main.isAlive
+        }
+        app.queue.create(listOf(uri("a.zip"), uri("b.zip")))
+        app.queue.start()
+        settle()
+
+        assertTrue("Pause waited for the engine's start", returned)
+        val q = app.queue.state.value!!
+        assertTrue(q.waitingToContinue)
+        val run = q.items[0].run
+        assertEquals(ItemState.Going, q.items[0].state)
+        assertEquals(listOf(RunId(run!!)), engine.listRuns().map { it.run })
+        assertEquals(RunState.Paused, engine.progress(RunId(run)).state)
+        assertNull(app.runs.running)
+        assertFalse(app.queue.working.value)
+    }
+
+    /** Continue pressed in the moment between a deferred archive and the queue pausing for it: the queue goes on. */
+    @Test
+    fun continuePressedAsTheQueueDefersIsKept() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onPlan = {
+            app.queue.pause()
+            // Released as the archive is deferred, just before the queue hears of it.
+            engine.onRelease = { app.queue.start() }
+        }
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        settle()
+
+        assertEquals(listOf(ItemState.Extracted), app.queue.state.value?.items?.map { it.state })
     }
 
     /**

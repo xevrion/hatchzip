@@ -57,6 +57,8 @@ class QueueController(
     /**
      * Held while the queue's state changes in a way a run depends on: pause,
      * clear, and the check that the queue still goes right before a run starts.
+     * Pause takes it on the main thread (the notification, Service.onTimeout),
+     * so nothing slow, no engine call that reads the archive, runs under it.
      */
     private val gate = Any()
 
@@ -157,14 +159,18 @@ class QueueController(
 
     /** Runs the queue until it stops going; ends [working] under [gate], so [start] never finds a loop about to end. */
     private suspend fun runLoop() {
-        while (true) {
-            runQueue()
-            synchronized(gate) {
-                if (_state.value?.going != true) {
-                    _working.value = false
-                    return
+        try {
+            while (true) {
+                runQueue()
+                synchronized(gate) {
+                    if (_state.value?.going != true) {
+                        _working.value = false
+                        return
+                    }
                 }
             }
+        } finally {
+            _working.value = false
         }
     }
 
@@ -236,13 +242,24 @@ class QueueController(
                 return
             }
             mark(item.uri) { it.copy(state = ItemState.Going) }
+            // Continue pressed while this archive is opened (after a pause)
+            // must not be undone by what the pause leads to below.
+            val continuesBefore = continues
             when (val b = withContext(io + NonCancellable) { begin(item) }) {
                 is Begun.Skipped -> end(item.uri, ItemState.Skipped, b.skip)
                 Begun.Extracted -> end(item.uri, ItemState.Extracted)
                 // Paused, or a run started elsewhere, while it was being
-                // opened: nothing started, and it waits as it was.
-                Begun.Deferred -> {
-                    mark(item.uri) { if (it.run == null) it.copy(state = ItemState.Waiting) else it }
+                // opened: it waits as it was, or with the run it began,
+                // paused, to continue.
+                is Begun.Deferred -> {
+                    mark(item.uri) {
+                        when {
+                            b.run != null -> it.copy(run = b.run)
+                            it.run == null -> it.copy(state = ItemState.Waiting)
+                            else -> it
+                        }
+                    }
+                    if (continues != continuesBefore && _state.value?.going == true && runs.going == null) continue
                     _state.update { it?.copy(paused = true) }
                     saveLater()
                     return
@@ -253,7 +270,6 @@ class QueueController(
                     // Killed before this is written, the item has no run yet, and
                     // Continue opens its archive again, which the engine continues.
                     mark(item.uri) { it.copy(run = b.run.run.id) }
-                    val continuesBefore = continues
                     runs.adopt(b.run)
                     if (_state.value?.paused == true) runs.pause()
                     val a = waiter.await()
@@ -286,8 +302,12 @@ class QueueController(
         /** Its run finished while the app was closed; the Start screen settles it. */
         data object Extracted : Begun
 
-        /** The queue stopped going while the archive was opened; nothing started. */
-        data object Deferred : Begun
+        /**
+         * The queue stopped going while the archive was opened: nothing
+         * started, or [run] did and was paused at once, since another run
+         * was going by then.
+         */
+        data class Deferred(val run: String? = null) : Begun
     }
 
     /**
@@ -347,14 +367,23 @@ class QueueController(
         }
         if (plan.refusedNames.isNotEmpty()) return skipped(Skip(SkipReason.RefusedNames, detail = plan.refusedNames.joinToString("\n")))
         if (!plan.fits) return skipped(Skip(SkipReason.NoSpace, bytes = plan.shortBy))
-        // Checked under the gate that Pause and Stop take: a pause or a
-        // single run that came while this archive was planned (which can
-        // take long) starts nothing, so no run goes on without the queue.
-        val started = synchronized(gate) {
-            if (_state.value?.going != true || runs.going != null) null else engine.start(opened.handle, dir, null)
-        } ?: run {
+        // A pause or a single run that came while this archive was planned
+        // (which can take long) starts nothing. The gate is held for the
+        // check only: Pause takes it on the main thread, and start can take
+        // as long as reading the archive again.
+        if (!synchronized(gate) { _state.value?.going == true && runs.going == null }) {
             engine.release(opened.handle)
-            return Begun.Deferred
+            return Begun.Deferred()
+        }
+        val started = engine.start(opened.handle, dir, null)
+        // A pause that came during the start is seen after adopt, which
+        // pauses the run through RunController like any other. A run of
+        // its own can't be adopted in place of the one watched: that one
+        // stops at its first batch boundary and waits, paused, to continue.
+        if (started is EngineResult.Ok && synchronized(gate) { runs.going != null }) {
+            engine.cancel(started.value)
+            engine.release(opened.handle)
+            return Begun.Deferred(started.value.id)
         }
         return when (val r = started) {
             is EngineResult.Ok -> Begun.Started(
