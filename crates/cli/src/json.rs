@@ -217,7 +217,11 @@ impl From<&BlockRestarts> for CheckSolidBlock {
                 points,
                 widest,
                 estimated,
-            } => (Some(points), Some(block.unpacked), Some((widest, estimated))),
+            } => (
+                Some(points),
+                Some(block.unpacked),
+                Some((widest, estimated)),
+            ),
             Restarts::Partial { points, output } => (Some(points), Some(output), None),
             Restarts::Unmapped(_) => (None, None, None),
         };

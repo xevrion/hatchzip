@@ -8325,6 +8325,76 @@ mod tests {
         }
     }
 
+    /// A format whose one unit is a stream that may free its bytes from
+    /// `floor` on, as a BCJ2 block whose MAIN stream is not its first does.
+    struct Floored {
+        stream: FloorStream,
+    }
+
+    struct FloorStream {
+        profile: archive::targz::Profile,
+        floor: Option<u64>,
+    }
+
+    impl archive::SolidStream for FloorStream {
+        fn profile(&self) -> &archive::targz::Profile {
+            &self.profile
+        }
+
+        fn walk(&self, _from: Option<&Resume>) -> Result<Box<dyn archive::SolidWalker>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn punch_floor(&self) -> Option<u64> {
+            self.floor
+        }
+    }
+
+    impl Format for Floored {
+        fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn solid_unit(&self, _unit: &Unit) -> Option<&dyn archive::SolidStream> {
+            Some(&self.stream)
+        }
+    }
+
+    /// A resumed stream's punches freed what lies between where they may
+    /// start and its point, not everything from the unit's start: with the
+    /// floor 30 bytes into the unit, 30 more bytes are still to be freed
+    /// when the unit commits, so the run ends 30 bytes better off than if
+    /// they had been freed already.
+    #[test]
+    fn a_resumed_stream_is_credited_from_its_punch_floor() {
+        let (dir, storage) = storage("punch-floor");
+        let net = |floor: Option<u64>| {
+            let format = Floored {
+                stream: FloorStream {
+                    profile: archive::targz::Profile {
+                        files: 4096,
+                        ..Default::default()
+                    },
+                    floor,
+                },
+            };
+            let opened = Opened {
+                name: "test",
+                format: Box::new(format),
+                units: vec![unit(0, "a", 4000)],
+                tail_start: 64,
+            };
+            let mut job = Job::build(storage.clone(), opened, 64).unwrap();
+            job.resume = Some(point(0, 40 * 8));
+            let profile = job.solid_of(0).unwrap().profile().clone();
+            job.solid_cost(0, &profile, 64, true, 4096).1
+        };
+        assert_eq!(net(Some(30)) - net(None), -30);
+        // A floor before the unit's start is the unit's start.
+        assert_eq!(net(Some(0)), net(None));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A unit's bytes end where the unit extracted before it begins, and the
     /// first one's at the top of the archive.
     #[test]

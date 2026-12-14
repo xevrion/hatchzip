@@ -192,11 +192,12 @@ impl Block {
         for f in &self.files {
             let (b, e) = (begins, begins + f.item.size);
             begins = e;
+            // Done before the point the walk starts from, as for `profile`.
+            if b < from_out && e <= from_out {
+                continue;
+            }
             match f.item.kind {
-                Kind::File if e > from_out || (e == from_out && b == from_out) => {
-                    spans.push((b, e, f.item.size))
-                }
-                Kind::File => {}
+                Kind::File => spans.push((b, e, f.item.size)),
                 _ => {
                     links += f.item.size + pad(f.item.size);
                     if e > b {

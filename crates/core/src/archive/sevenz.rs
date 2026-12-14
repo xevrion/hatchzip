@@ -1318,6 +1318,10 @@ impl SevenZ {
     /// point, since the bytes before it may be gone; the point itself is
     /// then where the map starts, and has to be a chunk that resets the
     /// dictionary and from which the chunks reach exactly the block's end.
+    /// Nothing is decoded: an LZMA2 block's profile is worked out from its
+    /// header and chunk map, and a BCJ2 block's is bounded from them
+    /// (`Block::profile_bound`) until the engine's checking walk measures
+    /// it.
     fn block_stream(&self, unit: &Unit) -> Option<BlockStream> {
         let resumed = self.resume.as_ref().filter(|r| r.unit == unit.start);
         if resumed.is_none() && unit.size() < crate::engine::stream_threshold() {
@@ -1877,6 +1881,8 @@ mod tests {
             "bcj2-ultra" => include_bytes!("fixtures/7z/bcj2-ultra.7z"),
             "bcj2-resets" => include_bytes!("fixtures/7z/bcj2-resets.7z"),
             "bcj2-link" => include_bytes!("fixtures/7z/bcj2-link.7z"),
+            "bcj2-stream" => include_bytes!("fixtures/7z/bcj2-stream.7z"),
+            "bcj2-blocks" => include_bytes!("fixtures/7z/bcj2-blocks.7z"),
             _ => unreachable!(),
         }
     }
@@ -2140,6 +2146,149 @@ mod tests {
             assert!(debug.contains("total_input_streams: 7,"), "{what}");
             assert!(bcj2_stream(&archive, 0).is_ok(), "{what}");
         }
+    }
+
+    /// Block `key` of a BCJ2 fixture as the walk takes it, its streams, and
+    /// what sevenz-rust2's decoder gives for it.
+    fn bcj2_case(bytes: &[u8], key: usize) -> (sevenz_walk::Block, Bcj2Stream, Vec<u8>) {
+        let (_dir, _storage, opened) = opened(bytes);
+        let unit = opened.units.iter().find(|u| u.key == key).unwrap();
+        let mut whole = Whole(Vec::new());
+        let mut worker = opened.format.worker(1).unwrap();
+        worker.extract(unit, &mut whole).unwrap();
+        let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+        let s = bcj2_stream(&archive, key).unwrap();
+        let dict =
+            lzma2::dict_size(archive.blocks[key].coders[s.main.coder].properties()[0]).unwrap();
+        let map = lzma2::map(
+            &mut io::Cursor::new(bytes),
+            s.main.start,
+            s.main.len,
+            s.main.output,
+            &mut lzma2::Budget::default(),
+        )
+        .unwrap();
+        let first = archive.stream_map.block_first_file_index[key];
+        let block = sevenz_walk::Block {
+            start: s.main.start,
+            len: s.main.len,
+            output: s.layout.size,
+            dict,
+            filter: None,
+            bcj2: Some(s.layout.clone()),
+            points: map.points.clone(),
+            files: unit
+                .items
+                .iter()
+                .zip(&archive.files[first..])
+                .map(|(item, f)| sevenz_walk::File {
+                    item: item.clone(),
+                    crc: f.has_crc.then_some(f.crc as u32),
+                })
+                .collect(),
+        };
+        (block, s, whole.0)
+    }
+
+    type Held = Floor<io::Cursor<Vec<u8>>>;
+
+    /// Readers of `bytes` for a BCJ2 walk: MAIN's, held to `floor`, and its
+    /// other streams', never held.
+    fn bcj2_readers(bytes: &[u8], floor: u64) -> (Held, [Held; 3]) {
+        let open = |floor| Floor {
+            inner: io::Cursor::new(bytes.to_vec()),
+            floor,
+        };
+        (open(floor), std::array::from_fn(|_| open(0)))
+    }
+
+    /// The space check's bound on a BCJ2 block's profile, worked out from
+    /// its header, is never below what a walk of the block measures, from
+    /// its start and from every point: it may count on less freeing than
+    /// the walk will do, never on more.
+    #[test]
+    fn the_bcj2_bound_is_never_below_what_the_walk_measures() {
+        for name in [
+            "bcj2-resets",
+            "bcj2-link",
+            "bcj2-stream",
+            "bcj2-ultra",
+            "bcj2-blocks",
+        ] {
+            let bytes = fixture(name);
+            let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+            for key in 0..archive.blocks.len() {
+                let (block, s, _) = bcj2_case(bytes, key);
+                let targets = s.layout.call.unpack + s.layout.jump.unpack;
+                let at = |bound: (u64, u64, i128, u64),
+                          measured: (u64, u64, i128, u64),
+                          from: &str| {
+                    let what = format!("{name} block {key} from {from}: {bound:?} {measured:?}");
+                    assert_eq!((bound.0, bound.1), (measured.0, measured.1), "{what}");
+                    assert!(bound.2 >= measured.2 && bound.3 >= measured.3, "{what}");
+                };
+                let (main, sides) = bcj2_readers(bytes, 0);
+                let mut w = sevenz_walk::Walker::with_sides(main, Some(sides), block.clone(), None)
+                    .unwrap();
+                let (_, points) = walked(&mut w);
+                let (main, sides) = bcj2_readers(bytes, 0);
+                let mut w = sevenz_walk::Walker::with_sides(main, Some(sides), block.clone(), None)
+                    .unwrap();
+                at(
+                    block.profile_bound(None, targets).key(),
+                    sevenz_walk::measure(&mut w, s.main.start),
+                    "the start",
+                );
+                for (point, p) in points.iter().zip(&block.points) {
+                    let out = point.stream.as_ref().unwrap().tar_pos;
+                    let (main, sides) = bcj2_readers(bytes, point.bit / 8);
+                    let mut w = sevenz_walk::Walker::with_sides(
+                        main,
+                        Some(sides),
+                        block.clone(),
+                        Some(point),
+                    )
+                    .unwrap();
+                    at(
+                        block.profile_bound(Some((*p, out)), targets).key(),
+                        sevenz_walk::measure(&mut w, point.bit / 8),
+                        &format!("output {out}"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// An archive of three BCJ2 blocks: each one's four streams are its
+    /// own, MAIN first among them, and each walks from its start and from
+    /// every point as sevenz-rust2 decodes it.
+    #[test]
+    fn every_bcj2_block_of_an_archive_walks_from_its_own_points() {
+        let bytes = fixture("bcj2-blocks");
+        let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+        assert_eq!(archive.blocks.len(), 3);
+        let (starts, _) = block_starts(&archive).unwrap();
+        let mut with_points = 0;
+        for (key, &start) in starts.iter().enumerate() {
+            let (block, s, whole) = bcj2_case(bytes, key);
+            assert_eq!(s.main.start, start, "block {key}: MAIN first");
+            let (main, sides) = bcj2_readers(bytes, 0);
+            let mut w =
+                sevenz_walk::Walker::with_sides(main, Some(sides), block.clone(), None).unwrap();
+            let (all, points) = walked(&mut w);
+            assert!(all == whole, "block {key} from its start");
+            with_points += usize::from(!points.is_empty());
+            for point in &points {
+                let at = point.stream.as_ref().unwrap().tar_pos as usize;
+                let (main, sides) = bcj2_readers(bytes, point.bit / 8);
+                let mut w =
+                    sevenz_walk::Walker::with_sides(main, Some(sides), block.clone(), Some(point))
+                        .unwrap();
+                assert!(walked(&mut w).0 == whole[at..], "block {key} from {at}");
+            }
+        }
+        // The two blocks of code have points; the text one is too small.
+        assert_eq!(with_points, 2);
     }
 
     /// BCJ2 blocks as 7-Zip writes them, its Ultra chain included: the four

@@ -67,6 +67,8 @@ Ultra's. In both, the packed streams lie in the order MAIN (LZMA2), RC
 | `bcj2-resets.7z` | `-m0=BCJ2 -m1=LZMA2:d=64k:c=64k -m2=LZMA:d=64k -m3=LZMA:d=64k -mb0s0:1 -mb0s1:2 -mb0s2:3 -mmt=4`, 200,000 bytes and a 30,000-byte `notes.txt` | 59,178 B | BCJ2 over LZMA2 and two LZMA streams | Every 64 KiB of MAIN |
 | `bcj2-stream.7z` | `-m0=BCJ2 -m1=LZMA2:d=1m:c=1m -m2=LZMA:d=64k -m3=LZMA:d=64k -mb0s0:1 -mb0s1:2 -mb0s2:3 -mmt=4`, on 3 MiB of code that repeats and 200,000 bytes of text | 21,522 B | BCJ2 over LZMA2 and two LZMA streams | Every 1 MiB of MAIN. Large enough for `crates/cli/tests/sevenz_stream.rs` to stream with its 1 MiB step |
 | `bcj2-link.7z` | the switches of `bcj2-resets.7z` and `-snl`, on 200,000 bytes of code and `game/link`, a symbolic link to `tool.exe` | 55,385 B | BCJ2 over LZMA2 and two LZMA streams | Every 64 KiB of MAIN; the link's target is read through BCJ2 |
+| `bcj2-blocks.7z` | the switches of `bcj2-resets.7z` and `-ms=e`, on two 100,000-byte files of code and 30,000 bytes of text | 76,812 B | Three BCJ2 blocks, one per extension | Every 64 KiB of MAIN in the two blocks of code; none in the text one |
+| `bcj2-badlink.7z` | the switches of `bcj2-stream.7z` and `-snl`, on 3 MiB of code that repeats and `game/m-link`, a link whose 11-byte target is not UTF-8 | 1,747 B | BCJ2 over LZMA2 and two LZMA streams | Every 1 MiB of MAIN. The link is found before anything of MAIN is freed |
 
 ## Blocks too large to decode ahead
 

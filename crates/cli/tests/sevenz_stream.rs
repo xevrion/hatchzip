@@ -357,22 +357,36 @@ fn a_bcj2_block_survives_crashes_at_its_points() {
                 .any(|b| b["restart_points"].as_u64() > Some(0)),
             "{what}: {check}"
         );
-        let crashed = extract(
-            &archive,
-            &out,
-            &stream_env(&[
-                ("HATCHZIP_CRASH_AT", "stream-after-punch"),
-                ("HATCHZIP_CRASH_AFTER", after),
-            ]),
-        );
-        assert!(!crashed.status.success(), "{what} should have crashed");
-        check_crashed(&archive, &original, true, &what);
-        // The point holds the BCJ2 decoder's state, tagged 0xB2.
-        let window = &journal(&archive)["resume"]["stream"]["window"];
-        assert!(
-            window.as_str().is_some_and(|w| w.starts_with("b2")),
-            "{what}: {window}"
-        );
+        // Its spacing is MAIN's, bounded from the header, and says so.
+        assert_eq!(blocks[0]["max_restart_spacing_estimated"], true, "{what}");
+        // MAIN has two points. After the first, the resumed run is killed
+        // once more, journaled but not yet punched, at the second.
+        let crashes: &[(&str, &str, bool)] = match after {
+            "0" => &[
+                ("stream-after-punch", "0", true),
+                ("stream-after-journal", "0", false),
+            ],
+            _ => &[("stream-after-punch", "1", true)],
+        };
+        for &(point, after, punched) in crashes {
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", after),
+                ]),
+            );
+            let what = format!("{what}, {point}");
+            assert!(!crashed.status.success(), "{what} should have crashed");
+            check_crashed(&archive, &original, punched, &what);
+            // The point holds the BCJ2 decoder's state, tagged 0xB2.
+            let window = &journal(&archive)["resume"]["stream"]["window"];
+            assert!(
+                window.as_str().is_some_and(|w| w.starts_with("b2")),
+                "{what}: {window}"
+            );
+        }
 
         assert_ok(&extract(&archive, &out, &stream_env(&[])));
         for (name, data) in &files {
@@ -1081,6 +1095,41 @@ fn a_bad_link_target_is_found_before_anything_is_freed() {
             );
         }
     }
+}
+
+/// The same in a BCJ2 block, which 7-Zip made (`bcj2-badlink.7z`): the
+/// link's target is read through BCJ2 by the check before anything of MAIN
+/// is freed, and a target no system takes stops the run with the block
+/// whole.
+#[test]
+fn a_bad_link_target_in_a_bcj2_block_is_found_before_anything_is_freed() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("bcj2.7z");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/src/archive/fixtures/7z/bcj2-badlink.7z"),
+        &archive,
+    )
+    .unwrap();
+    // Large enough, with the step knob, to be streamed: it has points.
+    let check = check_json(&archive, &stream_env(&[]));
+    assert!(
+        check["solid_blocks"][0]["restart_points"].as_u64() > Some(0),
+        "{check}"
+    );
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success());
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("not valid UTF-8"), "{said}");
+    let j = journal(&archive);
+    assert!(j["resume"].is_null(), "a point was taken: {j}");
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+    assert!(
+        fs::read(&archive).unwrap()[..] == before[..len],
+        "the block changed"
+    );
 }
 
 /// `check` on a half extracted archive maps the block from where the run

@@ -183,7 +183,11 @@ def make(name, files, *switches, links=None):
         for path, link_target in (links or {}).items():
             link = Path(tmp) / path
             link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(link_target)
+            # A target given as bytes may be one no file name could be.
+            if isinstance(link_target, bytes):
+                os.symlink(link_target, os.fsencode(link))
+            else:
+                link.symlink_to(link_target)
             os.utime(link, (1_700_000_000, 1_700_000_000), follow_symlinks=False)
         for folder in sorted(Path(tmp).rglob("*")):
             if folder.is_dir():
@@ -228,6 +232,13 @@ make("bcj2-ultra.7z", {"game/tool.exe": x86_jcc_code(150_000, 31)}, "-mx9", "-mf
 make("bcj2-resets.7z", {"game/tool.exe": x86_jcc_code(200_000, 32), "game/notes.txt": text(30_000, 33)},
      "-m0=BCJ2", "-m1=LZMA2:d=64k:c=64k", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
      "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4")
+# Three BCJ2 blocks, one per extension (-ms=e), so the ones after the first
+# start well into the archive and their streams are found by their own
+# packed streams.
+make("bcj2-blocks.7z", {"game/a.bin": x86_jcc_code(100_000, 43), "game/b.exe": x86_jcc_code(100_000, 44),
+                        "game/c.txt": text(30_000, 45)},
+     "-m0=BCJ2", "-m1=LZMA2:d=64k:c=64k", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
+     "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4", "-ms=e")
 # The same with a symbolic link in the block, whose target the walk reads
 # through BCJ2 like any other data (-snl stores the link, not its target).
 make("bcj2-link.7z", {"game/tool.exe": x86_jcc_code(200_000, 34)},
@@ -238,6 +249,11 @@ make("bcj2-link.7z", {"game/tool.exe": x86_jcc_code(200_000, 34)},
 make("bcj2-stream.7z", {"game/tool.exe": x86_repeating_code(3 << 20), "game/notes.txt": text(200_000, 35)},
      "-m0=BCJ2", "-m1=LZMA2:d=1m:c=1m", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
      "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4")
+# bcj2-stream.7z's block with a link whose target is not UTF-8, which no
+# system makes a link of: found before any of the block is freed.
+make("bcj2-badlink.7z", {"game/tool.exe": x86_repeating_code(3 << 20)},
+     "-snl", "-m0=BCJ2", "-m1=LZMA2:d=1m:c=1m", "-m2=LZMA:d=64k", "-m3=LZMA:d=64k",
+     "-mb0s0:1", "-mb0s1:2", "-mb0s2:3", "-mmt=4", links={"game/m-link": b"\xff\xfenot utf-8"})
 # 256 MiB of zeros, more than a block may hold in memory while it is decoded
 # on several threads (crates/core/tests/sevenz_memory.rs).
 ZEROS = {"game/zeros.bin": bytes(256 << 20)}
