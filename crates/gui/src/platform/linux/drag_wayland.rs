@@ -67,8 +67,12 @@ struct Listener {
     seat: Option<WlSeat>,
     manager: Option<WlDataDeviceManager>,
     pointer: Option<WlPointer>,
-    /// The serial of the last button press on the window.
+    /// The serial of the button press held on the window, if one is: a
+    /// drag started with an older one is ignored by the compositor, which
+    /// then never ends it either.
     pressed: Option<u32>,
+    /// The drag this app started and the compositor has not ended yet.
+    dragging: Option<(WlDataSource, Arc<Dropping>)>,
     /// What the compositor offers the drag device while it exists: the
     /// drag itself, over this app's window. Nothing here takes it.
     offer: Option<WlDataOffer>,
@@ -98,6 +102,7 @@ pub(super) fn prepare(display: NonNull<c_void>) {
             manager: None,
             pointer: None,
             pressed: None,
+            dragging: None,
             offer: None,
         },
         timer,
@@ -134,12 +139,15 @@ fn set_interval(interval: Duration) {
 pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
     poll();
     let started = WAYLAND.with(|w| {
-        let w = w.borrow();
-        let w = w.as_ref()?;
+        let mut w = w.borrow_mut();
+        let w = w.as_mut()?;
         let l = &w.listener;
         let (Some(seat), Some(manager), Some(serial)) = (&l.seat, &l.manager, l.pressed) else {
             return None;
         };
+        if l.dragging.is_some() {
+            return None;
+        }
         // SAFETY: winit's wl_surface for the window, alive while the window
         // is, which outlasts this call made from one of its events.
         let id =
@@ -160,11 +168,12 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
         let qh = w.queue.handle();
         let device = manager.get_data_device(seat, &qh, ());
         let dropping = Dropping::start(drag, work, list, device.clone());
-        let source = manager.create_data_source(&qh, dropping);
+        let source = manager.create_data_source(&qh, dropping.clone());
         source.offer(URI_LIST.to_owned());
         source.set_actions(DndAction::Copy);
         device.start_drag(Some(&source), &surface, None, serial);
         let _ = w.conn.flush();
+        w.listener.dragging = Some((source, dropping));
         Some(())
     });
     if started.is_some() {
@@ -183,6 +192,8 @@ struct Dropping {
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     device: WlDataDevice,
+    /// A target took the drop; the compositor no longer has the pointer.
+    performed: AtomicBool,
     ended: AtomicBool,
 }
 
@@ -192,7 +203,11 @@ impl Dropping {
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
             let (extracted, stop, work) = (extracted.clone(), stop.clone(), work.clone());
+            // Held from now, not from when the thread gets going, so no run
+            // that changes the archive starts in between.
+            let busy = crate::drag::Busy::start();
             std::thread::spawn(move || {
+                let _busy = busy;
                 let result = crate::drag::extract_all_until(&drag, &work, &stop);
                 let (done, ready) = &*extracted;
                 *lock(done) = Some(result);
@@ -206,6 +221,7 @@ impl Dropping {
             stop,
             worker: Mutex::new(Some(worker)),
             device,
+            performed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
         })
     }
@@ -245,9 +261,13 @@ impl Dropping {
         Timer::single_shot(Duration::ZERO, || set_interval(IDLE));
         let this = self.clone();
         std::thread::spawn(move || {
-            // Taken before any stop, so only a failure of its own counts.
-            let failed = match lock(&this.extracted.0).take() {
-                Some(Err(e)) => Some(e),
+            // Read before any stop, so only a failure of its own counts.
+            // An error is left in its place, so a request for the files
+            // that comes in late still finds the extraction over.
+            let failed = match lock(&this.extracted.0).as_mut() {
+                Some(result @ Err(_)) => {
+                    std::mem::replace(result, Err(anyhow::anyhow!("the extraction failed"))).err()
+                }
                 _ => None,
             };
             if !dropped {
@@ -330,13 +350,27 @@ impl Dispatch<WlPointer, ()> for Listener {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button {
+        let wl_pointer::Event::Button {
             serial,
-            state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+            state: WEnum::Value(pressed),
             ..
         } = event
-        {
+        else {
+            return;
+        };
+        if pressed == wl_pointer::ButtonState::Pressed {
             state.pressed = Some(serial);
+            return;
+        }
+        state.pressed = None;
+        // A drag the compositor took holds the pointer until it ends, so a
+        // release that still reaches the window means it never started.
+        if let Some((source, dropping)) = state.dragging.take() {
+            if dropping.performed.load(Ordering::SeqCst) {
+                state.dragging = Some((source, dropping));
+            } else {
+                dropping.end(&source, false);
+            }
         }
     }
 }
@@ -373,19 +407,34 @@ impl Dispatch<WlDataDevice, ()> for Listener {
 
 impl Dispatch<WlDataSource, Arc<Dropping>> for Listener {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         source: &WlDataSource,
         event: wl_data_source::Event,
         dropping: &Arc<Dropping>,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        match event {
-            wl_data_source::Event::Send { mime_type, fd } => dropping.send(&mime_type, fd),
-            wl_data_source::Event::DndFinished => dropping.end(source, true),
-            wl_data_source::Event::Cancelled => dropping.end(source, false),
-            _ => {}
+        let dropped = match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                dropping.send(&mime_type, fd);
+                return;
+            }
+            wl_data_source::Event::DndDropPerformed => {
+                dropping.performed.store(true, Ordering::SeqCst);
+                return;
+            }
+            wl_data_source::Event::DndFinished => true,
+            wl_data_source::Event::Cancelled => false,
+            _ => return,
+        };
+        if state
+            .dragging
+            .as_ref()
+            .is_some_and(|(_, d)| Arc::ptr_eq(d, dropping))
+        {
+            state.dragging = None;
         }
+        dropping.end(source, dropped);
     }
 }
 

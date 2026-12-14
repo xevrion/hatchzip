@@ -123,10 +123,10 @@ impl std::error::Error for NoSpace {}
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 
 /// Held while entries are being extracted for a drop.
-struct Busy;
+pub(crate) struct Busy;
 
 impl Busy {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         BUSY.fetch_add(1, Ordering::SeqCst);
         Self
     }
@@ -149,7 +149,21 @@ pub fn busy() -> bool {
 /// folder the platform keeps them in (the system's temporary folder, unless
 /// a sandbox keeps that one from the file manager).
 fn root() -> PathBuf {
-    crate::platform::drag_temp_dir().join(format!("{PREFIX}{}", std::process::id()))
+    crate::platform::drag_temp_dir().join(format!("{PREFIX}{}", process_tag()))
+}
+
+/// This process's id and when it started. The id alone is not enough: in
+/// a Flatpak every copy of the app has a PID namespace of its own, where it
+/// is often 2, and all of them share one cache folder.
+fn process_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| {
+        let started = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("{}-{started}", std::process::id())
+    })
 }
 
 /// Whether `path` lies in a folder a drag wrote.

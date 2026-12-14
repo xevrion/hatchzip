@@ -35,6 +35,7 @@ x11rb::atom_manager! {
         XdndFinished,
         XdndActionCopy,
         TARGETS,
+        _NET_WM_PID,
         URI_LIST: b"text/uri-list",
     }
 }
@@ -384,11 +385,31 @@ impl Session {
                 .reply()
                 .ok()?;
             if let Some(version) = aware.value32().and_then(|mut v| v.next()) {
-                return (version >= 3).then_some((child, version.min(VERSION)));
+                return (version >= 3 && !self.ours(child))
+                    .then_some((child, version.min(VERSION)));
             }
             parent = child;
         }
         None
+    }
+
+    /// Whether `window` is another window of this app, such as a task
+    /// window: winit names the process on each. None of them takes files
+    /// for anything but opening them as archives.
+    fn ours(&self, window: Window) -> bool {
+        self.conn
+            .get_property(
+                false,
+                window,
+                self.atoms._NET_WM_PID,
+                AtomEnum::CARDINAL,
+                0,
+                1,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().and_then(|mut v| v.next()))
+            .is_some_and(|pid| pid == std::process::id())
     }
 
     fn send(&self, window: Window, kind: u32, data: [u32; 5]) -> Result<()> {
