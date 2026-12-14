@@ -3050,6 +3050,7 @@ struct OpenFile {
     dest: PathBuf,
     part: PathBuf,
     file: File,
+    image: Option<crate::sparse::Image>,
     written: u64,
     /// Where the stretch not yet read back begins, and its checksum so far,
     /// when the run reads its files back.
@@ -3158,7 +3159,12 @@ impl Open<'_> {
     /// Starts the stretch the next resume point reads back.
     fn claimed(&mut self) {
         let (written, unread) = match self {
-            Open::Here(f) => (f.written, &mut f.unread),
+            Open::Here(f) => {
+                if let Some(image) = &mut f.image {
+                    image.claimed();
+                }
+                (f.written, &mut f.unread)
+            }
             Open::Pooled(f) => (f.written, &mut f.unread),
         };
         if unread.is_some() {
@@ -4510,11 +4516,19 @@ impl Run<'_> {
                                 Err(e) if is_interrupt(&e) => return Ok(None),
                                 Err(e) => return Err(e).with_context(what),
                             };
+                            // A single compressed file never goes to the writer
+                            // pool. Its part file is flushed at every point.
+                            let image = if archive::extracts_one_file(self.job.format_name) {
+                                part.parent().and_then(crate::sparse::Image::new)
+                            } else {
+                                None
+                            };
                             open = Some(Open::Here(OpenFile {
                                 item,
                                 dest,
                                 part,
                                 file,
+                                image,
                                 written: done,
                                 unread: reads_back.then(|| (done, crc32fast::Hasher::new())),
                             }));
@@ -4530,7 +4544,11 @@ impl Run<'_> {
                     let n = bytes.len() as u64;
                     let (written, unread) = match f {
                         Open::Here(f) => {
-                            f.file.write_all(bytes).context(what)?;
+                            match &mut f.image {
+                                Some(image) => image.write(&mut f.file, f.written, bytes),
+                                None => f.file.write_all(bytes),
+                            }
+                            .context(what)?;
                             on_bytes(n);
                             (&mut f.written, &mut f.unread)
                         }

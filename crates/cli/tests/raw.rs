@@ -394,6 +394,71 @@ fn damage_is_refused_before_anything_is_touched() {
     }
 }
 
+/// A point in the middle of a hole must cover real, readable zeros, even
+/// when no later data has extended the file yet.
+#[test]
+fn sparse_image_resumes_in_a_zero_run() {
+    use fs4::FileExt;
+    use sha2::{Digest, Sha256};
+
+    let mut data = vec![0; 2 * CHUNK + 13];
+    data.extend(noise(CHUNK, 91));
+    data.resize(8 * CHUNK + 87, 0);
+    data.extend(noise(CHUNK, 92));
+    data.resize(12 * CHUNK + 119, 0);
+    let digest = Sha256::digest(&data);
+    for kept in [true, false] {
+        let tmp = TempDir::new().unwrap();
+        let archive = Codec::Xz.build(tmp.path(), &data);
+        let out = tmp.path().join("out");
+        if kept {
+            let original = fs::read(&archive).unwrap();
+            let check = hatchzip(
+                &[
+                    "check",
+                    archive.to_str().unwrap(),
+                    "--json",
+                    "--keep-archive",
+                ],
+                &[],
+            );
+            assert_ok(&check);
+            let doc: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+            let plan = &doc["archives"][0]["space_plan"];
+            assert!(plan["needed_bytes"].as_u64().unwrap() >= data.len() as u64);
+            assert_ok(&keep(&archive, &out));
+            assert_eq!(fs::read(&archive).unwrap(), original);
+        } else {
+            let crash = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                    ("HATCHZIP_CRASH_AFTER", "4"),
+                ]),
+            );
+            assert!(aborted(&crash), "{crash:?}");
+            let n = journal(&archive)["resume"]["written"].as_u64().unwrap() as usize;
+            assert!((4 * CHUNK..8 * CHUNK).contains(&n), "point at {n}");
+            let part = out.join("disk.img.hatchzip-part");
+            assert!(fs::read(part).unwrap() == data[..n]);
+            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            assert_consumed(&archive);
+        }
+        let path = out.join("disk.img");
+        let file = fs::File::open(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), data.len() as u64);
+        assert_eq!(Sha256::digest(fs::read(path).unwrap()), digest);
+        if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
+            let used = file.allocated_size().unwrap();
+            assert!(
+                used < 4 * CHUNK as u64,
+                "{used} bytes allocated, kept={kept}"
+            );
+        }
+    }
+}
+
 fn journal(archive: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
 }

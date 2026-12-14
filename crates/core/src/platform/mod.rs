@@ -8,6 +8,18 @@ use std::path::{Path, PathBuf};
 
 pub(crate) type FileId = [u64; 2];
 
+/// Only whole allocation units of an output file may become holes. On
+/// NTFS a sparse range also has to cover whole 64 KiB units.
+pub(crate) fn output_unit(dir: &Path) -> Option<usize> {
+    let unit = allocation_unit(dir).ok()?;
+    if !unit.is_power_of_two() {
+        return None;
+    }
+    #[cfg(windows)]
+    let unit = unit.max(windows::PUNCH_UNIT);
+    usize::try_from(unit).ok()
+}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]

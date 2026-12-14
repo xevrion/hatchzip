@@ -1681,7 +1681,7 @@ const ERROR_NOT_SUPPORTED: i32 = 50;
 /// one to free anything, and the overlap has to be the same number: a punch
 /// that started later than the unit it kept would leave that unit allocated
 /// until the commit truncates.
-const PUNCH_UNIT: u64 = 64 << 10;
+pub(super) const PUNCH_UNIT: u64 = 64 << 10;
 
 /// The whole units of `offset .. offset + len` a sparse punch frees. The
 /// partial units at either end stay allocated, so a caller that needs the
