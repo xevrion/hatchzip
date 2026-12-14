@@ -210,6 +210,21 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      # The disc image tests check a restored UDF image with `7z t`. The
+      # macOS runner's `7z` is p7zip 17.05, which predates 7-Zip 23.01 and
+      # ignores the deleted mark restore puts on files already extracted,
+      # so the official 7-Zip goes first on the path as `7z`.
+      - if: runner.os == 'macOS'
+        name: 7-Zip 26.06 as 7z
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/7z.tar.xz" \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606-mac.tar.xz
+          echo "b6f17920b4240940461dac8ef4009891881ac44d2a5ead625ede2ec8472185dd  $RUNNER_TEMP/7z.tar.xz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/7zip"
+          tar -xJf "$RUNNER_TEMP/7z.tar.xz" -C "$RUNNER_TEMP/7zip" 7zz
+          ln -s 7zz "$RUNNER_TEMP/7zip/7z"
+          echo "$RUNNER_TEMP/7zip" >>"$GITHUB_PATH"
+          "$RUNNER_TEMP/7zip/7z" | head -2
       # The crash tests abort a child process midway on purpose and then
       # resume it, so an abort message in the log is expected, not a failure.
       # Every test runs even after one fails, so a platform bug shows all

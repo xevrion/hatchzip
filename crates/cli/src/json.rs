@@ -125,6 +125,11 @@ pub struct DamagedJson {
     /// byte of the entry on was decoded again: what came before was
     /// extracted from archive data that was already released.
     pub reread_from_byte: u64,
+    /// For a split set, the file names of the parts the entry's data lay
+    /// in: one when the damage is pinned to that part, several when the
+    /// data reached across them and which holds the damage cannot be told.
+    /// Empty for an archive in one file.
+    pub parts: Vec<String>,
 }
 
 impl From<&DamagedEntry> for DamagedJson {
@@ -137,6 +142,7 @@ impl From<&DamagedEntry> for DamagedJson {
                 .then(|| member_path(&hatchzip_core::engine::damaged_path(&d.path))),
             reason: d.why,
             reread_from_byte: d.reread_from,
+            parts: d.parts.clone(),
         }
     }
 }
@@ -349,6 +355,7 @@ mod tests {
             saved: 600,
             why: Damage::Decode,
             reread_from: 512,
+            parts: Vec::new(),
         };
         assert_eq!(
             to_json(&DamagedJson::from(&entry)),
@@ -359,6 +366,7 @@ mod tests {
                 "saved_path": "dir/big.bin.damaged",
                 "reason": "decode",
                 "reread_from_byte": 512,
+                "parts": [],
             })
         );
 
@@ -370,6 +378,12 @@ mod tests {
         assert_eq!(nothing["reason"], "after_damage");
         // The journal leaves a zero out; the JSON always has the field.
         assert_eq!(nothing["reread_from_byte"], 0);
+
+        entry.parts = vec!["a.7z.006".into(), "a.7z.007".into()];
+        assert_eq!(
+            to_json(&DamagedJson::from(&entry))["parts"],
+            json!(["a.7z.006", "a.7z.007"])
+        );
 
         entry.why = Damage::Checksum;
         assert_eq!(to_json(&DamagedJson::from(&entry))["reason"], "checksum");
@@ -486,6 +500,7 @@ mod tests {
             saved: 1,
             why: Damage::Decode,
             reread_from: 0,
+            parts: Vec::new(),
         });
         assert_eq!(damaged.path, "b\u{FFFD}");
         assert_eq!(damaged.saved_path.as_deref(), Some("b\u{FFFD}.damaged"));
@@ -557,6 +572,7 @@ mod tests {
             saved: 0,
             why: Damage::Checksum,
             reread_from: 0,
+            parts: Vec::new(),
         });
         let sentence = readme
             .lines()
