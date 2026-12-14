@@ -343,8 +343,29 @@ msgstr "Проверка всех элементов. Файлы на диск �
 msgid "Pausing after the current batch…"
 msgstr "Приостановка после текущей группы файлов…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Проверка архива перед извлечением…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Шаг 1 из 2: проверка архива. Пока ничего не изменено."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Шаг 2 из 2: извлечение. Архив прошёл проверку."
+
+msgid "If something goes wrong"
+msgstr "Если что-то пойдёт не так"
+
+msgid "Each part of the archive is deleted only after the files from it are saved to disk and read back."
+msgstr "Каждая часть архива удаляется только после того, как файлы из неё сохранены на диск и прочитаны обратно."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction. It continues where it stopped."
+msgstr "Если компьютер зависнет или пропадёт питание, откройте архив снова и выберите «Продолжить извлечение». Оно продолжится с того места, где остановилось."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead."
+msgstr "Чтобы остановиться совсем, «Восстановить архив» превращает оставшееся обратно в обычный архив, а уже извлечённые файлы остаются. Если извлечение остановилось на середине большого файла, его нужно завершить."
+
+msgid "How it works"
+msgstr "Как это работает"
+
+msgid "Don't show this again"
+msgstr "Больше не показывать"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "Прогресс сохранён. Извлечение можно продолжить сейчас или позже."

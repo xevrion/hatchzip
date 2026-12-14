@@ -765,6 +765,10 @@ JSON output is written only to stdout. Progress messages and errors are written 
 
 After an extraction that frees 5 GB or more, the command line may print one line on standard error, such as `HatchZip saved you 38.2 GB. Support it: https://hatchzip.dev/sponsor.html`, at most once every 30 days (the desktop app shares the count). It is printed only when standard error is a terminal, and never with `--quiet`, when `CI` is set, or when `HATCHZIP_NO_SUPPORT=1` is set. Standard output and JSON output never contain it.
 
+### Note before the first extraction
+
+Before the first extraction that removes its archive, the command line prints two lines on standard error saying what happens if the computer stops halfway: run the same command again to continue, or `hatchzip restore` to turn what is left back into an archive. It is printed once ever, recorded in the same state folder, under the same conditions as the support line (a terminal, no `--quiet`, no `CI`). The desktop app shows the same three points once, before its first such extraction, with "Don't show this again".
+
 ### Exit status
 
 | Code | Meaning |

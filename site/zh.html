@@ -103,6 +103,12 @@
 <img class="shot anim-still" src="img/how-still.png" width="960" height="540" alt="示意图：HatchZip 把压缩包的最后一部分解压到文件夹中，再把这一部分从压缩包中截掉，因此磁盘上从不会同时存放压缩包和全部文件。">
 </figure>
 
+<section aria-labelledby="crash">
+<h2 id="crash">万一崩溃了怎么办？</h2>
+<p>压缩包的每一部分，都要等其中的文件刷新到磁盘并读回之后才会删除，因此遇到崩溃、断电或按下 Ctrl+C，每个文件要么已经解压出来，要么仍在压缩包中。在应用中打开同一个压缩包并选择“继续解压”，或再次运行同一条命令，它就会从中断处继续。</p>
+<p>如果想彻底停止，应用中的“恢复压缩包”或 <code>hatchzip restore</code> 会把剩下的部分恢复为普通压缩包，已解压的文件保留不动。如果停在某个大文件的中途，则必须完成解压。详情见 How it works 中的<a href="https://github.com/xevrion/hatchzip/blob/main/docs/how-it-works.md#crash-safety">崩溃安全</a>和<a href="https://github.com/xevrion/hatchzip/blob/main/docs/how-it-works.md#restore">恢复</a>（英文）。</p>
+</section>
+
 <section aria-labelledby="download">
 <h2 id="download">下载</h2>
 <!--support:store-->

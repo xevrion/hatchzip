@@ -342,8 +342,29 @@ msgstr "Tüm öğeler test ediliyor. Dosya yazılmayacak."
 msgid "Pausing after the current batch…"
 msgstr "Şu anki parçadan sonra duraklatılıyor…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Arşiv çıkarmadan önce doğrulanıyor..."
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Adım 1/2: arşiv denetleniyor. Henüz hiçbir şey değiştirilmedi."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Adım 2/2: çıkarılıyor. Arşiv denetimi geçti."
+
+msgid "If something goes wrong"
+msgstr "Bir şeyler ters giderse"
+
+msgid "Each part of the archive is deleted only after the files from it are saved to disk and read back."
+msgstr "Arşivin her bölümü, ondaki dosyalar diske kaydedilip geri okunduktan sonra silinir."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction. It continues where it stopped."
+msgstr "Bilgisayar çökerse ya da elektrik kesilirse arşivi yeniden açıp \"Çıkarmaya devam et\" seçeneğini seçin. Kaldığı yerden sürer."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead."
+msgstr "Tamamen durdurmak için \"Arşivi restore et\", kalanı yeniden normal bir arşive dönüştürür ve çıkarılmış dosyalar yerinde kalır. Büyük bir dosyanın ortasında duran bir çıkarma ise tamamlanmalıdır."
+
+msgid "How it works"
+msgstr "Nasıl çalışır"
+
+msgid "Don't show this again"
+msgstr "Bir daha gösterme"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "İlerleme kaydedildi. Arşiv çıkarma şu anda ya da daha sonra devam ettirilebilir."

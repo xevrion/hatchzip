@@ -102,6 +102,12 @@
 <img class="shot anim-still" src="img/how-still.png" width="960" height="540" alt="A diagram: HatchZip extracts the last part of the archive into the folder, then cuts that part off the archive, so the disk never holds the archive and all the files at once.">
 </figure>
 
+<section aria-labelledby="crash">
+<h2 id="crash">What if it crashes?</h2>
+<p>Each part of the archive is deleted only after the files from it are flushed to disk and read back, so a crash, a power cut or Ctrl+C leaves every file either extracted or still in the archive. Open the same archive in the app and choose Resume extraction, or run the same command again, and it continues where it stopped.</p>
+<p>To stop for good, Restore archive in the app or <code>hatchzip restore</code> turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead. How it works has the details: <a href="https://github.com/xevrion/hatchzip/blob/main/docs/how-it-works.md#crash-safety">crash safety</a> and <a href="https://github.com/xevrion/hatchzip/blob/main/docs/how-it-works.md#restore">restore</a>.</p>
+</section>
+
 <section aria-labelledby="download">
 <h2 id="download">Download</h2>
 <!--support:store-->

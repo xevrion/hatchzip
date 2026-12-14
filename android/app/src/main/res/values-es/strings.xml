@@ -107,6 +107,7 @@
     <string name="action_open_folder">Abrir carpeta</string>
     <string name="check_archive_removed">El archivo se elimina a medida que se vacía, así que su espacio se recupera.</string>
     <string name="check_archive_kept">El archivo se conserva tal cual.</string>
+    <string name="check_crash_safety">Cada parte del archivo se elimina solo después de guardar sus ficheros. Si el teléfono se apaga, abre HatchZip y toca Continuar para seguir donde se detuvo, o Restaurar para volver a convertir lo que queda en un archivo, salvo que un fichero grande se haya extraído en parte.</string>
     <string name="progress_archive_removed">Se eliminó el archivo.</string>
     <string name="progress_archive_kept">Se conservó el archivo.</string>
     <plurals name="progress_files_out">

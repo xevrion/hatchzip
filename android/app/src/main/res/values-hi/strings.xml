@@ -104,6 +104,7 @@
     <string name="action_open_folder">फ़ोल्डर खोलें</string>
     <string name="check_archive_removed">आर्काइव खाली होते-होते हटता जाता है, इसलिए उसकी जगह वापस मिलती है।</string>
     <string name="check_archive_kept">आर्काइव जैसा है वैसा ही रखा जाता है।</string>
+    <string name="check_crash_safety">आर्काइव का हर हिस्सा तभी हटाया जाता है जब उसकी फ़ाइलें सेव हो जाती हैं। अगर फ़ोन बंद हो जाए, तो HatchZip खोलें और जहाँ रुका था वहीं से आगे बढ़ने के लिए जारी रखें पर टैप करें, या बचे हुए हिस्से को फिर से आर्काइव बनाने के लिए पुनर्स्थापित करें पर, जब तक कोई बड़ी फ़ाइल आधी एक्सट्रैक्ट न हुई हो।</string>
     <string name="progress_archive_removed">आर्काइव हटा दिया गया।</string>
     <string name="progress_archive_kept">आर्काइव रखा गया।</string>
     <plurals name="progress_files_out">

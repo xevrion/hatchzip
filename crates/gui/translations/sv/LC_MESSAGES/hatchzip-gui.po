@@ -345,8 +345,29 @@ msgstr "Kontrollerar alla poster. Inga filer skrivs."
 msgid "Pausing after the current batch…"
 msgstr "Pausar när den aktuella omgången är klar…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Kontrollerar arkivet före uppackningen…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Steg 1 av 2: kontrollerar arkivet. Inget har ändrats än."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Steg 2 av 2: packar upp. Arkivet klarade kontrollen."
+
+msgid "If something goes wrong"
+msgstr "Om något går fel"
+
+msgid "Each part of the archive is deleted only after the files from it are saved to disk and read back."
+msgstr "Varje del av arkivet tas bort först när filerna från den har sparats på disken och lästs tillbaka."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction. It continues where it stopped."
+msgstr "Om datorn kraschar eller strömmen går, öppna arkivet igen och välj ”Återuppta uppackningen”. Den fortsätter där den stannade."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead."
+msgstr "Om du vill sluta helt gör ”Återställ arkivet” det som är kvar till ett vanligt arkiv igen, och filerna som redan packats upp ligger kvar. En uppackning som stoppats mitt i en stor fil måste slutföras i stället."
+
+msgid "How it works"
+msgstr "Så fungerar det"
+
+msgid "Don't show this again"
+msgstr "Visa inte igen"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "Förloppet har sparats. Du kan återuppta uppackningen nu eller senare."

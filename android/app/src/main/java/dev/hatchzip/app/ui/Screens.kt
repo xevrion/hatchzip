@@ -513,6 +513,15 @@ private fun ColumnScope.Ready(state: CheckState.Ready, onChooseFolder: () -> Uni
             tint = if (kept) colors.onSecondaryContainer else colors.onPrimaryContainer,
             color = if (kept) colors.onSecondaryContainer else colors.onPrimaryContainer,
         )
+        // What a phone switching off halfway means, before the archive is used up.
+        if (!kept) {
+            InfoRow(
+                R.drawable.ic_history,
+                stringResource(R.string.check_crash_safety),
+                tint = colors.onPrimaryContainer,
+                color = colors.onPrimaryContainer,
+            )
+        }
     }
     val notes = buildList {
         if (plan.solidBlockBound) add(stringResource(R.string.check_solid_block))

@@ -104,6 +104,7 @@
     <string name="action_open_folder">Öppna mappen</string>
     <string name="check_archive_removed">Arkivet tas bort medan det töms, så dess utrymme kommer tillbaka.</string>
     <string name="check_archive_kept">Arkivet behålls som det är.</string>
+    <string name="check_crash_safety">Varje del av arkivet tas bort först när dess filer har sparats. Om telefonen stängs av öppnar du HatchZip och trycker på Fortsätt för att gå vidare där det stannade, eller på Återställ för att göra det som är kvar till ett arkiv igen, utom när en stor fil har packats upp till en del.</string>
     <string name="progress_archive_removed">Arkivet togs bort.</string>
     <string name="progress_archive_kept">Arkivet behölls.</string>
     <plurals name="progress_files_out">

@@ -341,6 +341,14 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     ui.set_verify_first(true);
     ui.invoke_verify_first_toggled();
     click_control(&ui, "Extract");
+    // The first run that removes the archive says what a crash does first,
+    // and nothing starts until it is answered.
+    assert!(ui.get_safety_shown());
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    inside_window(&ui, "Don't show this again");
+    shot(ui.window(), &format!("{tag}-4-safety-note"));
+    ui.invoke_safety_extract(true);
+    assert!(!ui.get_safety_shown());
     let w = ui.as_weak();
     wait_until("the extraction", move || {
         w.unwrap().get_task().phase == Phase::Done
@@ -383,6 +391,15 @@ fn one(kind: TaskKind, archive: &Path) -> TaskArgs {
 
 /// The small window stays open when it is done, so a flow can read and
 /// capture the finished state.
+/// Settings for a flow that extracts in place but is not about the note
+/// shown before the first such run.
+fn seen_safety_note() -> Settings {
+    Settings {
+        safety_note_shown: true,
+        ..Settings::default()
+    }
+}
+
 fn stay_open() -> Settings {
     Settings {
         close_when_done: false,
@@ -471,6 +488,7 @@ fn nested_flow() {
         &drops,
         Settings {
             keep_free: 0,
+            safety_note_shown: true,
             ..Settings::default()
         },
         None,
@@ -674,7 +692,7 @@ fn keep_both_setting_flow() {
     let archive = make_zip(dir.path());
     let drops = Drops::default();
     let file = dir.path().join("config/settings.json");
-    let ui = main_window::build(None, &drops, Settings::default(), Some(file.clone())).unwrap();
+    let ui = main_window::build(None, &drops, seen_safety_note(), Some(file.clone())).unwrap();
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     ui.invoke_open_settings();
     let settings = main_window::settings_window().expect("Settings opens");
@@ -742,6 +760,7 @@ fn keep_flow(scheme: ColorScheme, tag: &str) {
         &drops,
         Settings {
             keep_free: 0,
+            safety_note_shown: true,
             ..Settings::default()
         },
         Some(settings_file.clone()),
@@ -805,6 +824,7 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
         &drops,
         Settings {
             keep_free: 0,
+            safety_note_shown: true,
             ..Settings::default()
         },
         None,
@@ -1547,7 +1567,7 @@ fn give_back_on_screen_flow(scheme: ColorScheme, tag: &str) {
     drop(job);
 
     let drops = Drops::default();
-    let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
+    let ui = main_window::build(None, &drops, seen_safety_note(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
 
@@ -1994,6 +2014,7 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
     let drops = Drops::default();
     let settings = Settings {
         keep_free: 0,
+        safety_note_shown: true,
         ..Settings::default()
     };
     let ui = main_window::build(None, &drops, settings, None).unwrap();
@@ -2279,6 +2300,7 @@ fn pack_identity_flow(scheme: ColorScheme, tag: &str) {
     let drops = Drops::default();
     let settings = Settings {
         keep_free: 0,
+        safety_note_shown: true,
         ..Settings::default()
     };
     let ui = main_window::build(None, &drops, settings, None).unwrap();
@@ -2713,7 +2735,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
     let expected = contents(&expected);
     let archive = source.path().join("set.part1.rar");
     let drops = Drops::default();
-    let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
+    let ui = main_window::build(None, &drops, seen_safety_note(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(640.0, 440.0));
 
@@ -3200,6 +3222,7 @@ fn support_line_flow() {
     let _ = std::fs::remove_file(&record);
     let base = Settings {
         keep_free: 0,
+        safety_note_shown: true,
         ..Settings::default()
     };
 
@@ -3298,6 +3321,7 @@ fn open_in_window(archive: &Path) -> MainWindow {
     let drops = Drops::default();
     let settings = Settings {
         keep_free: 0,
+        safety_note_shown: true,
         ..Settings::default()
     };
     let ui = main_window::build(None, &drops, settings, None).unwrap();
@@ -3648,6 +3672,7 @@ fn names_refused_flow(scheme: ColorScheme, tag: &str) {
     let drops = Drops::default();
     let settings = Settings {
         keep_free: 0,
+        safety_note_shown: true,
         ..Settings::default()
     };
     let ui = main_window::build(None, &drops, settings, None).unwrap();

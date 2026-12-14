@@ -41,14 +41,36 @@ pub fn due(freed: u64, last: Option<u64>, now: u64) -> bool {
 }
 
 fn file() -> Option<PathBuf> {
+    record("support-shown")
+}
+
+/// A file named `name` in the state folder.
+fn record(name: &str) -> Option<PathBuf> {
     // The same switch that keeps the tests' extraction records away from
     // the person running them keeps this one away too.
     if cfg!(debug_assertions)
         && let Some(d) = std::env::var_os("HATCHZIP_STATE_DIR")
     {
-        return Some(PathBuf::from(d).join("support-shown"));
+        return Some(PathBuf::from(d).join(name));
     }
-    Some(crate::chosen::state_dir()?.join("support-shown"))
+    Some(crate::chosen::state_dir()?.join(name))
+}
+
+/// True the first time it is asked, across runs of the command line: the
+/// note on what happens after a crash, printed before the first extraction
+/// that removes its archive. Without a state folder, or when the record
+/// can't be written, it says no: better never shown than shown on every run.
+pub fn first_safety_note() -> bool {
+    let Some(file) = record("safety-note-shown") else {
+        return false;
+    };
+    if file.exists() {
+        return false;
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(&file, now().to_string()).is_ok()
 }
 
 /// [`MIN_FREED`], which debug builds let the tests lower, since they can't

@@ -345,8 +345,29 @@ msgstr "Verificando todas las entradas. No se escribe ningún fichero."
 msgid "Pausing after the current batch…"
 msgstr "Pausando después del lote actual…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Verificando el archivo antes de extraer…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Paso 1 de 2: verificando el archivo. Todavía no se ha cambiado nada."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Paso 2 de 2: extrayendo. El archivo superó la verificación."
+
+msgid "If something goes wrong"
+msgstr "Si algo sale mal"
+
+msgid "Each part of the archive is deleted only after the files from it are saved to disk and read back."
+msgstr "Cada parte del archivo se elimina solo después de que sus ficheros se guardan en el disco y se vuelven a leer."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction. It continues where it stopped."
+msgstr "Si el equipo se bloquea o se queda sin corriente, abre el archivo de nuevo y elige \"Reanudar extracción\". Continúa donde se detuvo."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive, and the files already extracted stay. A run stopped partway through a large file has to be finished instead."
+msgstr "Para detenerla del todo, \"Restaurar archivo\" convierte lo que queda en un archivo normal, y los ficheros ya extraídos se quedan. Una extracción detenida a mitad de un fichero grande tiene que terminarse."
+
+msgid "How it works"
+msgstr "Cómo funciona"
+
+msgid "Don't show this again"
+msgstr "No volver a mostrar"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "El progreso está guardado. La extracción se puede reanudar ahora o más tarde."
