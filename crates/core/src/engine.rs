@@ -8477,7 +8477,7 @@ mod tests {
             let mut job = Job::build(storage.clone(), opened, 64).unwrap();
             job.resume = Some(point(0, 40 * 8));
             let profile = job.solid_of(0).unwrap().profile().clone();
-            job.solid_cost(0, &profile, 64, true, 4096).1
+            job.solid_cost(0, &profile, 64, true, 4096.into()).1
         };
         assert_eq!(net(Some(30)) - net(None), -30);
         // A floor before the unit's start is the unit's start.
