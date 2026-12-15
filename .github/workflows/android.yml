@@ -15,6 +15,8 @@ on:
     paths:
       - 'android/app/**'
       - 'crates/android/**'
+      # The patched UnRAR the bridge builds for RAR.
+      - 'vendor/unrar-ng-sys/**'
       - '.github/workflows/android.yml'
       # hatchzip-android-ctl uses its archive generators.
       - '.claude/skills/verify/bin/hatchzip-ctl'
@@ -24,6 +26,7 @@ on:
       - 'android/app/**'
       - 'crates/android/**'
       - 'crates/core/**'
+      - 'vendor/unrar-ng-sys/**'
       - 'Cargo.lock'
       - '.github/workflows/android.yml'
       - '.claude/skills/verify/bin/hatchzip-ctl'
@@ -68,12 +71,13 @@ jobs:
           key: android-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The engine bridge: its host tests, then the Android targets and
-      # cargo-ndk, which the Gradle build runs to build it per ABI.
+      # cargo-ndk, which the Gradle build runs to build it per ABI. With RAR,
+      # as the app builds it: its tests read RAR sets through descriptors.
       - name: Bridge tests on the host
         working-directory: .
         run: |
-          cargo clippy -p hatchzip-android --all-targets --locked -- -D warnings
-          cargo test -p hatchzip-android --locked
+          cargo clippy -p hatchzip-android --all-targets --locked --features rar -- -D warnings
+          cargo test -p hatchzip-android --locked --features rar
       - name: NDK and cargo-ndk
         working-directory: .
         run: |
@@ -145,7 +149,9 @@ jobs:
             done
             if grep -q sevenz <<<"$libs"; then echo "stray library in $apk" >&2; exit 1; fi
           done
-          # The bridge links nothing but the system's C libraries.
+          # The bridge links nothing but the system's C libraries. UnRAR's C++
+          # runtime is the NDK's static libc++, linked in, so no
+          # libc++_shared.so is needed or shipped.
           readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           for so in src/main/jniLibs/*/libhatchzip_android.so; do
             needed=$("$readelf" -d "$so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p')

@@ -99,6 +99,16 @@ windows = { version = "0.101.0", features = [
 # The `implement` macro for the drop source names this crate directly.
 windows-core = "0.101.0"
 
+# Drags entries out of the contents tree: over XDND on an X connection of
+# its own (x11rb), after taking the pointer back from winit's (x11-dl), and
+# on Wayland through the data device on winit's own connection. All already
+# in the tree through winit, at these versions.
+[target."cfg(target_os = \"linux\")".dependencies]
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-client = "0.31.15"
+x11-dl = "2.21.0"
+x11rb = { version = "0.13.2", features = ["cursor", "resource_manager"] }
+
 [features]
 # RAR archives, through UnRAR's C++ source and its own license; see
 # hatchzip-core. Off by default, on in the release builds.
@@ -122,3 +132,7 @@ sevenz-rust2.workspace = true
 crc32fast = "1.5.3"
 encoding_rs = "0.8.42"
 zip.workspace = true
+
+# Moves the pointer for the X11 drag test, which runs under Xvfb in CI.
+[target."cfg(target_os = \"linux\")".dev-dependencies]
+x11rb = { version = "0.13.2", features = ["xtest"] }

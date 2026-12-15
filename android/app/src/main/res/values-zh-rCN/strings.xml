@@ -87,7 +87,7 @@
     <string name="home_hero_title">解压无需额外空间</string>
     <string name="home_hero_description">文件从压缩包移入文件夹，压缩包随之缩小，因此占用的空间几乎不变。</string>
     <string name="home_how">工作原理</string>
-    <string name="home_step_pick">选择 zip、7z 或 tar 压缩包。</string>
+    <string name="home_step_pick">选择 zip、7z、rar 或 tar 压缩包。</string>
     <string name="home_step_check">在做出任何更改之前，先查看所需空间。</string>
     <string name="home_step_extract">文件逐个解压出来，压缩包随之缩小，直到什么都不剩。</string>
     <string name="check_compare_hatchzip">HatchZip 需要</string>
