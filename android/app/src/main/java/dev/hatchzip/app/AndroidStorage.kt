@@ -26,6 +26,8 @@ class AndroidGrants(private val resolver: ContentResolver) : Grants {
         return resolver.persistedUriPermissions.any { it.uri == parsed && it.isReadPermission && it.isWritePermission }
     }
 
+    override fun count(): Int = resolver.persistedUriPermissions.size
+
     override fun keepOnly(uris: Set<String>) {
         resolver.persistedUriPermissions.filter { it.uri.toString() !in uris }.forEach { release(it.uri, GRANT_READ_WRITE) }
     }
@@ -222,6 +224,25 @@ class Documents(private val resolver: ContentResolver, private val grants: Grant
             throw OpenFailed(R.string.open_failed, e)
         } ?: throw OpenFailed(R.string.open_failed)
         return PickedArchive(pfd.detachFd(), uri, name, grantModesTaken = 0, sharedReadOnly = true)
+    }
+
+    override fun hold(uri: String): Held {
+        val parsed = Uri.parse(uri)
+        val name = try {
+            displayName(parsed)
+        } catch (e: Exception) {
+            throw OpenFailed(R.string.open_failed, e)
+        }
+        val taken = GRANT_READ_WRITE and heldModes(parsed).inv()
+        val persisted = try {
+            resolver.takePersistableUriPermission(parsed, GRANT_READ_WRITE)
+            true
+        } catch (_: SecurityException) {
+            // Shared by an app that gives no persistable grant: opened read
+            // only while this process has the one-time grant.
+            false
+        }
+        return Held(uri, name, persisted, if (persisted) taken else 0)
     }
 
     private fun heldModes(uri: Uri): Int =

@@ -343,8 +343,29 @@ msgstr "Проверка всех элементов. Файлы на диск �
 msgid "Pausing after the current batch…"
 msgstr "Приостановка после текущей группы файлов…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Проверка архива перед извлечением…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Шаг 1 из 2: проверка архива. Пока ничего не изменено."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Шаг 2 из 2: извлечение. Архив прошёл проверку."
+
+msgid "If something goes wrong"
+msgstr "Если что-то пойдёт не так"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Данные архива удаляются только после того, как извлечённое из них сохранено на диск и прочитано обратно."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Если компьютер зависнет или пропадёт питание, откройте архив снова и выберите «Продолжить извлечение» или «Завершить». Извлечение продолжится с того места, где остановилось."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Чтобы остановиться совсем, «Восстановить архив» в большинстве случаев превращает оставшееся обратно в обычный архив, а уже извлечённые файлы остаются. Если это невозможно (остановка на середине сжатого tar, непрерывного блока 7z или большого файла), об этом будет сказано до каких-либо изменений, и извлечение нужно завершить."
+
+msgid "How it works"
+msgstr "Как это работает"
+
+msgid "Don't show this again"
+msgstr "Больше не показывать"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "Прогресс сохранён. Извлечение можно продолжить сейчас или позже."

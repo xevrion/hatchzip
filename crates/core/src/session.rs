@@ -2527,6 +2527,12 @@ pub fn check_sfv(storage: &Storage, cancelled: &dyn Fn() -> bool) -> Result<Opti
     crate::sfv::check_volumes_cancellable(storage, cancelled)
 }
 
+/// Whether [`check_sfv`] is going to read the volumes against an .sfv
+/// file, so a front end can say what the read that follows is for.
+pub fn finds_sfv(storage: &Storage) -> bool {
+    !storage.sfv_checked() && crate::sfv::find_sfv(storage).is_some()
+}
+
 /// Compares the archive's bytes (all volumes joined, in order) with a
 /// SHA-256 the person has. Only for an archive not yet started: once it has
 /// been cut, its bytes are no longer the ones the hash was made of.

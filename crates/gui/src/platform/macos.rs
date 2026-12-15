@@ -220,6 +220,16 @@ extern "C-unwind" fn open_urls(
 /// Rows dragged out go to the Finder as file promises.
 pub const DRAG_OUT: bool = true;
 
+/// Dragged entries go under the system's temporary folder, which the file
+/// manager can read.
+pub fn drag_temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
+/// Nothing to set up before a drag here: the system starts one from the
+/// event the window is handling.
+pub fn prepare_drag_out(_window: &slint::winit_030::winit::window::Window) {}
+
 /// The Finder asks for each entry on a thread of its own once it knows the
 /// folder, and the window keeps working meanwhile, so any size goes.
 pub const DRAG_LIMIT: Option<u64> = None;

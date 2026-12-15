@@ -26,7 +26,7 @@ Everything below rests on the storage probe in `android/probe` ([#222](https://g
 | A name ending in a dot | | Created, then neither listed as written nor deletable by name | Refused up front. |
 | `Download` folder and case | | Case-insensitive (`a.txt` and `A.TXT` are one file) | Shared storage is treated as case-insensitive. |
 | Persisted SAF grants | 600 taken, 512 kept, the oldest dropped silently | 512 kept | Each grant is released when its run ends. |
-| Reopening a SAF descriptor through `/proc/self/fd/N` | `EACCES` | `EACCES` | A library that only takes a path (UnRAR) cannot read a picked document. |
+| Reopening a SAF descriptor through `/proc/self/fd/N` | `EACCES` | `EACCES` | A library that only takes a path cannot read a picked document; UnRAR is patched to take the descriptor (see [RAR](#rar)). |
 | A small file on shared storage | About 3.8 to 4.8 ms flushed, 0.1 ms in app-private storage | About 3 ms with or without a flush (2,000 files: 6.0 s flushed, 6.9 s not) | The per-file cost is FUSE itself; journal commits go to app-private storage, and file flushes are grouped per batch. |
 | App-private folder | Plain f2fs, `flock` works | Same | Journal, records and the lock live there. |
 
@@ -38,7 +38,7 @@ What is already on `main`:
 - [#285](https://github.com/xevrion/hatchzip/pull/285): the first volume is read and written through the handle the run holds, never reopened by name.
 - [#286](https://github.com/xevrion/hatchzip/pull/286): symbolic links and Android's unusable names are refused before extracting (`unix::android_name_problem`, `SYMLINKS = false`).
 - [#303](https://github.com/xevrion/hatchzip/pull/303): `session::set_state_dir`, and a stand-in lock in the state folder when `flock` answers `ENOSYS`.
-- `ci.yml` lints the core for `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android`, without RAR.
+- `ci.yml` lints the core for `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android`, without RAR and with it.
 
 ## Prior work: Hatch by @Xnick417x
 
@@ -52,7 +52,7 @@ The two differ in scope and in how they reach storage:
 | Storage access | All files access, real paths | SAF, no storage permission |
 | Journal | Next to the archive | App-private storage |
 | Bridge | JNI passing JSON (`crates/hatch-android`, package `hatch-android`; `crates/driver`) | JNI with a small typed surface (see below) |
-| RAR | Included in its Full flavor | Not in milestone 1 |
+| RAR | Included in its Full flavor, through All files access | Included, read through the picked document's descriptor (see [RAR](#rar)) |
 
 Hatch's workspace declares `MIT OR Apache-2.0`, the same as HatchZip. This design copies no code from it. Any later reuse of a file from Hatch is checked against that licence first, keeps its notice, and credits @Xnick417x in the commit and in the app's About screen.
 
@@ -83,7 +83,7 @@ The bridge is written by hand with the `jni` crate.
 ### Crates
 
 - `crates/core` stays the engine. Android-specific behaviour stays in `platform/android.rs`; the rule of no `cfg(target_os)` outside `platform/` holds.
-- `crates/android` (new): the JNI functions and nothing else. It is a workspace member with `publish = false`, built only for Android targets, with no `rar` feature.
+- `crates/android` (new): the JNI functions and nothing else. It is a workspace member with `publish = false`, built only for Android targets. Its `rar` feature, off by default so `--workspace` builds keep testing the core without RAR, is on in the app's build.
 - `android/app` (new): the Gradle project, Kotlin only.
 
 ### Kotlin side
@@ -110,11 +110,11 @@ The application ID is `dev.hatchzip.app`, next to the probe's `dev.hatchzip.prob
 
 ### Grants and their release
 
-Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps one grant per unfinished run, two when the person chose its output folder, and none otherwise:
+Android keeps at most 512 persisted grants per app and drops the oldest silently. The app keeps one grant per unfinished run, two when the person chose its output folder, one per archive a queue has not finished, and none otherwise:
 
 - A grant is released (`releasePersistableUriPermission`) when its run ends: finished, restored, or abandoned by the person.
-- On every start the app compares `persistedUriPermissions` with its run records and releases any grant no record names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
-- Milestone 1 allows one run at a time, so the app holds at most two grants: the document's, or for a split set its folder's, and the output folder's when one was chosen.
+- On every start the app compares `persistedUriPermissions` with its run records and the saved queue, and releases any grant neither names. A grant left by a crash between "run ended" and "grant released" is cleaned up this way.
+- One run goes at a time. Without a queue the app holds at most two grants: the document's, or for a split set its folder's, and the output folder's when one was chosen. A queue holds one per archive left in it, and never takes more than leave the app at 500 in all ([Queue](#queue)).
 - A grant a screen or the watched run is using, which the engine's run records can't show yet, is counted in `GrantsInUse`, and nothing releases it while the count is above zero.
 
 ### Output folder
@@ -151,11 +151,23 @@ A split set (`game.7z.001`, `game.7z.002`, ..., `game.zip.001`, ..., or a split 
    On Android 11 and later the folder picker grants neither the root of a storage volume nor `Download` itself, nor `Android/data` and `Android/obb` ([`ACTION_OPEN_DOCUMENT_TREE` access restrictions](https://developer.android.com/training/data-storage/shared/documents-files#document-tree-access-restrictions)), and most downloads land in the root of `Download`. So before the picker opens, the app reads where the picked document is (`sharedPath`), and for one of those folders (`folderThePickerRefuses`) it asks the person to move every part into a folder of its own inside `Download`, such as `Download/game`, and pick a part from there.
 2. The app takes a persisted grant on the tree and lists its children. The bridge's `volumeNames` (`storage::held_volume_names` in the core) finds the set among those names, first to last, as the desktop finds volumes next to the first one. A volume missing before the last one found, or a split ZIP's `.zip`, is refused with the desktop's words (`game.7z.002 is missing. Put every volume in one folder and try again. Nothing was modified`); a `.7z.001` set that just ends early reads as damaged and says which next part was not found.
 3. Every volume is opened `"rw"` through its tree document URI and handed over with `openSet`. The core's `Storage::open_held_parts` keeps a descriptor per volume and reads, cuts and punches each through it; nothing is opened by a name.
-4. As on the desktop, a volume the run is done with is emptied, through its descriptor here. Each progress snapshot names the volumes the engine emptied so far (`partsEmptied`, from `Storage::emptied_volumes`), only ever ones its identity check accepted, and the app deletes each document while it is still that file (same file number, empty), as it deletes the first volume at the end.
+4. As on the desktop, a volume the run is done with is emptied, through its descriptor here. Each progress snapshot names the volumes the engine emptied so far (`partsEmptied`, from `Storage::emptied_volumes`), only ever ones its identity check accepted, and the app deletes each document while it is still that file (same file number, empty), as it deletes the first volume at the end. From then on the volume is the app's: the run never cuts it again, which shared storage would answer with `EIO` once the document is deleted (seen on the API 36 emulator).
 5. The run's record keeps the tree URI and the volume names. After the app is killed, continuing lists the folder again and hands over every volume still there; one the app deleted once it was emptied is handed over as missing. The held identity records each later volume's file number and first bytes: a volume the run still needs must be there and be that file, and one it emptied already is left alone when it is missing or another file now.
 6. The tree grant is released when the run ends (finished, restored, or dropped), unless another recorded run names the same folder: two sets in one folder share its grant (`releaseUnlessARunHolds`).
 
 A split set extracted in place is not restored: its emptied volumes are gone, and a split ZIP's index would need a new file in the folder. Restore says so and the run can be continued or dropped. A split set extracted while kept is dropped as a single kept archive is.
+
+### Queue
+
+Several archives picked at once (`OpenMultipleDocuments`) or shared at once (`ACTION_SEND_MULTIPLE`) make a queue (`Queue.kt`, `QueueController.kt`). Starting a queue of more than one archive is HatchZip Pro (`ProFeature.Batch`); one archive goes to the Check screen as before, and continuing a paused queue is never locked.
+
+1. Picking takes a persisted grant on each document without opening it (`DocumentOpener.hold`). A document another app shared without a persistable grant is kept on a one-time grant and opened read only, so its archive is kept. Grants already held are counted first, and archives past 500 in all are left out of the queue and counted on the Queue screen, so a queue never pushes an unfinished run's grant out of Android's 512.
+2. The Queue screen lists them. Extract starts the foreground service, then each archive in turn goes through what the Check screen does, without asking anything: open, plan into `Download/HatchZip/<name>`, and start only if it fits. An archive that is not an archive by name, one volume of a split set, encrypted, refused by the engine, or bigger than the free space is skipped with the reason, and the next one starts.
+3. Each run is an ordinary run: `RunController` watches it, deletes the emptied archive and settles it. The queue waits for it to settle before it opens the next. A run that fails is skipped and stays on the Start screen to continue or restore, with its grant.
+4. One notification for the whole queue, with "3 of 12" as its subtext and Pause. A queue's runs post no end notification each; the queue posts one when its last archive has ended.
+5. Pause, Android's 6 hour limit and a refused service pause the queue with its run, at the run's batch boundary. Continue goes on with that same run (the item records its run ID), then the rest. The check that the queue still goes and no other run does is made under the same lock as Pause and Stop, right before the engine starts a run, so a pause while the next archive is opened or planned starts nothing; Stop waits until that archive is let go. The lock is held for that check only, never across the engine's start, which reads the archive again: Pause comes from the main thread. A pause during the start pauses the new run as soon as it is adopted. A run of the person's own that began during the start can't be watched in place of the one going, so the queue's new run is cancelled at once, stops at its first batch boundary and waits, paused, with its run ID: the queue stays working (and the service up) until the engine reports it stopped, and Continue, once the other run has ended, goes on with it. Anything thrown while an archive is opened, planned or started skips that archive with the error as its reason, its handle released, and the queue goes on.
+6. The queue is written to `queue.json` in the no-backup folder after every change, with the reason for every skip. After the process dies or the phone restarts, it comes back paused, never going on unseen, and the boot notice is posted for it too. A run of the queue continued, restored or dropped from the Start screen meanwhile is not started again: its item says so.
+7. Stop queue (paused) and Done (finished) let go of the archives that never started, with their grants.
 
 ## Journal, state and lock
 
@@ -221,7 +233,7 @@ Shared storage is treated as case-insensitive on every phone, since Samsung's `D
 
 ## Encrypted archives
 
-Password-protected ZIP (ZipCrypto and AES) and 7z archives, including 7z with encrypted names, open as on the desktop. RAR stays out with the rest of RAR.
+Password-protected ZIP (ZipCrypto and AES), 7z and RAR archives, including 7z and RAR with encrypted names, open as on the desktop.
 
 - `plan` and `start` take the password; `Native` passes `""` for none. Without one the bridge answers `PasswordNeeded`, and with one that doesn't open the archive `WrongPassword`. Both come from the core's `PasswordNeeded` and `WrongPassword` errors, not from the message.
 - The bridge proves the password with `Job::check_password` in both `plan` and `start`, before the record or the journal is written and before anything is cut, so a wrong password never leaves a run behind.
@@ -229,15 +241,29 @@ Password-protected ZIP (ZipCrypto and AES) and 7z archives, including 7z with en
 - The password is never written down: not in `record.json`, not in the journal, not in `SharedPreferences` or the saved instance state, and never logged. Only the run's thread holds it, inside the core's `Job`. A run continued after the app was killed or the phone restarted goes through the Check screen again, whose plan asks for the password again.
 - Restore asks for the archive's password when it needs it to check a file an encrypted entry was extracted to before removing it (`Native.restoreWith`), as the desktop app and the command line do; nothing keeps the password after the app is closed. Its message says how many files were left as they are and names the first few. A 7z with encrypted names can be continued, not restored, after a partial extraction, as everywhere.
 
-## RAR: out of milestone 1
+## RAR
 
-UnRAR opens archives only by path. A SAF document has no path the app may open, and `/proc/self/fd/N` cannot be reopened (`EACCES` on both phones). Possible routes after milestone 1, each needing its own measurement and decision:
+RAR archives are extracted in place as on the desktop, single files and volume sets in either naming (`game.part1.rar`, `game.part2.rar`, ...; `game.rar`, `game.r00`, ...), free like every other format. The core parses the headers in Rust (`archive/rar.rs`); UnRAR, built from `unrar-ng-sys` 0.7.7 (UnRAR 7.21), only decodes.
 
-- Patch UnRAR's file layer to read from a descriptor. Needs a reading of the UnRAR licence for modified sources, and is a fork to maintain.
-- A MediaStore descriptor, which Samsung let the app reopen through `/proc/self/fd` but the OnePlus did not. Not portable.
-- A separate build with All files access, as Hatch does. Google Play restricts that permission, and it is the opposite of this design's starting point.
+UnRAR opens archives only by name. A SAF document has no path the app may open, and `/proc/self/fd/N` cannot be reopened (`EACCES` on both phones). So UnRAR is patched to read a volume from a descriptor the app already holds:
 
-F-Droid treats UnRAR as non-free, so an F-Droid build would leave RAR out in any case.
+- The core gives UnRAR the name `\x01held\x01/` followed by the volume's file name (`rar::held_name`). The patched `Archive::Open`, through which UnRAR opens every volume, asks the callback the core already passes for such a name (`UCM_OPENHELDW`), and the core answers with a copy of that volume's descriptor (`rar::held_descriptor`), or -1 for one it does not hold. UnRAR names each later volume from the one before, so `\x01held\x01/game.part1.rar` leads to `\x01held\x01/game.part2.rar` and the core finds that volume among the ones the app handed over, by its file name.
+- The copy shares its read position with the descriptor the run holds. UnRAR is the only reader that uses it: the core reads every volume by offset (`pread`), so the patch sets the position to 0 when it takes the copy, as `open()` would.
+- Nothing else in UnRAR looks at the name. A volume that was not handed over, as when the app deleted it once an earlier run emptied it, comes back as -1, which UnRAR treats as a file that is not there, as the desktop does. One emptied during this run is still handed over, now empty: no file still to extract lies in it, so UnRAR never needs to read it.
+- The core's checks that a volume's name still names the file it opened do not apply: the descriptors are the files, and no rename can swap them. `rar::volumes_read`, which reads a damaged file's pieces again before calling it damaged, reads through the same descriptors by offset.
+- No path a desktop build passes starts with `\x01held\x01/`, and a callback that does not answer the message gets the name opened as a path, so desktop builds open volumes exactly as before. The hook is in UnRAR's Unix code only; on Windows a held RAR is refused before anything is touched, as before (`platform::RAR_HELD`).
+
+The patched crate is carried as a copy in `vendor/unrar-ng-sys`, used by every build through `[patch.crates-io]` in the root `Cargo.toml`, with the change listed in `vendor/unrar-ng-sys/HATCHZIP.md` and kept as `hatchzip.patch` beside it. Of the three ways to carry it, this is the one with the least upkeep: a patch applied by a build script would have to rewrite another crate's sources in the cargo registry at build time, which cargo does not support and which breaks offline and vendored builds; upstreaming the hook to `unrar-ng-sys` is the goal, but would leave the app waiting on another project's release. An update is a copy of the new version and `git apply` of the patch (steps in `HATCHZIP.md`), needed only when UnRAR is updated, which already needs a reading of its licence and a new `deny.toml` hash.
+
+The UnRAR licence allows distributing modified UnRAR source if the full text of its second paragraph is in the licence or documentation and in the source comments of the result. The paragraph is in a comment at the top of each patched file (`archive.cpp`, `file.cpp`, `file.hpp`, `dll.hpp`) and in `HATCHZIP.md`, and the whole licence is in `LICENSE-UNRAR`, in `vendor/unrar-ng-sys/vendor/unrar/license.txt` and on the app's Licences screen (`assets/licenses.txt`, made by `ci/licenses.py`). The UnRAR licence forbids using the code to make a RAR compatible archiver; HatchZip only extracts.
+
+The NDK compiles UnRAR's C++ for `arm64-v8a`, `armeabi-v7a` and `x86_64` and links it with its static libc++, so the bridge still needs only the system's C libraries (`android.yml` checks its `NEEDED` entries). Bionic has no `libpthread`, so the patched `build.rs` links none on Android.
+
+The picker offers RAR's types (`application/vnd.rar` and the older ones), "Open with" takes `.rar` and `.r00`, and a picked `.partN.rar` or `.rNN` opens its set through a grant on its folder, as a split 7z does. A plain `.rar` is opened as one file: one that turns out to be the first volume of a set in the old naming says that the set goes on in its `.r00`, which the person picks instead (`error_missing_rar_volume`).
+
+Not changed from the desktop: a solid RAR is extracted only while the archive is kept, and a compressed file has no resume point inside it, so a pause goes back to the last file committed.
+
+F-Droid treats UnRAR as non-free, so an F-Droid build would build the bridge without the `rar` feature (`build.gradle.kts`) and leave RAR out.
 
 ## Foreground service and resume
 
@@ -279,7 +305,7 @@ The probe showed about 3 ms per small file on shared storage on the S25 with or 
 - The journal, the tail and the folder records are in app-private storage, so a commit costs a few 0.1 ms flushes, not FUSE ones.
 - Batches keep the engine's limits (512 units or 2 GiB).
 
-The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see. The bridge counts a file as out once the bytes written reach its end, in the order the run writes them, so a compressed tar, one unit from front to back, counts as it goes. The Unfinished card on the Start screen reads how far a run got from its journal: the units past `committed_len`, and of a unit being streamed, its bytes up to the last resume point.
+The Progress screen shows the file count as well as bytes, since an archive of many small files is slow for a reason the person can see. The bridge counts a file as out once the bytes written reach its end, in the order the run writes them, so a compressed tar, one unit from front to back, counts as it goes. The Unfinished card on the Start screen shows the same "out" as the Progress screen: output bytes of the archive's whole content. The journal can't give that (it records archive bytes, and a kept archive or an uncut solid block frees none while files come out), so the bridge writes the run's count to `runs/<run-id>/out.json` when the run stops (paused or failed), before the app sees it stopped. It is read only while it is newer than the journal: after a kill, or once a continued run has committed again, the card shows the journal's archive bytes instead. Space given back is shown on its own line, from the journal: the units past `committed_len`, and of a unit being streamed, its bytes up to the last resume point. A run without `out.json` (recorded by an earlier version) shows those archive bytes as before.
 
 ## Build and CI
 
@@ -337,7 +363,7 @@ from `play`; the GitHub release APK from `free`.
 - Milestone 1 ships as a signed APK in a GitHub release marked as a test build, for the testers on #117. Not on any store.
 - The release key is new, used only for Android, and held offline by the maintainer. It is never given to CI: `android-release.yml` builds the release APK unsigned, the maintainer signs it with `apksigner` offline, and attaches the signed APK and its checksum to the release. The only key CI may hold is the Play upload key, in the `android-signing` environment that only `v*` tags can use; with it CI signs the AAB. Pull requests sign both files with a throwaway key made in the job. The tag build is off until the app runs the real engine. [packaging/play/signing.md](../packaging/play/signing.md) has the steps.
 - **Google Play** later: Play App Signing with an upload key. The app needs no restricted permission, so no All files access review. The `dataSync` foreground service needs a declaration in the Play Console, and the Data safety form states that no data is collected.
-- **F-Droid** later: without RAR the app has no non-free dependency. The build is made reproducible, so F-Droid rebuilds it, checks it matches the maintainer-signed APK, and ships that signature. The GitHub and F-Droid APKs then carry the same signature and update each other. The Play build is signed by Play App Signing, so moving between it and the others still needs an uninstall.
+- **F-Droid** later: built without the `rar` feature, the app has no non-free dependency (see [RAR](#rar)). The build is made reproducible, so F-Droid rebuilds it, checks it matches the maintainer-signed APK, and ships that signature. The GitHub and F-Droid APKs then carry the same signature and update each other. The Play build is signed by Play App Signing, so moving between it and the others still needs an uninstall.
 
 ## Verification plan
 
@@ -422,9 +448,8 @@ In:
 
 Out:
 
-- RAR.
-- "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z or tar archive.
-- Extracting several archives at once.
+- "Open with" and the share sheet (`Incoming.kt`). A document from Android's own providers (`com.android.externalstorage.documents`, `com.android.providers.downloads.documents`) is opened like a picked one when its grant can be made persistable and writable. Anything else (chat apps, mail attachments, browsers), or that failing, is opened read only and extracted with the archive kept, which the Check screen says in one line. The core takes a read-only descriptor for a kept run only: `session::begin` refuses one in place before anything is written, and the storage stays protected. Nothing is copied into private storage. Only `content://` URIs are taken, and the name (or, without one, the type) must be a zip, 7z, RAR or tar archive.
+- Extracting several archives at once, added after milestone 1 as a [queue](#queue) (Pro).
 - Google Play and F-Droid.
 
 ## Milestone 2: Pack

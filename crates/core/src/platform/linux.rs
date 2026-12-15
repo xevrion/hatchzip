@@ -6,10 +6,13 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+pub use super::unix::RAR_HELD;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::decode_rar_path;
 pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
+#[cfg(feature = "rar")]
+pub(crate) use super::unix::rar_descriptor;
 #[cfg(target_os = "linux")]
 pub use super::unix::{hold_exclusive, open_exclusive};
 // Android has its own, in `android.rs`.
@@ -411,6 +414,10 @@ pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
+/// Asks for `len` bytes at `offset` to be read into the cache ahead of
+/// use. Not done here: it was only measured on macOS (see `macos.rs`).
+pub fn read_ahead(_file: &File, _offset: u64, _len: u64) {}
+
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
 /// read of them goes to the disk (see [`super::Uncached`]).
 /// `POSIX_FADV_DONTNEED` does it for one range of one file, without root, on
@@ -663,10 +670,11 @@ pub fn system_folders() -> Vec<std::path::PathBuf> {
 }
 
 /// An archive path as UnRAR's C interface takes it: a narrow string here.
-#[cfg(feature = "rar")]
+/// Android's bindings take a wide one, which `android.rs` has.
+#[cfg(all(feature = "rar", target_os = "linux"))]
 pub struct RarName(std::ffi::CString);
 
-#[cfg(feature = "rar")]
+#[cfg(all(feature = "rar", target_os = "linux"))]
 impl RarName {
     pub fn new(path: &Path) -> io::Result<Self> {
         use std::os::unix::ffi::OsStrExt;

@@ -13,6 +13,10 @@
 Cargo.lock linguist-generated=true -diff
 *.zst binary
 
+# Vendored as published, byte for byte: some of UnRAR's files have CRLF line
+# endings.
+vendor/unrar-ng-sys/** -text
+
 # Vendored crates, kept byte for byte as published so the patch on top is
 # all that differs. No line-ending normalisation.
 vendor/lzma-rust2/** -text

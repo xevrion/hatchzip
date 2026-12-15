@@ -314,6 +314,9 @@ struct Only {
     /// The unit as the archive has it, for each unit that also holds entries
     /// left out: a solid block decodes only whole, in order.
     whole: HashMap<u64, Unit>,
+    /// Where every unit began before the selection dropped those it has
+    /// nothing in: see [`Job::damaged_parts`].
+    starts: Vec<u64>,
 }
 
 /// Whether `path` is one of `only` or lies inside a folder among them.
@@ -1543,6 +1546,7 @@ impl Job {
     /// Drops every unit with nothing in `paths`, and every item outside it
     /// from the units left, keeping the whole of a unit that loses some.
     fn restrict(&mut self, paths: Vec<PathBuf>) {
+        let starts = self.units.iter().map(|u| u.start).collect();
         let mut whole = HashMap::new();
         self.units.retain_mut(|u| {
             let picked = u.items.iter().filter(|i| picks(&paths, &i.path)).count();
@@ -1555,7 +1559,11 @@ impl Job {
             }
             true
         });
-        self.only = Some(Only { paths, whole });
+        self.only = Some(Only {
+            paths,
+            whole,
+            starts,
+        });
     }
 
     /// The entries this job is limited to, if it is: what the journal
@@ -1663,24 +1671,35 @@ impl Job {
     /// Proves the password before anything is deleted: decrypts the smallest
     /// encrypted unit, which checks its CRC, up to a limit so a huge solid
     /// block doesn't stall. ZipCrypto accepts about one wrong password in 256
-    /// at first sight; reading the data catches those.
+    /// at first sight; decompressing the data catches those. Data that is
+    /// only decrypted, as a stored ZIP entry or a 7z block of AES and Copy,
+    /// decodes with any password, so there the first file is read to its
+    /// end, where its CRC tells.
     pub fn check_password(&self) -> Result<()> {
-        const ENOUGH: u64 = 64 * 1024 * 1024;
+        let enough = password_sample();
         let Some(unit) = self.smallest_encrypted() else {
             return Ok(());
         };
-        let left = match self.format.password_check() {
+        let (left, first_file) = match self.format.password_check() {
             PasswordCheck::Headers => return self.format.prove_password(),
-            PasswordCheck::Sample => ENOUGH,
+            PasswordCheck::Sample if self.format.sample_proves(unit) => (enough, false),
+            // Decrypted bytes alone prove nothing: a wrong password would
+            // pass, and the run would fail at the first checksum with the
+            // archive untouched but the password taken for right.
+            PasswordCheck::Sample => (u64::MAX, true),
             // A wrong password only shows in the checksum at the end, so a
             // sample would let it through and the run would fail later, after
             // the archive is partly gone.
-            PasswordCheck::WholeUnit => u64::MAX,
+            PasswordCheck::WholeUnit => (u64::MAX, false),
         };
-        self.format.settle_password(unit, ENOUGH);
+        // As far as the check itself decodes: a ZIP password that passes in
+        // two encodings is settled by decoding, and on the paths that read
+        // to a file's end that is the whole file.
+        self.format.settle_password(unit, left);
         let mut worker = self.format.worker(1)?;
         let mut sink = ProbeSink {
             left,
+            first_file,
             buf: vec![0; BUF_SIZE],
         };
         match worker.extract(self.decodable(unit), &mut sink) {
@@ -1704,11 +1723,20 @@ impl Job {
     /// file to prove the password, as for RAR 4: that file and its size, so
     /// a front end can say the check may take a while.
     pub fn slow_password_check(&self) -> Option<(&Path, u64)> {
-        if !self.encrypted() || self.format.password_check() != PasswordCheck::WholeUnit {
+        if !self.encrypted() {
             return None;
         }
         let unit = self.smallest_encrypted()?;
-        Some((unit.items.first()?.path.as_path(), unit.size()))
+        // What the check decodes: with --only, the entries picked.
+        let probed = self.decodable(unit);
+        match self.format.password_check() {
+            PasswordCheck::WholeUnit => Some((probed.items.first()?.path.as_path(), probed.size())),
+            PasswordCheck::Sample if !self.format.sample_proves(unit) => {
+                let file = probed.items.iter().find(|i| i.size > 0)?;
+                Some((file.path.as_path(), file.size))
+            }
+            _ => None,
+        }
     }
 
     /// What names a ZIP does not mark as UTF-8 were read as, if it has any.
@@ -1824,16 +1852,26 @@ impl Job {
 
     /// The parts of a split set that hold `unit`'s bytes, from its start to
     /// the next unit's, or to where the data ends. `None` for an archive in
-    /// one file.
+    /// one file, and for an encrypted unit its format does not vouch for
+    /// ([`Format::damage_proof`]): a ZIP entry or 7z block, where a wrong
+    /// password fails the same way as damage and the part named could be
+    /// one that is fine. ZipCrypto's check byte lets a wrong password
+    /// through 1 time in 256, and 7z has no check. A RAR file whose
+    /// password its check value proved is vouched for.
     pub fn damaged_parts(&self, unit: &Unit) -> Option<archive::DamagedParts> {
         let parts = self.storage.parts();
-        if parts.len() < 2 {
+        let unproven = unit.encrypted && self.format.damage_proof(unit).is_none();
+        if parts.len() < 2 || unproven {
             return None;
         }
-        let end = self
-            .units
-            .iter()
-            .map(|u| u.start)
+        // A selection drops the units it has nothing in; the unit's bytes
+        // still end where the next unit of the archive begins.
+        let starts: Vec<u64> = match &self.only {
+            Some(only) => only.starts.clone(),
+            None => self.units.iter().map(|u| u.start).collect(),
+        };
+        let end = starts
+            .into_iter()
             .filter(|&s| s > unit.start)
             .min()
             .unwrap_or(self.tail_start.min(self.top))
@@ -3795,6 +3833,10 @@ impl Run<'_> {
             // run's, so a batch there is never taken back: it stops as any
             // full disk does.
             let retry = end - next > 1 && !self.job.shared;
+            let lowest = batch.last().expect("batches are never empty").start;
+            self.job
+                .storage
+                .read_ahead(lowest, self.journal.committed_len);
             let extracted = match self.extract_batch(batch, &out) {
                 Err(e) if retry && is_disk_full(&e) && self.drop_batch(next, end, &out) => {
                     one_at_a_time = true;
@@ -7393,7 +7435,17 @@ impl DiskSink<'_> {
 /// Reads at most `left` bytes, then stops the decoder with [`ProbeDone`].
 struct ProbeSink {
     left: u64,
+    /// Stop once the first file with data has been read to its end, which
+    /// is where its checksum is checked.
+    first_file: bool,
     buf: Vec<u8>,
+}
+
+/// How much of a unit [`Job::check_password`] decodes when decoding
+/// itself proves the password. Tests make it small with
+/// `HATCHZIP_PASSWORD_SAMPLE`.
+fn password_sample() -> u64 {
+    test_knob("HATCHZIP_PASSWORD_SAMPLE").map_or(64 * 1024 * 1024, u64::from)
 }
 
 #[derive(Debug)]
@@ -7408,10 +7460,15 @@ impl std::fmt::Display for ProbeDone {
 impl std::error::Error for ProbeDone {}
 
 impl Sink for ProbeSink {
-    fn item(&mut self, _item: &Item, data: &mut dyn Read) -> Result<()> {
+    fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
         loop {
             let n = data.read(&mut self.buf)?;
             if n == 0 {
+                // The read that ends a file is the one that fails when its
+                // checksum does not match, so getting here proves it.
+                if self.first_file && item.size > 0 {
+                    return Err(ProbeDone.into());
+                }
                 return Ok(());
             }
             self.left = self.left.saturating_sub(n as u64);

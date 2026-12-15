@@ -25,8 +25,10 @@ rar = ["hatchzip-core/rar"]
 # and cargo-fuzz.
 [workspace]
 
-# The same patched lzma-rust2 the main workspace builds (vendor/lzma-rust2).
+# The same patched UnRAR and lzma-rust2 the main workspace builds
+# (vendor/unrar-ng-sys, vendor/lzma-rust2).
 [patch.crates-io]
+unrar-ng-sys = { path = "../vendor/unrar-ng-sys" }
 lzma-rust2 = { path = "../vendor/lzma-rust2" }
 
 # Line tables, so the stack trace of a finding names the line.

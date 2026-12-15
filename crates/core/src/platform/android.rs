@@ -61,6 +61,30 @@ fn lock(file: &File) -> io::Result<()> {
 
 pub use super::unix::android_name_problem as name_problem;
 
+/// A volume's name as UnRAR takes it. Its bindings pass a wide name on every
+/// system but Linux proper, Android included, where `linux.rs`'s narrow one
+/// does not fit. Names here are UTF-8, so nothing is lost.
+#[cfg(feature = "rar")]
+pub struct RarName(Vec<unrar_ng_sys::WCHAR>);
+
+#[cfg(feature = "rar")]
+impl RarName {
+    pub fn new(path: &Path) -> io::Result<Self> {
+        let text = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+        if text.contains('\0') {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut wide: Vec<unrar_ng_sys::WCHAR> =
+            text.chars().map(|c| c as unrar_ng_sys::WCHAR).collect();
+        wide.push(0);
+        Ok(Self(wide))
+    }
+
+    pub fn open_data(&self, mode: std::ffi::c_uint) -> unrar_ng_sys::OpenArchiveDataEx {
+        unrar_ng_sys::OpenArchiveDataEx::new(self.0.as_ptr(), mode)
+    }
+}
+
 /// Shared storage refuses names other systems take, so an entry with one is
 /// extracted under a name it takes ([`crate::renames::Renames`]).
 pub fn safe_name(name: &str, n: u32) -> Option<String> {

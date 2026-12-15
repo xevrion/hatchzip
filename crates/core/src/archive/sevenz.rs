@@ -3,11 +3,12 @@
 //! the whole block, and it is freed once all its files are out.
 //!
 //! An LZMA2 block may hold chunks that reset the dictionary, where decoding
-//! can start afresh. A large block that is LZMA2 and nothing else and has
-//! such chunks can be extracted as a stream ([`Format::solid_unit`]): front
-//! to back, by our own decoder in `sevenz_walk`, while the engine frees its
-//! bytes behind the last chunk a crash could restart at. Every other block
-//! is decoded whole by sevenz-rust2, and freed once all its files are out.
+//! can start afresh. A large block that is LZMA2, alone or behind a BCJ or
+//! Delta filter (`sevenz_filter`), and has such chunks can be extracted as a
+//! stream ([`Format::solid_unit`]): front to back, by our own decoder in
+//! `sevenz_walk`, while the engine frees its bytes behind the last chunk a
+//! crash could restart at. Every other block is decoded whole by
+//! sevenz-rust2, and freed once all its files are out.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -19,6 +20,7 @@ use sevenz_rust2::{
 };
 
 use super::lzma2;
+use super::sevenz_filter;
 use super::sevenz_walk;
 use super::storage::{Reader, Storage, Tail};
 use super::targz::Profile;
@@ -52,8 +54,8 @@ struct SevenZ {
     streams: Vec<OnceLock<Option<BlockStream>>>,
 }
 
-/// A block that is LZMA2 and nothing else, with restart points, extracted
-/// front to back: see [`Format::solid_unit`].
+/// A block that is LZMA2, alone or behind a filter, with restart points,
+/// extracted front to back: see [`Format::solid_unit`].
 struct BlockStream {
     storage: Arc<Storage>,
     block: sevenz_walk::Block,
@@ -273,10 +275,11 @@ pub fn open(
 /// Checks a resume point against the block it names, before anything is
 /// touched, and leaves the files it claims out of that block's unit. Only
 /// what the header and one archive byte can tell is checked here: the block
-/// is LZMA2 alone, the point lies in its packed data on a chunk that resets
-/// the dictionary, and it falls in or between its files as the header lays
-/// them out. That the chunks from there reach the block's end is checked
-/// when the block's stream is made, which a resumed run asks for first.
+/// is LZMA2, alone or behind a filter whose state the point holds, the point
+/// lies in its packed data on a chunk that resets the dictionary, and it
+/// falls in or between its files as the header lays them out. That the
+/// chunks from there reach the block's end is checked when the block's
+/// stream is made, which a resumed run asks for first.
 fn trim_resumed(
     archive: &Archive,
     reader: &mut Reader,
@@ -292,6 +295,14 @@ fn trim_resumed(
     let s = lzma2_stream(archive, unit.key).map_err(|_| refuse())?;
     let byte = r.bit / 8;
     if !r.bit.is_multiple_of(8) || byte < s.start || byte - s.start >= s.len {
+        return Err(refuse());
+    }
+    let point = sevenz_walk::point_of(r)?;
+    let fits = match s.filter {
+        None => point.window.is_empty(),
+        Some(kind) => sevenz_filter::Decoder::resume(kind, point.tar_pos, &point.window).is_ok(),
+    };
+    if !fits {
         return Err(refuse());
     }
     let mut control = [0u8];
@@ -745,17 +756,24 @@ struct Lzma2Stream {
     start: u64,
     len: u64,
     /// What it decodes to, which for such a block is the block's files one
-    /// after another.
+    /// after another: a filter changes bytes, never how many.
     output: u64,
+    /// Which of the block's coders is LZMA2.
+    coder: usize,
+    /// The filter LZMA2's output goes through, if any.
+    filter: Option<sevenz_filter::Kind>,
 }
 
-/// Where the LZMA2 data of `block` lies, if LZMA2 is all the block is, and
-/// otherwise why its restart points are not looked for. A filter or AES
-/// around LZMA2 leaves the chunk headers where they are (or encrypts them),
-/// but what a restart then needs beyond the chunk is not worked out here.
+/// Where the LZMA2 data of `block` lies, if the block is LZMA2 alone or
+/// LZMA2 with one filter `sevenz_filter` restarts after it, and otherwise
+/// why its restart points are not looked for. A filter leaves the chunk
+/// headers where they are, and what a restart needs beyond the chunk is the
+/// filter's state. AES encrypts them, BCJ2 splits the data four ways, and
+/// what a restart would need there is not worked out.
 fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped> {
     use sevenz_rust2::EncoderMethod as Method;
-    let coders = &archive.blocks.get(block).ok_or(Unmapped::Invalid)?.coders;
+    let folder = archive.blocks.get(block).ok_or(Unmapped::Invalid)?;
+    let coders = &folder.coders;
     let has = |id: &[u8]| coders.iter().any(|c| c.encoder_method_id() == id);
     if has(AES) {
         return Err(Unmapped::Encrypted);
@@ -781,14 +799,28 @@ fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped
         let id = c.encoder_method_id();
         id == Method::ID_LZMA2 || filter(id)
     };
-    let coder = match coders.as_slice() {
-        [coder] if coder.encoder_method_id() == Method::ID_LZMA2 => coder,
+    let (at, filter) = match coders.as_slice() {
+        [coder] if coder.encoder_method_id() == Method::ID_LZMA2 => (0, None),
         _ if has(Method::ID_LZMA) => return Err(Unmapped::Lzma),
         _ if has(Method::ID_LZMA2) && coders.iter().all(lzma2_or_filter) => {
-            return Err(Unmapped::Filter);
+            // In the order the data goes: the packed stream into LZMA2, its
+            // output into the filter, whose output is the block's.
+            let chain: Vec<_> = folder.ordered_coder_iter().collect();
+            let [(l, lzma2), (f, filter)] = chain[..] else {
+                return Err(Unmapped::Filter);
+            };
+            let kind = sevenz_filter::Kind::of(filter.encoder_method_id(), filter.properties())
+                .filter(|_| l != f && lzma2.encoder_method_id() == Method::ID_LZMA2)
+                .ok_or(Unmapped::Filter)?;
+            let size = folder.get_unpack_size_at_index(l);
+            if folder.get_unpack_size_at_index(f) != size || folder.get_unpack_size() != size {
+                return Err(Unmapped::Invalid);
+            }
+            (l, Some(kind))
         }
         _ => return Err(Unmapped::OtherMethod),
     };
+    let coder = &coders[at];
     // A dictionary size the format does not define: no decoder takes it.
     coder
         .properties()
@@ -809,7 +841,192 @@ fn lzma2_stream(archive: &Archive, block: usize) -> Result<Lzma2Stream, Unmapped
     Ok(Lzma2Stream {
         start,
         len,
-        output: archive.blocks[block].get_unpack_size_at_index(0),
+        output: folder.get_unpack_size_at_index(at),
+        coder: at,
+        filter,
+    })
+}
+
+/// The streams of a block that is 7-Zip's BCJ2 chain: see [`bcj2_stream`].
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct Bcj2Stream {
+    /// MAIN, the LZMA2 stream, as a block of LZMA2 alone would be; its
+    /// `output` is MAIN's size, not the block's.
+    main: Lzma2Stream,
+    layout: sevenz_walk::Bcj2Layout,
+}
+
+/// The text between `field: [` and the next `]` in `debug`, if the field is
+/// there exactly once.
+#[cfg_attr(not(test), allow(dead_code))]
+fn debug_list<'a>(debug: &'a str, field: &str) -> Option<&'a str> {
+    let key = format!("{field}: [");
+    let (_, rest) = debug.split_once(&key)?;
+    if rest.contains(&key) {
+        return None;
+    }
+    rest.split_once(']').map(|(list, _)| list)
+}
+
+/// The numbers a `Debug` list of plain integers holds.
+#[cfg_attr(not(test), allow(dead_code))]
+fn debug_numbers(list: &str) -> Option<Vec<u64>> {
+    if list.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    list.split(", ").map(|n| n.trim().parse().ok()).collect()
+}
+
+/// Where the four streams of a BCJ2 block lie, if the block is the chain
+/// 7-Zip writes: BCJ2 fed by LZMA2 (MAIN), by an LZMA coder each for CALL
+/// and JUMP, and by a packed stream of its own (RC). Which packed stream and
+/// which coder feed which input of a coder, sevenz-rust2 keeps to itself.
+/// They are read from the `Debug` form of the block it parsed, the parse its
+/// own decoder follows, so the two cannot disagree. Anything that does not
+/// read exactly as that chain is left to be freed whole.
+#[cfg_attr(not(test), allow(dead_code))]
+fn bcj2_stream(archive: &Archive, block: usize) -> Result<Bcj2Stream, Unmapped> {
+    use sevenz_rust2::EncoderMethod as Method;
+    let not = || Unmapped::Bcj2;
+    let folder = archive.blocks.get(block).ok_or(Unmapped::Invalid)?;
+    let coders = &folder.coders;
+    let ids: Vec<&[u8]> = coders.iter().map(|c| c.encoder_method_id()).collect();
+    let bcj2 = ids.iter().position(|id| *id == BCJ2).ok_or_else(not)?;
+    if coders.len() != 4 || ids.iter().filter(|id| **id == BCJ2).count() != 1 {
+        return Err(not());
+    }
+    // Every coder but BCJ2 has one input; inputs are numbered coder by
+    // coder, outputs one per coder.
+    let mut first_in = Vec::with_capacity(4);
+    let mut inputs = 0u64;
+    for id in &ids {
+        first_in.push(inputs);
+        inputs += if *id == BCJ2 { 4 } else { 1 };
+    }
+    let debug = format!("{folder:?}");
+    let pairs: Vec<(u64, u64)> = debug_list(&debug, "bind_pairs")
+        .ok_or_else(not)?
+        .split("BindPair {")
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            let num = |key: &str| -> Option<u64> {
+                let (_, rest) = p.split_once(key)?;
+                rest.trim_start()
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            };
+            Some((num("in_index:")?, num("out_index:")?))
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(not)?;
+    let packed =
+        debug_numbers(debug_list(&debug, "packed_streams").ok_or_else(not)?).ok_or_else(not)?;
+    // Each coder's own count of inputs, in coder order, as the header
+    // declares them: BCJ2's four and one for each of the others.
+    let declared: Vec<&str> = debug
+        .split("num_in_streams: ")
+        .skip(1)
+        .map(|rest| rest.split(',').next().unwrap_or(""))
+        .collect();
+    let expected: Vec<String> = ids
+        .iter()
+        .map(|id| if *id == BCJ2 { "4" } else { "1" }.to_string())
+        .collect();
+    let total_in = format!("total_input_streams: {inputs},");
+    if pairs.len() != 3 || packed.len() != 4 || !debug.contains(&total_in) || declared != expected {
+        return Err(not());
+    }
+    let stream_at = |pack: usize| -> Option<(u64, u64)> {
+        let index = archive
+            .stream_map
+            .block_first_pack_stream_index()
+            .get(block)?
+            .checked_add(pack)?;
+        let start = archive
+            .stream_map
+            .pack_stream_offsets()
+            .get(index)?
+            .checked_add(archive.pack_pos())?
+            .checked_add(SIGNATURE_HEADER_SIZE)?;
+        Some((start, *archive.pack_sizes().get(index)?))
+    };
+    // What feeds BCJ2's input `k`: a coder, whose own input must be a packed
+    // stream, or (RC) a packed stream directly.
+    let fed_by = |k: u64| -> Option<(usize, usize)> {
+        let input = first_in[bcj2] + k;
+        let (_, out) = pairs.iter().find(|(i, _)| *i == input)?;
+        let coder = usize::try_from(*out).ok()?;
+        (coder != bcj2 && coder < 4).then_some(())?;
+        let pack = packed.iter().position(|p| *p == first_in[coder])?;
+        Some((coder, pack))
+    };
+    let (main, main_pack) = fed_by(0).ok_or_else(not)?;
+    let (call, call_pack) = fed_by(1).ok_or_else(not)?;
+    let (jump, jump_pack) = fed_by(2).ok_or_else(not)?;
+    let rc_pack = packed
+        .iter()
+        .position(|p| *p == first_in[bcj2] + 3)
+        .ok_or_else(not)?;
+    // BCJ2's own output is the block's: nothing takes it in.
+    if pairs.iter().any(|(_, out)| *out == bcj2 as u64)
+        || [main, call, jump]
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != 3
+        || ids[main] != Method::ID_LZMA2
+        || ids[call] != Method::ID_LZMA
+        || ids[jump] != Method::ID_LZMA
+    {
+        return Err(not());
+    }
+    let side = |coder: usize, pack: usize| -> Result<sevenz_walk::LzmaSide, Unmapped> {
+        let props = coders[coder].properties();
+        let [lclppb, d0, d1, d2, d3] = props[..] else {
+            return Err(Unmapped::Invalid);
+        };
+        if lclppb >= 9 * 5 * 5 {
+            return Err(Unmapped::Invalid);
+        }
+        let (start, len) = stream_at(pack).ok_or(Unmapped::Invalid)?;
+        Ok(sevenz_walk::LzmaSide {
+            span: sevenz_walk::Span { start, len },
+            unpack: folder.get_unpack_size_at_index(coder),
+            props: lclppb,
+            dict: u32::from_le_bytes([d0, d1, d2, d3]),
+        })
+    };
+    coders[main]
+        .properties()
+        .first()
+        .and_then(|&p| lzma2::dict_size(p))
+        .ok_or(Unmapped::Invalid)?;
+    if folder.get_unpack_size_at_index(bcj2) != folder.get_unpack_size() {
+        return Err(Unmapped::Invalid);
+    }
+    let (start, len) = stream_at(main_pack).ok_or(Unmapped::Invalid)?;
+    let (rc_start, rc_len) = stream_at(rc_pack).ok_or(Unmapped::Invalid)?;
+    Ok(Bcj2Stream {
+        main: Lzma2Stream {
+            start,
+            len,
+            output: folder.get_unpack_size_at_index(main),
+            coder: main,
+            filter: None,
+        },
+        layout: sevenz_walk::Bcj2Layout {
+            size: folder.get_unpack_size(),
+            main_output: folder.get_unpack_size_at_index(main),
+            rc: sevenz_walk::Span {
+                start: rc_start,
+                len: rc_len,
+            },
+            call: side(call, call_pack)?,
+            jump: side(jump, jump_pack)?,
+        },
     })
 }
 
@@ -947,9 +1164,40 @@ impl Format for SevenZ {
         *self.checks.proofs.get(unit.key)?
     }
 
-    /// A block that is LZMA2 and nothing else, whose chunks reset the
-    /// dictionary somewhere after its start, and that is large enough for
-    /// the engine to stream at all. Which of those blocks a run streams is
+    /// A block of AES with only Copy and filters under it (`7z -mx0 -p`)
+    /// decodes with any password; only the CRC at a file's end tells.
+    /// Brotli counts as one of those: it has no check of its own, and some
+    /// random input decodes for megabytes before it fails, so a sample of a
+    /// wrongly decrypted Brotli stream proves too little.
+    fn sample_proves(&self, unit: &Unit) -> bool {
+        use sevenz_rust2::EncoderMethod as Method;
+        let only_decrypted = |id: &[u8]| {
+            id == AES
+                || [
+                    Method::ID_COPY,
+                    Method::ID_BROTLI,
+                    Method::ID_DELTA,
+                    Method::ID_BCJ_X86,
+                    Method::ID_BCJ_PPC,
+                    Method::ID_BCJ_IA64,
+                    Method::ID_BCJ_ARM,
+                    Method::ID_BCJ_ARM64,
+                    Method::ID_BCJ_ARM_THUMB,
+                    Method::ID_BCJ_SPARC,
+                    Method::ID_BCJ_RISCV,
+                ]
+                .contains(&id)
+        };
+        self.archive.blocks.get(unit.key).is_none_or(|b| {
+            !b.coders
+                .iter()
+                .all(|c| only_decrypted(c.encoder_method_id()))
+        })
+    }
+
+    /// A block that is LZMA2, alone or behind a filter `sevenz_filter`
+    /// restarts, whose chunks reset the dictionary somewhere after its
+    /// start, and that is large enough for the engine to stream at all. Which of those blocks a run streams is
     /// the engine's choice. The archive as a whole is not a stream
     /// ([`Format::solid`] stays `None`).
     fn solid_unit(&self, unit: &Unit) -> Option<&dyn SolidStream> {
@@ -1052,7 +1300,7 @@ impl SevenZ {
         }
         let s = lzma2_stream(&self.archive, unit.key).ok()?;
         let dict = lzma2::dict_size(
-            *self.archive.blocks[unit.key].coders[0]
+            *self.archive.blocks[unit.key].coders[s.coder]
                 .properties()
                 .first()?,
         )?;
@@ -1110,6 +1358,8 @@ impl SevenZ {
             len: s.len,
             output: s.output,
             dict,
+            filter: s.filter,
+            bcj2: None,
             points,
             files,
         };
@@ -1579,6 +1829,12 @@ mod tests {
             "encrypted" => include_bytes!("fixtures/7z/encrypted.7z"),
             "solid-lzma2" => include_bytes!("fixtures/7z/solid-lzma2.7z"),
             "solid-copy" => include_bytes!("fixtures/7z/solid-copy.7z"),
+            "bcj-resets" => include_bytes!("fixtures/7z/bcj-resets.7z"),
+            "arm64-resets" => include_bytes!("fixtures/7z/arm64-resets.7z"),
+            "delta-resets" => include_bytes!("fixtures/7z/delta-resets.7z"),
+            "bcj2-ultra" => include_bytes!("fixtures/7z/bcj2-ultra.7z"),
+            "bcj2-resets" => include_bytes!("fixtures/7z/bcj2-resets.7z"),
+            "bcj2-link" => include_bytes!("fixtures/7z/bcj2-link.7z"),
             _ => unreachable!(),
         }
     }
@@ -1685,6 +1941,289 @@ mod tests {
         }
     }
 
+    /// An archive of three blocks: LZMA2 alone, then x86 BCJ in front of
+    /// LZMA2 with dictionary resets, then LZMA2 alone again.
+    /// Each block's stream is found by its own LZMA2 coder and pack stream,
+    /// not by the first block's numbers, and the walk of each from its start
+    /// and from every point gives what the block decoder gives.
+    #[test]
+    fn every_block_of_a_mixed_archive_walks_from_its_own_points() {
+        use sevenz_rust2::encoder_options::Lzma2Options;
+        use sevenz_rust2::{EncoderConfiguration, EncoderMethod, SourceReader};
+
+        // x86-like code: CALLs to a few targets among short instructions.
+        let code = |len: usize, seed: u32| {
+            let mut x = seed;
+            let mut out = Vec::with_capacity(len + 5);
+            while out.len() < len {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                if (x >> 16).is_multiple_of(4) {
+                    let rel = (4096 * (1 + (x >> 8) % 40)).wrapping_sub(out.len() as u32 + 5);
+                    out.push(0xE8);
+                    out.extend(rel.to_le_bytes());
+                } else {
+                    out.extend([0x48, 0x89, (x >> 20) as u8 & 0x0F]);
+                }
+            }
+            out.truncate(len);
+            out
+        };
+        let mt = || -> EncoderConfiguration { Lzma2Options::from_level_mt(1, 2, 64 * 1024).into() };
+        let blocks: [(&str, Vec<EncoderConfiguration>, Vec<u8>); 3] = [
+            (
+                "a/one.bin",
+                vec![EncoderConfiguration::new(EncoderMethod::LZMA2)],
+                code(5_000, 1),
+            ),
+            (
+                "b/tool.exe",
+                vec![mt(), EncoderMethod::BCJ_X86_FILTER.into()],
+                code(300_000, 2),
+            ),
+            ("c/data.bin", vec![mt()], code(300_000, 3)),
+        ];
+        let mut w = ArchiveWriter::new(io::Cursor::new(Vec::new())).unwrap();
+        for (name, methods, data) in &blocks {
+            w.set_content_methods(methods.clone());
+            w.push_archive_entries(
+                vec![ArchiveEntry::new_file(name)],
+                vec![SourceReader::new(io::Cursor::new(data.clone()))],
+            )
+            .unwrap();
+        }
+        let bytes = w.finish().unwrap().into_inner();
+
+        let (_dir, _storage, opened) = opened(&bytes);
+        let archive = Archive::read(&mut io::Cursor::new(&bytes), &Password::empty()).unwrap();
+        assert_eq!(archive.blocks.len(), 3);
+        for (key, (name, _, data)) in blocks.iter().enumerate() {
+            let s = lzma2_stream(&archive, key).unwrap();
+            let folder = &archive.blocks[key];
+            assert_eq!(
+                folder.coders[s.coder].encoder_method_id(),
+                sevenz_rust2::EncoderMethod::ID_LZMA2,
+                "{name}"
+            );
+            assert_eq!(s.output, folder.get_unpack_size(), "{name}");
+            assert_eq!(s.output, data.len() as u64, "{name}");
+            assert_eq!(s.filter.is_some(), key == 1, "{name}");
+
+            let unit = opened.units.iter().find(|u| u.key == key).unwrap();
+            let report = opened
+                .format
+                .restarts(unit, &mut lzma2::Budget::default())
+                .unwrap();
+            let Restarts::Mapped { points, .. } = report.restarts else {
+                panic!("{name}: {:?}", report.restarts);
+            };
+            // sevenz-rust2's writer resets the dictionary in the filtered
+            // block, not always in a block of LZMA2 alone; its sizes above
+            // are what would go wrong there.
+            assert!(points > 0 || key != 1, "{name}: {report:?}");
+
+            let dict = lzma2::dict_size(folder.coders[s.coder].properties()[0]).unwrap();
+            let map = lzma2::map(
+                &mut io::Cursor::new(&bytes),
+                s.start,
+                s.len,
+                s.output,
+                &mut lzma2::Budget::default(),
+            )
+            .unwrap();
+            let first = archive.stream_map.block_first_file_index[key];
+            let block = || sevenz_walk::Block {
+                start: s.start,
+                len: s.len,
+                output: s.output,
+                dict,
+                filter: s.filter,
+                bcj2: None,
+                points: map.points.clone(),
+                files: unit
+                    .items
+                    .iter()
+                    .zip(&archive.files[first..])
+                    .map(|(item, f)| sevenz_walk::File {
+                        item: item.clone(),
+                        crc: f.has_crc.then_some(f.crc as u32),
+                    })
+                    .collect(),
+            };
+            let mut w = sevenz_walk::Walker::new(io::Cursor::new(&bytes), block(), None).unwrap();
+            let (all, handed) = walked(&mut w);
+            assert!(all == *data, "{name}: from the start");
+            assert_eq!(handed.len(), map.points.len(), "{name}");
+            for point in &handed {
+                let reader = Floor {
+                    inner: io::Cursor::new(&bytes),
+                    floor: point.bit / 8,
+                };
+                let at = point.stream.as_ref().unwrap().tar_pos as usize;
+                let mut w = sevenz_walk::Walker::new(reader, block(), Some(point)).unwrap();
+                assert!(walked(&mut w).0 == data[at..], "{name}: from {at}");
+            }
+        }
+    }
+
+    /// `bcj2_stream` reads which coder and packed stream feed BCJ2 from the
+    /// `Debug` form of sevenz-rust2's parsed block, since the fields are not
+    /// public. If a new sevenz-rust2 prints them differently, this fails
+    /// here, instead of every BCJ2 block quietly going back to being freed
+    /// whole.
+    #[test]
+    fn sevenz_rust2_still_prints_what_bcj2_stream_reads() {
+        for name in ["bcj2-resets", "bcj2-ultra", "bcj2"] {
+            let archive =
+                Archive::read(&mut io::Cursor::new(fixture(name)), &Password::empty()).unwrap();
+            let debug = format!("{:?}", archive.blocks[0]);
+            let what = format!(
+                "{name}: sevenz-rust2's Debug form of a block has changed, so bcj2_stream can no \
+                 longer read it. Update bcj2_stream for the new form (or use an accessor if the \
+                 new version has one). The block now reads: {debug}"
+            );
+            assert_eq!(
+                debug_list(&debug, "packed_streams").and_then(debug_numbers),
+                Some(vec![2, 6, 1, 0]),
+                "{what}"
+            );
+            assert_eq!(
+                debug_list(&debug, "bind_pairs"),
+                Some(
+                    "BindPair { in_index: 5, out_index: 0 }, BindPair { in_index: 4, out_index: 1 \
+                     }, BindPair { in_index: 3, out_index: 2 }"
+                ),
+                "{what}"
+            );
+            assert!(debug.contains("total_input_streams: 7,"), "{what}");
+            assert!(bcj2_stream(&archive, 0).is_ok(), "{what}");
+        }
+    }
+
+    /// BCJ2 blocks as 7-Zip writes them, its Ultra chain included: the four
+    /// streams are found by the coders and packed streams that feed BCJ2,
+    /// MAIN lies first in the archive, and a walk from the start and from
+    /// every restart point of MAIN gives what sevenz-rust2's decoder gives.
+    /// From a point, MAIN is never read before it, and CALL, JUMP and RC are
+    /// read from their starts again and must read as they did.
+    #[test]
+    fn a_bcj2_block_walks_from_every_main_point() {
+        for (name, resets) in [
+            ("bcj2-resets", true),
+            ("bcj2-link", true),
+            ("bcj2-ultra", false),
+            ("bcj2", false),
+        ] {
+            let bytes = fixture(name);
+            let (_dir, _storage, opened) = opened(bytes);
+            let unit = opened.units.iter().find(|u| u.key == 0).unwrap();
+            let mut whole = Whole(Vec::new());
+            let mut worker = opened.format.worker(1).unwrap();
+            worker.extract(unit, &mut whole).unwrap();
+            let whole = whole.0;
+
+            let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+            assert_eq!(lzma2_stream(&archive, 0).unwrap_err(), Unmapped::Bcj2);
+            let s = bcj2_stream(&archive, 0).unwrap();
+            let l = &s.layout;
+            assert_eq!(l.size, whole.len() as u64, "{name}");
+            // 7-Zip lays MAIN out first, then RC, CALL and JUMP.
+            assert!(
+                s.main.start < l.rc.start
+                    && l.rc.start < l.call.span.start
+                    && l.call.span.start < l.jump.span.start,
+                "{name}: {s:?}"
+            );
+            let dict =
+                lzma2::dict_size(archive.blocks[0].coders[s.main.coder].properties()[0]).unwrap();
+            let map = lzma2::map(
+                &mut io::Cursor::new(bytes),
+                s.main.start,
+                s.main.len,
+                s.main.output,
+                &mut lzma2::Budget::default(),
+            )
+            .unwrap();
+            assert_eq!(!map.points.is_empty(), resets, "{name}");
+            let first = archive.stream_map.block_first_file_index[0];
+            let block = || sevenz_walk::Block {
+                start: s.main.start,
+                len: s.main.len,
+                output: l.size,
+                dict,
+                filter: None,
+                bcj2: Some(l.clone()),
+                points: map.points.clone(),
+                files: unit
+                    .items
+                    .iter()
+                    .zip(&archive.files[first..])
+                    .map(|(item, f)| sevenz_walk::File {
+                        item: item.clone(),
+                        crc: f.has_crc.then_some(f.crc as u32),
+                    })
+                    .collect(),
+            };
+            // One reader type for MAIN and the others: the others are
+            // never held to a floor.
+            let open = |b: &[u8], floor: u64| Floor {
+                inner: io::Cursor::new(b.to_vec()),
+                floor,
+            };
+            let sides = |b: &[u8]| -> [Floor<io::Cursor<Vec<u8>>>; 3] {
+                std::array::from_fn(|_| open(b, 0))
+            };
+            let mut w =
+                sevenz_walk::Walker::with_sides(open(bytes, 0), Some(sides(bytes)), block(), None)
+                    .unwrap();
+            let (all, points) = walked(&mut w);
+            assert!(all == whole, "{name}: from the start");
+            assert_eq!(points.len(), map.points.len(), "{name}");
+            for (point, at) in points.iter().zip(&map.points) {
+                assert_eq!(point.bit, (s.main.start + at.packed) * 8, "{name}");
+                let tar_pos = point.stream.as_ref().unwrap().tar_pos;
+                // Every target put back adds to the output.
+                assert!(tar_pos >= at.output, "{name}");
+                let reader = Floor {
+                    inner: io::Cursor::new(bytes.to_vec()),
+                    floor: point.bit / 8,
+                };
+                let mut w = sevenz_walk::Walker::with_sides(
+                    reader,
+                    Some(sides(bytes)),
+                    block(),
+                    Some(point),
+                )
+                .unwrap();
+                let (rest, _) = walked(&mut w);
+                assert!(rest == whole[tar_pos as usize..], "{name}: at {tar_pos}");
+
+                // RC, CALL or JUMP reading other bytes up to the point than
+                // the run that saved it read: the CRC-32 the point keeps of
+                // each (the last 4 of each 12 bytes at the window's end) no
+                // longer matches, and the resume is refused as such.
+                for side in 0..3 {
+                    let mut wrong = point.clone();
+                    let window = &mut wrong.stream.as_mut().unwrap().window;
+                    let at = window.len() - 36 + 12 * side + 8;
+                    window[at] ^= 0x01;
+                    let resumed = sevenz_walk::Walker::with_sides(
+                        open(bytes, 0),
+                        Some(sides(bytes)),
+                        block(),
+                        Some(&wrong),
+                    );
+                    match resumed {
+                        Err(e) => assert!(
+                            e.is::<sevenz_walk::ReadChanged>(),
+                            "{name}: at {tar_pos}, side {side}: {e:#}"
+                        ),
+                        Ok(_) => panic!("{name}: at {tar_pos}, side {side} was taken"),
+                    }
+                }
+            }
+        }
+    }
+
     /// Refuses every read before `floor`, as an archive whose front is
     /// already freed would.
     struct Floor<R> {
@@ -1732,7 +2271,15 @@ mod tests {
     /// lies before it.
     #[test]
     fn the_walker_matches_the_block_decoder_from_every_restart_point() {
-        for name in ["resets", "dense", "one-piece", "solid-lzma2"] {
+        for name in [
+            "resets",
+            "dense",
+            "one-piece",
+            "solid-lzma2",
+            "bcj-resets",
+            "arm64-resets",
+            "delta-resets",
+        ] {
             let bytes = fixture(name);
             let (_dir, _storage, opened) = opened(bytes);
             let unit = opened.units.iter().find(|u| u.key == 0).unwrap();
@@ -1743,7 +2290,7 @@ mod tests {
 
             let archive = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
             let s = lzma2_stream(&archive, 0).unwrap();
-            let dict = lzma2::dict_size(archive.blocks[0].coders[0].properties()[0]).unwrap();
+            let dict = lzma2::dict_size(archive.blocks[0].coders[s.coder].properties()[0]).unwrap();
             let budget = &mut lzma2::Budget::default();
             let map = lzma2::map(
                 &mut io::Cursor::new(bytes),
@@ -1759,6 +2306,8 @@ mod tests {
                 len: s.len,
                 output: s.output,
                 dict,
+                filter: s.filter,
+                bcj2: None,
                 points: map.points.clone(),
                 files: unit
                     .items
@@ -1835,7 +2384,15 @@ mod tests {
                         !handed.contains(&(s.start + at.packed)),
                         "{what}: the point was handed out"
                     );
-                    assert_eq!(handed.len(), k, "{what}");
+                    // With a filter the packed bytes are checked when
+                    // LZMA2's output reaches a point, which can be before
+                    // the filter's output reaches the point before it.
+                    let least = if s.filter.is_some() {
+                        k.saturating_sub(1)
+                    } else {
+                        k
+                    };
+                    assert!((least..=k).contains(&handed.len()), "{what}");
                 }
             }
         }
@@ -1871,7 +2428,6 @@ mod tests {
     fn a_block_without_a_map_says_why() {
         let mut cases = vec![
             ("lzma", "LZMA", Unmapped::Lzma),
-            ("filter", "BCJ_X86 LZMA2", Unmapped::Filter),
             ("bcj2", "BCJ2 LZMA2 LZMA LZMA", Unmapped::Bcj2),
         ];
         // The two that only open with their decoder built in.
@@ -1886,6 +2442,33 @@ mod tests {
             assert_eq!(report.method, method, "{name}");
             assert_eq!(report.restarts, Restarts::Unmapped(why), "{name}");
             assert!(report.packed > 0 && report.unpacked > report.packed);
+        }
+        // A filter in front of LZMA2 is searched like LZMA2 alone. This one
+        // was written on one thread, in one piece.
+        let report = report(fixture("filter"), &mut lzma2::Budget::default());
+        assert_eq!(report.method, "BCJ_X86 LZMA2");
+        assert!(matches!(
+            report.restarts,
+            Restarts::Mapped { points: 0, .. }
+        ));
+    }
+
+    /// Blocks with a BCJ, ARM64 or Delta filter in front of LZMA2 written
+    /// on several threads have restart points, as LZMA2 alone does.
+    #[test]
+    fn a_filtered_block_has_restart_points() {
+        for (name, method) in [
+            ("bcj-resets", "BCJ_X86 LZMA2"),
+            ("arm64-resets", "BCJ_ARM64 LZMA2"),
+            ("delta-resets", "DELTA LZMA2"),
+        ] {
+            let report = report(fixture(name), &mut lzma2::Budget::default());
+            assert_eq!(report.method, method, "{name}");
+            assert!(
+                matches!(report.restarts, Restarts::Mapped { points: 2.., .. }),
+                "{name}: {:?}",
+                report.restarts
+            );
         }
     }
 
@@ -1992,8 +2575,8 @@ mod tests {
         // What is not searched says why, read or not.
         let mut budget = lzma2::Budget::default().until(&stop);
         assert_eq!(
-            report(fixture("filter"), &mut budget).restarts,
-            Restarts::Unmapped(Unmapped::Filter)
+            report(fixture("bcj2"), &mut budget).restarts,
+            Restarts::Unmapped(Unmapped::Bcj2)
         );
     }
 

@@ -29,6 +29,8 @@ mod raw;
 pub mod resumable;
 mod rpm;
 mod sevenz;
+mod sevenz_bcj2;
+mod sevenz_filter;
 mod sevenz_walk;
 pub mod storage;
 pub(crate) mod tar;
@@ -182,6 +184,11 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// The archive was handed over open as one file, and its headers say
+    /// the set goes on in `expected`: it is the first volume of a set, not
+    /// a set with a gap. A front end that opens sets through their folder
+    /// can say to pick a later volume.
+    pub goes_on: bool,
     /// What to say in place of the general advice, where the check that
     /// found the gap knows more about it.
     why: Option<String>,
@@ -191,6 +198,7 @@ impl MissingVolume {
     pub(crate) fn new(expected: PathBuf) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: None,
         }
     }
@@ -198,6 +206,7 @@ impl MissingVolume {
     pub(crate) fn because(expected: PathBuf, why: String) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: Some(why),
         }
     }
@@ -428,12 +437,26 @@ impl DamagedParts {
 
     /// The last of them, counted from 1.
     pub fn last(&self) -> usize {
-        self.first + self.names.len() - 1
+        self.first + self.names.len().saturating_sub(1)
+    }
+
+    /// Whether the data reaches across every part of a set of more than
+    /// two, as a compressed tar's or a solid RAR's does: naming them says
+    /// no more than "the set".
+    pub fn whole_set(&self) -> bool {
+        self.of > 2 && self.names.len() == self.of
     }
 }
 
 impl std::fmt::Display for DamagedParts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.whole_set() {
+            return write!(
+                f,
+                "the damaged data could be in any of the set's {} parts, which it reaches across",
+                self.of
+            );
+        }
         match self.names.as_slice() {
             [one] => write!(
                 f,
@@ -617,6 +640,11 @@ pub const SPLIT_ZIP: &str = zip::SPLIT;
 /// them before anything is touched.
 pub const RAR_SUPPORTED: bool = cfg!(feature = "rar");
 
+/// Whether UnRAR can read an archive handed over open, through its
+/// descriptor. Only the Unix build can; elsewhere such a RAR is refused
+/// before anything is touched.
+pub const RAR_HELD: bool = platform::RAR_HELD;
+
 /// Why a build without UnRAR refuses a RAR archive.
 pub fn no_rar() -> anyhow::Error {
     anyhow::anyhow!(
@@ -736,6 +764,15 @@ pub trait Format: Send + Sync {
         PasswordCheck::Sample
     }
 
+    /// For [`PasswordCheck::Sample`]: whether decoding the start of `unit`
+    /// with a wrong password fails, because the decrypted bytes go through
+    /// a decompressor that refuses garbage. Data that is only decrypted
+    /// decodes with any password until its checksum, so the engine reads
+    /// its first file to the end instead.
+    fn sample_proves(&self, _unit: &Unit) -> bool {
+        true
+    }
+
     /// Finds out which of the encodings a password may have is right, for
     /// the workers made afterwards, from `unit`, writing nothing. A unit of
     /// more than `limit` bytes is not decoded for that.
@@ -791,7 +828,8 @@ pub enum Restarts {
 pub enum Unmapped {
     /// LZMA, the method before LZMA2, has no chunks: it restarts nowhere.
     Lzma,
-    /// A filter (BCJ, ARM64, Delta) sits in front of the LZMA2 data.
+    /// A filter sits in front of the LZMA2 data that a restart cannot
+    /// carry: RISC-V, a BCJ filter given a start offset, or more than one.
     Filter,
     /// BCJ2 reads four packed streams at once.
     Bcj2,
@@ -869,11 +907,12 @@ pub fn open(
     if storage.selected_volumes() && parts_in_one_folder_only(&name) {
         return Err(parts_in_one_folder(storage.primary(), &name));
     }
-    // UnRAR opens archives only by name, which an archive handed over open
-    // may not have, or may now be another file's.
-    if name == RAR && storage.is_held() {
+    // UnRAR opens an archive handed over open through its descriptors
+    // (vendor/unrar-ng-sys/HATCHZIP.md), which only the Unix build takes.
+    if name == RAR && storage.is_held() && !platform::RAR_HELD {
         bail!(
-            "{} is a RAR archive, which HatchZip can only open by its path. Nothing was modified",
+            "{} is a RAR archive, which HatchZip can only open by its path here. Nothing was \
+             modified",
             storage.primary().display()
         );
     }
