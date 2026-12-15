@@ -2992,6 +2992,81 @@ mod tests {
         }
     }
 
+    /// Told before it plans that the run will go past damaged entries, a
+    /// job counts its journal with room for one for each file: the path at
+    /// its longest, the rest of the record, and the name of every volume.
+    #[test]
+    fn a_plan_told_of_skipping_damaged_counts_their_room() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-skip-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = sample_zip(&dir);
+        let (primary, paths) = locate(&archive).unwrap();
+        let reads = Arc::default();
+        let open_fresh =
+            || match open(&primary, &paths, Output::Default, None, false, None, &reads).unwrap() {
+                State::Fresh(job, out) => (job, out),
+                _ => panic!("a new archive opens fresh"),
+            };
+        let (plain, out) = open_fresh();
+        let (mut skipping, _) = open_fresh();
+        skipping.plan_skipping_damaged();
+        // `"data/0.bin"` is 12 bytes as JSON, `"plan.zip"` 10.
+        let each = 12 + 160 + (10 + 4);
+        assert_eq!(
+            skipping.journal_bound(&out),
+            plain.journal_bound(&out) + 8 * each
+        );
+        // The plan counts the journal and its copy in whole blocks.
+        let alloc = fsutil::Alloc::of(&out);
+        let blocks = |job: &Job| alloc.file(job.journal_bound(&out));
+        assert_eq!(
+            plan(&skipping, &out, false, 0, true).unwrap().needed,
+            plan(&plain, &out, false, 0, true).unwrap().needed
+                + 2 * (blocks(&skipping) - blocks(&plain))
+        );
+        drop((plain, skipping));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A resumed job takes its journal as it was loaded, whose lists of
+    /// files set aside and folders made are fixed: the files a batch wrote
+    /// but never claimed, at the paths of entries left to do, do not count
+    /// as more to set aside, as they would for a fresh run.
+    #[test]
+    fn a_resumed_plan_takes_the_journal_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-resumed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = sample_zip(&dir);
+        let (primary, paths) = locate(&archive).unwrap();
+        let reads = Arc::default();
+        let State::Fresh(job, out) =
+            open(&primary, &paths, Output::Default, None, true, None, &reads).unwrap()
+        else {
+            panic!("a new archive opens fresh");
+        };
+        let fresh = job.journal_bound(&out);
+        let journal = begin(&job, &paths, out.clone(), true, None).unwrap();
+        drop(job);
+        let resumed = |load: &Paths| {
+            let (journal, tail) = Journal::load(load).unwrap();
+            Job::resume(&journal, tail, false, None, Default::default()).unwrap()
+        };
+        let before = resumed(&paths).journal_bound(&out);
+        // A batch that was written and never claimed.
+        for i in 0..8 {
+            let at = out.join(format!("data/{i}.bin"));
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(&at, b"written").unwrap();
+        }
+        assert_eq!(resumed(&paths).journal_bound(&out), before);
+        let len = serde_json::to_vec(&journal).unwrap().len() as u64;
+        assert!(before >= len, "{before} < {len}");
+        // The journal's own lists stand in for the output's: a fresh job's
+        // bound, made before anything was there, is no smaller.
+        assert!(fresh >= len, "{fresh} < {len}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Once an extraction that keeps the archive has begun, nothing can
     /// change it, whatever the caller does.
     #[test]

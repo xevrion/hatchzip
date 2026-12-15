@@ -81,9 +81,13 @@ impl Listing {
     /// [`crate::engine::Job::side_files`] counts them for an opened archive.
     /// A listing does not know whether an entry will be streamed, so the
     /// journal is given room for a resume point whatever the format.
-    pub fn side_files(&self, out: &Path, alloc: fsutil::Alloc) -> u64 {
+    /// The archive's own path, in `archive_dir`, is counted as long as a
+    /// name can be.
+    pub fn side_files(&self, out: &Path, archive_dir: &Path, alloc: fsutil::Alloc) -> u64 {
         let case = self.case_clashes.folders_json_len();
-        let journal = engine::journal_bound_of(&self.units, true, false)
+        let archive = serde_json::to_vec(archive_dir).map_or(0, |b| b.len() as u64) + 6 * 255;
+        let journal = engine::journal_bound_of(&self.units, true, false, 0, 0)
+            .saturating_add(archive)
             .saturating_add(engine::journal_bound_in(&self.units, out, case))
             .saturating_add(crate::renames::Renames::plan(&self.units).json_len());
         engine::side_files(
@@ -212,7 +216,7 @@ impl Listing {
         let free = fsutil::available_space(&out)?;
         let alloc = fsutil::Alloc::of(&out);
         // The run's own files, there from start to end and deleted then.
-        let side = self.side_files(&out, alloc);
+        let side = self.side_files(&out, archive_dir, alloc);
         let (normal_needs, normal_end) = self.space_needed(false, alloc);
         let (in_place_needs, in_place_end) = self.space_needed(reclaims, alloc);
         let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
@@ -663,7 +667,7 @@ mod tests {
         let out = dir.path().join("out");
         let listing = zip_like((0..3).map(|i| file(&format!("f{i}"), 10_240)).collect()).unwrap();
         let alloc = fsutil::Alloc::of(&out);
-        let side = listing.side_files(&out, alloc);
+        let side = listing.side_files(&out, dir.path(), alloc);
         // A listing gives the journal room for a gzip point: its 32 KiB
         // window is 64 KiB of hex.
         assert!(

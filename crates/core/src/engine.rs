@@ -178,9 +178,17 @@ const POINT_BOUND: u64 = 2 * 32 * 1024 + 1024;
 /// What the journal of a run over `units` holds at most, besides what
 /// depends on the output folder ([`journal_bound_in`]) and on the archive's
 /// volumes: its fixed fields, every link with its path and target, a resume
-/// point when `streams`, inside the longest path, and the entries saved as
-/// damaged when `damaged` (one for each file, up to the run's limit).
-pub(crate) fn journal_bound_of(units: &[Unit], streams: bool, damaged: bool) -> u64 {
+/// point when `streams`, inside the longest path (at least `longest`, an
+/// entry's name before it was renamed), and the entries saved as damaged
+/// when `damaged`: one for each file, up to the run's limit, each listing
+/// the archive's volumes, `parts` bytes of names.
+pub(crate) fn journal_bound_of(
+    units: &[Unit],
+    streams: bool,
+    damaged: bool,
+    parts: u64,
+    longest: u64,
+) -> u64 {
     let items = || units.iter().flat_map(|u| &u.items);
     let mut bytes: u64 = 4096;
     for i in items() {
@@ -196,13 +204,17 @@ pub(crate) fn journal_bound_of(units: &[Unit], streams: bool, damaged: bool) -> 
             .saturating_add(link)
             .saturating_add(64);
     }
-    let longest = items().map(|i| json_len(&i.path)).max().unwrap_or(0);
+    let longest = items()
+        .map(|i| json_len(&i.path))
+        .max()
+        .unwrap_or(0)
+        .max(longest);
     if streams {
         bytes = bytes.saturating_add(POINT_BOUND).saturating_add(longest);
     }
     if damaged {
         let files = items().filter(|i| i.kind == Kind::File).count();
-        let each = longest.saturating_add(160);
+        let each = longest.saturating_add(160).saturating_add(parts);
         bytes = bytes.saturating_add((files.min(MAX_DAMAGED) as u64).saturating_mul(each));
     }
     bytes
@@ -231,7 +243,7 @@ pub(crate) fn journal_bound_in(units: &[Unit], out: &Path, case_folders: u64) ->
     for f in folders.into_iter().filter(|f| !f.as_os_str().is_empty()) {
         let parent_there = f
             .parent()
-            .is_none_or(|p| p.as_os_str().is_empty() || out.join(p).exists());
+            .is_none_or(|p| p.as_os_str().is_empty() || fs::symlink_metadata(out.join(p)).is_ok());
         if parent_there && fs::symlink_metadata(out.join(f)).is_err() {
             bytes = bytes.saturating_add(json_len(f)).saturating_add(8);
         }
@@ -296,6 +308,12 @@ pub struct Job {
     punch: OnceLock<Option<Punch>>,
     /// [`Job::journal_bound`], worked out once.
     journal_bound: OnceLock<u64>,
+    /// How long a resumed run's journal is as it was loaded: its lists of
+    /// files set aside and folders made are fixed by then.
+    journal_len: Option<u64>,
+    /// The run will be allowed to go past damaged entries
+    /// ([`Job::plan_skipping_damaged`]), so the plan counts them.
+    skip_planned: bool,
     /// For an archive handed over open, the folder to try punching in: see
     /// [`Self::punch_beside`].
     punch_probe: Option<PathBuf>,
@@ -1321,6 +1339,7 @@ impl Job {
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
         job.skipped = journal.skip_damaged;
+        job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -1391,6 +1410,8 @@ impl Job {
             top,
             punch: OnceLock::new(),
             journal_bound: OnceLock::new(),
+            journal_len: None,
+            skip_planned: false,
             punch_probe: None,
             resume: None,
             started: false,
@@ -1499,6 +1520,15 @@ impl Job {
             }
         }
         Ok(())
+    }
+
+    /// Says, before the plan is made, that this run will be allowed to save
+    /// damaged entries and go on ([`crate::session::skip_damaged`]), so that
+    /// the plan counts the journal with room for them. A front end that
+    /// allows it only after planning plans a journal without that room,
+    /// and the run keeps to the plan.
+    pub fn plan_skipping_damaged(&mut self) {
+        self.skip_planned = true;
     }
 
     /// Lets this run save damaged entries and go on. Only
@@ -1793,10 +1823,38 @@ impl Job {
     /// the entries renamed, and every volume of the archive.
     pub(crate) fn journal_bound(&self, out: &Path) -> u64 {
         *self.journal_bound.get_or_init(|| {
+            let skip = self.skip || self.skip_planned;
+            // Each damaged entry also lists the volumes its data lay in.
+            let parts: u64 = self
+                .storage
+                .parts()
+                .iter()
+                .map(|p| {
+                    p.path
+                        .file_name()
+                        .map_or(0, |n| json_len(Path::new(n)))
+                        .saturating_add(4)
+                })
+                .sum();
+            // A renamed entry's point names it as the archive does.
+            let originals = self.renamed.pairs();
+            let longest = originals
+                .iter()
+                .map(|(p, _)| json_len(p))
+                .max()
+                .unwrap_or(0);
             // Room for a resume point whatever the units: whether a 7z
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
-            let mut bytes = journal_bound_of(&self.units, true, self.skip);
+            let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            if let Some(len) = self.journal_len {
+                // A resumed run's journal holds the lists of files set aside
+                // and folders made already, and the files it extracted are
+                // at their paths now: only links, damaged entries and a
+                // point can be added to it.
+                return len.saturating_add(growth);
+            }
+            let mut bytes = growth;
             let case = self.case_clashes.folders_json_len();
             bytes = bytes.saturating_add(journal_bound_in(&self.units, out, case));
             for part in self.storage.parts() {

@@ -3114,6 +3114,10 @@ fn extract(
             } else if keep && !opts.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
+            // Planned with room in the journal for damaged entries.
+            if opts.skip_damaged {
+                job.plan_skipping_damaged();
+            }
             let (fits, short) =
                 report_short(&job, &journal.output, Some(&journal), keep_free, keep)?;
             if !fits {
@@ -3171,6 +3175,7 @@ fn extract(
             }
             if opts.skip_damaged {
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
+                job.plan_skipping_damaged();
             }
             if !report(&job, &out, None, keep_free, opts.keep)? {
                 return no_space;
