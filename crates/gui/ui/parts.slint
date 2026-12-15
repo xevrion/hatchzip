@@ -229,9 +229,8 @@ export component SpacePanel inherits VerticalLayout {
     spacing: 6px;
     alignment: start;
 
-    // A section label like the tree's column headers, so the verdict under
-    // it reads as the heading.
-    Text {
+    // A refusal is the heading when extraction is blocked.
+    if !root.plan.ready || root.plan.fits: Text {
         horizontal-alignment: Theme.text-lead;
         text: @tr("Disk space");
         color: Theme.muted;
