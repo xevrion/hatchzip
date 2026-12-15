@@ -1279,6 +1279,61 @@ fn a_udf_metadata_partition_and_its_mirror_are_restored_alike() {
     }
 }
 
+/// A metadata partition whose mirror entry points at the data of files
+/// still in the image, as a damaged or crafted image can: a restore must
+/// not write folder records into them.
+#[test]
+fn a_restore_never_writes_a_mirror_over_a_file_left() {
+    let opts = Udf {
+        reversed: true,
+        extended: true,
+        metadata: true,
+        ..Udf::default()
+    };
+    let files = many_files();
+    let mut image = udf_at(&files, 260, &[], opts);
+    // The mirror's entry at block 1 of the partition, its one long extent
+    // moved to the first file's data, behind the metadata file (block 0)
+    // and the mirror it had.
+    let at = |b: usize| (260 + b) * SECTOR;
+    let meta_len = u32_at(&image[at(0)..], 216) as usize / SECTOR;
+    let first_data = (2 + 2 * meta_len) as u32;
+    let mut entry = image[at(1)..at(2)].to_vec();
+    entry[220..224].copy_from_slice(&le32(first_data));
+    let crc_len = u16::from_le_bytes([entry[10], entry[11]]) as usize;
+    tag(&mut entry, 266, 1, crc_len);
+    put(&mut image, at(1), &entry);
+    for after in [1, 40] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &image);
+        let out = tmp.path().join("out");
+        let after = after.to_string();
+        let crashed = extract(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", &after),
+            ],
+        );
+        assert!(
+            aborted(&crashed),
+            "after-journal#{after} should have crashed"
+        );
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        assert_ok(&hatchzip(&["restore", a, "-o", o], &[]));
+        let rest = tmp.path().join("rest");
+        assert_ok(&extract(&archive, &rest, &[]));
+        let mut all = files_in(&out);
+        all.extend(files_in(&rest));
+        assert!(
+            all == files,
+            "after {after}: a file left changed in the restore"
+        );
+    }
+}
+
 /// An image with both a UDF and an ISO 9660 tree, as `hdiutil makehybrid`
 /// writes it: a reader of either tree finds only what is left. Runs where
 /// hdiutil is.

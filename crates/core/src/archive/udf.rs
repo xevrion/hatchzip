@@ -88,13 +88,15 @@ struct Ad {
 /// with the block their tag names corrected, and its entry gets the new
 /// size, extents ending exactly there, and new checksums. What changes in
 /// a metadata file changes in its mirror too, where the image still holds
-/// it below `keep`.
+/// a true copy of it below `keep` and no file's data, `files` being every
+/// file's extents.
 pub(crate) fn without(
     reader: &mut Reader,
     len: u64,
     folders: &Folders,
     gone: &HashSet<Fid>,
     keep: u64,
+    files: &[(u64, u64)],
 ) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut patches = Vec::new();
     let changed: HashSet<usize> = gone.iter().map(|f| f.folder).collect();
@@ -122,7 +124,9 @@ pub(crate) fn without(
                 .get(off..(off + total).min(old.len()))
                 .filter(|r| r.len() >= total - 3)
                 .ok_or_else(|| damaged("a UDF folder record runs past its folder"))?;
-            let deleted = old[off + 18] & 0x04 != 0;
+            // A parent record stays even marked deleted: it is no file.
+            let chars = old[off + 18];
+            let deleted = chars & 0x04 != 0 && chars & 0x08 == 0;
             if !deleted && !gone.contains(&Fid { folder: index, off }) {
                 let mut rec = rec.to_vec();
                 if let Some(blocks) = &folder.blocks {
@@ -146,7 +150,7 @@ pub(crate) fn without(
         // Records kept in the entry itself fall under its CRC.
         patches.extend(resize(reader, len, folder, size, moved)?);
     }
-    let mirrored = mirror(&folders.mirrors, &patches, keep);
+    let mirrored = mirror(reader, len, &folders.mirrors, &patches, keep, files)?;
     patches.extend(mirrored);
     Ok(patches)
 }
@@ -169,12 +173,35 @@ fn block_at(map: &Stretches, blocks: &[u32], offset: usize, cursor: &mut usize) 
 
 /// The same bytes as `patches` written in each metadata file's mirror,
 /// where they fall in the metadata file and the mirror still lies below
-/// `keep`.
+/// `keep`. The mirror is never read, so a damaged or crafted one may point
+/// anywhere: a piece is written only where the image holds the same bytes
+/// as the metadata file there now, and never over a file's data.
 fn mirror(
+    reader: &mut Reader,
+    len: u64,
     mirrors: &[(Stretches, Stretches)],
     patches: &[(u64, Vec<u8>)],
     keep: u64,
-) -> Vec<(u64, Vec<u8>)> {
+    files: &[(u64, u64)],
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let mut files: Vec<(u64, u64)> = files
+        .iter()
+        .filter(|e| e.0 != ZEROS && e.1 > 0)
+        .copied()
+        .collect();
+    files.sort_unstable();
+    // Whether [from, to) touches any file's extent. Extents may overlap, so
+    // the longest one starting before `to` decides.
+    let mut reach = Vec::with_capacity(files.len());
+    let mut most = 0;
+    for &(at, n) in &files {
+        most = most.max(at + n);
+        reach.push(most);
+    }
+    let over_a_file = |from: u64, to: u64| {
+        let i = files.partition_point(|e| e.0 < to);
+        i > 0 && reach[i - 1] > from
+    };
     let mut out = Vec::new();
     for (main, copy) in mirrors {
         for (at, bytes) in patches {
@@ -188,17 +215,21 @@ fn mirror(
                 let (lf, lt) = (l + from - m, l + to - m);
                 for &(cl, cm, cn) in copy {
                     let (f, t) = (lf.max(cl), lt.min(cl + cn));
-                    if f >= t || cm + (t - cl) > keep {
+                    let (cf, ct) = (cm + f - cl, cm + t - cl);
+                    if f >= t || ct > keep || over_a_file(cf, ct) {
                         continue;
                     }
-                    let slice =
-                        &bytes[(from + f - lf - at) as usize..(from + t - lf - at) as usize];
-                    out.push((cm + f - cl, slice.to_vec()));
+                    let mf = m + f - l;
+                    if read_at(reader, mf, t - f, len)? != read_at(reader, cf, t - f, len)? {
+                        continue;
+                    }
+                    let slice = &bytes[(mf - at) as usize..(mf + t - f - at) as usize];
+                    out.push((cf, slice.to_vec()));
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// `patches`, the folder's rewritten data, with those giving its entry the

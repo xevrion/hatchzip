@@ -1028,6 +1028,11 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
         &scan.udf_folders,
         &out,
         keep,
+        &scan
+            .found
+            .iter()
+            .flat_map(|f| f.extents.iter().copied())
+            .collect::<Vec<_>>(),
     )?);
     let mut append = Vec::new();
     if scan.udf {
