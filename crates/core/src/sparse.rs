@@ -31,11 +31,20 @@ impl Image {
             repunch: platform::REPUNCH_AFTER_APPEND,
             ..Self::default()
         };
-        if image.repunch
-            && done > 0
-            && let Some(hole) = platform::hole_before(file, done)?
-        {
-            image.resumed(hole, done);
+        if image.repunch && done > 0 {
+            let hole = platform::hole_before(file, done)?;
+            if let Some(hole) = hole {
+                image.resumed(hole, done);
+            }
+            // What the allocation tests print when a resumed image is
+            // bigger than its data.
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "hatchzip: resumed sparse image at {done}, unit {unit}, hole from {hole:?}, \
+                     reclaiming {:?}",
+                    image.trailing
+                );
+            }
         }
         Ok(Some(image))
     }
