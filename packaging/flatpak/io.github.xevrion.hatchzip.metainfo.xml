@@ -108,6 +108,17 @@
   <content_rating type="oars-1.1"/>
 
   <releases>
+    <release version="0.2.0" date="2026-12-15">
+      <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.2.0</url>
+      <description>
+        <ul>
+          <li>Pack a folder into a ZIP and remove each file once it is safely in the archive</li>
+          <li>Extracted files are read back before the archive is cut</li>
+          <li>Go past damaged entries and keep the bytes that decode</li>
+          <li>ZIP names are read in the code page they were written in</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.14" date="2026-12-05">
       <url type="details">https://github.com/xevrion/hatchzip/releases/tag/v0.1.14</url>
       <description>

@@ -12,7 +12,20 @@ When a version is tagged, the release workflow publishes its section below as th
 
 - **Extract ar, .deb, .rpm, ISO 9660 and UDF images in place**, with resume and restore like the other formats. (#607, thanks @Xnick417x)
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662)
-- **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684)
+- **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)
+- **A note before the first in-place extraction says what a crash does:** archive data is deleted only after what came out of it is saved and read back, a stopped run resumes where it stopped, and Restore archive puts back what is left in most cases. The app shows it once as a prompt, the command line as two lines on a terminal, and Android on the Check screen. With `--verify-first`, the two passes are named "Step 1 of 2" and "Step 2 of 2". (#679)
+- **`extract --progress-json`** (with `--yes`) writes one versioned JSON object per line for launchers: the space plan, checks, progress, warnings, the result and the exit code. (#683)
+- **7z solid blocks with a filter before LZMA2 free their space as they extract,** as LZMA2 alone did in 0.2.0: BCJ (x86, ARM, ARM Thumb, ARM64, PowerPC, SPARC, IA-64) and Delta. (#681)
+- **7z BCJ2 blocks free their space as they extract** (7-Zip's Ultra level for executables): the MAIN stream's bytes are freed behind each of its restart points, while the CALL, JUMP and RC streams stay until the block is done. (#703, #706)
+- **App on Linux: drag files out of an archive** into Nautilus, Dolphin, Thunar or Nemo, as on Windows. The archive is never changed. (#705)
+- **Each release carries CycloneDX SBOMs** for the command line tool and the app, covered by the build provenance. (#691)
+- **Site: a `security.txt`** at `/.well-known/security.txt`. (#688)
+- **Android: extract RAR archives,** single files and volume sets, with passwords. (#677)
+- **Android: extract several archives in a queue,** picked together or shared together. (#699, #717)
+
+### Changed
+
+- **macOS: ZIP extraction reads each batch's archive bytes ahead,** which cut a cold in-place run of a 1,574 MB, 14,154-file ZIP on an Apple M6 from 15.4 s to 10.0 s (median). (#708)
 
 ### Fixed
 
@@ -23,9 +36,14 @@ When a version is tagged, the release workflow publishes its section below as th
 - **A piped `.zst` that starts with a skippable frame** (as `pzstd` writes) is read as Zstandard instead of tar. (#671)
 - **Android: names that differ only in case are refused in the app's language.** (#672)
 - **Android: an unfinished split archive shows progress and freed space for the whole set,** not just its first part. (#670)
+- **A wrong password on a stored ZIP entry or a 7z block that is only encrypted is refused before anything changes,** by reading the first file to its CRC. Before, it could pass the password check, fail at that file and leave progress files that made every rerun fail the same way. (#711)
+- **A restored UDF image lists no files that were already extracted,** in every reader, 7-Zip before 23.01 and p7zip included. (#719, #722)
 - **Site: the space calculator recognises an empty TAR archive.** (#668)
+- **Site: the space calculator no longer reports that files of 4 GiB or more fit on FAT32.** (#724, thanks @AbhikRao)
+- **Android: the paused notice goes away once the run continues.** (#680)
+- **Android: the Pro screen's error stays through a rotation.** (#713)
 
-## [0.2.0]
+## [0.2.0] - 2026-12-15
 
 ### Added
 

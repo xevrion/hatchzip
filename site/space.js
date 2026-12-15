@@ -58,10 +58,11 @@
     ctarBlocks: '没有文件列表，本页无法得知每个文件按块取整后实际占用多少磁盘空间，所以实际占用会略多一些。',
     ctarVerdict: '这些数字仅供估算。请运行 hatchzip check 确认空间是否足够。',
     fromMeta: '（根据压缩包的元数据估算）',
+    fromInput: '（根据输入估算）',
     solidRar: '这是固实 RAR。HatchZip 只能在保留压缩包的情况下解压它，所以它需要的空间与普通解压相同。',
     linksRar: '这个 RAR 包含链接。HatchZip 会在改动任何内容之前拒绝它。',
     encrypted: '有加密的条目。HatchZip 会询问密码；这不影响所需空间。',
-    fat32: (n) => `${n} 个文件为 4 GiB 或更大，FAT32 无法存放。请把磁盘格式化为 exFAT 或 NTFS。`,
+    fat32: (n) => `${n} 个文件为 4 GiB 或更大，FAT32 无法存放。请选择 exFAT 或 NTFS 的目标磁盘。`,
     format: { zip: 'ZIP', rar5: 'RAR 5', rar4: 'RAR 4', tar: 'tar', '7z': '7z', ctar: '压缩的 tar' },
     summary: (f, n, c, a, parts) => `${f}，${parts > 1 ? `${parts} 个分卷，` : ''}${n === null ? '' : `${n} 个条目，`}解压后 ${c}，压缩包 ${a}。`,
     summaryNoSize: (f, a, parts) => `${f}，${parts > 1 ? `${parts} 个分卷，` : ''}压缩包 ${a}。`,
@@ -116,10 +117,11 @@
     ctarBlocks: 'Without the file list the page cannot round each file up to whole blocks, so the space the files take on disk is somewhat more than this.',
     ctarVerdict: 'These are estimates. Run hatchzip check to find out whether it fits.',
     fromMeta: ' (estimate from the archive\'s metadata)',
+    fromInput: ' (estimate based on your input)',
     solidRar: 'This is a solid RAR. HatchZip extracts it only while keeping the archive, so it needs as much space as a normal extraction.',
     linksRar: 'This RAR holds links. HatchZip refuses it before changing anything.',
     encrypted: 'Some entries are encrypted. HatchZip asks for the password; the space needed is the same.',
-    fat32: (n) => `${n} ${n === 1 ? 'file is' : 'files are'} 4 GiB or larger, which FAT32 cannot hold. Format the drive as exFAT or NTFS.`,
+    fat32: (n) => `${n} ${n === 1 ? 'file is' : 'files are'} 4 GiB or larger, which FAT32 cannot hold. Choose an exFAT or NTFS destination instead.`,
     format: { zip: 'ZIP', rar5: 'RAR 5', rar4: 'RAR 4', tar: 'tar', '7z': '7z', ctar: 'compressed tar' },
     summary: (f, n, c, a, parts) => `${f}${parts > 1 ? `, ${parts} parts` : ''}${n === null ? '' : `, ${n} ${n === 1 ? 'entry' : 'entries'}`}, contents ${c}, archive ${a}.`,
     summaryNoSize: (f, a, parts) => `${f}${parts > 1 ? `, ${parts} parts` : ''}, archive ${a}.`,
@@ -1227,9 +1229,10 @@
     let contents;
     // A compressed tar's total from its own metadata: still an estimate.
     let fromMeta = false;
+    const fromInput = !exact && typed !== null;
     if (known) {
       contents = a.units.reduce((s, u) => s + u.size, 0);
-    } else if (typed !== null && !exact) {
+    } else if (fromInput) {
       contents = typed;
     } else if (a.unpacked !== null && a.unpacked !== undefined) {
       contents = a.unpacked;
@@ -1241,12 +1244,11 @@
     const fname = S.format[a.format] || a.format;
     nodes.push(el('p', 'space-summary', contents === null
       ? S.summaryNoSize(fname, size(a.top), a.parts)
-      : S.summary(fname, known ? a.units.length : a.entries ?? null, size(contents) + (fromMeta ? S.fromMeta : ''), size(a.top), a.parts)));
+      : S.summary(fname, known ? a.units.length : a.entries ?? null, size(contents) + (fromMeta ? S.fromMeta : fromInput ? S.fromInput : ''), size(a.top), a.parts)));
 
-    if (known && fsIn.value === 'fat32') {
-      const big = a.units.filter((u) => u.file && u.size >= FAT32_MAX).length;
-      if (big) notes.push(S.fat32(big));
-    }
+    const fat32Blocked = known && fsIn.value === 'fat32'
+      ? a.units.filter((u) => u.file && u.size >= FAT32_MAX).length : 0;
+    if (fat32Blocked) notes.push(S.fat32(fat32Blocked));
     if (a.encNames) notes.push(S.encNames);
     if (notes.length) {
       const ul = el('ul', 'space-notes');
@@ -1299,9 +1301,12 @@
 
     const scale = Math.max(normal, temp, hz || 0, free || 0, 1);
     // Even an exact 7z total leaves per-file allocation and solid blocks
-    // unknown, and so does a compressed tar's total from its metadata.
-    const rough = is7z || fromMeta;
-    const showVerdict = !rough;
+    // unknown. Neither metadata for a compressed tar nor a typed total
+    // gives us a file list to round to disk blocks.
+    const rough = is7z || fromMeta || fromInput;
+    // Space requirements still help when picking another drive, but free
+    // space cannot make a file larger than the destination's limit fit.
+    const showVerdict = !rough && !fat32Blocked;
     const normalBar = bar(S.normal, normal, rough ? S.about : S.needs, [S.peakNormal(size(a.top), size(normal))], free, scale, false, 'normal', showVerdict);
     const tempBar = bar(S.temp, temp, S.about, [S.peakTemp(size(a.top), size(normal))], free, scale, false, 'temp', showVerdict);
     const hzBar = bar(S.hz, hz, S.about, hzNotes, free, scale, true, 'hz', showVerdict);
@@ -1309,13 +1314,14 @@
     bars.append(normalBar, tempBar, hzBar);
     nodes.push(bars);
     if (showVerdict && free === null) nodes.push(el('p', '', S.noFree));
-    const verdict = is7z ? S.sevenZVerdict : fromMeta ? S.ctarVerdict : null;
+    const verdict = is7z ? S.sevenZVerdict : rough ? S.ctarVerdict : null;
     nodes.push(el('p', '', verdict || S.exact));
     nodes.push(el('p', 'space-read', S.readBytes(size(a.bytes))));
     // The live region gets one short line: the summary and HatchZip's figure.
     const hzLine = hzBar.querySelector('.space-need');
     const summary = `${nodes[0].textContent} ${S.hz}${zh ? '：' : ': '}${hzLine ? hzLine.textContent : hzNotes[0]}`;
-    show(nodes, verdict ? `${summary}${zh ? '。' : '. '}${verdict}` : summary);
+    const announcement = fat32Blocked ? S.fat32(fat32Blocked) : verdict;
+    show(nodes, announcement ? `${summary}${zh ? '。' : '. '}${announcement}` : summary);
   }
 
   function bar(label, need, phrase, notes, free, scale, isHz, cls, showVerdict) {

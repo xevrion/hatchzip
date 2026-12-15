@@ -33,6 +33,26 @@ pub(crate) fn output_unit(dir: &Path, _file: &fs::File) -> Option<usize> {
 /// On APFS an append can allocate the tail of a hole at the old EOF.
 pub(crate) const REPUNCH_AFTER_APPEND: bool = cfg!(target_os = "macos");
 
+/// [`punch_hole`] for a range on whole units from [`output_unit`] for
+/// `file`. On macOS that skips the `fstatfs` the rounding needs.
+pub(crate) fn punch_unit(file: &fs::File, offset: u64, len: u64) -> std::io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    return macos::punch_blocks(file, offset, len);
+    #[cfg(not(target_os = "macos"))]
+    punch_hole(file, offset, len)
+}
+
+/// Where the hole `file` ends in at `end` begins, on the systems where
+/// [`REPUNCH_AFTER_APPEND`] holds. Only a range the filesystem itself
+/// reports as unallocated, so it reads as zeros. An error means the file's
+/// position may have moved.
+pub(crate) fn hole_before(_file: &fs::File, _end: u64) -> std::io::Result<Option<u64>> {
+    #[cfg(target_os = "macos")]
+    return macos::hole_before(_file, _end);
+    #[cfg(not(target_os = "macos"))]
+    Ok(None)
+}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]
