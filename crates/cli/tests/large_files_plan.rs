@@ -4,8 +4,10 @@
 //! them out: on this test's disk image, with 1 MiB to spare over the plan
 //! and without the allowance, 7 of 8 runs stopped short of the last file,
 //! by 29 to 74 MB. The plan's own files beside the archive (journal, saved
-//! index) were left out too, which stopped every run by 8.1 KB. Only macOS
-//! makes the disk image; elsewhere the test has nothing to run on.
+//! index) were left out too, which stopped every run by 8.1 KB, and a
+//! `.tar.gz` kept whole by 46.1 KB: each of its resume points holds the last
+//! 32 KiB of output, as 64 KiB of hex, in the journal. Only macOS makes the
+//! disk image; elsewhere the tests have nothing to run on.
 
 mod common;
 
@@ -153,6 +155,116 @@ fn large_files_finish_on_exactly_the_planned_space() {
         for _ in 0..FILE_SIZE / block.len() {
             f.read_exact(&mut got).unwrap();
             assert!(got == block, "{} differs", path.display());
+        }
+    }
+}
+
+/// Bytes that do not compress, made as they are read, so neither the
+/// archive nor the check holds a file in memory.
+struct Noise {
+    x: u64,
+    left: u64,
+}
+
+impl Noise {
+    fn new(seed: u64, len: u64) -> Self {
+        Self {
+            x: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+            left: len,
+        }
+    }
+}
+
+impl Read for Noise {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.left as usize);
+        for b in &mut buf[..n] {
+            self.x ^= self.x << 13;
+            self.x ^= self.x >> 7;
+            self.x ^= self.x << 17;
+            *b = self.x as u8;
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+const GZ_FILES: u64 = 3;
+const GZ_SIZE: u64 = 100 << 20;
+
+/// A `.tar.gz` kept whole is written with resume points, each of which
+/// puts the last 32 KiB of output in the journal; the plan counts the
+/// journal with room for one, and the run finishes on exactly the planned
+/// space.
+#[test]
+fn a_kept_tar_gz_finishes_on_exactly_the_planned_space() {
+    if std::env::consts::OS != "macos" {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    // Made by macOS's own `tar` and `gzip -1`, as a person would: the
+    // Rust encoders here write points the journal holds less of.
+    let src = tmp.path().join("src");
+    fs::create_dir_all(src.join("t")).unwrap();
+    for i in 0..GZ_FILES {
+        let mut f = File::create(src.join(format!("t/f{i}.bin"))).unwrap();
+        std::io::copy(&mut Noise::new(i + 1, GZ_SIZE), &mut f).unwrap();
+    }
+    let source = tmp.path().join("t.tar.gz");
+    let made = Command::new("sh")
+        .arg("-c")
+        .arg("tar -C \"$1\" -cf - t | gzip -1 > \"$2\"")
+        .args(["sh", src.to_str().unwrap(), source.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    fs::remove_dir_all(&src).unwrap();
+    let volume = Volume::new(tmp.path());
+    let archive = volume.mount.join("t.tar.gz");
+    fs::copy(&source, &archive).unwrap();
+    fs::remove_file(&source).unwrap();
+
+    let out = hatchzip(
+        &[
+            "check",
+            "--json",
+            "--keep-archive",
+            archive.to_str().unwrap(),
+        ],
+        &[],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let needed = json["archives"][0]["space_plan"]["needed_bytes"]
+        .as_u64()
+        .unwrap();
+    let free = fs4::available_space(&volume.mount).unwrap();
+    let out = volume.mount.join("out");
+    let run = hatchzip(
+        &[
+            "extract",
+            "-y",
+            "-q",
+            "--keep-archive",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            &(free - needed).to_string(),
+        ],
+        &[],
+    );
+    assert_ok(&run);
+    assert!(archive.exists(), "the archive was kept");
+
+    let (mut got, mut want) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    for i in 0..GZ_FILES {
+        let path = out.join(format!("t/f{i}.bin"));
+        assert_eq!(fs::metadata(&path).unwrap().len(), GZ_SIZE);
+        let (mut f, mut noise) = (File::open(&path).unwrap(), Noise::new(i + 1, GZ_SIZE));
+        for _ in 0..GZ_SIZE / got.len() as u64 {
+            f.read_exact(&mut got).unwrap();
+            noise.read_exact(&mut want).unwrap();
+            assert!(got == want, "{} differs", path.display());
         }
     }
 }

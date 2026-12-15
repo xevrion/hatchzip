@@ -77,6 +77,24 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// What a fresh run's own files take on the output's disk, as
+    /// [`crate::engine::Job::side_files`] counts them for an opened archive.
+    /// A listing does not know whether an entry will be streamed, so the
+    /// journal is given room for a resume point whatever the format.
+    pub fn side_files(&self, out: &Path, alloc: fsutil::Alloc) -> u64 {
+        let case = self.case_clashes.folders_json_len();
+        let journal = engine::journal_bound_of(&self.units, true, false)
+            .saturating_add(engine::journal_bound_in(&self.units, out, case))
+            .saturating_add(crate::renames::Renames::plan(&self.units).json_len());
+        engine::side_files(
+            &self.units,
+            self.len - self.tail_start,
+            journal,
+            true,
+            alloc,
+        )
+    }
+
     /// Checks the units of an archive `len` bytes long whose index, and
     /// whatever else follows the last unit, starts at `tail_start`.
     ///
@@ -167,11 +185,9 @@ impl Listing {
     /// entry on a filesystem that punches holes. `alloc` is how the output's
     /// disk allocates files ([`fsutil::Alloc::of`]).
     pub fn space_needed(&self, reclaims: bool, alloc: impl Into<fsutil::Alloc>) -> (u64, i128) {
-        let tail = self.len - self.tail_start;
         engine::replay(
             &self.units,
             self.len,
-            tail,
             true,
             reclaims,
             alloc.into(),
@@ -195,12 +211,11 @@ impl Listing {
         let reclaims = fsutil::same_filesystem(archive_dir, &out);
         let free = fsutil::available_space(&out)?;
         let alloc = fsutil::Alloc::of(&out);
+        // The run's own files, there from start to end and deleted then.
+        let side = self.side_files(&out, alloc);
         let (normal_needs, normal_end) = self.space_needed(false, alloc);
         let (in_place_needs, in_place_end) = self.space_needed(reclaims, alloc);
-        // The run's own files are deleted at the end, when the archive is
-        // kept too.
-        let side = engine::side_files(&self.units, self.len - self.tail_start, true, alloc);
-        let normal_end = normal_end - if reclaims { side } else { 0 };
+        let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
         let (needed, end) = if keep_archive {
             (normal_needs, normal_end)
         } else {
@@ -512,12 +527,11 @@ mod tests {
     fn hard_links_count_at_their_targets_size() {
         let link = entry("link", EntryKind::HardLink("./data.bin".into()));
         let listing = zip_like(vec![link, file("data.bin", 10_240)]).unwrap();
-        // The saved index in a block, the journal and its temporary copy in
-        // two blocks each with room for the link, the output folder, and two
-        // files of 12 KiB each, every file with its record.
+        // The output folder, and two files of 12 KiB each with their
+        // records. The run's own files are added by the plan.
         assert_eq!(
             listing.space_needed(false, 4096).0,
-            (4096 + ENTRY_RECORD) + 2 * (8192 + ENTRY_RECORD) + 4096 + 2 * (12_288 + ENTRY_RECORD)
+            4096 + 2 * (12_288 + ENTRY_RECORD)
         );
         let total: u64 = listing
             .units()
@@ -632,22 +646,36 @@ mod tests {
     fn the_replay_counts_files_and_frees_units() {
         let listing = zip_like((0..3).map(|i| file(&format!("f{i}"), 10_240)).collect()).unwrap();
         let files = 4096 + 3 * (12_288 + ENTRY_RECORD);
-        let side = side(4096);
-        assert_eq!(
-            listing.space_needed(false, 4096),
-            (side + files, (side + files) as i128)
-        );
-        // The run's own files go at the end, with the archive.
+        assert_eq!(listing.space_needed(false, 4096), (files, files as i128));
         let (peak, end) = listing.space_needed(true, 4096);
-        assert_eq!(peak, side + files - 250);
+        assert_eq!(peak, files - 250);
         assert_eq!(end, files as i128 - 350);
     }
 
-    /// The run's own files for a fresh run of an archive with no links and
-    /// no folder entries, whose saved index fits in a block: the index, the
-    /// journal and the journal's temporary copy, a block and a record each.
-    fn side(block: u64) -> u64 {
-        3 * (block + ENTRY_RECORD)
+    /// The plan asks for the replay's peak and the run's own files, which
+    /// are there from the start to the end: the saved index, the journal
+    /// and the journal's temporary copy, each in whole blocks with its
+    /// record. Kept or in place, the end leaves them out: they are gone by
+    /// then.
+    #[test]
+    fn the_plan_counts_the_runs_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let listing = zip_like((0..3).map(|i| file(&format!("f{i}"), 10_240)).collect()).unwrap();
+        let alloc = fsutil::Alloc::of(&out);
+        let side = listing.side_files(&out, alloc);
+        // A listing gives the journal room for a gzip point: its 32 KiB
+        // window is 64 KiB of hex.
+        assert!(
+            side >= 3 * (alloc.block + ENTRY_RECORD) + 2 * 65_536,
+            "{side}"
+        );
+        for keep in [true, false] {
+            let plan = listing.plan(&out, dir.path(), 0, keep).unwrap();
+            let (needs, end) = listing.space_needed(!keep, alloc);
+            assert_eq!(plan.needed, needs + side);
+            assert_eq!(plan.free_after, (plan.free as i128 - end).max(0) as u64);
+        }
     }
 
     /// Issue 603: a file of one byte takes a whole block of the output's
@@ -659,11 +687,10 @@ mod tests {
             let (peak, _) = tiny.space_needed(false, block);
             assert!(peak >= 2_000 * block, "{block}: {peak}");
             let exact = zip_like(vec![file("f", 2 * block)]).unwrap();
-            // The run's own files, the output folder, and the file with its
-            // record.
+            // The output folder, and the file with its record.
             assert_eq!(
                 exact.space_needed(false, block).0,
-                side(block) + block + 2 * block + ENTRY_RECORD
+                block + 2 * block + ENTRY_RECORD
             );
         }
     }
@@ -689,10 +716,9 @@ mod tests {
             ])
             .unwrap();
             let one = zip_like(vec![file("f", 1)]).unwrap();
-            // And the list of folders the run saves, in a block of its own.
             assert_eq!(
                 listed.space_needed(false, block).0,
-                one.space_needed(false, block).0 + 2 * block + block + ENTRY_RECORD
+                one.space_needed(false, block).0 + 2 * block
             );
         }
     }

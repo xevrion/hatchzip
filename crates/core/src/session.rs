@@ -2067,6 +2067,8 @@ pub fn plan(
     let free = fsutil::available_space(out)? + stale;
     // Files are counted as the output's disk allocates them.
     let alloc = fsutil::Alloc::of(out);
+    // The run's own files, there from start to end and deleted then.
+    let side = job.side_files(out, !resuming, alloc);
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
     let (normal_needs, normal_end) = job.space_needed(!resuming, false, alloc);
@@ -2081,11 +2083,7 @@ pub fn plan(
         let reclaims = job.storage.on_filesystem_of(out);
         (job.space_needed(!resuming, reclaims, alloc), reclaims)
     };
-    // The run's own files are deleted at the end, when the archive is kept
-    // too.
-    let tail = job.storage.original_len().saturating_sub(job.tail_start);
-    let side = crate::engine::side_files(&job.units, tail, !resuming, alloc);
-    let normal_end = normal_end - if reclaims { side } else { 0 };
+    let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
     let (needed, end) = if keep_archive {
         (normal_needs, normal_end)
     } else {
@@ -2896,13 +2894,11 @@ mod tests {
         let keep = plan(&job, &out, false, 0, true).unwrap();
         assert!(keep.keep_archive && keep.either);
         // Every file, plus the run's own files: the copy of the index a
-        // resume would need, the journal and the journal's temporary copy,
-        // a block and a record each.
-        assert!(tail <= block);
-        assert_eq!(
-            keep.needed,
-            files + 3 * (block + crate::engine::ENTRY_RECORD)
-        );
+        // resume would need, the journal and the journal's temporary copy.
+        let alloc = fsutil::Alloc::of(&out);
+        let side = job.side_files(&out, true, alloc);
+        assert!(side >= alloc.file(tail) + 2 * (alloc.block + crate::engine::ENTRY_RECORD));
+        assert_eq!(keep.needed, files + side);
         assert_eq!(keep.normal_needs, keep.needed);
         assert!(!keep.solid_block_bound && !keep.archive_kept_whole);
         // Nothing of the archive comes back; the saved index does.

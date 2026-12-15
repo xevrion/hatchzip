@@ -186,13 +186,18 @@ fn the_space_plan_counts_only_the_selection() {
     let config = files["game/config/settings.ini"].len() as u64;
     // The file in whole blocks with its record, a block each for the
     // output folder, `game` and `game/config`, and the run's own files: the
-    // saved index, the journal and the journal's temporary copy, a block
-    // and a record each.
-    let block = hatchzip_core::allocation_unit(&out);
-    assert!(tail <= block);
+    // saved index, the journal and the journal's temporary copy, the
+    // journal counted with the selection in it.
+    let alloc = hatchzip_core::Alloc::of(&out);
+    let block = alloc.block;
+    let side = job.side_files(&out, true, alloc);
+    assert!(
+        side >= alloc.file(tail) + 2 * (block + ENTRY_RECORD),
+        "{side}"
+    );
     assert_eq!(
         plan.needed,
-        config.next_multiple_of(block) + ENTRY_RECORD + 3 * block + 3 * (block + ENTRY_RECORD)
+        config.next_multiple_of(block) + ENTRY_RECORD + 3 * block + side
     );
     assert_eq!(job.item_count(), 1);
     assert_eq!(job.remaining_size(), config);
