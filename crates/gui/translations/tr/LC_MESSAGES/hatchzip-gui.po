@@ -342,8 +342,29 @@ msgstr "Tüm öğeler test ediliyor. Dosya yazılmayacak."
 msgid "Pausing after the current batch…"
 msgstr "Şu anki parçadan sonra duraklatılıyor…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Arşiv çıkarmadan önce doğrulanıyor..."
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Adım 1/2: arşiv denetleniyor. Henüz hiçbir şey değiştirilmedi."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Adım 2/2: çıkarılıyor. Arşiv denetimi geçti."
+
+msgid "If something goes wrong"
+msgstr "Bir şeyler ters giderse"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Arşiv verileri, ancak ondan çıkarılanlar diske kaydedilip geri okunduktan sonra silinir."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Bilgisayar çökerse ya da elektrik kesilirse arşivi yeniden açıp \"Çıkarmaya devam et\" ya da \"Bitir\" seçeneğini seçin. Kaldığı yerden sürer."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Tamamen durdurmak için \"Arşivi restore et\", çoğu durumda kalanı yeniden normal bir arşive dönüştürür ve çıkarılmış dosyalar yerinde kalır. Sıkıştırılmış bir tar, bir 7z katı bloğu ya da büyük bir dosyanın ortasında olduğu gibi bunu yapamadığında, hiçbir şeyi değiştirmeden önce bunu söyler ve çıkarma tamamlanmalıdır."
+
+msgid "How it works"
+msgstr "Nasıl çalışır"
+
+msgid "Don't show this again"
+msgstr "Bir daha gösterme"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "İlerleme kaydedildi. Arşiv çıkarma şu anda ya da daha sonra devam ettirilebilir."
@@ -748,6 +769,9 @@ msgstr[1] "Arşivde {} öğe hasarlı ve tamamen çıkarılamadı."
 
 msgid "This list is saved in {}."
 msgstr "Bu liste {} içine kaydedildi."
+
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "Hasarlı veri {} parçasında; bu parça silinmedi."
 
 msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
 msgstr "Arşivdeki bir öğe hasarlı: verisi çözülemiyor. HatchZip hasarlı öğeleri atlayıp devam edebilir. Her birinden çözülebilen kısım, adına .damaged eklenerek kaydedilir; diğer öğeler her zamanki gibi çıkarılır. Arşiv korunur, bu yüzden hiçbir şey kaybolmaz."

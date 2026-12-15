@@ -100,7 +100,11 @@ class IncomingTest {
     fun namesAndTypes() {
         listOf("a.zip", "A.ZIP", "a.7z", "a.tar", "a.tar.gz", "a.tgz", "a.tar.bz2", "a.tbz2", "a.tar.xz", "a.txz", "a.tar.zst", "a.tzst")
             .forEach { assertTrue(it, Incoming.supported(it, null)) }
-        listOf("a.gz", "a.rar", "a.apk", "a.zst").forEach { assertFalse(it, Incoming.supported(it, "application/octet-stream")) }
+        // RAR, and the volumes of a set in either naming.
+        listOf("a.rar", "A.RAR", "a.part1.rar", "a.part02.rar", "a.r00", "a.r07", "A.R12")
+            .forEach { assertTrue(it, Incoming.supported(it, null)) }
+        assertTrue(Incoming.supported("download", "application/vnd.rar"))
+        listOf("a.gz", "a.apk", "a.zst", "a.r0", "a.r000", "setup.x64", "driver.x86", "a.s12").forEach { assertFalse(it, Incoming.supported(it, "application/octet-stream")) }
         // No name to go by: the type decides, but only a type that names an archive by itself.
         assertTrue(Incoming.supported("download", "application/zip"))
         assertFalse(Incoming.supported("download", "application/gzip"))

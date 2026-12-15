@@ -10,13 +10,14 @@
     <string name="error_password_needed">Det här arkivet är lösenordsskyddat.</string>
     <string name="error_wrong_password">Fel lösenord.</string>
     <string name="error_missing_part">%1$s saknas. Lägg alla arkivets volymer i en mapp och försök igen.</string>
+    <string name="error_missing_rar_volume">Arkivet fortsätter i %1$s. Välj %1$s i stället för .rar-filen, så kan HatchZip öppna alla volymer via deras mapp.</string>
     <string name="error_damaged">Den här filen är skadad, eller så är den inget arkiv.</string>
     <string name="error_refused_name">Ett namn i det här arkivet kan inte användas här.</string>
     <string name="error_case_clash">Två namn i det här arkivet skiljer sig bara i versaler och gemener, och Android kan inte hålla dem åtskilda. Byt namn på ett av dem och försök igen, eller packa upp arkivet med ett annat program.</string>
     <string name="error_unsupported">Det här arkivet använder något som HatchZip inte kan packa upp.</string>
     <string name="error_all_extracted">Allt är redan uppackat. Tryck på Fortsätt för att slutföra.</string>
     <string name="open_failed">Arkivet kunde inte öppnas.</string>
-    <string name="open_not_archive">HatchZip kan inte öppna %1$s. Det packar upp zip-, 7z- och tar-arkiv, även .tar.gz, .tar.bz2, .tar.xz och .tar.zst.</string>
+    <string name="open_not_archive">HatchZip kan inte öppna %1$s. Det packar upp zip-, 7z-, rar- och tar-arkiv, även .tar.gz, .tar.bz2, .tar.xz och .tar.zst.</string>
     <string name="share_file_path">Appen lämnade över en filsökväg, som HatchZip inte kan öppna utan lagringsbehörighet. Använd Välj ett arkiv i stället.</string>
     <string name="share_unreadable">HatchZip kan inte öppna det som appen lämnade över.</string>
     <string name="open_read_only">Den här appen kan inte ändra den filen. Kopiera först arkivet till den här telefonen.</string>

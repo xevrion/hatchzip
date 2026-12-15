@@ -432,6 +432,15 @@ impl Format for Zip {
         }
     }
 
+    /// A stored entry is only decrypted: ZipCrypto lets about one wrong
+    /// password in 256 through its check byte, AES one in 65,536 through its
+    /// verifier, and nothing after that tells until the entry's end.
+    fn sample_proves(&self, unit: &Unit) -> bool {
+        self.meta
+            .entry(unit.key)
+            .is_ok_and(|e| e.compression() != CompressionMethod::Stored)
+    }
+
     /// Stored and deflated data fail to decode only when damaged. The other
     /// methods have variants a decoder can refuse, such as a zstd window
     /// larger than it allows, which reads like damage but is not. This is
