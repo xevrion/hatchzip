@@ -71,6 +71,9 @@ use crate::{folders, fsutil, platform, replace};
 const BATCH_MAX_UNITS: usize = 512;
 const BATCH_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const BUF_SIZE: usize = 1024 * 1024;
+/// Free space the runtime guard keeps while a compressed stream is between
+/// resume points. This is not part of the space used by output.
+const STREAM_HEADROOM: u64 = 2 * BUF_SIZE as u64;
 /// How much of an entry a sink gathers before it writes it. A decoder
 /// returns what one buffer of its input decodes to, and the zip crate hands
 /// it 8 KiB at a time: 250 MiB that deflate could not shrink came out of it
@@ -2186,7 +2189,14 @@ impl Job {
             }
             _ => out_left,
         };
-        (rise, net)
+        // Even when the estimate caps at the whole output size, a deflate
+        // block that cannot resume yet may still hit the free-space guard.
+        let headroom = if s.codec == Codec::Deflate {
+            STREAM_HEADROOM as i128
+        } else {
+            0
+        };
+        (rise + headroom, net)
     }
 
     /// What streaming a compressed tar, `units[i]`, costs in free space:
@@ -2246,7 +2256,10 @@ impl Job {
         let rise = match self.punch_kept(i, self.punch_support()) {
             Some(kept) if reclaims => {
                 let ahead = (stream_step() + p.gap + BUF_SIZE as u64).saturating_add(kept);
+                // The cap bounds the output, not the free space that the
+                // guard will ask for after those bytes have been written.
                 (p.lead.max(0) + ahead.saturating_add(more) as i128).min(out_left)
+                    + STREAM_HEADROOM as i128
             }
             // Nothing is freed until the run commits, so every file is on
             // disk next to the whole archive.
@@ -4534,7 +4547,7 @@ impl Run<'_> {
                 // and the run has to stop before the disk fills.
                 None => {
                     let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-                    if avail < 2 * BUF_SIZE as u64 {
+                    if avail < STREAM_HEADROOM {
                         return Err(NoRoom {
                             message: format!(
                                 "not enough disk space to continue: the compressed data of this entry has \
@@ -4911,7 +4924,7 @@ impl Run<'_> {
                         let avail = fsutil::available_space(out)?
                             .saturating_sub(self.keep_free)
                             .saturating_sub(queued);
-                        if avail < 2 * BUF_SIZE as u64 {
+                        if avail < STREAM_HEADROOM {
                             return Err(NoRoom {
                                 message: format!(
                                     "not enough disk space to continue: the compressed data has no \
@@ -8447,6 +8460,48 @@ mod tests {
         assert_eq!(net(Some(30)) - net(None), -30);
         // A floor before the unit's start is the unit's start.
         assert_eq!(net(Some(0)), net(None));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compressed_stream_plans_keep_headroom_after_the_output_cap() {
+        let (dir, storage) = storage("stream-headroom");
+        let size = 8 * 1024 * 1024;
+        let opened = opened(vec![unit(0, "a", size)], 64);
+        let job = Job::build(storage, opened, 64).unwrap();
+        job.punch
+            .set(Some(Punch {
+                margin: 4096,
+                overlap: 4096,
+            }))
+            .unwrap();
+        let profile = Profile {
+            files: size,
+            lead: size as i128,
+            ..Default::default()
+        };
+        let output = on_disk(&job.units[0], 4096) as i128;
+        let headroom = 2 * 1024 * 1024;
+        let solid = job.solid_cost(0, &profile, 64, true, 4096);
+        assert_eq!(solid, (output + headroom, output - 64));
+        assert_eq!(
+            job.solid_cost(0, &profile, 64, false, 4096),
+            (output, output)
+        );
+
+        let mut entry = Stream {
+            data_start: 0,
+            packed: 64,
+            codec: Codec::Deflate,
+            crc: None,
+        };
+        let deflate = job.stream_cost(0, &entry, 64, true, 4096);
+        assert_eq!(deflate, (output + headroom, output - 64));
+        entry.codec = Codec::Stored;
+        assert_eq!(
+            job.stream_cost(0, &entry, 64, true, 4096),
+            (output, output - 64)
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
