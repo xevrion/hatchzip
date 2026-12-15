@@ -111,7 +111,7 @@ jobs:
             fi
             has '^crates/android/' && bridge=true
             has '^deny\.toml$' && deny=true
-            has '^(crates/core/|fuzz/)' && fuzz=true
+            has '^(crates/core/|fuzz/|vendor/)' && fuzz=true
             has '^(crates/core/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' && core=true
             has '^(crates/(core|cli|shell)/|vendor/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
             has '^(vendor/.*|crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
@@ -169,6 +169,16 @@ jobs:
       # builds with another coder on shows up here.
       - if: needs.changes.outputs.core == 'true'
         run: cargo clippy -p hatchzip-core --no-default-features --all-targets --locked -- -D warnings
+      # The core as `cargo install` builds it, which ignores [patch.crates-io]:
+      # against crates.io's lzma-rust2, with the snapshot code left out
+      # (crates/core/build.rs) and a one-block .tar.xz refused in place.
+      # Last, since it drops the patch entry and so changes the lock.
+      - if: needs.changes.outputs.core == 'true'
+        run: |
+          sed -i '/^lzma-rust2 = { path = "vendor\/lzma-rust2" }$/d' Cargo.toml
+          ! grep -q 'vendor/lzma-rust2" }' Cargo.toml
+          cargo clippy -p hatchzip-core --all-targets -- -D warnings
+          cargo test -p hatchzip-core --lib tarxz::
 
   # Truncation, free space checks and file renames all behave differently per
   # OS and filesystem, so main runs the tests on all three; a pull request

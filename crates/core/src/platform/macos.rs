@@ -472,7 +472,13 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     if start >= end {
         return Ok(true);
     }
-    let (Ok(off), Ok(len)) = (i64::try_from(start), i64::try_from(end - start)) else {
+    punch_blocks(file, start, end - start)
+}
+
+/// [`punch_hole`] for a range already on whole blocks of `file`, without
+/// asking the filesystem for its block size again.
+pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool> {
+    let (Ok(off), Ok(len)) = (i64::try_from(start), i64::try_from(len)) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let arg = libc::fpunchhole_t {
@@ -503,6 +509,50 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
             _ => return Err(e),
         }
     }
+}
+
+/// Where the hole that `file` ends in at `end` begins, or `end` when the
+/// byte before it is data. `SEEK_DATA` answers from the filesystem's own map
+/// of unallocated ranges, so this never reads the hole. Its answer only
+/// shrinks when the filesystem counts some zeros as data. `None` when the
+/// filesystem can't say. The file's position is put back where it was, as
+/// the caller writes from there next, and only failing that is an error.
+pub(super) fn hole_before(file: &File, end: u64) -> io::Result<Option<u64>> {
+    let fd = file.as_raw_fd();
+    let was = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    if was == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let found = first_hole_byte(file, end).ok();
+    if unsafe { libc::lseek(fd, was, libc::SEEK_SET) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(found)
+}
+
+fn first_hole_byte(file: &File, end: u64) -> io::Result<u64> {
+    let data_from = |at: u64| -> io::Result<u64> {
+        let at = i64::try_from(at).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        match unsafe { libc::lseek(file.as_raw_fd(), at, libc::SEEK_DATA) } {
+            -1 => match io::Error::last_os_error() {
+                // No data from `at` to the end of the file.
+                e if e.raw_os_error() == Some(libc::ENXIO) => Ok(u64::MAX),
+                e => Err(e),
+            },
+            d => Ok(d as u64),
+        }
+    };
+    // The first offset with no data between it and `end`.
+    let (mut lo, mut hi) = (0, end);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if data_from(mid)? >= end {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(lo)
 }
 
 /// Asks for `len` bytes at `offset` to be read into the cache ahead of
