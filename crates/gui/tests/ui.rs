@@ -3425,18 +3425,31 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
         .into_owned();
     assert!(row_names(&ui).contains(&gbk), "{:?}", row_names(&ui));
     shot(ui.window(), &format!("{tag}-names-2-gbk"));
-    // The row fits the smallest window in the languages whose words run
-    // longest or right to left.
+    // The encoding row must leave room for Extract at the smallest size,
+    // even when labels wrap or run right to left.
     ui.window().set_size(LogicalSize::new(640.0, 440.0));
-    for (language, label) in [
-        ("ru", "Кодировка имён файлов"),
-        ("hi", "फ़ाइल नामों की एन्कोडिंग"),
-        ("ar", "ترميز أسماء الملفات"),
+    for (language, label, extract) in [
+        ("en", "File name encoding", "Extract"),
+        ("ru", "Кодировка имён файлов", "Извлечь"),
+        ("ar", "ترميز أسماء الملفات", "استخراج"),
+        ("hi", "फ़ाइल नामों की एन्कोडिंग", "एक्सट्रैक्ट करें"),
     ] {
         slint::select_bundled_translation(language).unwrap();
         inside_window(&ui, label);
         shot(ui.window(), &format!("{tag}-names-minimum-{language}"));
+        inside_window(&ui, extract);
     }
+    // With room for just one row, the next file must still be reachable.
+    let rows = row_names(&ui);
+    click_control(&ui, &rows[0]);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::DownArrow.into(),
+    });
+    assert_eq!(
+        inside_window(&ui, &rows[1]).accessible_item_selected(),
+        Some(true)
+    );
+    shot(ui.window(), &format!("{tag}-names-minimum-scrolled"));
     slint::select_bundled_translation("en").unwrap();
     ui.hide().unwrap();
 

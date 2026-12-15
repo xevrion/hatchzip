@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.annotation.StringRes
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,6 +61,7 @@ import dev.hatchzip.app.ui.wallpaperColors
 import dev.hatchzip.app.ui.CheckScreen
 import dev.hatchzip.app.ui.CheckViewModel
 import dev.hatchzip.app.ui.HatchZipTheme
+import dev.hatchzip.app.ui.isDark
 import dev.hatchzip.app.ui.HomeScreen
 import dev.hatchzip.app.ui.HomeViewModel
 import dev.hatchzip.app.ui.Message
@@ -73,6 +76,10 @@ import kotlinx.coroutines.launch
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.Dispatchers
+
+// The navigation bar scrims enableEdgeToEdge() uses by default.
+private val LightScrim = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+private val DarkScrim = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
 
 /** The documents another app handed over and the type it said they were, or why they can't be taken. */
 private data class Shared(val uris: List<String>, val type: String?, @StringRes val refusal: Int? = null)
@@ -90,7 +97,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val pro by app.pro.state.collectAsStateWithLifecycle()
             val appearance by app.appearance.state.collectAsStateWithLifecycle()
-            HatchZipTheme(appearance = appearance.shown(pro.owned)) {
+            val shown = appearance.shown(pro.owned)
+            // The bar icons follow the app's light or dark, which can differ from the system's.
+            val dark = shown.isDark()
+            DisposableEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+                    navigationBarStyle = SystemBarStyle.auto(LightScrim, DarkScrim) { dark },
+                )
+                onDispose {}
+            }
+            HatchZipTheme(appearance = shown) {
                 App(app, packageManager.getPackageInfo(packageName, 0).versionName ?: "", shared.value) { shared.value = null }
             }
         }

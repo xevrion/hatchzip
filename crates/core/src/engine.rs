@@ -2226,10 +2226,16 @@ impl Job {
             None => (p.files + p.links).saturating_add(more),
         } as i128;
         // Assumed punched already, as for a single streamed file. The
-        // unit's own bytes start at its start, not at the archive's.
-        let freed =
-            self.resumed(i)
-                .map_or(0, |r| (r.bit / 8).saturating_sub(self.units[i].start)) as i128;
+        // unit's own bytes start at its start, not at the archive's, and
+        // its punches where the stream says they may.
+        let floor = self
+            .solid_of(i)
+            .and_then(|s| s.punch_floor())
+            .unwrap_or(self.units[i].start)
+            .max(self.units[i].start);
+        let freed = self
+            .resumed(i)
+            .map_or(0, |r| (r.bit / 8).saturating_sub(floor)) as i128;
         let net = if reclaims {
             out_left - (span - freed)
         } else {
@@ -4672,8 +4678,11 @@ impl Run<'_> {
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
-        let profile = match self.job.solid_of(i) {
-            Some(s) => s.profile().clone(),
+        let (profile, floor) = match self.job.solid_of(i) {
+            Some(s) => (
+                s.profile().clone(),
+                s.punch_floor().unwrap_or(unit).max(unit),
+            ),
             None => bail!("the archive is not a compressed stream"),
         };
         let mut left = match self.job.only {
@@ -4685,8 +4694,9 @@ impl Run<'_> {
         // This run hasn't punched anything yet. Its first punch starts at the
         // unit's start (0 for a compressed tar, which is the whole archive),
         // in case the last run stopped between journaling a point and
-        // punching up to it.
-        let mut punched = unit;
+        // punching up to it; or further in, where the stream says what lies
+        // before is freed only when the unit commits.
+        let mut punched = floor;
         let mut since_point = 0u64;
         let mut checked = 0u64;
         let mut open: Option<Open> = None;
@@ -4826,11 +4836,12 @@ impl Run<'_> {
                             };
                             // A single compressed file never goes to the writer
                             // pool. Its part file is flushed at every point.
-                            let image = if archive::extracts_one_file(self.job.format_name) {
-                                part.parent()
-                                    .and_then(|dir| crate::sparse::Image::new(dir, &file))
-                            } else {
-                                None
+                            let image = match part.parent() {
+                                Some(dir) if archive::extracts_one_file(self.job.format_name) => {
+                                    crate::sparse::Image::new(dir, &file, done)
+                                        .with_context(what)?
+                                }
+                                _ => None,
                             };
                             open = Some(Open::Here(OpenFile {
                                 item,
@@ -4978,7 +4989,7 @@ impl Run<'_> {
                         &mut dirs,
                         out,
                         punching,
-                        &mut punched,
+                        (&mut punched, floor),
                         &written,
                         end,
                     ) {
@@ -5035,7 +5046,7 @@ impl Run<'_> {
         dirs: &mut HashSet<PathBuf>,
         out: &Path,
         punching: Option<Punch>,
-        punched: &mut u64,
+        (punched, floor): (&mut u64, u64),
         written: &[Written],
         unit_end: u64,
     ) -> Result<Option<Punch>> {
@@ -5075,7 +5086,8 @@ impl Run<'_> {
         read_back(written, self.checking(out), false)?;
 
         let byte = point.bit / 8;
-        let start = point.unit;
+        // Where the unit's punches may start: its start, or further in.
+        let start = floor;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
         self.note_held()?;
@@ -8351,6 +8363,76 @@ mod tests {
             crc: 0,
             stream: None,
         }
+    }
+
+    /// A format whose one unit is a stream that may free its bytes from
+    /// `floor` on, as a BCJ2 block whose MAIN stream is not its first does.
+    struct Floored {
+        stream: FloorStream,
+    }
+
+    struct FloorStream {
+        profile: archive::targz::Profile,
+        floor: Option<u64>,
+    }
+
+    impl archive::SolidStream for FloorStream {
+        fn profile(&self) -> &archive::targz::Profile {
+            &self.profile
+        }
+
+        fn walk(&self, _from: Option<&Resume>) -> Result<Box<dyn archive::SolidWalker>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn punch_floor(&self) -> Option<u64> {
+            self.floor
+        }
+    }
+
+    impl Format for Floored {
+        fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn solid_unit(&self, _unit: &Unit) -> Option<&dyn archive::SolidStream> {
+            Some(&self.stream)
+        }
+    }
+
+    /// A resumed stream's punches freed what lies between where they may
+    /// start and its point, not everything from the unit's start: with the
+    /// floor 30 bytes into the unit, 30 more bytes are still to be freed
+    /// when the unit commits, so the run ends 30 bytes better off than if
+    /// they had been freed already.
+    #[test]
+    fn a_resumed_stream_is_credited_from_its_punch_floor() {
+        let (dir, storage) = storage("punch-floor");
+        let net = |floor: Option<u64>| {
+            let format = Floored {
+                stream: FloorStream {
+                    profile: archive::targz::Profile {
+                        files: 4096,
+                        ..Default::default()
+                    },
+                    floor,
+                },
+            };
+            let opened = Opened {
+                name: "test",
+                format: Box::new(format),
+                units: vec![unit(0, "a", 4000)],
+                tail_start: 64,
+            };
+            let mut job = Job::build(storage.clone(), opened, 64).unwrap();
+            job.resume = Some(point(0, 40 * 8));
+            let profile = job.solid_of(0).unwrap().profile().clone();
+            job.solid_cost(0, &profile, 64, true, 4096).1
+        };
+        assert_eq!(net(Some(30)) - net(None), -30);
+        // A floor before the unit's start is the unit's start.
+        assert_eq!(net(Some(0)), net(None));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A unit's bytes end where the unit extracted before it begins, and the

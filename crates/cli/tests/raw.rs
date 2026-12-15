@@ -411,7 +411,8 @@ fn sparse_image_resumes_in_a_zero_run() {
         let tmp = TempDir::new().unwrap();
         let archive = Codec::Xz.build(tmp.path(), &data);
         let out = tmp.path().join("out");
-        if kept {
+        // What the run that finished said, for an allocation failure.
+        let last = if kept {
             let original = fs::read(&archive).unwrap();
             let check = hatchzip(
                 &[
@@ -426,8 +427,10 @@ fn sparse_image_resumes_in_a_zero_run() {
             let doc: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
             let plan = &doc["archives"][0]["space_plan"];
             assert!(plan["needed_bytes"].as_u64().unwrap() >= data.len() as u64);
-            assert_ok(&keep(&archive, &out));
+            let run = keep(&archive, &out);
+            assert_ok(&run);
             assert_eq!(fs::read(&archive).unwrap(), original);
+            run
         } else {
             let crash = extract(
                 &archive,
@@ -442,19 +445,84 @@ fn sparse_image_resumes_in_a_zero_run() {
             assert!((4 * CHUNK..8 * CHUNK).contains(&n), "point at {n}");
             let part = out.join("disk.img.hatchzip-part");
             assert!(fs::read(part).unwrap() == data[..n]);
-            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            let run = extract(&archive, &out, &stream_env(&[]));
+            assert_ok(&run);
             assert_consumed(&archive);
-        }
+            run
+        };
         let path = out.join("disk.img");
         let file = fs::File::open(&path).unwrap();
         assert_eq!(file.metadata().unwrap().len(), data.len() as u64);
         assert_eq!(Sha256::digest(fs::read(path).unwrap()), digest);
         if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
             let used = file.allocated_size().unwrap();
+            // As on main: with other tests writing, APFS has allocated about
+            // 1 MiB more here (see #715). The resume fix has its own test.
             assert!(
                 used < 4 * CHUNK as u64,
-                "{used} bytes allocated, kept={kept}"
+                "{used} bytes allocated, kept={kept}, stderr:\n{}",
+                String::from_utf8_lossy(&last.stderr)
             );
+        }
+    }
+}
+
+/// What a sparse image may allocate beyond its data: a few partial units
+/// at the edges of its zero runs, on NTFS 64 KiB each.
+const SPARSE_SLACK: u64 = 8 * 65_536;
+
+/// Wherever a run stops, the resumed image allocates no more than its data.
+/// At a point on a unit boundary the file ends in a hole the stopped run
+/// punched, and on APFS the next append backs all of it with blocks again.
+/// Unaligned points, including ones a later sync is cut back to, keep
+/// their partial unit as data.
+#[test]
+fn sparse_image_resumes_without_backing_old_holes() {
+    use fs4::FileExt;
+    use sha2::{Digest, Sha256};
+
+    let mut data = noise(CHUNK, 93);
+    data.resize(5 * CHUNK, 0);
+    data.extend(noise(CHUNK / 2, 94));
+    data.resize(8 * CHUNK + 87, 0);
+    let digest = Sha256::digest(&data);
+    // Blocks of whole MiB put a point at the end of the first run, right
+    // before data. The others put every point off the unit grid.
+    for block in [CHUNK, CHUNK + 1000] {
+        let compressed = Codec::Xz.compress(&data, block, true);
+        for at in ["stream-after-journal", "stream-after-sync"] {
+            for after in 0.. {
+                let what = format!("block {block}, {at} {after}");
+                let tmp = TempDir::new().unwrap();
+                let archive = tmp.path().join(Codec::Xz.name());
+                fs::write(&archive, &compressed).unwrap();
+                let out = tmp.path().join("out");
+                let after = after.to_string();
+                let crash = extract(
+                    &archive,
+                    &out,
+                    &stream_env(&[("HATCHZIP_CRASH_AT", at), ("HATCHZIP_CRASH_AFTER", &after)]),
+                );
+                if !aborted(&crash) {
+                    assert_ok(&crash);
+                    assert!(after != "0", "{what}: never stopped");
+                    break;
+                }
+                let resume = extract(&archive, &out, &stream_env(&[]));
+                assert_ok(&resume);
+                assert_consumed(&archive);
+                let path = out.join("disk.img");
+                assert_eq!(Sha256::digest(fs::read(&path).unwrap()), digest, "{what}");
+                if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
+                    let used = fs::File::open(&path).unwrap().allocated_size().unwrap();
+                    assert!(
+                        used <= 3 * CHUNK as u64 / 2 + SPARSE_SLACK,
+                        "{what}: {used} bytes allocated, crash stderr:\n{}\nresume stderr:\n{}",
+                        String::from_utf8_lossy(&crash.stderr),
+                        String::from_utf8_lossy(&resume.stderr)
+                    );
+                }
+            }
         }
     }
 }

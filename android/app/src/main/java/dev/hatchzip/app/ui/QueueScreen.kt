@@ -184,7 +184,9 @@ private fun ItemRow(number: Int, item: QueueItem, progress: Progress?, q: Queue,
                 else -> stringResource(R.string.queue_extracting, formatPercent(progress.fraction, appLocale()))
             },
         )
-        ItemState.Extracted -> listOf(stringResource(R.string.queue_extracted))
+        // An error recording its end, if any, under it.
+        ItemState.Extracted -> listOf(stringResource(R.string.queue_extracted)) +
+            item.skip?.lines({ it.resolve(res) }, { res.getString(it) })?.drop(1).orEmpty()
         ItemState.Skipped -> item.skip?.lines({ it.resolve(res) }, { res.getString(it) }) ?: listOf(stringResource(R.string.queue_skip_refused))
     }
     Section(modifier, color = if (going) colors.surfaceContainerHigh else colors.surfaceContainerLow) {

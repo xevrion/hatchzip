@@ -14,19 +14,55 @@ pub(crate) struct Image {
     // assume the bytes before the restart point were zeros.
     zero_prefix: bool,
     // Only a contiguous run of whole zero units punched on this open
-    // handle. Never infer a hole from a journal offset on resume.
+    // handle, or on resume the hole the filesystem reports the file ending
+    // in. Never infer a hole from a journal offset.
     trailing: Option<std::ops::Range<u64>>,
     repunch: bool,
 }
 
 impl Image {
-    pub(crate) fn new(dir: &Path, file: &File) -> Option<Self> {
-        let unit = platform::output_unit(dir, file)?;
-        Some(Self {
+    /// `done` is the length the file is resumed at, 0 for a new file.
+    pub(crate) fn new(dir: &Path, file: &File, done: u64) -> io::Result<Option<Self>> {
+        let Some(unit) = platform::output_unit(dir, file) else {
+            return Ok(None);
+        };
+        let mut image = Self {
             unit,
             repunch: platform::REPUNCH_AFTER_APPEND,
             ..Self::default()
-        })
+        };
+        if image.repunch && done > 0 {
+            let hole = platform::hole_before(file, done)?;
+            if let Some(hole) = hole {
+                image.resumed(hole, done);
+            }
+            // What the allocation tests print when a resumed image is
+            // bigger than its data.
+            if cfg!(debug_assertions) {
+                eprintln!(
+                    "hatchzip: resumed sparse image at {done}, unit {unit}, hole from {hole:?}, \
+                     reclaiming {:?}",
+                    image.trailing
+                );
+            }
+        }
+        Ok(Some(image))
+    }
+
+    /// A point on a unit boundary can end the file in a hole the crashed
+    /// run punched. The first append here backs all of that hole with
+    /// blocks again, so it is reclaimed then like a run punched on this
+    /// handle. At any other point the partial unit before it was written
+    /// as data, so the filesystem reports no hole and nothing is taken.
+    /// Only whole units inside what the filesystem reports as unallocated
+    /// before the journaled point are taken: they read as zeros and
+    /// nothing writes there again.
+    fn resumed(&mut self, hole: u64, done: u64) {
+        let unit = self.unit as u64;
+        let run = hole.next_multiple_of(unit)..done / unit * unit;
+        if !run.is_empty() {
+            self.trailing = Some(run);
+        }
     }
 
     /// Leave any partial unit covered by the journal alone, just as on resume.
@@ -35,7 +71,7 @@ impl Image {
     }
 
     pub(crate) fn write(&mut self, file: &mut File, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        self.write_with(file, offset, bytes, platform::punch_hole)
+        self.write_with(file, offset, bytes, platform::punch_unit)
     }
 
     fn append(
@@ -176,6 +212,61 @@ mod tests {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"data\0\0\0\0\0\0\0\0next\0\0\0\0!");
+    }
+
+    #[test]
+    fn a_resumed_file_reclaims_the_hole_it_ends_in() {
+        // The crashed run's hole from 4 on, cut back at the point, which is
+        // mid-unit (14) or on a unit (12).
+        for (done, data, want) in [
+            (14, b"\0\0tail".as_slice(), [(4, 8)].as_slice()),
+            (12, b"\0\0\0\0\0\0\0\0x", &[(12, 8), (4, 16)]),
+        ] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"data").unwrap();
+            file.set_len(done).unwrap();
+            file.seek(SeekFrom::End(0)).unwrap();
+            let mut image = Image {
+                unit: 4,
+                repunch: true,
+                ..Image::default()
+            };
+            image.resumed(4, done);
+            let mut seen = Vec::new();
+            image
+                .write_with(&mut file, done, data, |_, start, len| {
+                    seen.push((start, len));
+                    Ok(true)
+                })
+                .unwrap();
+            assert_eq!(seen, want, "resumed at {done}");
+            file.rewind().unwrap();
+            let mut got = Vec::new();
+            file.read_to_end(&mut got).unwrap();
+            let mut expect = b"data".to_vec();
+            expect.resize(done as usize, 0);
+            expect.extend_from_slice(data);
+            assert_eq!(got, expect);
+        }
+    }
+
+    #[test]
+    fn a_hole_before_a_point_is_only_what_the_filesystem_reports() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&[1; 4096]).unwrap();
+        let end = 4096 + (1 << 20);
+        file.set_len(end).unwrap();
+        file.seek(SeekFrom::Start(77)).unwrap();
+        let hole = |at| platform::hole_before(&file, at).unwrap();
+        // Where the system can't say, the resumed run reclaims nothing.
+        if !platform::punch_hole(&file, 4096, 1 << 20).unwrap() || hole(end).is_none() {
+            return;
+        }
+        assert_eq!(hole(end), Some(4096));
+        assert_eq!(hole(4096), Some(4096));
+        assert_eq!(hole(4000), Some(4000));
+        // The writer goes on from where the file was.
+        assert_eq!(file.stream_position().unwrap(), 77);
     }
 
     #[test]
