@@ -15,7 +15,10 @@ rust-version = "1.87"
 name = "ruzstd"
 version = "0.9.1"
 authors = ["Moritz Borcherding <moritz.borcherding@web.de>"]
-build = false
+# HatchZip: tells a direct dependent's build script that this copy has the
+# snapshot API (DEP_RUZSTD_SNAPSHOT_API); the crates.io build does not.
+build = "build.rs"
+links = "ruzstd_snapshot"
 exclude = [
     "decodecorpus_files/*",
     "dict_tests/*",

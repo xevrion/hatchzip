@@ -399,3 +399,33 @@ fn highest_bit_set(x: u32) -> u32 {
     assert!(x > 0);
     u32::BITS - x.leading_zeros()
 }
+
+/// HatchZip: saving a table in a decoder snapshot, and loading it back.
+impl HuffmanTable {
+    /// The weights, which the table is built from.
+    pub(crate) fn save(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.weights.len() as u16).to_le_bytes());
+        out.extend_from_slice(&self.weights);
+    }
+
+    /// Builds the table [`Self::save`] saved: empty, or from up to 255
+    /// weights, which `build_table_from_weights` checks as it does for a
+    /// table read from a block.
+    pub(crate) fn load(
+        &mut self,
+        src: &mut crate::decoding::frame_decoder::snapshot::Source<'_>,
+    ) -> Result<(), HuffmanTableError> {
+        use HuffmanTableError as err;
+        let n = src.u16().ok_or(err::SourceIsEmpty)?;
+        let weights = src.bytes(usize::from(n)).ok_or(err::SourceIsEmpty)?;
+        self.reset();
+        if n == 0 {
+            return Ok(());
+        }
+        if n > 255 {
+            return Err(err::TooManyWeights { got: n as usize });
+        }
+        self.weights.extend_from_slice(weights);
+        self.build_table_from_weights()
+    }
+}

@@ -461,3 +461,23 @@ mod tests {
         assert_eq!(short_writer.buf.len(), repeats * 50 + 100);
     }
 }
+
+/// HatchZip: what a decoder snapshot saves of the buffer, and loads back.
+impl DecodeBuffer {
+    /// The bytes held: the window the next block may copy from, all of it
+    /// not yet read out once nothing past the window is left.
+    pub(crate) fn held(&self) -> (&[u8], &[u8]) {
+        self.buffer.as_slices()
+    }
+
+    pub(crate) fn total_output(&self) -> u64 {
+        self.total_output_counter
+    }
+
+    pub(crate) fn restore_held(&mut self, held: &[u8], total: u64) {
+        self.buffer.clear();
+        self.buffer.reserve(self.window_size.max(held.len()));
+        self.buffer.extend(held);
+        self.total_output_counter = total;
+    }
+}

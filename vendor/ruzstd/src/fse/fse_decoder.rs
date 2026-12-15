@@ -364,3 +364,52 @@ fn calc_baseline_and_numbits(
         ((index_shifted * slice_width), num_bits as u8)
     }
 }
+
+/// HatchZip: saving a table in a decoder snapshot, and loading it back.
+impl FSETable {
+    /// The accuracy log and the probabilities, which the table is built
+    /// from.
+    pub(crate) fn save(&self, out: &mut Vec<u8>) {
+        out.push(self.accuracy_log);
+        out.extend_from_slice(&(self.symbol_probabilities.len() as u16).to_le_bytes());
+        for p in &self.symbol_probabilities {
+            out.extend_from_slice(&(*p as i16).to_le_bytes());
+        }
+    }
+
+    /// Builds the table [`Self::save`] saved, from values the block
+    /// decoder could have left: an empty table, or an accuracy log between
+    /// 5 and `max_log` with probabilities of -1 or more, no more of them
+    /// than the table has symbols, summing to the table's size (a -1
+    /// counting as 1). Anything else is `None`, never a panic.
+    pub(crate) fn load(
+        &mut self,
+        src: &mut crate::decoding::frame_decoder::snapshot::Source<'_>,
+        max_log: u8,
+    ) -> Option<()> {
+        let acc = src.u8()?;
+        let n = usize::from(src.u16()?);
+        let raw = src.bytes(2 * n)?;
+        self.reset();
+        if acc == 0 {
+            return if n == 0 { Some(()) } else { None };
+        }
+        if !(ACC_LOG_OFFSET..=max_log).contains(&acc) || n > usize::from(self.max_symbol) + 1 {
+            return None;
+        }
+        let mut probs = Vec::with_capacity(n);
+        let mut sum = 0u32;
+        for p in raw.chunks_exact(2) {
+            let p = i32::from(i16::from_le_bytes([p[0], p[1]]));
+            if p < -1 {
+                return None;
+            }
+            sum += if p == -1 { 1 } else { p as u32 };
+            probs.push(p);
+        }
+        if sum != 1 << acc {
+            return None;
+        }
+        self.build_from_probabilities(acc, &probs).ok()
+    }
+}

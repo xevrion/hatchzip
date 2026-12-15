@@ -14,6 +14,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::convert::TryInto;
 
+// HatchZip: saving the decoder between two blocks and restoring it.
+pub(crate) mod snapshot;
+
 /// The default maximum window size, in bytes, that a [FrameDecoder] accepts.
 ///
 /// Defaults to 128mb to bound allocation for malformed or hostile frames. The
@@ -81,6 +84,10 @@ pub struct FrameDecoder {
     state: Option<FrameDecoderState>,
     dicts: BTreeMap<u32, Dictionary>,
     max_window_size: u64,
+    /// HatchZip: set when reading the frame header or a block failed, so
+    /// the decoder may be left part way into a block and no snapshot is
+    /// taken until the next reset.
+    failed: bool,
 }
 
 struct FrameDecoderState {
@@ -91,6 +98,8 @@ struct FrameDecoderState {
     bytes_read_counter: u64,
     check_sum: Option<u32>,
     using_dict: Option<u32>,
+    /// HatchZip: the frame header's bytes, which a snapshot carries.
+    header: Vec<u8>,
 }
 
 pub enum BlockDecodingStrategy {
@@ -104,7 +113,8 @@ impl FrameDecoderState {
         source: impl Read,
         max_window_size: u64,
     ) -> Result<FrameDecoderState, FrameDecoderError> {
-        let (frame, header_size) = frame::read_frame_header(source)?;
+        let mut source = snapshot::Recording::new(source);
+        let (frame, header_size) = frame::read_frame_header(&mut source)?;
         let window_size = frame.window_size()?;
         Self::check_window_size(window_size, max_window_size)?;
         Ok(FrameDecoderState {
@@ -115,11 +125,13 @@ impl FrameDecoderState {
             bytes_read_counter: u64::from(header_size),
             check_sum: None,
             using_dict: None,
+            header: source.bytes,
         })
     }
 
     fn reset(&mut self, source: impl Read, max_window_size: u64) -> Result<(), FrameDecoderError> {
-        let (frame_header, header_size) = frame::read_frame_header(source)?;
+        let mut source = snapshot::Recording::new(source);
+        let (frame_header, header_size) = frame::read_frame_header(&mut source)?;
         let window_size = frame_header.window_size()?;
         Self::check_window_size(window_size, max_window_size)?;
 
@@ -130,6 +142,7 @@ impl FrameDecoderState {
         self.bytes_read_counter = u64::from(header_size);
         self.check_sum = None;
         self.using_dict = None;
+        self.header = source.bytes;
         Ok(())
     }
 
@@ -160,6 +173,7 @@ impl FrameDecoder {
             state: None,
             dicts: BTreeMap::new(),
             max_window_size: DEFAULT_MAX_WINDOW_SIZE,
+            failed: false,
         }
     }
 
@@ -198,6 +212,12 @@ impl FrameDecoder {
     ///
     /// equivalent to init()
     pub fn reset(&mut self, source: impl Read) -> Result<(), FrameDecoderError> {
+        let result = self.reset_inner(source);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn reset_inner(&mut self, source: impl Read) -> Result<(), FrameDecoderError> {
         use FrameDecoderError as err;
         let state = match &mut self.state {
             Some(s) => {
@@ -307,6 +327,16 @@ impl FrameDecoder {
     /// This is important if you want to manage memory consumption carefully. If you don't care
     /// about that you can just choose the strategy "All" and have all blocks of the frame decoded into the buffer
     pub fn decode_blocks(
+        &mut self,
+        source: impl Read,
+        strat: BlockDecodingStrategy,
+    ) -> Result<bool, FrameDecoderError> {
+        let result = self.decode_blocks_inner(source, strat);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn decode_blocks_inner(
         &mut self,
         mut source: impl Read,
         strat: BlockDecodingStrategy,
@@ -437,6 +467,16 @@ impl FrameDecoder {
     ///
     /// You may call this function with an empty source after all bytes have been decoded. This is equivalent to just call decoder.read(&mut target)
     pub fn decode_from_to(
+        &mut self,
+        source: &[u8],
+        target: &mut [u8],
+    ) -> Result<(usize, usize), FrameDecoderError> {
+        let result = self.decode_from_to_inner(source, target);
+        self.failed |= result.is_err();
+        result
+    }
+
+    fn decode_from_to_inner(
         &mut self,
         source: &[u8],
         target: &mut [u8],

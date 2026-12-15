@@ -41,6 +41,14 @@ lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std",
 # in the tree through sevenz-rust2, but named directly so a change to that
 # dependency's features cannot remove it.
 zstd.workspace = true
+# A pure Rust zstd decoder, used for a stream of one frame extracted in
+# place, whose decoder is saved between two blocks so the frame can be
+# freed as it decodes (archive/tarzst/inside.rs). Every other zstd stream
+# keeps the zstd crate. Pinned exactly: the workspace patches this version
+# (vendor/ruzstd), and build.rs turns the snapshot code on only when the
+# patched copy is the one built. No `hash`: the frame's XXH64 is computed
+# in core, whose state a resume point can carry.
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 rayon = "1.12.0"
 serde.workspace = true
 serde_json.workspace = true

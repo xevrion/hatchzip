@@ -5,7 +5,7 @@ members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/an
 # So is the Android storage probe, a measuring tool that needs the NDK.
 # Vendored crates are dependencies, not members: nothing of the workspace
 # lints or tests them.
-exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2", "vendor/unrar-ng-sys"]
+exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2", "vendor/ruzstd", "vendor/unrar-ng-sys"]
 
 [workspace.package]
 version = "0.2.0"
@@ -64,6 +64,10 @@ strip = false
 # vendor/lzma-rust2/HATCHZIP.md. A build against crates.io's copy (cargo
 # install ignores this section) leaves that out and refuses such an archive
 # in place, as before.
+#
+# ruzstd with the same for a zstd frame decoder between two blocks, so a
+# one-frame .tar.zst can be freed as it extracts: vendor/ruzstd/HATCHZIP.md.
 [patch.crates-io]
 unrar-ng-sys = { path = "vendor/unrar-ng-sys" }
 lzma-rust2 = { path = "vendor/lzma-rust2" }
+ruzstd = { path = "vendor/ruzstd" }

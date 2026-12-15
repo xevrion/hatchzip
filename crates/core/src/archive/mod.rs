@@ -22,6 +22,16 @@ fn the_workspace_builds_the_patched_lzma_rust2() {
         "cfg(lzma_snapshot) is off: crates/core/build.rs did not see the patched lzma-rust2"
     );
 }
+/// The same for the patched ruzstd (vendor/ruzstd): without it a one-frame
+/// .tar.zst would be refused in place and `zstd_snapshot_tests` left out.
+#[cfg(test)]
+#[test]
+fn the_workspace_builds_the_patched_ruzstd() {
+    assert!(
+        std::hint::black_box(cfg!(zstd_snapshot)),
+        "cfg(zstd_snapshot) is off: crates/core/build.rs did not see the patched ruzstd"
+    );
+}
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
@@ -41,6 +51,8 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+#[cfg(all(test, zstd_snapshot))]
+mod zstd_snapshot_tests;
 
 pub use sevenz_walk::{ReadChanged, WrongLength};
 pub(crate) use zip::read_back as read_back_zip;
