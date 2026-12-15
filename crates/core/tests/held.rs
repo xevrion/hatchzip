@@ -1224,24 +1224,43 @@ fn a_held_archive_opened_for_appending_is_refused() {
     assert!(!paths.exists());
 }
 
-/// UnRAR opens archives only by name, so a held RAR is refused before
-/// anything reads the file at that name, which may be someone else's.
+/// A held RAR is read by UnRAR through the handle, never by its name, which
+/// may be someone else's file by now: here nothing is at the name at all.
+/// A build without UnRAR, or one whose UnRAR takes only paths (Windows),
+/// refuses it before anything is touched.
 #[test]
-fn a_held_rar_is_refused() {
+fn a_held_rar_is_read_through_its_handle() {
+    use hatchzip_core::archive::{RAR_HELD, RAR_SUPPORTED};
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/rar/rar5-extras/set.rar");
     let tmp = tempfile::tempdir().unwrap();
     let l = Layout::new(tmp.path(), "set.rar");
     fs::copy(&fixture, &l.away).unwrap();
     let before = fs::read(&l.away).unwrap();
+    if RAR_SUPPORTED && RAR_HELD {
+        // Kept, as run_held extracts without HELD_IN_PLACE.
+        run_held(&l).unwrap();
+        assert!(!l.name.exists());
+        assert_eq!(fs::read(&l.away).unwrap(), before);
+        assert_eq!(
+            fs::read(l.out.join("game/config/settings.ini")).unwrap(),
+            b"volume=7\n".repeat(2_000)
+        );
+        return;
+    }
     let file = open_and_move(&l);
     let paths = l.paths();
+    let expected = if RAR_SUPPORTED {
+        "only open by its path"
+    } else {
+        "does not include RAR support"
+    };
     for writable in [false, true] {
         let refused = open_held(&file, &l, &paths, Output::Named(l.out.clone()), writable)
             .err()
             .expect("a held RAR was opened");
         assert!(
-            format!("{refused:#}").contains("only open by its path"),
+            format!("{refused:#}").contains(expected),
             "unexpected refusal: {refused:#}"
         );
     }

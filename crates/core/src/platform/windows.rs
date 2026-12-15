@@ -1124,6 +1124,10 @@ pub fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
+/// Asks for `len` bytes at `offset` to be read into the cache ahead of
+/// use. Not done here: it was only measured on macOS (see `macos.rs`).
+pub fn read_ahead(_file: &File, _offset: u64, _len: u64) {}
+
 /// How much one unbuffered read of [`Uncached`] takes in, at least.
 const UNCACHED_CHUNK: usize = 1 << 20;
 
@@ -2281,6 +2285,17 @@ pub struct RarName(Vec<unrar_ng_sys::WCHAR>);
 #[cfg(feature = "rar")]
 pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
     String::from_utf16(name).ok()
+}
+
+/// UnRAR opens archives only by path here: its descriptor hook is Unix only.
+pub const RAR_HELD: bool = false;
+
+/// UnRAR takes a volume handed over open only on Unix; on Windows every
+/// archive is opened by its path, so nothing asks for this.
+#[cfg(feature = "rar")]
+pub(crate) fn rar_descriptor(file: File) -> std::ffi::c_int {
+    drop(file);
+    -1
 }
 
 #[cfg(feature = "rar")]

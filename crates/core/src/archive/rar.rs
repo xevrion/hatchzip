@@ -454,12 +454,29 @@ fn file_at(path: &Path) -> Option<(u64, u64)> {
         .map(|i| (i.file, i.volume))
 }
 
+/// Which file volume `v` is now: the one its name names, or for an archive
+/// handed over open, the one its descriptor holds, which no name can change.
+fn volume_at(storage: &Storage, v: usize) -> Option<(u64, u64)> {
+    match storage.held_volume(v) {
+        Some(file) => file
+            .and_then(|f| platform::file_identity(&f))
+            .ok()
+            .map(|i| (i.file, i.volume)),
+        None => storage.parts().get(v).and_then(|p| file_at(&p.path)),
+    }
+}
+
 /// [`file_at`] for every volume of the set, refused if the first volume's
 /// name no longer leads to the file the run holds open. Followed through a
-/// link, which a command that only reads the archive may be given.
+/// link, which a command that only reads the archive may be given. An
+/// archive handed over open is read by UnRAR through its descriptors, so
+/// its names lead nowhere and are not asked.
 fn volume_ids(storage: &Storage) -> Result<Vec<Option<(u64, u64)>>> {
     let parts = storage.parts();
-    let ids = parts.iter().map(|p| file_at(&p.path)).collect();
+    let ids = (0..parts.len()).map(|v| volume_at(storage, v)).collect();
+    if storage.is_held() {
+        return Ok(ids);
+    }
     // A system that can't say which file a handle is says nothing here.
     if let Ok(held) = storage.first_identity() {
         let named = std::fs::File::open(&parts[0].path).and_then(|f| platform::file_identity(&f));
@@ -578,7 +595,9 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     }
     if parsed.more && !resuming {
         if let Some(expected) = volume_path(storage.primary(), volumes.len()) {
-            return Err(MissingVolume::new(expected).into());
+            let mut missing = MissingVolume::new(expected);
+            missing.goes_on = storage.is_held() && storage.parts().len() == 1;
+            return Err(missing.into());
         }
         bail!(
             "{} is not the whole set: the last volume found says more follow. Put every volume \
@@ -604,7 +623,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         .transpose()?
         .map(Arc::new);
     swap_after_parse(storage);
-    check_with_unrar(&volumes[0].path, &files, password, selected.as_ref())?;
+    check_with_unrar(storage, &files, password, selected.as_ref())?;
     // UnRAR opened the volumes by their names; they must still name the
     // files whose headers were parsed.
     if volume_ids(storage)? != ids {
@@ -905,6 +924,9 @@ fn decrypted<T>(read: Result<T>, encrypted: bool, out: &mut Parsed) -> Result<T>
 
 /// The password as RAR 4 derives its keys from it: UnRAR's wide characters,
 /// cut to their low 16 bits, little-endian.
+// `WCHAR` is `u32` on ARM Android, where the cast is a no-op, and `i32` or
+// `u16` elsewhere.
+#[allow(clippy::unnecessary_cast)]
 fn utf16_raw(password: &str) -> Vec<u8> {
     wide(&rar_password(password))
         .iter()
@@ -1981,7 +2003,7 @@ impl Rar {
 
     /// Whether `files[index]`'s failure can only be in its data: every
     /// volume it spans is still in place with all of its data readable
-    /// ([`volumes_hold`]), and the headers UnRAR reads to find the file
+    /// ([`volumes_read`]), and the headers UnRAR reads to find the file
     /// and its continuations still parse, to the same pieces of the same
     /// file, with every header of those volumes byte for byte as it was
     /// when the archive was opened. UnRAR goes on past a continuation
@@ -1997,9 +2019,9 @@ impl Rar {
         let parts = self.storage.parts();
         let same = (f.first..=f.last).all(|v| {
             let was = self.ids.get(v).copied().flatten();
-            was.is_some() && parts.get(v).and_then(|p| file_at(&p.path)) == was
+            was.is_some() && volume_at(&self.storage, v) == was
         });
-        same && volumes_hold(f, parts) && self.headers_hold(f)
+        same && volumes_read(f, parts, Some(&self.storage)) && self.headers_hold(f)
     }
 
     /// Whether every piece of `files[index]` reads the same through the
@@ -2153,9 +2175,9 @@ impl RarWorker<'_> {
                     .unwrap_or(index);
                 (f.first, next)
             };
-            let path = &fmt.storage.parts()[volume].path;
             self.session = Some(Session::open(
-                path,
+                &fmt.storage,
+                volume,
                 native::RAR_OM_EXTRACT,
                 fmt.password.as_deref(),
                 next,
@@ -2483,6 +2505,64 @@ struct Shared {
     data: Mutex<Option<SyncSender<Msg>>>,
     password: Option<Vec<native::WCHAR>>,
     volumes: Option<Arc<SelectedVolumes>>,
+    /// An archive handed over open, whose volumes UnRAR asks for by
+    /// [`held_name`] and gets as descriptors.
+    held: Option<Arc<Storage>>,
+}
+
+/// The callback message the patched UnRAR asks for a volume handed over
+/// open with (`vendor/unrar-ng-sys/HATCHZIP.md`), and the prefix of the
+/// names it asks it for; as in its `dll.hpp`. Defined here rather than taken
+/// from the bindings, so the core also builds against the published
+/// `unrar-ng-sys`, as `cargo install` does: that UnRAR never sends the
+/// message, so a held RAR fails to open there, before anything is touched.
+const UCM_OPENHELDW: c_uint = 200;
+const RAR_HELD_PREFIX: &str = "\u{1}held\u{1}/";
+
+/// The name UnRAR is given for volume `v`. A volume of an archive handed
+/// over open has no path, so it gets a name UnRAR hands back through the
+/// callback (`UCM_OPENHELDW`, vendor/unrar-ng-sys/HATCHZIP.md): the
+/// reserved prefix and the volume's file name, from which UnRAR names the
+/// volumes after it as it would a path.
+fn held_name(storage: &Storage, v: usize) -> Result<PathBuf> {
+    let part = &storage.parts()[v];
+    if !storage.is_held() {
+        return Ok(part.path.clone());
+    }
+    let name = part
+        .path
+        .file_name()
+        .context("RAR volume has no file name")?;
+    let mut held = OsString::from(RAR_HELD_PREFIX);
+    held.push(name);
+    Ok(PathBuf::from(held))
+}
+
+/// The descriptor of the volume UnRAR named `name`, for `UCM_OPENHELDW`:
+/// one of the archive handed over open, by its file name, or -1 for a name
+/// no volume has, or one emptied and deleted already, as a missing file is.
+/// UnRAR may spell a later volume's extension in another case than the
+/// folder does (`.R00` after `.RAR`), so case is the last resort.
+fn held_descriptor(storage: &Storage, name: &str) -> c_int {
+    let Some(name) = name.strip_prefix(RAR_HELD_PREFIX) else {
+        return -1;
+    };
+    let parts = storage.parts();
+    fn named(p: &Part) -> Option<&str> {
+        p.path.file_name().and_then(|n| n.to_str())
+    }
+    let v = parts
+        .iter()
+        .position(|p| named(p) == Some(name))
+        .or_else(|| {
+            parts
+                .iter()
+                .position(|p| named(p).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        });
+    match v.and_then(|v| storage.held_volume(v)) {
+        Some(Ok(file)) => platform::rar_descriptor(file),
+        _ => -1,
+    }
 }
 
 struct SelectedVolume {
@@ -2570,19 +2650,23 @@ impl Drop for Session {
 }
 
 impl Session {
+    /// Opens the set at volume `volume`.
     fn open(
-        path: &Path,
+        storage: &Arc<Storage>,
+        volume: usize,
         mode: c_uint,
         password: Option<&str>,
         next: usize,
         volumes: Option<&Arc<SelectedVolumes>>,
     ) -> Result<Self> {
         let turn = Turn::take();
+        let path = &held_name(storage, volume)?;
         let name = platform::RarName::new(path).context("the volume's name")?;
         let shared = Box::new(Shared {
             data: Mutex::new(None),
             password: password.map(wide),
             volumes: volumes.cloned(),
+            held: storage.is_held().then(|| storage.clone()),
         });
         let mut open = name.open_data(mode);
         open.callback = Some(callback);
@@ -2593,8 +2677,12 @@ impl Session {
             if !handle.is_null() {
                 unsafe { native::RARCloseArchive(handle) };
             }
-            return Err(failure(result as c_int, false))
-                .with_context(|| format!("UnRAR could not open {}", path.display()));
+            return Err(failure(result as c_int, false)).with_context(|| {
+                format!(
+                    "UnRAR could not open {}",
+                    storage.parts()[volume].path.display()
+                )
+            });
         }
         Ok(Self {
             handle,
@@ -2800,6 +2888,28 @@ extern "C" fn callback(
             None => -1,
         },
         native::UCM_NEEDPASSWORD => -1,
+        UCM_OPENHELDW => {
+            let Some(storage) = shared.held.as_ref() else {
+                return 0;
+            };
+            if p1 == 0 || p2 == 0 {
+                return 0;
+            }
+            let src = p1 as *const native::WCHAR;
+            let mut len = 0;
+            // SAFETY: UnRAR passes its own terminated wide name.
+            while len < NAME_ROOM && unsafe { *src.add(len) } != 0 {
+                len += 1;
+            }
+            let name = unsafe { std::slice::from_raw_parts(src, len) };
+            let fd = match platform::decode_rar_path(name) {
+                Some(name) if len < NAME_ROOM => held_descriptor(storage, &name),
+                _ => -1,
+            };
+            // SAFETY: P2 is the address of UnRAR's int for the descriptor.
+            unsafe { *(p2 as *mut c_int) = fd };
+            1
+        }
         // Includes UCM_LARGEDICT: such files are refused when the archive
         // is opened, and a 0 here refuses any other.
         _ => 0,
@@ -2814,6 +2924,8 @@ fn wide(s: &str) -> Vec<native::WCHAR> {
     }
 }
 
+// `WCHAR` is `u32` on ARM Android, where the casts are no-ops.
+#[allow(clippy::unnecessary_cast)]
 fn wide_to_string(w: &[native::WCHAR]) -> String {
     let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
     if std::mem::size_of::<native::WCHAR>() == 2 {
@@ -2863,13 +2975,18 @@ fn failure(code: c_int, encrypted: bool) -> anyhow::Error {
 /// opened the next volume itself. Neither says anything about the file, so
 /// its pieces are read here once more, outside UnRAR, before its failure
 /// is taken for damage.
-fn volumes_hold(f: &File, parts: &[Part]) -> bool {
+///
+/// An archive handed over open (`storage`) is read through its descriptors.
+/// Those are shared with UnRAR, which reads them from where it left them,
+/// so these reads go by offset and leave that place alone.
+fn volumes_read(f: &File, parts: &[Part], storage: Option<&Storage>) -> bool {
     let Some(parts) = parts.get(f.first..=f.last) else {
         return false;
     };
     let mut buf = vec![0; 1 << 20];
-    parts.iter().all(|p| {
-        let Ok(mut file) = std::fs::File::open(&p.path) else {
+    parts.iter().enumerate().all(|(i, p)| {
+        let held = storage.and_then(|s| s.held_volume(f.first + i));
+        let Ok(file) = held.unwrap_or_else(|| std::fs::File::open(&p.path)) else {
             return false;
         };
         if !file.metadata().is_ok_and(|m| m.is_file()) {
@@ -2880,15 +2997,14 @@ fn volumes_hold(f: &File, parts: &[Part]) -> bool {
             .iter()
             .filter(|(at, _)| (p.start..end).contains(at))
             .all(|&(at, len)| {
-                if file.seek(SeekFrom::Start(at - p.start)).is_err() {
-                    return false;
-                }
+                let mut from = at - p.start;
                 let mut left = len;
                 while left > 0 {
                     let n = left.min(buf.len() as u64) as usize;
-                    if file.read_exact(&mut buf[..n]).is_err() {
+                    if platform::read_exact_at(&file, &mut buf[..n], from).is_err() {
                         return false;
                     }
+                    from += n as u64;
                     left -= n as u64;
                 }
                 true
@@ -2898,7 +3014,7 @@ fn volumes_hold(f: &File, parts: &[Part]) -> bool {
 
 /// UnRAR said a file's data is damaged or fails its checksum while it
 /// decoded it, with a password its headers proved if it is encrypted, and
-/// every volume the file spans still in place ([`volumes_hold`]). Never
+/// every volume the file spans still in place ([`volumes_read`]). Never
 /// for a header it could not read on the way to the file.
 #[derive(Debug)]
 struct BadData;
@@ -2922,13 +3038,13 @@ impl std::error::Error for BadData {}
 /// headers. A file UnRAR reads differently, such as a legacy name in a code
 /// page, would only be noticed halfway through, after volumes are gone.
 fn check_with_unrar(
-    first: &Path,
+    storage: &Arc<Storage>,
     files: &[File],
     password: Option<&str>,
     volumes: Option<&Arc<SelectedVolumes>>,
 ) -> Result<()> {
     // Only encrypted file names need the password here.
-    let mut session = Session::open(first, native::RAR_OM_LIST, password, 0, volumes)?;
+    let mut session = Session::open(storage, 0, native::RAR_OM_LIST, password, 0, volumes)?;
     for (i, f) in files.iter().enumerate() {
         if i > 0 {
             session.skip().context("UnRAR could not list the set")?;
@@ -3209,16 +3325,16 @@ mod tests {
         };
         let parts = vec![part(0, 0, 100), part(1, 100, 100), part(2, 200, 100)];
         let f = spanning(0, 1, vec![(60, 40), (120, 50)]);
-        assert!(volumes_hold(&f, &parts));
+        assert!(volumes_read(&f, &parts, None));
         // A volume the file does not span may be gone already.
         std::fs::remove_file(&parts[2].path).unwrap();
-        assert!(volumes_hold(&f, &parts));
+        assert!(volumes_read(&f, &parts, None));
         std::fs::write(&parts[1].path, vec![0; 60]).unwrap();
-        assert!(!volumes_hold(&f, &parts), "shorter than its piece");
+        assert!(!volumes_read(&f, &parts, None), "shorter than its piece");
         std::fs::remove_file(&parts[1].path).unwrap();
-        assert!(!volumes_hold(&f, &parts), "gone");
+        assert!(!volumes_read(&f, &parts, None), "gone");
         std::fs::create_dir(&parts[1].path).unwrap();
-        assert!(!volumes_hold(&f, &parts), "a folder in its place");
+        assert!(!volumes_read(&f, &parts, None), "a folder in its place");
     }
 
     /// A check value made by RAR 6.24 for the password "secret", copied from

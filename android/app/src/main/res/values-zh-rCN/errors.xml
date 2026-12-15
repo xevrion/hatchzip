@@ -10,13 +10,14 @@
     <string name="error_password_needed">此压缩包受密码保护。</string>
     <string name="error_wrong_password">密码错误。</string>
     <string name="error_missing_part">缺少 %1$s。请将压缩包的所有分卷放在同一个文件夹中，然后重试。</string>
+    <string name="error_missing_rar_volume">此压缩包在 %1$s 中继续。请改选 %1$s 而不是 .rar 文件，以便 HatchZip 通过所在文件夹打开所有分卷。</string>
     <string name="error_damaged">此文件已损坏，或者不是压缩包。</string>
     <string name="error_refused_name">此压缩包中的某个名称无法在此处使用。</string>
     <string name="error_case_clash">此压缩包中有两个名称仅大小写不同，Android 无法将它们分开保存。请重命名其中一个后重试，或使用其他应用解压此压缩包。</string>
     <string name="error_unsupported">此压缩包使用了 HatchZip 无法解压的内容。</string>
     <string name="error_all_extracted">所有内容都已解压。点按“继续”即可完成。</string>
     <string name="open_failed">无法打开压缩包。</string>
-    <string name="open_not_archive">HatchZip 无法打开 %1$s。它可以解压 zip、7z 和 tar 压缩包，包括 .tar.gz、.tar.bz2、.tar.xz 和 .tar.zst。</string>
+    <string name="open_not_archive">HatchZip 无法打开 %1$s。它可以解压 zip、7z、rar 和 tar 压缩包，包括 .tar.gz、.tar.bz2、.tar.xz 和 .tar.zst。</string>
     <string name="share_file_path">该应用传来的是文件路径，HatchZip 没有存储权限无法打开。请改用“选择压缩包”。</string>
     <string name="share_unreadable">HatchZip 无法打开该应用传来的内容。</string>
     <string name="open_read_only">此应用无法更改该文件。请先将压缩包复制到此手机。</string>

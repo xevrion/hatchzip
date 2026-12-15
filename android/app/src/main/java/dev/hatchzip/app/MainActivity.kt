@@ -65,12 +65,17 @@ import dev.hatchzip.app.ui.Message
 import dev.hatchzip.app.ui.openFailed
 import dev.hatchzip.app.ui.LicenseTextsScreen
 import dev.hatchzip.app.ui.ProgressScreen
+import dev.hatchzip.app.ui.QueueScreen
+import dev.hatchzip.app.ui.QueueScreenState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import dev.hatchzip.app.ui.ProgressViewModel
 import dev.hatchzip.app.ui.StartedRun
 import kotlinx.coroutines.Dispatchers
 
-/** A document another app handed over and the type it said it was, or why it can't be taken. */
-private data class Shared(val uri: String?, val type: String?, @StringRes val refusal: Int? = null)
+/** The documents another app handed over and the type it said they were, or why they can't be taken. */
+private data class Shared(val uris: List<String>, val type: String?, @StringRes val refusal: Int? = null)
 
 class MainActivity : ComponentActivity() {
     private val shared = mutableStateOf<Shared?>(null)
@@ -101,6 +106,17 @@ class MainActivity : ComponentActivity() {
 /** The archive an "Open with" or share intent hands over, if it is one. */
 private fun sharedArchive(intent: Intent?): Shared? {
     intent ?: return null
+    if (intent.action == Incoming.SEND_MULTIPLE) {
+        val streams = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        }.orEmpty().map { it.toString() }
+        val uris = Incoming.uris(streams)
+        if (uris.isEmpty()) return Incoming.refusal(streams)?.let { Shared(emptyList(), null, it) }
+        return Shared(uris, intent.type)
+    }
     val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
     } else {
@@ -108,8 +124,8 @@ private fun sharedArchive(intent: Intent?): Shared? {
         intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
     }
     val uri = Incoming.uri(intent.action, intent.dataString, stream?.toString())
-        ?: return Incoming.refusal(intent.action, intent.dataString, stream?.toString())?.let { Shared(null, null, it) }
-    return Shared(uri, intent.type)
+        ?: return Incoming.refusal(intent.action, intent.dataString, stream?.toString())?.let { Shared(emptyList(), null, it) }
+    return Shared(listOf(uri), intent.type)
 }
 
 /**
@@ -140,6 +156,8 @@ private sealed interface Screen {
     data object Appearance : Screen
 
     data object Pro : Screen
+
+    data object Queue : Screen
 
     data class Check(val picked: PickedArchive) : Screen
 
@@ -225,11 +243,20 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     }
     val top = nav.stack.last()
 
-    // Back in the app while the service is extracting: show that run, not Start.
+    val queue by app.queue.state.collectAsStateWithLifecycle()
+
+    // Back in the app while the service is extracting: show that run, not
+    // Start, or the queue it belongs to.
     LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { app.queue.load() }
+        if (nav.stack.size != 1) return@LaunchedEffect
+        if (app.queue.state.value?.going == true) {
+            nav.push(Screen.Queue)
+            return@LaunchedEffect
+        }
         // Not one already pausing (Pause or onTimeout): it is about to stop.
         val going = app.runs.state.value?.takeIf { it.running && !it.pausing }?.run
-        if (going != null && nav.stack.size == 1) nav.push(Screen.Progress(going))
+        if (going != null) nav.push(Screen.Progress(going))
     }
 
     // Without it the run still goes, only its notification is not shown.
@@ -256,18 +283,53 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         }
     }
 
+    // A queue going is shown in place of anything that would start a run,
+    // as a run going is (RunController.startIfIdle).
+    val showQueue = {
+        if (nav.stack.last().screen != Screen.Queue) {
+            nav.home()
+            nav.push(Screen.Queue)
+        }
+    }
+    val startIfIdle = { start: () -> Unit ->
+        // Also while the queue is still letting go of an archive it was
+        // opening when paused: a run started then would be a second one.
+        if (app.queue.state.value?.going == true || app.queue.working.value) {
+            showQueue()
+            false
+        } else {
+            app.runs.startIfIdle(showGoing, start)
+        }
+    }
+
+    // Several archives at once make a queue, which is Pro; one is opened
+    // for the Check screen by [one], free.
+    val scope = rememberCoroutineScope()
+    val several = { uris: List<String>, one: (String) -> Unit ->
+        when {
+            uris.isEmpty() -> Unit
+            uris.size == 1 -> one(uris.single())
+            !Pro.allows(ProFeature.Batch, app.pro.state.value.owned) -> homeVm.askPro(uris.size)
+            // An unfinished queue is shown; a new one replaces one that finished.
+            else -> scope.launch {
+                // An unfinished queue stays: Start says why, under its card.
+                if (app.queue.create(uris)) showQueue() else homeVm.showMessage(Message.Text(R.string.queue_busy))
+            }
+        }
+    }
+
     LaunchedEffect(shared) {
         shared ?: return@LaunchedEffect
-        if (shared.uri != null) {
-            app.runs.startIfIdle(showGoing) { homeVm.openShared(shared.uri, shared.type) }
+        if (shared.uris.isNotEmpty()) {
+            startIfIdle { several(shared.uris) { homeVm.openShared(it, shared.type) } }
         } else {
             shared.refusal?.let { homeVm.showMessage(Message.Text(it)) }
         }
         onSharedTaken()
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) homeVm.open(uri.toString(), takeGrant = true, continuing = false)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        several(uris.map { it.toString() }) { homeVm.open(it, takeGrant = true, continuing = false) }
     }
 
     // A split set's volumes are opened through one grant on their folder.
@@ -322,11 +384,11 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             HomeScreen(
                 state = homeState,
                 onPick = {
-                    app.runs.startIfIdle(showGoing) {
+                    startIfIdle {
                         launchOr({ homeVm.showMessage(it) }) { picker.launch(Incoming.PICK_TYPES) }
                     }
                 },
-                onContinue = { run -> app.runs.startIfIdle(showGoing) { homeVm.continueRun(run) } },
+                onContinue = { run -> startIfIdle { homeVm.continueRun(run) } },
                 onRestore = homeVm::restore,
                 onForget = homeVm::forget,
                 onKeepRun = homeVm::keepRun,
@@ -341,6 +403,19 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onCancelRestorePassword = homeVm::cancelRestorePassword,
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
+                queue = queue,
+                onOpenQueue = showQueue,
+                onContinueQueue = {
+                    startIfIdle {
+                        app.queue.start()
+                        showQueue()
+                    }
+                },
+                onSeePro = {
+                    homeVm.proAsked()
+                    nav.push(Screen.Pro)
+                },
+                onDismissPro = homeVm::proAsked,
             )
         }
         Screen.About -> {
@@ -369,8 +444,11 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         Screen.Pro -> {
             val pro by app.pro.state.collectAsStateWithLifecycle()
             val activity = LocalActivity.current
-            // An error stays on the screen while it is open, not after.
-            DisposableEffect(Unit) { onDispose(app.pro::problemShown) }
+            // An error stays on the screen while it is open, not after. A
+            // rotation rebuilds the screen without closing it.
+            DisposableEffect(Unit) {
+                onDispose { if (activity?.isChangingConfigurations != true) app.pro.problemShown() }
+            }
             ProScreen(
                 state = pro,
                 onBuy = { activity?.let(app.pro::buy) },
@@ -404,7 +482,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onExtract = extract@{
                     // The routes to this screen are guarded already; checked
                     // again where a run actually starts.
-                    if (!app.runs.startIfIdle(showGoing) {}) return@extract
+                    if (!startIfIdle {}) return@extract
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
@@ -417,6 +495,50 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 },
                 onBack = nav::pop,
             )
+        }
+        Screen.Queue -> {
+            val active by app.runs.state.collectAsStateWithLifecycle()
+            val working by app.queue.working.collectAsStateWithLifecycle()
+            // Kept while the screen animates out after Done cleared the queue.
+            var last by remember { mutableStateOf(queue) }
+            queue?.let { last = it }
+            val q = last
+            if (q == null) {
+                LaunchedEffect(Unit) { nav.pop() }
+            } else {
+                val ours = active?.takeIf { a -> q.items.any { it.run == a.run.run.id } }
+                QueueScreen(
+                    state = QueueScreenState(
+                        q,
+                        progress = ours?.progress,
+                        // Its run winds down, or the archive it was opening is let go.
+                        pausing = (ours != null && ours.running && (ours.pausing || q.paused)) || (q.paused && working),
+                    ),
+                    onStart = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        // A single run going (from Check) is shown instead.
+                        app.runs.startIfIdle(showGoing) { app.queue.start() }
+                    },
+                    onPause = app::pause,
+                    onStop = {
+                        app.queue.clear()
+                        nav.home()
+                    },
+                    onDone = {
+                        app.queue.clear()
+                        nav.home()
+                    },
+                    onBack = {
+                        // Picked and never started: the picks are let go.
+                        if (!q.started) app.queue.clear()
+                        nav.pop()
+                    },
+                )
+            }
         }
         is Screen.Progress -> {
             val vm: ProgressViewModel = viewModel(entry) {

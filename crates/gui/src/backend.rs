@@ -45,10 +45,14 @@ impl CustomApplicationHandler for Handler {
         &mut self,
         _event_loop: &ActiveEventLoop,
         _window_id: WindowId,
-        _winit_window: Option<&WinitWindow>,
+        winit_window: Option<&WinitWindow>,
         _slint_window: Option<&slint::Window>,
         event: &WindowEvent,
     ) -> EventResult {
+        // Before any press on it: a Wayland drag needs that press's serial.
+        if let Some(window) = winit_window {
+            crate::platform::prepare_drag_out(window);
+        }
         // winit 0.30 reports dropped files on Windows, macOS and X11 only;
         // on Wayland nothing arrives here and the Open button is the way in.
         match event {

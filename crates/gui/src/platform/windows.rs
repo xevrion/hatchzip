@@ -336,6 +336,16 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Rows dragged out go to Explorer through OLE, as files.
 pub const DRAG_OUT: bool = true;
 
+/// Dragged entries go under the system's temporary folder, which the file
+/// manager can read.
+pub fn drag_temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
+/// Nothing to set up before a drag here: the system starts one from the
+/// event the window is handling.
+pub fn prepare_drag_out(_window: &slint::winit_030::winit::window::Window) {}
+
 /// Explorer is handed files that exist, so the entries are extracted when
 /// the button is released over a folder that takes them, and the window
 /// waits for that. Beyond this much, "Extract selected…", which shows its
