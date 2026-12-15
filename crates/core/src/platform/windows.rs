@@ -1362,8 +1362,27 @@ pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<
 }
 
 pub fn available_space(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
+    // Ask the destination directory directly for the caller's quota-aware
+    // free bytes. Fall back to fs4 for files and unsupported paths.
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut avail = 0u64;
+    // Safety: wide is NUL-terminated and avail lives through the call.
+    // The other two outputs are optional.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0
+    {
+        return Ok(avail);
+    }
     match fs4::available_space(path) {
         // GetVolumePathNameW rejects subst drive roots. The resolved directory
         // gives fs4 the backing volume and preserves its quota-aware result.
@@ -2369,6 +2388,21 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn free_space_matches_fs4_for_folders_and_falls_back_for_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let file = dir.join("not-a-folder");
+        fs::write(&file, b"x").unwrap();
+        // Other programs may write in between, so allow some drift.
+        let close = |a: u64, b: u64| a.abs_diff(b) < 256 << 20;
+        let direct = super::available_space(dir).unwrap();
+        assert!(close(direct, fs4::available_space(dir).unwrap()));
+        // GetDiskFreeSpaceExW refuses a file; the fs4 path answers.
+        let via_file = super::available_space(&file).unwrap();
+        assert!(close(via_file, direct));
+    }
 
     #[test]
     fn a_staged_text_link_can_finish_without_replacing_anything() {
