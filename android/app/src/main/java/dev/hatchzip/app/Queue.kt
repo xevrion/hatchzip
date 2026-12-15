@@ -65,6 +65,7 @@ data class QueueItem(
     val state: ItemState = ItemState.Waiting,
     /** The run this item started, once it did, so a paused queue continues that run. */
     val run: String? = null,
+    /** Why it was skipped; for an extracted item, the error recording its end, if any. */
     val skip: Skip? = null,
 ) {
     val ended: Boolean get() = state == ItemState.Extracted || state == ItemState.Skipped

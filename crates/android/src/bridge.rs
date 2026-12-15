@@ -33,7 +33,7 @@ const IN_PLACE: bool = true;
 /// The folder under the state folder that holds one folder per run.
 const RUNS: &str = "runs";
 const RECORD: &str = "record.json";
-/// What a run had extracted, in output bytes, when it stopped: the Start
+/// What a run had extracted, in output bytes, when it paused: the Start
 /// screen's card shows the same "out" as the Progress screen did, which the
 /// journal alone can't give. Read only while it is newer than the journal;
 /// after a kill the journal's own numbers are shown.
@@ -1649,10 +1649,12 @@ fn spawn(job: Job, journal: Journal, paths: Paths, slot: Arc<Slot>) -> std::io::
                     Ended::default(),
                 ),
             };
-            // Paused or failed: the card on Start shows what this run had
-            // out. Written before the run is seen stopped, so the app's
-            // listing right after never finds an older number.
-            if end.0 != RunState::Finished {
+            // Paused: the card on Start shows what this run had out. Not for
+            // a failed run, whose last batch may be past its last commit:
+            // Continue would start from less than the card said. Written
+            // before the run is seen stopped, so the app's listing right
+            // after never finds an older number.
+            if end.0 == RunState::Paused {
                 slot.save_out();
             }
             *lock(&slot.end) = end;
