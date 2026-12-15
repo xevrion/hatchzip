@@ -416,7 +416,12 @@ impl Format for Zip {
         if let (Some(passwords), Some(&known)) = (&mut passwords, self.known.get()) {
             passwords.swap(0, known);
         }
-        Ok(Box::new(ZipWorker { zip, passwords }))
+        Ok(Box::new(ZipWorker {
+            source: self,
+            zip,
+            buffered: None,
+            passwords,
+        }))
     }
 
     fn settle_password(&self, unit: &Unit, limit: u64) {
@@ -501,17 +506,54 @@ fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
     out
 }
 
-struct ZipWorker {
+struct ZipWorker<'a> {
+    source: &'a Zip,
     zip: ZipArchive<Reader>,
+    buffered: Option<ZipArchive<BufReader<Reader>>>,
     /// What the password may be in bytes, the one known to be right first.
     passwords: Option<Vec<Vec<u8>>>,
 }
 
-impl Worker for ZipWorker {
+/// Some decoders yield a fraction of the sink's buffer at a time. Fill
+/// that same buffer before writing, without a second allocation or copy.
+/// A checksum error after a partial read must still fail the whole item.
+struct Blocks<R>(R);
+
+impl<R: Read> Read for Blocks<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut used = 0;
+        while used < buf.len() {
+            let n = match self.0.read(&mut buf[used..]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if n == 0 {
+                break;
+            }
+            used += n;
+        }
+        Ok(used)
+    }
+}
+
+impl Worker for ZipWorker<'_> {
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
         // The zip crate checks the CRC as the stream ends, so corruption
         // surfaces as a read error inside the sink.
         if !unit.encrypted {
+            // Stored entries already read directly into the sink's buffer.
+            // A seek past a short entry would discard most read-ahead.
+            let entry = self.source.meta.entry(unit.key)?;
+            if entry.compressed_size() >= 512 * 1024
+                && entry.compression() != CompressionMethod::Stored
+            {
+                let zip = self.buffered.get_or_insert_with(|| {
+                    let r = BufReader::with_capacity(256 * 1024, self.source.storage.reader(None));
+                    // Safety: same archive and lifetime as the direct reader.
+                    unsafe { ZipArchive::unsafe_new_with_metadata(r, self.source.meta.clone()) }
+                });
+                return sink.item(&unit.items[0], &mut Blocks(zip.by_index(unit.key)?));
+            }
             let mut data = self.zip.by_index(unit.key)?;
             return sink.item(&unit.items[0], &mut data);
         }
@@ -1897,6 +1939,40 @@ mod tests {
         assert_eq!(format.known.get(), None);
         let err = contents(&format, &unit).unwrap_err();
         assert!(err.is::<WrongPassword>(), "{err:#}");
+    }
+
+    #[test]
+    fn blocks_combine_short_reads_and_report_late_errors() {
+        let mut buf = [0; 8];
+        let mut joined = Blocks(b"abc".as_slice().chain(b"de".as_slice()));
+        assert_eq!(joined.read(&mut buf).unwrap(), 5);
+        assert_eq!(&buf[..5], b"abcde");
+        assert_eq!(joined.read(&mut buf).unwrap(), 0);
+
+        struct Once(bool);
+        impl Read for Once {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(0)
+            }
+        }
+        let mut retry = Blocks(b"a".as_slice().chain(Once(true)).chain(b"b".as_slice()));
+        assert_eq!(retry.read(&mut buf).unwrap(), 2);
+        assert_eq!(&buf[..2], b"ab");
+
+        struct Bad;
+        impl Read for Bad {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+        }
+        let mut bad = Blocks(b"abc".as_slice().chain(Bad));
+        assert_eq!(
+            bad.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
