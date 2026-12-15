@@ -200,6 +200,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .write_all(bytes)
         .and_then(|()| f.sync_all())
         .with_context(|| format!("writing {}", platform::shown_path(&tmp)));
+    if written.is_ok() {
+        log_step("full-flush", &tmp);
+    }
     // Closed before the removal or the rename, which Windows refuses on an
     // open file.
     drop(f);
@@ -219,7 +222,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             Err(_) => e,
         });
     }
-    sync_dir(path.parent().unwrap_or(Path::new(".")))
+    log_step("rename", path);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    sync_dir(dir)?;
+    log_step("full-flush", dir);
+    Ok(())
 }
 
 /// [`write_atomic`] failed before the new file took the old one's place:
@@ -278,7 +285,29 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
 /// durable only once `platform::sync_batch(out)` has returned as well.
 pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
     platform::stage_dir(dir, out)
-        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))
+        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))?;
+    log_step("fsync", dir);
+    Ok(())
+}
+
+/// In a debug build with `HATCHZIP_STEP_LOG` naming a file, appends
+/// `<step> <path>` to it: each flush, read back, journal rename and cut of
+/// a commit, so the test suite can check their order. Nothing otherwise.
+pub(crate) fn log_step(step: &str, path: &Path) {
+    use std::sync::{Mutex, OnceLock};
+    static LOG: OnceLock<Option<Mutex<fs::File>>> = OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let log = LOG.get_or_init(|| {
+        let path = std::env::var_os("HATCHZIP_STEP_LOG")?;
+        let file = fs::OpenOptions::new().create(true).append(true).open(path);
+        file.ok().map(Mutex::new)
+    });
+    if let Some(log) = log {
+        let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(log, "{step} {}", path.display());
+    }
 }
 
 /// Whether punching holes in files in `dir` really gives space back. The
