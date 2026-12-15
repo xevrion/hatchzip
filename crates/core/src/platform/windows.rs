@@ -1030,6 +1030,11 @@ pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     Ok(Vec::new())
 }
 
+/// Never: [`sync_batch`] has nothing to drain here.
+pub fn full_flush_covers(_dir: &Path, _out: &Path) -> bool {
+    false
+}
+
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
 /// it is finished, and [`rename_flushed`] flushes the new name of every
 /// other rename.
