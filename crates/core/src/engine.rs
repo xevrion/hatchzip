@@ -158,7 +158,7 @@ pub(crate) fn side_files(
 
 /// How long `value` is written as JSON, as the journal writes it. A path
 /// JSON can't hold as text is counted as long as escaping could make it.
-fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(value: &T) -> u64 {
+pub(crate) fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(value: &T) -> u64 {
     serde_json::to_vec(value).map_or_else(
         |_| {
             (value.as_ref().len() as u64)

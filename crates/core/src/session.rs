@@ -3010,8 +3010,16 @@ mod tests {
         let (plain, out) = open_fresh();
         let (mut skipping, _) = open_fresh();
         skipping.plan_skipping_damaged();
-        // `"data/0.bin"` is 12 bytes as JSON, `"plan.zip"` 10.
-        let each = 12 + 160 + (10 + 4);
+        // Each path as JSON writes it: `"data/0.bin"` is 12 bytes, and on
+        // Windows, where the separator is a backslash that JSON escapes, 13.
+        let json = |p: &Path| crate::engine::json_len(p);
+        let longest = plain
+            .units
+            .iter()
+            .flat_map(|u| &u.items)
+            .map(|i| json(&i.path))
+            .max();
+        let each = longest.unwrap() + 160 + (json(Path::new("plan.zip")) + 4);
         assert_eq!(
             skipping.journal_bound(&out),
             plain.journal_bound(&out) + 8 * each
