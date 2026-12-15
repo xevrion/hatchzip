@@ -1938,6 +1938,12 @@ impl Job {
         self.format.solid_unit(&self.units[i])
     }
 
+    /// Whether the space an in-place run needs is worked out rather than
+    /// measured: see `SpacePlan::in_place_estimated`.
+    pub fn space_estimated(&self) -> bool {
+        (0..self.units.len()).any(|i| self.solid_of(i).is_some_and(|s| s.profile().estimated))
+    }
+
     /// The stream `units[i]` may be extracted as. A compressed tar's one
     /// unit always is, and so is a half streamed unit. A unit among others
     /// is only when freeing its bytes while it is extracted can help: the
@@ -3768,11 +3774,23 @@ impl Run<'_> {
             if let Some(solid) = self.solid_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
                 let from = self.job.resumed(next);
+                // A run that frees the archive may walk the stream with
+                // another decoder, whose state can be saved where the
+                // other's cannot (inside a zstd frame), in both passes.
+                let freeing = reclaims && self.job.punch_support().is_some();
+                let walk_of = |from| match freeing {
+                    true => solid.walk_freeing(from),
+                    false => solid.walk(from),
+                };
+                let verified = match freeing {
+                    true => solid.verified_freeing(),
+                    false => solid.verified(),
+                };
                 // Before the first byte of it is freed, every checksum the
                 // walk will meet has to pass. Damage stops the run here,
                 // with this unit still whole from its point on.
-                if !solid.verified() {
-                    let checked = solid.walk(from).and_then(|w| self.verify_stream(w));
+                if !verified {
+                    let checked = walk_of(from).and_then(|w| self.verify_stream(w));
                     let checked = checked.map_err(|e| {
                         let e = self.job.locate_damage(&self.job.units[next], e);
                         self.not_written(self.unskipped(next, e), &what)
@@ -3781,7 +3799,7 @@ impl Run<'_> {
                         return Ok(Outcome::Paused);
                     }
                 }
-                let walk = solid.walk(from)?;
+                let walk = walk_of(from)?;
                 // The writers count progress, and the stream needs `self`
                 // whole: the counter is lent to both for the stream.
                 let on_bytes = std::mem::replace(&mut self.progress.on_bytes, Box::new(|_| {}));
@@ -8593,6 +8611,7 @@ mod tests {
             lead: 0,
             gap: 0,
             side: 0,
+            estimated: false,
         };
         // The unit's one file takes its record on top of what the profile
         // measured.

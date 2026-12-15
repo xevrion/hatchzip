@@ -32,6 +32,11 @@ fn the_workspace_builds_the_patched_ruzstd() {
         "cfg(zstd_snapshot) is off: crates/core/build.rs did not see the patched ruzstd"
     );
 }
+/// How long a zstd frame's saved XXH64 state is, for the journal's tests.
+#[cfg(test)]
+pub(crate) fn tarzst_xxh64_len() -> usize {
+    tarzst::xxh64_saved_len()
+}
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
@@ -91,6 +96,16 @@ pub trait SolidStream: Send + Sync {
     /// freed.
     fn verified(&self) -> bool {
         true
+    }
+    /// [`Self::walk`] for a run that frees the archive as it goes. A
+    /// stream may decode differently there: a one-frame zstd stream decodes
+    /// with a decoder whose state can be saved inside the frame.
+    fn walk_freeing(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>> {
+        self.walk(from)
+    }
+    /// [`Self::verified`] for [`Self::walk_freeing`]'s walk.
+    fn verified_freeing(&self) -> bool {
+        self.verified()
     }
     /// The first archive byte a walk's points may free, if not the unit's
     /// start: what lies before it is freed only when the unit commits.

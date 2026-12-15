@@ -1420,6 +1420,7 @@ impl Walker {
                             // gave before the point is where the tar is.
                             || s.tar_pos != point.out
                             || point.dict > inside::MAX_DICT
+                            || !point.xxh64.is_empty()
                             || (b.validated
                                 && (b.data_off + b.comp_len != end
                                     || b.check_off != check_off
