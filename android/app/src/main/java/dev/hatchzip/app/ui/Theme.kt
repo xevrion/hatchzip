@@ -28,11 +28,7 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun HatchZipTheme(dynamic: Boolean = true, appearance: Appearance = Appearance.Default, content: @Composable () -> Unit) {
-    val dark = when (appearance.mode) {
-        ThemeMode.System -> isSystemInDarkTheme()
-        ThemeMode.Light -> false
-        ThemeMode.Dark -> true
-    }
+    val dark = appearance.isDark()
     val context = LocalContext.current
     val colors = when (appearance.accent) {
         Accent.Wallpaper, Accent.Blue -> when {
@@ -55,6 +51,14 @@ fun HatchZipTheme(dynamic: Boolean = true, appearance: Appearance = Appearance.D
     CompositionLocalProvider(LocalStill provides still) {
         MaterialTheme(colorScheme = colors, typography = HatchZipType, shapes = HatchZipShapes, content = content)
     }
+}
+
+/** Whether this appearance shows the dark colours. */
+@Composable
+fun Appearance.isDark(): Boolean = when (mode) {
+    ThemeMode.System -> isSystemInDarkTheme()
+    ThemeMode.Light -> false
+    ThemeMode.Dark -> true
 }
 
 /** Whether Android offers the wallpaper's colours: 12 and later. */

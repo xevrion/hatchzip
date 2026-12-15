@@ -940,6 +940,8 @@ jobs:
             src/packaging/snap
             src/packaging/winget
           if-no-files-found: error
+          # The AUR .SRCINFO files start with a dot.
+          include-hidden-files: true
 
   # Uploads the wheels and the sdist to PyPI with Trusted Publishing: PyPI
   # trusts this workflow, in this repository, in the `pypi` environment, so

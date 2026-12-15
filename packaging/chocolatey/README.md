@@ -192,10 +192,10 @@ artifact of the run. It pushes nothing to Chocolatey. The script replaces
 every mention of the previous version in the nuspec and
 `tools/chocolateyinstall.ps1` (`<version>`, the `@v` in `<iconUrl>`, the
 tag in `<releaseNotes>` and `url64bit`) and swaps `checksum64` for the new
-release's. The same by hand, for example for v0.2.0:
+release's. The same by hand, for example for v0.2.1:
 
 ```sh
-python3 packaging/update-manifests.py v0.2.0
+python3 packaging/update-manifests.py v0.2.1
 git diff packaging/chocolatey
 ```
 
