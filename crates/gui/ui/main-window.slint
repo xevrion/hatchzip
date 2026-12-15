@@ -184,6 +184,7 @@ component EntryList inherits VerticalLayout {
             color: Theme.muted;
         }
     list := ListView {
+        min-height: root.row-height;
         for row[index] in root.entries: Rectangle {
             height: root.row-height;
             accessible-role: list-item;
@@ -916,7 +917,8 @@ export component MainWindow inherits Window {
                         x: 0;
                         y: -space-scroll.content-y + space-scroll.visible-height - self.height;
                         width: space-scroll.visible-width;
-                        height: 36px;
+                        // In a short panel a full-size fade would cover the verdict.
+                        height: min(36px, space-scroll.visible-height / 6);
                         // Solid for the last third, so a row the panel cuts is hidden,
                         // not drawn as faint half glyphs.
                         background: @linear-gradient(180deg, Palette.background.transparentize(100%) 0%, Palette.background.transparentize(35%) 40%, Palette.background 65%);
