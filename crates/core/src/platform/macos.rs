@@ -3,10 +3,13 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+pub use super::unix::RAR_HELD;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::decode_rar_path;
 pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
+#[cfg(feature = "rar")]
+pub(crate) use super::unix::rar_descriptor;
 
 pub use super::unix::{
     LINKS_COME_BACK, MAX_ALLOCATION_UNIT, SYMLINKS, Uncached, allocated_bytes, allocation_unit,
@@ -499,6 +502,34 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
             }
             _ => return Err(e),
         }
+    }
+}
+
+/// Asks for `len` bytes at `offset` to be read into the cache ahead of
+/// use, without waiting for them. The decoders of a batch read their units
+/// at once, each a few KiB at a time, and the system's own read-ahead does
+/// not follow that many places in one file: on a cold archive they waited
+/// on the disk for each read. A hint only, so a failure is ignored.
+pub fn read_ahead(file: &File, offset: u64, len: u64) {
+    // `ra_count` is an int, so the range goes in pieces.
+    const PIECE: u64 = 1 << 30;
+    let end = offset.saturating_add(len);
+    let mut at = offset;
+    while at < end {
+        let n = (end - at).min(PIECE);
+        let (Ok(ra_offset), Ok(ra_count)) = (libc::off_t::try_from(at), libc::c_int::try_from(n))
+        else {
+            return;
+        };
+        let advice = libc::radvisory {
+            ra_offset,
+            ra_count,
+        };
+        // SAFETY: F_RDADVISE reads the struct and keeps no pointer to it.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDADVISE, &advice) } == -1 {
+            return;
+        }
+        at += n;
     }
 }
 

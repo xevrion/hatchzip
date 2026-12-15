@@ -168,6 +168,9 @@ pub struct CheckSolidBlock {
     /// `null` unless there are restart points and the search reached the
     /// block's end: the widest gap may lie in a part that was not searched.
     pub max_restart_spacing_bytes: Option<u64>,
+    /// Whether that spacing is an upper bound from the archive's header
+    /// rather than a measure: a BCJ2 block's. `null` with the spacing.
+    pub max_restart_spacing_estimated: Option<bool>,
     pub no_restart_points_reason: Option<NoRestartPoints>,
 }
 
@@ -210,9 +213,15 @@ impl From<&BlockRestarts> for CheckSolidBlock {
     fn from(block: &BlockRestarts) -> Self {
         let (points, searched, spacing) = match block.restarts {
             Restarts::Mapped { points: 0, .. } => (Some(0), Some(block.unpacked), None),
-            Restarts::Mapped { points, widest } => {
-                (Some(points), Some(block.unpacked), Some(widest))
-            }
+            Restarts::Mapped {
+                points,
+                widest,
+                estimated,
+            } => (
+                Some(points),
+                Some(block.unpacked),
+                Some((widest, estimated)),
+            ),
             Restarts::Partial { points, output } => (Some(points), Some(output), None),
             Restarts::Unmapped(_) => (None, None, None),
         };
@@ -224,7 +233,8 @@ impl From<&BlockRestarts> for CheckSolidBlock {
             restart_points_complete: points
                 .map(|_| matches!(block.restarts, Restarts::Mapped { .. })),
             searched_uncompressed_size_bytes: searched,
-            max_restart_spacing_bytes: spacing,
+            max_restart_spacing_bytes: spacing.map(|(widest, _)| widest),
+            max_restart_spacing_estimated: spacing.map(|(_, estimated)| estimated),
             no_restart_points_reason: NoRestartPoints::of(&block.restarts),
         }
     }
@@ -233,6 +243,8 @@ impl From<&BlockRestarts> for CheckSolidBlock {
 #[derive(Serialize)]
 pub struct CheckSpacePlan {
     pub needed_bytes: u64,
+    pub in_place_needed_bytes: Option<u64>,
+    pub archive_kept_needed_bytes: Option<u64>,
     pub available_bytes: u64,
     pub reserved_bytes: u64,
     pub fits_in_place: Option<bool>,
@@ -403,7 +415,8 @@ mod tests {
         assert_eq!(
             block(Restarts::Mapped {
                 points: 3,
-                widest: 400
+                widest: 400,
+                estimated: false,
             }),
             json!({
                 "packed_size_bytes": 300,
@@ -413,6 +426,7 @@ mod tests {
                 "restart_points_complete": true,
                 "searched_uncompressed_size_bytes": 1000,
                 "max_restart_spacing_bytes": 400,
+                "max_restart_spacing_estimated": false,
                 "no_restart_points_reason": null,
             })
         );
@@ -420,7 +434,9 @@ mod tests {
         let none = block(Restarts::Mapped {
             points: 0,
             widest: 1000,
+            estimated: false,
         });
+        assert_eq!(none["max_restart_spacing_estimated"], Value::Null);
         assert_eq!(none["restart_points"], 0);
         assert_eq!(none["restart_points_complete"], true);
         assert_eq!(none["searched_uncompressed_size_bytes"], 1000);
@@ -547,6 +563,8 @@ mod tests {
         let entry = ListEntry::from_item(&item("a", Kind::File), false);
         let plan = CheckSpacePlan {
             needed_bytes: 0,
+            in_place_needed_bytes: None,
+            archive_kept_needed_bytes: None,
             available_bytes: 0,
             reserved_bytes: 0,
             fits_in_place: None,

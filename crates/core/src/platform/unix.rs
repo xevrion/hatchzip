@@ -6,9 +6,23 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+// `WCHAR` is `u32` on ARM Android, where the cast is a no-op, and `i32`
+// elsewhere.
 #[cfg(feature = "rar")]
+#[allow(clippy::unnecessary_cast)]
 pub(crate) fn decode_rar_path(name: &[unrar_ng_sys::WCHAR]) -> Option<String> {
     name.iter().map(|&c| char::from_u32(c as u32)).collect()
+}
+
+/// UnRAR reads a volume handed over open through its descriptor.
+pub const RAR_HELD: bool = true;
+
+/// The descriptor UnRAR takes over for a volume handed over open. UnRAR
+/// closes it.
+#[cfg(feature = "rar")]
+pub(crate) fn rar_descriptor(file: File) -> std::ffi::c_int {
+    use std::os::fd::IntoRawFd;
+    file.into_raw_fd()
 }
 
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {

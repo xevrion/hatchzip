@@ -343,6 +343,15 @@ private fun RunCard(run: UnfinishedRun, onContinue: () -> Unit, onRestore: () ->
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // Space given back is its own number: a kept archive, or a
+                    // solid block not cut yet, frees nothing while files come out.
+                    if (run.bytesFreed > 0) {
+                        Text(
+                            stringResource(R.string.progress_freed, formatBytes(run.bytesFreed, appLocale())),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
             LinearProgressIndicator(

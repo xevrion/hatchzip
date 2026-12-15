@@ -8,6 +8,7 @@ import dev.hatchzip.app.engine.SpacePlan
 import dev.hatchzip.app.engine.ErrorDetail
 import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.FakeEngine
+import dev.hatchzip.app.engine.Progress
 import dev.hatchzip.app.engine.RunId
 import dev.hatchzip.app.engine.RunState
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +94,7 @@ class QueueStoreTest {
                     skip = Skip(SkipReason.Stopped, EngineError(ErrorKind.Io, "Could not write", ErrorDetail.NoSpace(42))),
                 ),
                 QueueItem("content://docs/d.zip", "d.zip", true, ItemState.Skipped, skip = Skip(SkipReason.Refused, EngineError(ErrorKind.Refused, "links", ErrorDetail.MissingPart("d.z01")))),
+                QueueItem("content://docs/h.rar", "h.rar", true, ItemState.Skipped, skip = Skip(SkipReason.Refused, EngineError(ErrorKind.Refused, "goes on", ErrorDetail.NextVolume("h.r00")))),
                 QueueItem("content://docs/e.zip", "e.zip", true, ItemState.Skipped, skip = Skip(SkipReason.RefusedNames, detail = "a:b\nc|d")),
                 QueueItem("content://chat/f.zip", "f.zip", false, ItemState.Going, run = "run-3"),
                 QueueItem("content://docs/g.zip", "g.zip", true),
@@ -409,28 +411,121 @@ class QueueControllerTest {
     }
 
     /** Calls [onPlan] as an archive is planned, the moment a queue hands over to its next archive. */
-    private class Planning(private val inner: Engine) : Engine by inner {
+    private class Planning(val inner: Engine) : Engine by inner {
         var onPlan: () -> Unit = {}
         var onStart: () -> Unit = {}
         var onRelease: () -> Unit = {}
 
+        /** How long a cancelled run still reports itself running, as one winding down to its batch boundary does. */
+        var stopLagMillis = 0L
+        var clock: () -> Long = { 0 }
+        private val cancelledAt = mutableMapOf<RunId, Long>()
+
         override fun plan(archive: ArchiveHandle, outputDir: String, password: String?, otherVolume: Boolean): EngineResult<SpacePlan> {
-            onPlan()
+            val hook = onPlan
             onPlan = {}
+            hook()
             return inner.plan(archive, outputDir, password, otherVolume)
         }
 
         override fun start(archive: ArchiveHandle, outputDir: String, password: String?, outputTreeUri: String?, otherVolume: Boolean): EngineResult<RunId> {
-            onStart()
+            val hook = onStart
             onStart = {}
+            hook()
             return inner.start(archive, outputDir, password, outputTreeUri, otherVolume)
         }
 
         override fun release(archive: ArchiveHandle) {
-            onRelease()
+            val hook = onRelease
             onRelease = {}
+            hook()
             inner.release(archive)
         }
+
+        override fun cancel(run: RunId) {
+            cancelledAt[run] = clock()
+            inner.cancel(run)
+        }
+
+        override fun progress(run: RunId): Progress {
+            val p = inner.progress(run)
+            val at = cancelledAt[run] ?: return p
+            return if (p.state == RunState.Paused && clock() < at + stopLagMillis) p.copy(state = RunState.Running) else p
+        }
+    }
+
+    /** Something unexpected thrown while an archive is opened skips it with the reason; the queue goes on, not stuck. */
+    @Test
+    fun anErrorOpeningAnArchiveSkipsItAndTheQueueGoesOn() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine())
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onPlan = { throw IllegalStateException("the provider went away") }
+        app.queue.create(listOf(uri("a.zip"), uri("b.zip")))
+        app.queue.start()
+        settle()
+
+        val q = app.queue.state.value!!
+        assertEquals(listOf(ItemState.Skipped, ItemState.Extracted), q.items.map { it.state })
+        assertEquals(SkipReason.Refused, q.items[0].skip?.why)
+        assertTrue(q.items[0].skip?.detail.orEmpty().contains("the provider went away"))
+        assertTrue(q.finished)
+        assertFalse(app.queue.working.value)
+        assertEquals(descriptors.sizes.keys, descriptors.closed.toSet())
+        assertTrue(grants.held.isEmpty())
+    }
+
+    /**
+     * The queue's run started while a run of its own was adopted: it is
+     * cancelled, and the queue stays working (the service up) until it has
+     * stopped at its batch boundary. Continue, once the other run is done,
+     * goes on with that same run.
+     */
+    @Test
+    fun aRunCancelledForAnotherIsWaitedForThenContinued() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val engine = Planning(engine()).apply {
+            stopLagMillis = 1_000
+            clock = { dispatcher.scheduler.currentTime }
+        }
+        val app = app(grants, TestDocumentOpener(grants, descriptors), engine)
+        engine.onStart = {
+            descriptors.sizes[1] = 100 * MB
+            val other = (engine.inner.open(1, uri("other.zip"), "other.zip", false) as EngineResult.Ok).value
+            val run = (engine.inner.start(other.handle, "$PARENT/other") as EngineResult.Ok).value
+            app.runs.adopt(dev.hatchzip.app.ui.StartedRun(run, other.handle, "other.zip", uri("other.zip"), "$PARENT/other"))
+        }
+        app.queue.create(listOf(uri("a.zip")))
+        app.queue.start()
+        runCurrent()
+
+        // Cancelled, still winding down: the queue waits for it.
+        assertTrue(app.queue.working.value)
+        assertEquals(setOf("a.zip", "other.zip"), engine.listRuns().map { it.displayName }.toSet())
+        advanceTimeBy(500)
+        runCurrent()
+        assertTrue(app.queue.working.value)
+
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertFalse(app.queue.working.value)
+        val paused = app.queue.state.value!!
+        assertTrue(paused.waitingToContinue)
+        val run = paused.items[0].run!!
+        assertEquals(ItemState.Going, paused.items[0].state)
+
+        // The other run ends; Continue goes on with the queue's own run.
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertNull(app.runs.running)
+        app.queue.start()
+        settle()
+
+        val done = app.queue.state.value!!
+        assertEquals(listOf(ItemState.Extracted), done.items.map { it.state })
+        assertEquals(run, done.items[0].run)
+        assertTrue(engine.listRuns().isEmpty())
+        assertTrue(grants.held.isEmpty())
     }
 
     /**

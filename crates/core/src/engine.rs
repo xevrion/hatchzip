@@ -1717,24 +1717,35 @@ impl Job {
     /// Proves the password before anything is deleted: decrypts the smallest
     /// encrypted unit, which checks its CRC, up to a limit so a huge solid
     /// block doesn't stall. ZipCrypto accepts about one wrong password in 256
-    /// at first sight; reading the data catches those.
+    /// at first sight; decompressing the data catches those. Data that is
+    /// only decrypted, as a stored ZIP entry or a 7z block of AES and Copy,
+    /// decodes with any password, so there the first file is read to its
+    /// end, where its CRC tells.
     pub fn check_password(&self) -> Result<()> {
-        const ENOUGH: u64 = 64 * 1024 * 1024;
+        let enough = password_sample();
         let Some(unit) = self.smallest_encrypted() else {
             return Ok(());
         };
-        let left = match self.format.password_check() {
+        let (left, first_file) = match self.format.password_check() {
             PasswordCheck::Headers => return self.format.prove_password(),
-            PasswordCheck::Sample => ENOUGH,
+            PasswordCheck::Sample if self.format.sample_proves(unit) => (enough, false),
+            // Decrypted bytes alone prove nothing: a wrong password would
+            // pass, and the run would fail at the first checksum with the
+            // archive untouched but the password taken for right.
+            PasswordCheck::Sample => (u64::MAX, true),
             // A wrong password only shows in the checksum at the end, so a
             // sample would let it through and the run would fail later, after
             // the archive is partly gone.
-            PasswordCheck::WholeUnit => u64::MAX,
+            PasswordCheck::WholeUnit => (u64::MAX, false),
         };
-        self.format.settle_password(unit, ENOUGH);
+        // As far as the check itself decodes: a ZIP password that passes in
+        // two encodings is settled by decoding, and on the paths that read
+        // to a file's end that is the whole file.
+        self.format.settle_password(unit, left);
         let mut worker = self.format.worker(1)?;
         let mut sink = ProbeSink {
             left,
+            first_file,
             buf: vec![0; BUF_SIZE],
         };
         match worker.extract(self.decodable(unit), &mut sink) {
@@ -1758,11 +1769,20 @@ impl Job {
     /// file to prove the password, as for RAR 4: that file and its size, so
     /// a front end can say the check may take a while.
     pub fn slow_password_check(&self) -> Option<(&Path, u64)> {
-        if !self.encrypted() || self.format.password_check() != PasswordCheck::WholeUnit {
+        if !self.encrypted() {
             return None;
         }
         let unit = self.smallest_encrypted()?;
-        Some((unit.items.first()?.path.as_path(), unit.size()))
+        // What the check decodes: with --only, the entries picked.
+        let probed = self.decodable(unit);
+        match self.format.password_check() {
+            PasswordCheck::WholeUnit => Some((probed.items.first()?.path.as_path(), probed.size())),
+            PasswordCheck::Sample if !self.format.sample_proves(unit) => {
+                let file = probed.items.iter().find(|i| i.size > 0)?;
+                Some((file.path.as_path(), file.size))
+            }
+            _ => None,
+        }
     }
 
     /// What names a ZIP does not mark as UTF-8 were read as, if it has any.
@@ -2256,10 +2276,16 @@ impl Job {
             None => (p.files + p.links).saturating_add(more),
         } as i128;
         // Assumed punched already, as for a single streamed file. The
-        // unit's own bytes start at its start, not at the archive's.
-        let freed =
-            self.resumed(i)
-                .map_or(0, |r| (r.bit / 8).saturating_sub(self.units[i].start)) as i128;
+        // unit's own bytes start at its start, not at the archive's, and
+        // its punches where the stream says they may.
+        let floor = self
+            .solid_of(i)
+            .and_then(|s| s.punch_floor())
+            .unwrap_or(self.units[i].start)
+            .max(self.units[i].start);
+        let freed = self
+            .resumed(i)
+            .map_or(0, |r| (r.bit / 8).saturating_sub(floor)) as i128;
         let net = if reclaims {
             out_left - (span - freed)
         } else {
@@ -3853,6 +3879,10 @@ impl Run<'_> {
             // run's, so a batch there is never taken back: it stops as any
             // full disk does.
             let retry = end - next > 1 && !self.job.shared;
+            let lowest = batch.last().expect("batches are never empty").start;
+            self.job
+                .storage
+                .read_ahead(lowest, self.journal.committed_len);
             let extracted = match self.extract_batch(batch, &out) {
                 Err(e) if retry && is_disk_full(&e) && self.drop_batch(next, end, &out) => {
                     one_at_a_time = true;
@@ -4698,8 +4728,11 @@ impl Run<'_> {
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
-        let profile = match self.job.solid_of(i) {
-            Some(s) => s.profile().clone(),
+        let (profile, floor) = match self.job.solid_of(i) {
+            Some(s) => (
+                s.profile().clone(),
+                s.punch_floor().unwrap_or(unit).max(unit),
+            ),
             None => bail!("the archive is not a compressed stream"),
         };
         let mut left = match self.job.only {
@@ -4711,8 +4744,9 @@ impl Run<'_> {
         // This run hasn't punched anything yet. Its first punch starts at the
         // unit's start (0 for a compressed tar, which is the whole archive),
         // in case the last run stopped between journaling a point and
-        // punching up to it.
-        let mut punched = unit;
+        // punching up to it; or further in, where the stream says what lies
+        // before is freed only when the unit commits.
+        let mut punched = floor;
         let mut since_point = 0u64;
         let mut checked = 0u64;
         let mut open: Option<Open> = None;
@@ -5004,7 +5038,7 @@ impl Run<'_> {
                         &mut dirs,
                         out,
                         punching,
-                        &mut punched,
+                        (&mut punched, floor),
                         &written,
                         end,
                     ) {
@@ -5061,7 +5095,7 @@ impl Run<'_> {
         dirs: &mut HashSet<PathBuf>,
         out: &Path,
         punching: Option<Punch>,
-        punched: &mut u64,
+        (punched, floor): (&mut u64, u64),
         written: &[Written],
         unit_end: u64,
     ) -> Result<Option<Punch>> {
@@ -5101,7 +5135,8 @@ impl Run<'_> {
         read_back(written, self.checking(out), false)?;
 
         let byte = point.bit / 8;
-        let start = point.unit;
+        // Where the unit's punches may start: its start, or further in.
+        let start = floor;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
         self.note_held()?;
@@ -7371,7 +7406,17 @@ impl DiskSink<'_> {
 /// Reads at most `left` bytes, then stops the decoder with [`ProbeDone`].
 struct ProbeSink {
     left: u64,
+    /// Stop once the first file with data has been read to its end, which
+    /// is where its checksum is checked.
+    first_file: bool,
     buf: Vec<u8>,
+}
+
+/// How much of a unit [`Job::check_password`] decodes when decoding
+/// itself proves the password. Tests make it small with
+/// `HATCHZIP_PASSWORD_SAMPLE`.
+fn password_sample() -> u64 {
+    test_knob("HATCHZIP_PASSWORD_SAMPLE").map_or(64 * 1024 * 1024, u64::from)
 }
 
 #[derive(Debug)]
@@ -7386,10 +7431,15 @@ impl std::fmt::Display for ProbeDone {
 impl std::error::Error for ProbeDone {}
 
 impl Sink for ProbeSink {
-    fn item(&mut self, _item: &Item, data: &mut dyn Read) -> Result<()> {
+    fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
         loop {
             let n = data.read(&mut self.buf)?;
             if n == 0 {
+                // The read that ends a file is the one that fails when its
+                // checksum does not match, so getting here proves it.
+                if self.first_file && item.size > 0 {
+                    return Err(ProbeDone.into());
+                }
                 return Ok(());
             }
             self.left = self.left.saturating_sub(n as u64);
@@ -8363,6 +8413,76 @@ mod tests {
             crc: 0,
             stream: None,
         }
+    }
+
+    /// A format whose one unit is a stream that may free its bytes from
+    /// `floor` on, as a BCJ2 block whose MAIN stream is not its first does.
+    struct Floored {
+        stream: FloorStream,
+    }
+
+    struct FloorStream {
+        profile: archive::targz::Profile,
+        floor: Option<u64>,
+    }
+
+    impl archive::SolidStream for FloorStream {
+        fn profile(&self) -> &archive::targz::Profile {
+            &self.profile
+        }
+
+        fn walk(&self, _from: Option<&Resume>) -> Result<Box<dyn archive::SolidWalker>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn punch_floor(&self) -> Option<u64> {
+            self.floor
+        }
+    }
+
+    impl Format for Floored {
+        fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn solid_unit(&self, _unit: &Unit) -> Option<&dyn archive::SolidStream> {
+            Some(&self.stream)
+        }
+    }
+
+    /// A resumed stream's punches freed what lies between where they may
+    /// start and its point, not everything from the unit's start: with the
+    /// floor 30 bytes into the unit, 30 more bytes are still to be freed
+    /// when the unit commits, so the run ends 30 bytes better off than if
+    /// they had been freed already.
+    #[test]
+    fn a_resumed_stream_is_credited_from_its_punch_floor() {
+        let (dir, storage) = storage("punch-floor");
+        let net = |floor: Option<u64>| {
+            let format = Floored {
+                stream: FloorStream {
+                    profile: archive::targz::Profile {
+                        files: 4096,
+                        ..Default::default()
+                    },
+                    floor,
+                },
+            };
+            let opened = Opened {
+                name: "test",
+                format: Box::new(format),
+                units: vec![unit(0, "a", 4000)],
+                tail_start: 64,
+            };
+            let mut job = Job::build(storage.clone(), opened, 64).unwrap();
+            job.resume = Some(point(0, 40 * 8));
+            let profile = job.solid_of(0).unwrap().profile().clone();
+            job.solid_cost(0, &profile, 64, true, 4096).1
+        };
+        assert_eq!(net(Some(30)) - net(None), -30);
+        // A floor before the unit's start is the unit's start.
+        assert_eq!(net(Some(0)), net(None));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A unit's bytes end where the unit extracted before it begins, and the

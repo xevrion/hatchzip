@@ -11,6 +11,11 @@
 //! filter after it needs its few bytes of state at the point, which the
 //! point saves in its `window`.
 //!
+//! A BCJ2 block's LZMA2 stream is its MAIN stream (`sevenz_bcj2`): its
+//! points are MAIN's, and BCJ2's other streams (RC, CALL, JUMP) are read on
+//! from their starts, never freed until the block is, and read again on a
+//! resume as far as the point says, which they must do as they did before.
+//!
 //! LZMA2's output reaches a point before the filter's does: the filter may
 //! hold the last bytes before it back until it sees what follows. So with a
 //! filter the packed bytes are checked, and the filter's state saved, when
@@ -19,12 +24,15 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use lzma_rust2::Lzma2Reader;
 
+use lzma_rust2::LzmaReader;
+
 use super::lzma2;
+use super::sevenz_bcj2::{self, Bcj2};
 use super::sevenz_filter::{self, Decoder};
 use super::targz::{BUF, CodecKind, Event, Profile, StreamPoint, TarAt};
 use super::{Item, Kind, SolidWalker, WrongChecksum};
@@ -43,6 +51,38 @@ pub(super) struct File {
     pub crc: Option<u32>,
 }
 
+/// Bytes of the archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Span {
+    pub start: u64,
+    pub len: u64,
+}
+
+/// An LZMA stream that feeds BCJ2: its packed bytes, what it decodes to,
+/// and its coder's properties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct LzmaSide {
+    pub span: Span,
+    pub unpack: u64,
+    pub props: u8,
+    pub dict: u32,
+}
+
+/// The streams of a BCJ2 block besides MAIN, which is the block's LZMA2
+/// stream (`Block::start` and `len`). Its restart points are MAIN's, and
+/// offsets in MAIN are not offsets in the output: every target BCJ2 puts
+/// back adds four bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Bcj2Layout {
+    /// What BCJ2 decodes to: the files' sizes added up.
+    pub size: u64,
+    /// What MAIN decodes to.
+    pub main_output: u64,
+    pub rc: Span,
+    pub call: LzmaSide,
+    pub jump: LzmaSide,
+}
+
 /// What the walk needs to know about a block.
 #[derive(Clone)]
 pub(super) struct Block {
@@ -55,6 +95,8 @@ pub(super) struct Block {
     pub dict: u32,
     /// The filter LZMA2's output goes through, if any.
     pub filter: Option<sevenz_filter::Kind>,
+    /// For a BCJ2 block, its other streams. `points` are then MAIN's.
+    pub bcj2: Option<Bcj2Layout>,
     /// The stream's restart points, from [`lzma2::map`].
     pub points: Vec<lzma2::Point>,
     pub files: Vec<File>,
@@ -117,6 +159,83 @@ impl Block {
         p.gap = p.gap.max(disk - last);
         p.files = disk;
         p.links = links;
+        p
+    }
+}
+
+impl Block {
+    /// What [`profile`](Self::profile) gives, for a BCJ2 block, as upper
+    /// bounds worked out from the header alone: a point lies at an offset in
+    /// MAIN, and its output is that plus the targets BCJ2 put back before
+    /// it, which only decoding says exactly. Those are at least what they
+    /// were at the point the walk starts from (`from`: MAIN's point and its
+    /// output), and at most all of CALL and JUMP (`targets`). The files
+    /// written up to a point are counted at the most they can be, and a gap
+    /// from the least the point before can be to the most the next can be,
+    /// so the space check never counts on more freeing than a walk would
+    /// do. A point that could lie inside a link's target is left out of the
+    /// gaps, as the walk passes such a point over.
+    pub(super) fn profile_bound(&self, from: Option<(lzma2::Point, u64)>, targets: u64) -> Profile {
+        let (start, from_out) = from.unwrap_or((
+            lzma2::Point {
+                packed: 0,
+                output: 0,
+            },
+            0,
+        ));
+        let done = from_out.saturating_sub(start.output);
+        let pad = |n: u64| n.next_multiple_of(4096) - n;
+        // Each regular file's output range, and the targets of links.
+        let mut spans = Vec::new();
+        let mut inside_links = Vec::new();
+        let (mut begins, mut links) = (0u64, 0u64);
+        for f in &self.files {
+            let (b, e) = (begins, begins + f.item.size);
+            begins = e;
+            // Done before the point the walk starts from, as for `profile`.
+            if b < from_out && e <= from_out {
+                continue;
+            }
+            match f.item.kind {
+                Kind::File => spans.push((b, e, f.item.size)),
+                _ => {
+                    links += f.item.size + pad(f.item.size);
+                    if e > b {
+                        inside_links.push((b, e));
+                    }
+                }
+            }
+        }
+        // What the files written up to output offset `o` take, counted from
+        // where the walk starts.
+        let disk = |o: u64| -> u64 {
+            spans
+                .iter()
+                .map(|&(b, e, size)| {
+                    let written = o.min(e).saturating_sub(b.max(from_out));
+                    written + if o >= e { pad(size) } else { 0 }
+                })
+                .sum()
+        };
+        let total = self.output;
+        let mut p = Profile {
+            files: disk(total),
+            links,
+            ..Profile::default()
+        };
+        let mut prev_low = from_out;
+        for q in self.points.iter().filter(|q| q.output > start.output) {
+            let low = (q.output + done).min(total);
+            let high = (q.output + targets).min(total).max(low);
+            let consumed = q.packed - start.packed;
+            p.lead = p.lead.max(disk(high) as i128 - consumed as i128);
+            let maybe_passed = inside_links.iter().any(|&(b, e)| low < e && high > b);
+            if !maybe_passed {
+                p.gap = p.gap.max(disk(high).saturating_sub(disk(prev_low)));
+                prev_low = low;
+            }
+        }
+        p.gap = p.gap.max(p.files.saturating_sub(disk(prev_low)));
         p
     }
 }
@@ -276,6 +395,43 @@ impl std::fmt::Display for WrongLength {
 
 impl std::error::Error for WrongLength {}
 
+/// What a walk measures as it goes, as `walk_scan` counts it for a
+/// compressed tar but with packed bytes counted from `began`, where the walk
+/// started and the first punch would start: the files in 4 KiB blocks, the
+/// links at their targets' size, and at every point it hands out, how far
+/// the files run ahead of the packed bytes before it.
+struct Meter {
+    began: u64,
+    p: Profile,
+    out: u64,
+    last: u64,
+}
+
+impl Meter {
+    fn new(began: u64) -> Self {
+        Self {
+            began,
+            p: Profile::default(),
+            out: 0,
+            last: 0,
+        }
+    }
+
+    fn point(&mut self, byte: u64) {
+        let consumed = byte.saturating_sub(self.began);
+        self.p.lead = self.p.lead.max(self.out as i128 - consumed as i128);
+        self.p.gap = self.p.gap.max(self.out - self.last);
+        self.last = self.out;
+    }
+
+    fn finish(&self) -> Profile {
+        let mut p = self.p.clone();
+        p.gap = p.gap.max(self.out - self.last);
+        p.files = self.out;
+        p
+    }
+}
+
 pub(super) struct Walker<R: Read> {
     decoder: Lzma2Reader<io::Take<Tally<R>>>,
     /// Where the walk began in the archive, and what it read up to each
@@ -306,6 +462,179 @@ pub(super) struct Walker<R: Read> {
     state: Vec<u8>,
     ended: bool,
     filter: Option<Filter>,
+    bcj2: Option<Bcj2Source<R>>,
+    /// What the walk measures, and where it leaves that once it ends.
+    meter: Option<(Meter, Arc<OnceLock<Profile>>)>,
+}
+
+/// A side stream of a BCJ2 block as BCJ2 reads it: how much of it, with a
+/// CRC-32 of all of that and of what was read since the last point.
+struct Counted<R> {
+    inner: R,
+    pos: u64,
+    all: crc32fast::Hasher,
+    since: crc32fast::Hasher,
+}
+
+impl<R: Read> Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.pos += n as u64;
+        self.all.update(&buf[..n]);
+        self.since.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl<R> Counted<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            pos: 0,
+            all: crc32fast::Hasher::new(),
+            since: crc32fast::Hasher::new(),
+        }
+    }
+
+    /// Where it stands, and the CRC-32 of everything read: what a point
+    /// saves, and what a resumed walk reads again and checks.
+    fn mark(&self) -> (u64, u32) {
+        (self.pos, self.all.clone().finalize())
+    }
+}
+
+/// A BCJ2 block's decoder and its streams other than MAIN, which the walk's
+/// LZMA2 decoder reads.
+struct Bcj2Source<R: Read> {
+    layout: Bcj2Layout,
+    decoder: Bcj2,
+    rc: Counted<io::Take<R>>,
+    call: Counted<LzmaReader<io::Take<R>>>,
+    jump: Counted<LzmaReader<io::Take<R>>>,
+    /// Offset in MAIN of the next byte decoded.
+    fed: u64,
+    /// The next of the block's points (in MAIN) MAIN has to reach.
+    next: usize,
+    /// Points MAIN has reached, checked there, each with the output offset
+    /// BCJ2 had reached and the state to save, waiting for the walk's
+    /// output to reach them.
+    reached: VecDeque<(lzma2::Point, u64, Vec<u8>)>,
+    /// Output made and not yet handed out, from `taken` on.
+    out: Vec<u8>,
+    taken: usize,
+    /// Output offset of `out[taken]`, and of the end of `out`.
+    handed: u64,
+    made: u64,
+    input: Vec<u8>,
+    ended: bool,
+}
+
+/// The first byte of a BCJ2 point's `window`.
+const BCJ2_TAG: u8 = 0xB2;
+const BCJ2_WINDOW: usize = 1 + 8 + 8 + sevenz_bcj2::STATE_LEN + 3 * 12;
+
+/// A BCJ2 point's `window`: where it lies in MAIN and in the output, the
+/// decoder's state, and where RC, CALL and JUMP stand with the CRC-32 of
+/// what was read of each.
+struct Bcj2Point {
+    main: u64,
+    output: u64,
+    state: Vec<u8>,
+    sides: [(u64, u32); 3],
+}
+
+impl Bcj2Point {
+    fn encode(&self) -> Vec<u8> {
+        let mut w = Vec::with_capacity(BCJ2_WINDOW);
+        w.push(BCJ2_TAG);
+        w.extend_from_slice(&self.main.to_le_bytes());
+        w.extend_from_slice(&self.output.to_le_bytes());
+        w.extend_from_slice(&self.state);
+        for (pos, crc) in self.sides {
+            w.extend_from_slice(&pos.to_le_bytes());
+            w.extend_from_slice(&crc.to_le_bytes());
+        }
+        w
+    }
+
+    fn decode(w: &[u8]) -> Option<Self> {
+        if w.len() != BCJ2_WINDOW || w[0] != BCJ2_TAG {
+            return None;
+        }
+        let u64_at = |i: usize| u64::from_le_bytes(w[i..i + 8].try_into().expect("8 bytes"));
+        let sides_at = 17 + sevenz_bcj2::STATE_LEN;
+        let side = |k: usize| {
+            let i = sides_at + 12 * k;
+            (
+                u64_at(i),
+                u32::from_le_bytes(w[i + 8..i + 12].try_into().expect("4 bytes")),
+            )
+        };
+        Some(Self {
+            main: u64_at(1),
+            output: u64_at(9),
+            state: w[17..sides_at].to_vec(),
+            sides: [side(0), side(1), side(2)],
+        })
+    }
+}
+
+/// RC, CALL and JUMP, as a BCJ2 block's decoder reads them.
+type Sides<R> = (
+    Counted<io::Take<R>>,
+    Counted<LzmaReader<io::Take<R>>>,
+    Counted<LzmaReader<io::Take<R>>>,
+);
+
+/// Opens a BCJ2 block's side streams from their starts and, for a resumed
+/// walk, reads each as far as the point says, checking it reads as it did.
+fn open_sides<R: Read + Seek>(
+    sides: [R; 3],
+    layout: &Bcj2Layout,
+    point: Option<&Bcj2Point>,
+) -> Result<Sides<R>> {
+    let [mut rc, call, jump] = sides;
+    rc.seek(SeekFrom::Start(layout.rc.start))
+        .context("reading the 7z block")?;
+    let mut rc = Counted::new(rc.take(layout.rc.len));
+    // A resumed walk reads these streams a second time: one that no longer
+    // decodes as far as the point says has changed since.
+    let changed = |e: anyhow::Error| match point {
+        Some(_) => anyhow::Error::new(ReadChanged),
+        None => e,
+    };
+    let lzma = |mut r: R, side: &LzmaSide| -> Result<Counted<LzmaReader<io::Take<R>>>> {
+        r.seek(SeekFrom::Start(side.span.start))
+            .context("reading the 7z block")?;
+        // An LZMA stream reaches back no further than it reaches forward.
+        let dict = side
+            .dict
+            .min(u32::try_from(side.unpack.max(4096)).unwrap_or(u32::MAX));
+        let reader =
+            LzmaReader::new_with_props(r.take(side.span.len), side.unpack, side.props, dict, None)
+                .context("decoding a 7z block")?;
+        Ok(Counted::new(reader))
+    };
+    let mut call = lzma(call, &layout.call).map_err(changed)?;
+    let mut jump = lzma(jump, &layout.jump).map_err(changed)?;
+    if let Some(p) = point {
+        let skip = |r: &mut dyn Read, n: u64| -> Result<()> {
+            match io::copy(&mut r.take(n), &mut io::sink()) {
+                Ok(copied) if copied == n => Ok(()),
+                _ => Err(anyhow::Error::new(ReadChanged)),
+            }
+        };
+        skip(&mut rc, p.sides[0].0)?;
+        skip(&mut call, p.sides[1].0)?;
+        skip(&mut jump, p.sides[2].0)?;
+        if [rc.mark(), call.mark(), jump.mark()] != p.sides {
+            return Err(anyhow::Error::new(ReadChanged));
+        }
+        rc.since = crc32fast::Hasher::new();
+        call.since = crc32fast::Hasher::new();
+        jump.since = crc32fast::Hasher::new();
+    }
+    Ok((rc, call, jump))
 }
 
 /// A block's filter, and where the LZMA2 output it is given stands.
@@ -370,7 +699,20 @@ impl<R: Read + Seek> Walker<R> {
     /// Decodes `block` from its start, or from the point `from` names. A
     /// resume point that does not match the block is refused before
     /// anything is read.
-    pub(super) fn new(mut reader: R, block: Block, from: Option<&Resume>) -> Result<Self> {
+    #[cfg(test)]
+    pub(super) fn new(reader: R, block: Block, from: Option<&Resume>) -> Result<Self> {
+        Self::with_sides(reader, None, block, from)
+    }
+
+    /// [`new`](Self::new) for any block, a BCJ2 one included, whose CALL,
+    /// JUMP and RC streams `sides` reads: a reader each, as they are read
+    /// side by side.
+    pub(super) fn with_sides(
+        mut reader: R,
+        sides: Option<[R; 3]>,
+        block: Block,
+        from: Option<&Resume>,
+    ) -> Result<Self> {
         let mut starts = Vec::with_capacity(block.files.len());
         let mut total = 0u64;
         for f in &block.files {
@@ -384,15 +726,29 @@ impl<R: Read + Seek> Walker<R> {
         }
 
         let (mut packed, mut out, mut next_file) = (0, 0, 0);
+        // Where the walk begins in the LZMA2 stream's output: the block's
+        // output for any block but BCJ2's, whose LZMA2 stream is MAIN.
+        let mut main = 0;
         let mut resumed = None;
+        let bcj2_point = match (from, &block.bcj2) {
+            (Some(r), Some(_)) => {
+                let p = Bcj2Point::decode(&point_of(r)?.window).ok_or_else(mismatch)?;
+                if p.output != point_of(r)?.tar_pos {
+                    return Err(mismatch());
+                }
+                Some(p)
+            }
+            _ => None,
+        };
         if let Some(r) = from {
             let s = point_of(r)?;
+            main = bcj2_point.as_ref().map_or(s.tar_pos, |p| p.main);
             packed = (r.bit / 8).checked_sub(block.start).ok_or_else(mismatch)?;
             if r.bit % 8 != 0
                 || !block
                     .points
                     .iter()
-                    .any(|p| p.packed == packed && p.output == s.tar_pos)
+                    .any(|p| p.packed == packed && p.output == main)
             {
                 return Err(mismatch());
             }
@@ -402,13 +758,50 @@ impl<R: Read + Seek> Walker<R> {
                 resumed = Some((r.written, r.crc));
             }
         }
-        let next_point = block.points.partition_point(|p| p.output <= out);
+        let next_point = block.points.partition_point(|p| p.output <= main);
         let window = match from {
             Some(r) => &point_of(r)?.window[..],
             None => &[],
         };
+        let bcj2 = match (&block.bcj2, sides) {
+            (None, _) => None,
+            (Some(_), None) => bail!("a BCJ2 block is walked with its other streams"),
+            (Some(layout), Some(sides)) => {
+                if block.filter.is_some() || layout.size != block.output {
+                    bail!("this 7z archive's header is inconsistent");
+                }
+                let (rc, call, jump) = open_sides(sides, layout, bcj2_point.as_ref())?;
+                let mut rc = rc;
+                let decoder = match &bcj2_point {
+                    Some(p) => {
+                        let d = Bcj2::resume(&p.state).map_err(|_| mismatch())?;
+                        if d.ip() != p.output as u32 {
+                            return Err(mismatch());
+                        }
+                        d
+                    }
+                    None => Bcj2::new(&mut rc).context("decoding a 7z block")?,
+                };
+                Some(Bcj2Source {
+                    layout: layout.clone(),
+                    decoder,
+                    rc,
+                    call,
+                    jump,
+                    fed: main,
+                    next: next_point,
+                    reached: VecDeque::new(),
+                    out: Vec::new(),
+                    taken: 0,
+                    handed: out,
+                    made: out,
+                    input: vec![0; BUF],
+                    ended: false,
+                })
+            }
+        };
         let filter = match block.filter {
-            None if !window.is_empty() => return Err(mismatch()),
+            None if !window.is_empty() && bcj2.is_none() => return Err(mismatch()),
             None => None,
             Some(kind) => Some(Filter {
                 decoder: match from {
@@ -439,7 +832,7 @@ impl<R: Read + Seek> Walker<R> {
             // dictionary.
             chunks: Chunks {
                 next: began,
-                next_out: out,
+                next_out: main,
                 header: [0; 6],
                 have: 0,
             },
@@ -466,6 +859,8 @@ impl<R: Read + Seek> Walker<R> {
             state: Vec::new(),
             ended: false,
             filter,
+            bcj2,
+            meter: None,
         })
     }
 
@@ -473,6 +868,14 @@ impl<R: Read + Seek> Walker<R> {
     /// for a later walk from the same place to be checked against.
     pub(super) fn recording(mut self, store: Arc<Mutex<Option<Sums>>>) -> Self {
         self.store = Some(store);
+        self
+    }
+
+    /// A walk that measures the profile of what it walks, with packed bytes
+    /// counted from `began`, and leaves it in `sink` once it reaches the
+    /// end: see [`Meter`].
+    pub(super) fn measuring(mut self, sink: Arc<OnceLock<Profile>>, began: u64) -> Self {
+        self.meter = Some((Meter::new(began), sink));
         self
     }
 
@@ -485,6 +888,18 @@ impl<R: Read + Seek> Walker<R> {
 
     /// Whether a restart point lies exactly here, and if so, takes it.
     fn point_here(&mut self) -> Result<bool> {
+        // A BCJ2 point is where the output reached when MAIN reached it.
+        if let Some(b) = &mut self.bcj2 {
+            match b.reached.front() {
+                Some((_, output, _)) if *output == self.out => {
+                    let (p, _, state) = b.reached.pop_front().expect("checked above");
+                    self.at = Some(p);
+                    self.state = state;
+                    return Ok(true);
+                }
+                _ => return Ok(false),
+            }
+        }
         while self
             .block
             .points
@@ -528,6 +943,9 @@ impl<R: Read + Seek> Walker<R> {
     /// ready: LZMA2's, through the filter if the block has one. Zero once
     /// the block ends.
     fn read_out(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.bcj2.is_some() {
+            return self.read_bcj2(buf);
+        }
         let Some(f) = self.filter.as_mut() else {
             return self.decoder.read(buf).context("decoding a 7z block");
         };
@@ -581,9 +999,105 @@ impl<R: Read + Seek> Walker<R> {
         }
     }
 
+    /// [`read_out`](Self::read_out) for a BCJ2 block: never past the next
+    /// point MAIN has reached, so the walk can stop there.
+    fn read_bcj2(&mut self, buf: &mut [u8]) -> Result<usize> {
+        let b = self.bcj2.as_mut().expect("a BCJ2 block");
+        loop {
+            // Points the walk read past without stopping: inside a link's
+            // target.
+            while b.reached.front().is_some_and(|(_, o, _)| *o <= b.handed) {
+                b.reached.pop_front();
+            }
+            let ready = b.out.len() - b.taken;
+            let cap = b
+                .reached
+                .front()
+                .map_or(usize::MAX, |(_, o, _)| clamp(o - b.handed));
+            let n = buf.len().min(ready).min(cap);
+            if n > 0 || buf.is_empty() {
+                buf[..n].copy_from_slice(&b.out[b.taken..b.taken + n]);
+                b.taken += n;
+                b.handed += n as u64;
+                return Ok(n);
+            }
+            if b.ended {
+                return Ok(0);
+            }
+            b.out.drain(..b.taken);
+            b.taken = 0;
+            let want = match self.block.points.get(b.next) {
+                Some(p) => clamp(p.output - b.fed).min(b.input.len()),
+                None => b.input.len(),
+            };
+            let got = self
+                .decoder
+                .read(&mut b.input[..want])
+                .context("decoding a 7z block")?;
+            if got == 0 {
+                // MAIN is over: so must the output be, and CALL and JUMP,
+                // and the range coder must end where its encoder left it.
+                if b.made != b.layout.size {
+                    return Err(WrongLength("the 7z block ends before its files do").into());
+                }
+                if !b.decoder.ended_cleanly()
+                    || b.fed != b.layout.main_output
+                    || b.rc.pos != b.layout.rc.len
+                    || b.call.pos != b.layout.call.unpack
+                    || b.jump.pos != b.layout.jump.unpack
+                {
+                    return Err(anyhow!("the BCJ2 data is damaged")).context("decoding a 7z block");
+                }
+                b.ended = true;
+                continue;
+            }
+            for &byte in &b.input[..got] {
+                b.decoder
+                    .byte(byte, &mut b.rc, &mut b.call, &mut b.jump, &mut b.out)
+                    .context("decoding a 7z block")?;
+            }
+            b.made = b.handed + b.out.len() as u64;
+            if b.made > b.layout.size {
+                return Err(WrongLength("the 7z block holds more than its files").into());
+            }
+            b.fed += got as u64;
+            while let Some(&p) = self.block.points.get(b.next).filter(|p| p.output <= b.fed) {
+                b.next += 1;
+                if p.output < b.fed {
+                    continue;
+                }
+                // What was read of the other streams since the last point
+                // is held to the checking walk with MAIN's packed bytes.
+                let tally = self.decoder.inner_mut().get_mut();
+                for side in [
+                    std::mem::take(&mut b.rc.since),
+                    std::mem::take(&mut b.call.since),
+                    std::mem::take(&mut b.jump.since),
+                ] {
+                    tally.crc.update(&side.finalize().to_le_bytes());
+                }
+                reach(
+                    &mut self.decoder,
+                    self.block.start,
+                    p,
+                    &mut self.sums,
+                    self.expect.as_deref(),
+                    &mut self.expected,
+                )?;
+                let point = Bcj2Point {
+                    main: p.output,
+                    output: b.made,
+                    state: b.decoder.state(),
+                    sides: [b.rc.mark(), b.call.mark(), b.jump.mark()],
+                };
+                b.reached.push_back((p, b.made, point.encode()));
+            }
+        }
+    }
+
     /// Exactly `buf.len()` bytes of the block's output.
     fn read_exact_out(&mut self, buf: &mut [u8]) -> Result<()> {
-        if self.filter.is_none() {
+        if self.filter.is_none() && self.bcj2.is_none() {
             return self.decoder.read_exact(buf).context("decoding a 7z block");
         }
         let mut got = 0;
@@ -608,14 +1122,20 @@ impl<R: Read + Seek> Walker<R> {
                     return Err(anyhow::Error::new(WrongChecksum))
                         .with_context(|| format!("checking '{}'", file.item.path.display()));
                 }
+                if let Some((m, _)) = &mut self.meter {
+                    m.out += file.item.size.next_multiple_of(4096) - file.item.size;
+                }
                 return Ok(Event::FileEnd);
             }
             if self.point_here()? {
+                self.meter_point();
                 return Ok(Event::Point);
             }
             let open = self.open.as_mut().expect("checked above");
             let mut n = max.min(self.buf.len()).min(clamp(open.left));
-            if let Some(p) = self.block.points.get(self.next_point) {
+            if let Some(p) = self.block.points.get(self.next_point)
+                && self.bcj2.is_none()
+            {
                 n = n.min(clamp(p.output - self.out));
             }
             let mut buf = std::mem::take(&mut self.buf);
@@ -629,6 +1149,9 @@ impl<R: Read + Seek> Walker<R> {
             open.crc.update(&self.buf[..n]);
             open.left -= n as u64;
             self.out += n as u64;
+            if let Some((m, _)) = &mut self.meter {
+                m.out += n as u64;
+            }
             return Ok(Event::Data(&self.buf[..n]));
         }
 
@@ -642,10 +1165,16 @@ impl<R: Read + Seek> Walker<R> {
                 if let Some(store) = &self.store {
                     *store.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.sums.clone());
                 }
+                if let Some((m, sink)) = &self.meter {
+                    // Only the first walk to the end sets it; a later one
+                    // from the same place measures the same.
+                    let _ = sink.set(m.finish());
+                }
             }
             return Ok(Event::End);
         }
         if self.point_here()? {
+            self.meter_point();
             return Ok(Event::Point);
         }
         let index = self.next_file;
@@ -676,6 +1205,9 @@ impl<R: Read + Seek> Walker<R> {
                 let mut target = vec![0; item.size as usize];
                 self.read_exact_out(&mut target)?;
                 self.out += item.size;
+                if let Some((m, _)) = &mut self.meter {
+                    m.p.links += item.size.next_multiple_of(4096);
+                }
                 let crc = self.block.files[index].crc;
                 if crc.is_some_and(|crc| crc != crc32fast::hash(&target)) {
                     return Err(anyhow::Error::new(WrongChecksum))
@@ -697,6 +1229,14 @@ impl<R: Read + Seek> Walker<R> {
                     done: 0,
                 })
             }
+        }
+    }
+
+    /// Counts the point just taken in what the walk measures.
+    fn meter_point(&mut self) {
+        let byte = self.point_byte();
+        if let (Some((m, _)), Some(byte)) = (&mut self.meter, byte) {
+            m.point(byte);
         }
     }
 
@@ -744,7 +1284,7 @@ impl<R: Read + Seek> Walker<R> {
                 block: 0,
                 level: None,
                 combined_crc: None,
-                tar_pos: p.output,
+                tar_pos: self.out,
                 at,
             })),
         })
@@ -805,29 +1345,48 @@ pub(super) fn first_left<'a>(
     Err(mismatch())
 }
 
-/// What a walk measures, as `walk_scan` counts it for a compressed tar but
-/// with packed bytes counted from `began`, where the walk started: for
-/// tests to check [`Block::profile`] against the walk's own events.
+/// What a walk measures to its end, as `walk_scan` counts it for a
+/// compressed tar but with packed bytes counted from `began`, where the
+/// walk started and the first punch would start, as a checking walk's
+/// [`Meter`] measures it: for tests to check [`Block::profile`] and
+/// [`Block::profile_bound`] against.
 #[cfg(test)]
-pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u64, i128, u64) {
-    let mut p = Profile::default();
-    let (mut out, mut last, mut size) = (0u64, 0u64, 0u64);
+pub(super) fn profile_of(w: &mut dyn SolidWalker, began: u64) -> Result<Profile> {
+    let mut m = Meter::new(began);
+    let mut size = 0u64;
     loop {
-        match w.next(70_000).unwrap() {
+        match w.next(BUF)? {
             Event::Entry { item, .. } if item.kind == Kind::File => size = item.size,
-            Event::Entry { item, .. } => p.links += item.size.next_multiple_of(4096),
-            Event::Data(d) => out += d.len() as u64,
-            Event::FileEnd => out += size.next_multiple_of(4096) - size,
+            Event::Entry { item, .. } => m.p.links += item.size.next_multiple_of(4096),
+            Event::Data(d) => m.out += d.len() as u64,
+            Event::FileEnd => m.out += size.next_multiple_of(4096) - size,
             Event::Point => {
-                let consumed = w.point_byte().unwrap() - began;
-                p.lead = p.lead.max(out as i128 - consumed as i128);
-                p.gap = p.gap.max(out - last);
-                last = out;
+                let byte = w
+                    .point_byte()
+                    .ok_or_else(|| anyhow!("the 7z block's walk stopped outside a point"))?;
+                m.point(byte);
             }
-            Event::End => break,
+            Event::End => return Ok(m.finish()),
         }
     }
-    (out, p.links, p.lead, p.gap.max(out - last))
+}
+
+/// [`profile_of`] as the tests compare it.
+#[cfg(test)]
+pub(super) fn measure<R: Read + Seek>(w: &mut Walker<R>, began: u64) -> (u64, u64, i128, u64) {
+    profile_of(w, began).unwrap().key()
+}
+
+/// Where in a block's LZMA2 stream the resume point `r` lies: its output
+/// offset, or for a BCJ2 block (`bcj2`), the offset in MAIN its `window`
+/// records. `None` if a BCJ2 point's window does not read as one.
+pub(super) fn lzma2_offset(r: &Resume, bcj2: bool) -> Option<u64> {
+    let s = point_of(r).ok()?;
+    if !bcj2 {
+        return Some(s.tar_pos);
+    }
+    let p = Bcj2Point::decode(&s.window)?;
+    (p.output == s.tar_pos && Bcj2::resume(&p.state).is_ok()).then_some(p.main)
 }
 
 #[cfg(test)]
@@ -916,6 +1475,7 @@ mod tests {
             output: 3000,
             dict: 4096,
             filter: None,
+            bcj2: None,
             points,
             files,
         };

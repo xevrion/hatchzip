@@ -8,8 +8,10 @@
 //! UDF 2.50 metadata partition maps them through its metadata file. Virtual
 //! partitions, written on CD-R a session at a time, are refused.
 //!
-//! Restore marks the identifier records of files already extracted deleted,
-//! as an editor deleting them would, and corrects their checksums.
+//! Restore takes the identifier records of files already extracted out of
+//! their folders and rewrites what describes each folder to match. Marking
+//! them deleted would be enough for 7-Zip 23.01 and later, but older
+//! readers ignore the mark and list files whose data is gone.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -29,45 +31,203 @@ const MOST_EXTENTS: usize = 1_000_000;
 /// For all files together, so a damaged image can't take all memory.
 const MOST_ALL_EXTENTS: usize = 4_000_000;
 
-/// A file identifier record as it lies in the image, for restore to mark it
-/// deleted: its bytes and where each of them is.
-#[derive(Clone, Debug)]
+/// A file identifier record, for restore to find it again: its folder in
+/// [`Folders`] and where it starts in the folder's data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Fid {
-    bytes: Vec<u8>,
-    at: Vec<u64>,
-    /// The folder's file entry, when the record lies inside it: its CRC
-    /// covers the record, so it needs [`reseal`] once records change.
-    pub(crate) entry: Option<u64>,
+    folder: usize,
+    off: usize,
 }
 
-impl Fid {
-    /// The bytes that change when the record is marked deleted: the
-    /// characteristics, the body's CRC and the tag's checksum.
-    pub(crate) fn deleted(&self) -> Vec<(u64, Vec<u8>)> {
-        let mut b = self.bytes.clone();
-        b[18] |= 0x04;
-        let crc_len = u16::from_le_bytes([b[10], b[11]]) as usize;
-        let body = &b[16..(16 + crc_len).min(b.len())];
-        let crc = crc_itu(body).to_le_bytes();
-        b[8] = crc[0];
-        b[9] = crc[1];
-        b[4] = tag_checksum(&b);
-        [4, 8, 9, 18]
-            .into_iter()
-            .map(|i| (self.at[i], vec![b[i]]))
-            .collect()
+/// Every folder of the tree, for restore.
+pub(crate) type Folders = Vec<Folder>;
+
+/// What restore needs to rewrite a folder: where its entry and data lie.
+pub(crate) struct Folder {
+    /// Where its file entry lies.
+    entry: u64,
+    /// Where each stretch of its data lies, and the block number each
+    /// stretch starts at, which a record's tag names. `None` when the
+    /// records lie in the entry itself and name the entry's block.
+    map: Stretches,
+    blocks: Option<Vec<u32>>,
+    /// The allocation descriptors giving its data, in order.
+    ads: Vec<Ad>,
+    /// Blocks recorded by descriptors past its data, which a cut frees.
+    beyond: u64,
+    size: u64,
+}
+
+/// An allocation descriptor and the descriptor holding it: the file entry
+/// or a continuation (`AED`).
+#[derive(Clone, Copy)]
+struct Ad {
+    /// Where it lies, and its length field as recorded.
+    at: u64,
+    raw_len: u32,
+    /// Where its holder lies, where the holder's list starts and where the
+    /// holder keeps the list's length.
+    holder: u64,
+    list_at: u64,
+    lad_at: u64,
+    step: u64,
+}
+
+/// The patches that take the records `gone` out of their folders. Each
+/// folder's kept records move up over the gap, with the block their tag
+/// names corrected, and its entry gets the new size, extents ending
+/// exactly there, and new checksums.
+pub(crate) fn without(
+    reader: &mut Reader,
+    len: u64,
+    folders: &Folders,
+    gone: &HashSet<Fid>,
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let mut patches = Vec::new();
+    let changed: HashSet<usize> = gone.iter().map(|f| f.folder).collect();
+    for (index, folder) in folders.iter().enumerate() {
+        if !changed.contains(&index) {
+            continue;
+        }
+        let mut old = Vec::with_capacity(folder.size as usize);
+        for &(_, at, n) in &folder.map {
+            if at == ZEROS {
+                bail!(damaged("a UDF folder has unrecorded stretches"));
+            }
+            old.extend(read_at(reader, at, n, len)?);
+        }
+        let mut new = Vec::with_capacity(old.len());
+        let mut off = 0;
+        while off + 38 <= old.len() {
+            let iu_len = le16(&old[off + 36..]) as usize;
+            let total = (38 + iu_len + old[off + 19] as usize).next_multiple_of(4);
+            // The last record's padding may lie past the folder, as `scan`
+            // allows.
+            let rec = old
+                .get(off..(off + total).min(old.len()))
+                .filter(|r| r.len() >= total - 3)
+                .ok_or_else(|| damaged("a UDF folder record runs past its folder"))?;
+            if !gone.contains(&Fid { folder: index, off }) {
+                let mut rec = rec.to_vec();
+                if let Some(blocks) = &folder.blocks {
+                    let block = block_at(&folder.map, blocks, new.len())?;
+                    rec[12..16].copy_from_slice(&block.to_le_bytes());
+                    rec[4] = tag_checksum(&rec);
+                }
+                new.extend(rec);
+            }
+            off += total;
+        }
+        let size = new.len() as u64;
+        new.resize(old.len(), 0);
+        let mut moved = Vec::new();
+        for &(l, at, n) in &folder.map {
+            let (l, n) = (l as usize, n as usize);
+            if new[l..l + n] != old[l..l + n] {
+                moved.push((at, new[l..l + n].to_vec()));
+            }
+        }
+        // Records kept in the entry itself fall under its CRC.
+        patches.extend(resize(reader, len, folder, size, moved)?);
     }
+    Ok(patches)
 }
 
-/// The CRC and checksum of the file entry at `at` once `patches` are
-/// written over it.
-pub(crate) fn reseal(
+/// The block a folder's data has at byte `offset`.
+fn block_at(map: &Stretches, blocks: &[u32], offset: usize) -> Result<u32> {
+    let o = offset as u64;
+    map.iter()
+        .zip(blocks)
+        .find(|&(&(l, _, n), _)| o >= l && o < l + n)
+        .map(|(&(l, _, _), &b)| b + ((o - l) / SECTOR) as u32)
+        .ok_or_else(|| damaged("a UDF folder record lies outside its folder"))
+}
+
+/// `patches`, the folder's rewritten data, with those giving its entry the
+/// data size `size`: its length, its allocation descriptors cut to end
+/// there, the blocks it records and the checksums of the entry and of any
+/// continuation that changed.
+fn resize(
+    reader: &mut Reader,
+    len: u64,
+    folder: &Folder,
+    size: u64,
+    mut patches: Vec<(u64, Vec<u8>)>,
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let e = folder.entry;
+    let d = read_at(reader, e, SECTOR, len)?;
+    let (ea_at, recorded_at) = match tag_id(&d) {
+        261 => (168, 64),
+        _ => (208, 72),
+    };
+    patches.push((e + 56, size.to_le_bytes().to_vec()));
+    // An extended entry's object size counts its streams' data too.
+    if ea_at == 208 {
+        let object = le64(&d[64..]).saturating_sub(folder.size - size);
+        patches.push((e + 64, object.to_le_bytes().to_vec()));
+    }
+    let mut holders = vec![e];
+    if folder.ads.is_empty() {
+        patches.push((e + ea_at + 4, (size as u32).to_le_bytes().to_vec()));
+    } else {
+        let mut start = 0;
+        let mut freed = folder.beyond;
+        let mut cut = None;
+        for (i, ad) in folder.ads.iter().enumerate() {
+            let (kind, n) = (ad.raw_len >> 30, (ad.raw_len & 0x3FFF_FFFF) as u64);
+            let blocks = |n: u64| if kind == 0 { n.div_ceil(SECTOR) } else { 0 };
+            match cut {
+                Some(_) => freed += blocks(n),
+                None if start + n >= size => {
+                    let keep = size - start;
+                    freed += blocks(n) - blocks(keep);
+                    cut = Some((i, keep));
+                }
+                None => start += n,
+            }
+        }
+        let (i, keep) = cut.ok_or_else(|| damaged("a UDF folder's extents are short"))?;
+        let ad = folder.ads[i];
+        let raw = (ad.raw_len & 0xC000_0000) | keep as u32;
+        patches.push((ad.at, raw.to_le_bytes().to_vec()));
+        // An extended descriptor also has a recorded and an information
+        // length, neither past the extent.
+        if ad.step == 20 {
+            let x = read_at(reader, ad.at, 20, len)?;
+            for at in [4, 8] {
+                let n = le32(&x[at..]).min(keep as u32);
+                patches.push((ad.at + at as u64, n.to_le_bytes().to_vec()));
+            }
+        }
+        // A folder left with nothing, not even its parent record, keeps no
+        // extent at all.
+        let end = if keep == 0 { ad.at } else { ad.at + ad.step };
+        let l_ad = (end - ad.list_at) as u32;
+        patches.push((ad.lad_at, l_ad.to_le_bytes().to_vec()));
+        if ad.holder != e {
+            holders.push(ad.holder);
+        }
+        let recorded = le64(&d[recorded_at..]).saturating_sub(freed);
+        patches.push((e + recorded_at as u64, recorded.to_le_bytes().to_vec()));
+    }
+    for at in holders {
+        let fixed = seal(reader, len, at, &patches)?;
+        patches.extend(fixed);
+    }
+    Ok(patches)
+}
+
+/// The CRC, CRC length and checksum of the entry or continuation at `at`
+/// once `patches` are written over it. A CRC that covered the whole
+/// descriptor still does after its list of extents changed length.
+fn seal(
     reader: &mut Reader,
     len: u64,
     at: u64,
     patches: &[(u64, Vec<u8>)],
 ) -> Result<Vec<(u64, Vec<u8>)>> {
-    let mut d = read_at(reader, at, SECTOR, len)?;
+    let before = read_at(reader, at, SECTOR, len)?;
+    let mut d = before.clone();
     for (p, bytes) in patches {
         for (i, &b) in bytes.iter().enumerate() {
             if let Some(o) = (p + i as u64).checked_sub(at).filter(|&o| o < SECTOR) {
@@ -75,12 +235,23 @@ pub(crate) fn reseal(
             }
         }
     }
-    let crc_len = le16(&d[10..]) as usize;
-    let crc = crc_itu(&d[16..(16 + crc_len).min(d.len())]).to_le_bytes();
-    d[8] = crc[0];
-    d[9] = crc[1];
-    let sum = tag_checksum(&d);
-    Ok(vec![(at + 8, crc.to_vec()), (at + 4, vec![sum])])
+    // Where each kind keeps the length of its extended attributes and of
+    // its list of extents: an entry, an extended entry, a continuation.
+    let whole = |d: &[u8]| match tag_id(d) {
+        261 => 176 + le32(&d[168..]) as usize + le32(&d[172..]) as usize,
+        266 => 216 + le32(&d[208..]) as usize + le32(&d[212..]) as usize,
+        _ => 24 + le32(&d[20..]) as usize,
+    };
+    let mut crc_len = le16(&before[10..]) as usize;
+    if crc_len + 16 == whole(&before) {
+        crc_len = whole(&d) - 16;
+    }
+    let crc_len = crc_len.min(SECTOR as usize - 16);
+    d[10..12].copy_from_slice(&(crc_len as u16).to_le_bytes());
+    let crc = crc_itu(&d[16..16 + crc_len]).to_le_bytes();
+    d[8..10].copy_from_slice(&crc);
+    d[4] = tag_checksum(&d);
+    Ok(vec![(at + 4, d[4..12].to_vec())])
 }
 
 fn tag_checksum(tag: &[u8]) -> u8 {
@@ -152,7 +323,7 @@ pub(crate) fn scan(
     len: u64,
     metadata_end: &mut u64,
     budget: &mut u64,
-) -> Result<Vec<Found>> {
+) -> Result<(Vec<Found>, Folders)> {
     let anchor = read_at(reader, ANCHOR * SECTOR, SECTOR, len)?;
     if tag_id(&anchor) != 2 {
         bail!(damaged("its UDF anchor is missing"));
@@ -247,6 +418,7 @@ pub(crate) fn scan(
     }
     let (root_block, root_part) = (le32(&fsd[404..]), le16(&fsd[408..]));
     let mut found = Vec::new();
+    let mut folders = Vec::new();
     let mut all_extents = 0;
     let mut seen = HashSet::new();
     let mut stack = vec![(root_part, root_block, PathBuf::new(), 0usize)];
@@ -258,7 +430,21 @@ pub(crate) fn scan(
             continue;
         }
         let dir = Entry::read(reader, &volume, part, block, len, metadata_end)?;
+        // Kept for restore, so they count with the files' extents.
+        all_extents += dir.extents.len();
+        if all_extents > MOST_ALL_EXTENTS {
+            bail!(damaged("its folders have too many extents"));
+        }
         let (data, map) = dir.data(reader, len, budget)?;
+        let folder = folders.len();
+        folders.push(Folder {
+            entry: dir.at,
+            map: map.clone(),
+            blocks: dir.embedded.is_none().then(|| dir.blocks.clone()),
+            ads: dir.ads.clone(),
+            beyond: dir.beyond,
+            size: data.len() as u64,
+        });
         for &(at, n) in &dir.extents {
             if at != ZEROS {
                 *metadata_end = (*metadata_end).max(at + n);
@@ -279,11 +465,7 @@ pub(crate) fn scan(
             let name_raw = rec
                 .get(38 + iu_len..38 + iu_len + fi_len)
                 .ok_or_else(|| damaged("a UDF folder record runs past its folder"))?;
-            let fid = Fid {
-                bytes: rec.to_vec(),
-                at: (off..off + rec.len()).map(|o| place_in(&map, o)).collect(),
-                entry: dir.embedded.as_ref().map(|_| dir.at),
-            };
+            let fid = Fid { folder, off };
             let (child_block, child_part) = (le32(&rec[24..]), le16(&rec[28..]));
             off += total;
             // Parent and deleted records name nothing to extract.
@@ -343,7 +525,7 @@ pub(crate) fn scan(
             });
         }
     }
-    Ok(found)
+    Ok((found, folders))
 }
 
 /// The anchor of sector 256 made over for sector `at`, the last of an
@@ -400,14 +582,6 @@ pub(crate) fn partitions_ending_at(
         }
     }
     Ok(patches)
-}
-
-/// Where byte `offset` of a folder's data lies in the image.
-fn place_in(map: &[(u64, u64, u64)], offset: usize) -> u64 {
-    let o = offset as u64;
-    map.iter()
-        .find(|&&(l, _, n)| o >= l && o < l + n)
-        .map_or(ZEROS, |&(l, at, _)| at + o - l)
 }
 
 /// A UDF name: a compression byte, 8 for one byte per character or 16 for
@@ -486,6 +660,12 @@ struct Entry {
     embedded_at: u64,
     /// Where the entry itself lies.
     at: u64,
+    /// The block each of `extents` starts at.
+    blocks: Vec<u32>,
+    /// A folder's allocation descriptors giving data, in order, and the
+    /// blocks those past its data record.
+    ads: Vec<Ad>,
+    beyond: u64,
 }
 
 impl Entry {
@@ -527,6 +707,9 @@ impl Entry {
             embedded: None,
             embedded_at: at + ads_at as u64,
             at,
+            blocks: Vec::new(),
+            ads: Vec::new(),
+            beyond: 0,
         };
         if ad_kind == 3 {
             let mut bytes = ads;
@@ -536,6 +719,7 @@ impl Entry {
         }
         let mut left = size;
         let mut list = ads;
+        let (mut holder, mut list_at, mut lad_at) = (at, at + ads_at as u64, at + ea_at as u64 + 4);
         let mut hops = 0;
         'lists: loop {
             let step = match ad_kind {
@@ -571,9 +755,25 @@ impl Entry {
                     }
                     let l = (le32(&aed[20..]) as usize).min(SECTOR as usize - 24);
                     list = aed[24..24 + l].to_vec();
+                    (holder, list_at, lad_at) = (at, at + 24, at + 20);
                     continue 'lists;
                 }
                 let take = n.min(left);
+                // Only a folder's are kept, which restore rewrites, and of
+                // those past its data only how many blocks they record, so
+                // a long chain of them costs no memory.
+                if file_type == 4 && take > 0 {
+                    entry.ads.push(Ad {
+                        at: list_at + (i - step) as u64,
+                        raw_len,
+                        holder,
+                        list_at,
+                        lad_at,
+                        step: step as u64,
+                    });
+                } else if file_type == 4 && kind == 0 {
+                    entry.beyond += n.div_ceil(SECTOR);
+                }
                 if take > 0 {
                     let at = if kind == 0 {
                         volume.place(p, block, take)?
@@ -581,6 +781,9 @@ impl Entry {
                         ZEROS
                     };
                     entry.extents.push((at, take));
+                    if file_type == 4 {
+                        entry.blocks.push(block);
+                    }
                     if entry.extents.len() > MOST_EXTENTS {
                         bail!(damaged("a UDF file has too many extents"));
                     }
