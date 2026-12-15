@@ -10,13 +10,14 @@
     <string name="error_password_needed">Este archivo está protegido con contraseña.</string>
     <string name="error_wrong_password">Contraseña incorrecta.</string>
     <string name="error_missing_part">Falta %1$s. Pon todos los volúmenes del archivo en una carpeta y vuelve a intentarlo.</string>
+    <string name="error_missing_rar_volume">Este archivo continúa en %1$s. Elige %1$s en lugar del .rar para que HatchZip abra todos los volúmenes a través de su carpeta.</string>
     <string name="error_damaged">Este fichero está dañado o no es un archivo.</string>
     <string name="error_refused_name">Un nombre de este archivo no se puede usar aquí.</string>
     <string name="error_case_clash">Dos nombres de este archivo solo se diferencian en mayúsculas y minúsculas, y Android no puede mantenerlos separados. Cambia el nombre de uno de ellos y vuelve a intentarlo, o extrae el archivo con otra aplicación.</string>
     <string name="error_unsupported">Este archivo usa algo que HatchZip no puede extraer.</string>
     <string name="error_all_extracted">Ya se ha extraído todo. Toca Continuar para terminar.</string>
     <string name="open_failed">No se ha podido abrir el archivo.</string>
-    <string name="open_not_archive">HatchZip no puede abrir %1$s. Extrae archivos zip, 7z y tar, incluidos .tar.gz, .tar.bz2, .tar.xz y .tar.zst.</string>
+    <string name="open_not_archive">HatchZip no puede abrir %1$s. Extrae archivos zip, 7z, rar y tar, incluidos .tar.gz, .tar.bz2, .tar.xz y .tar.zst.</string>
     <string name="share_file_path">Esa app entregó una ruta de archivo, que HatchZip no puede abrir sin un permiso de almacenamiento. Usa Elegir un archivo.</string>
     <string name="share_unreadable">HatchZip no puede abrir lo que entregó esa app.</string>
     <string name="open_read_only">Esta aplicación no puede cambiar ese fichero. Copia primero el archivo a este teléfono.</string>

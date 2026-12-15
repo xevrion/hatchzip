@@ -24,7 +24,7 @@ class NativeEngineTest {
         override fun finish(run: String) = """{"err":{"kind":"Internal","message":"the run has not finished"}}"""
         override fun listRuns() =
             """{"ok":[{"run":"ab","displayName":"a.zip","documentUri":"content://x/1","outputDir":"/o",""" +
-                """"bytesDone":7,"bytesTotal":8}]}"""
+                """"bytesDone":7,"bytesTotal":8,"bytesFreed":6}]}"""
         override fun restore(run: String) = """{"err":{"kind":"Refused","message":"no"}}"""
         override fun forget(run: String) = """{"ok":null}"""
         override fun release(handle: Long) = """{"ok":null}"""
@@ -54,7 +54,7 @@ class NativeEngineTest {
         assertEquals(EngineResult.Ok(RunId("00ff00ff00ff00ff")), engine.start(ArchiveHandle(3), "/d"))
         assertEquals(Progress(RunState.Paused, 1, 2, 3, 4, 5, null), engine.progress(RunId("r")))
         assertEquals(
-            listOf(UnfinishedRun(RunId("ab"), "a.zip", "content://x/1", "/o", 7, 8)),
+            listOf(UnfinishedRun(RunId("ab"), "a.zip", "content://x/1", "/o", 7, 8, bytesFreed = 6)),
             engine.listRuns(),
         )
         assertEquals(

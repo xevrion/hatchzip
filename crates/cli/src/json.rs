@@ -233,6 +233,8 @@ impl From<&BlockRestarts> for CheckSolidBlock {
 #[derive(Serialize)]
 pub struct CheckSpacePlan {
     pub needed_bytes: u64,
+    pub in_place_needed_bytes: Option<u64>,
+    pub archive_kept_needed_bytes: Option<u64>,
     pub available_bytes: u64,
     pub reserved_bytes: u64,
     pub fits_in_place: Option<bool>,
@@ -547,6 +549,8 @@ mod tests {
         let entry = ListEntry::from_item(&item("a", Kind::File), false);
         let plan = CheckSpacePlan {
             needed_bytes: 0,
+            in_place_needed_bytes: None,
+            archive_kept_needed_bytes: None,
             available_bytes: 0,
             reserved_bytes: 0,
             fits_in_place: None,

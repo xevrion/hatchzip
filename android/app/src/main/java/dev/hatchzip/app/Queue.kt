@@ -14,7 +14,7 @@ enum class ItemState { Waiting, Going, Extracted, Skipped }
 
 /** Why an archive in a queue was skipped. The queue goes on to the next one. */
 enum class SkipReason {
-    /** Not a zip, 7z or tar archive by its name. */
+    /** Not a zip, 7z, RAR or tar archive by its name. */
     NotArchive,
 
     /** One volume of a split set, which is extracted through its folder, picked on its own. */
@@ -218,6 +218,7 @@ open class QueueStore(private val file: File) {
             ErrorDetail.PasswordNeeded -> JSONObject().put("code", "passwordNeeded")
             ErrorDetail.WrongPassword -> JSONObject().put("code", "wrongPassword")
             is ErrorDetail.MissingPart -> JSONObject().put("code", "missingPart").put("name", d.name)
+            is ErrorDetail.NextVolume -> JSONObject().put("code", "nextVolume").put("name", d.name)
             ErrorDetail.Damaged -> JSONObject().put("code", "damaged")
             ErrorDetail.RefusedName -> JSONObject().put("code", "refusedName")
             ErrorDetail.CaseClash -> JSONObject().put("code", "caseClash")
@@ -231,6 +232,7 @@ open class QueueStore(private val file: File) {
             "passwordNeeded" -> ErrorDetail.PasswordNeeded
             "wrongPassword" -> ErrorDetail.WrongPassword
             "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
+            "nextVolume" -> ErrorDetail.NextVolume(o.optString("name"))
             "damaged" -> ErrorDetail.Damaged
             "refusedName" -> ErrorDetail.RefusedName
             "caseClash" -> ErrorDetail.CaseClash

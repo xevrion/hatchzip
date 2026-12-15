@@ -355,8 +355,8 @@ pub enum Command {
             written, keeping the files before it. A stream that ends before the tar's end \
             marker, or whose compression does not decode to its end, exits with status 4. It \
             takes no other archive and none of --keep-archive, --replace, --only, --exclude, \
-            --nested, --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, a \
-            password or --name-encoding."
+            --nested, --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, \
+            --progress-json, a password or --name-encoding."
     )]
     Extract {
         #[command(flatten)]
@@ -446,6 +446,11 @@ pub enum Command {
         /// storage and off elsewhere
         #[arg(long, value_name = "N")]
         writers: Option<Writers>,
+        /// Write progress as JSON lines on standard output, for a program
+        /// that runs HatchZip (docs/embedding.md). Everything else goes to
+        /// standard error. Requires --yes
+        #[arg(long, requires = "yes", conflicts_with = "salvage")]
+        progress_json: bool,
     },
     /// Show the space plan for an archive without modifying it
     #[command(

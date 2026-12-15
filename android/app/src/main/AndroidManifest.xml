@@ -51,6 +51,10 @@
                 <data android:mimeType="application/zip" />
                 <data android:mimeType="application/x-zip-compressed" />
                 <data android:mimeType="application/x-7z-compressed" />
+                <data android:mimeType="application/vnd.rar" />
+                <data android:mimeType="application/x-rar-compressed" />
+                <data android:mimeType="application/x-rar" />
+                <data android:mimeType="application/rar" />
                 <data android:mimeType="application/x-tar" />
                 <data android:mimeType="application/x-gtar" />
                 <data android:mimeType="application/gzip" />
@@ -78,6 +82,12 @@
                 <data android:pathPattern=".*\\.7z" />
                 <data android:pathPattern=".*\\..*\\.7z" />
                 <data android:pathPattern=".*\\..*\\..*\\.7z" />
+                <data android:pathPattern=".*\\.rar" />
+                <data android:pathPattern=".*\\..*\\.rar" />
+                <data android:pathPattern=".*\\..*\\..*\\.rar" />
+                <data android:pathPattern=".*\\.r00" />
+                <data android:pathPattern=".*\\..*\\.r00" />
+                <data android:pathPattern=".*\\..*\\..*\\.r00" />
                 <data android:pathPattern=".*\\.tar" />
                 <data android:pathPattern=".*\\..*\\.tar" />
                 <data android:pathPattern=".*\\..*\\..*\\.tar" />
@@ -116,6 +126,12 @@
                 <data android:pathPattern=".*\\.7Z" />
                 <data android:pathPattern=".*\\..*\\.7Z" />
                 <data android:pathPattern=".*\\..*\\..*\\.7Z" />
+                <data android:pathPattern=".*\\.RAR" />
+                <data android:pathPattern=".*\\..*\\.RAR" />
+                <data android:pathPattern=".*\\..*\\..*\\.RAR" />
+                <data android:pathPattern=".*\\.R00" />
+                <data android:pathPattern=".*\\..*\\.R00" />
+                <data android:pathPattern=".*\\..*\\..*\\.R00" />
                 <data android:pathPattern=".*\\.TAR" />
                 <data android:pathPattern=".*\\..*\\.TAR" />
                 <data android:pathPattern=".*\\..*\\..*\\.TAR" />

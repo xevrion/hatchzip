@@ -93,6 +93,7 @@ val RUST_CRATES = listOf(
     Notice("typed-path", "MIT OR Apache-2.0"),
     Notice("typenum", "MIT OR Apache-2.0"),
     Notice("unicode-normalization", "(MIT OR Apache-2.0) AND Unicode-3.0"),
+    Notice("unrar-ng-sys", "(MIT OR Apache-2.0) AND LicenseRef-UnRAR"),
     Notice("xattr", "MIT OR Apache-2.0"),
     Notice("zeroize", "Apache-2.0 OR MIT"),
     Notice("zip", "MIT"),
