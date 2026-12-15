@@ -253,6 +253,17 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
     Ok(frames)
 }
 
+/// Runs ruzstd through `f`, with a panic in it, which its block decoder
+/// has `assert!`s for on some malformed input, taken as damage to zstd frame
+/// `frame` rather than as a crash, as `tarxz` does for lzma-rust2.
+fn unpanicked<T>(frame: u64, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(damaged!(
+            "the zstd decoder failed on frame {frame}; the archive is damaged"
+        ))
+    })
+}
+
 /// Where the frame whose first block header is at `pos` ends, its checksum
 /// (when `checksum`) included, from its block headers.
 fn frame_end<R: Read + Seek>(
@@ -608,6 +619,21 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    // A point inside the frame decodes only with the patched ruzstd. A build
+    // without it (crates.io's, as `cargo install` makes) says so rather than
+    // reporting damage: the archive is fine, the build that started the run
+    // finishes it.
+    if !cfg!(zstd_snapshot)
+        && from
+            .and_then(|r| r.stream.as_ref())
+            .is_some_and(|s| s.inside.is_some())
+    {
+        return Err(anyhow::Error::new(Unsupported(anyhow!(
+            "the journal's resume point is inside a zstd frame, which this build cannot resume \
+             from; complete the extraction with the build that started it"
+        ))))
+        .with_context(|| format!("checking {name} (nothing was changed)"));
+    }
     let total = storage
         .original_len()
         .saturating_sub(from.map_or(0, |r| r.bit / 8));
@@ -845,12 +871,9 @@ impl ZstdFeed {
                 None => inside::Inner::fresh(&self.storage, f.start, f.end, f.window)?,
             }),
         };
-        let n = inner.fill(buf).with_context(|| {
-            format!(
-                "decoding zstd frame {}; the archive is damaged",
-                self.base + self.frame as u64 + 1
-            )
-        })?;
+        let frame = self.base + self.frame as u64 + 1;
+        let n = unpanicked(frame, || inner.fill(buf))
+            .with_context(|| format!("decoding zstd frame {frame}; the archive is damaged"))?;
         if n == 0 {
             self.frame += 1;
             self.ended = true;
@@ -983,8 +1006,9 @@ impl Feed for ZstdFeed {
     }
 
     fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
+        let frame = self.base + self.frame as u64 + 1;
         match &mut self.inner {
-            Some(inner) => inner.keep_state(keep),
+            Some(inner) => unpanicked(frame, || inner.keep_state(keep)),
             None => Ok(true),
         }
     }
@@ -1878,5 +1902,29 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// A build without the patched ruzstd, handed a journal whose point is
+    /// inside the frame, says the build that started the run finishes it,
+    /// and does not report the archive as damaged.
+    #[cfg(not(zstd_snapshot))]
+    #[test]
+    fn a_build_without_the_fork_refuses_a_point_inside_the_frame_as_unsupported() {
+        let xxh64 = "00".repeat(xxh64::SAVED_LEN);
+        let point: Resume = serde_json::from_str(&format!(
+            r#"{{"unit":0,"written":0,"bit":800,"crc":0,"stream":{{"kind":"zstd","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":7000,"at":"boundary","inside":{{"out":7000,"check":0,"dict":65536,"xxh64":"{xxh64}","slot":0,"len":3,"sha256":"00","next_len":0,"next_sha256":"00"}}}}}}"#
+        ))
+        .unwrap();
+        let (_dir, storage) = storage_of("one", "one");
+        let e = open(&storage, Some(&point)).err().unwrap();
+        assert!(
+            e.chain().any(|c| c.is::<super::super::Unsupported>()),
+            "{e:#}"
+        );
+        assert!(!e.chain().any(|c| c.is::<super::super::Damaged>()), "{e:#}");
+        assert!(
+            format!("{e:#}").contains("complete the extraction with the build that started it"),
+            "{e:#}"
+        );
     }
 }

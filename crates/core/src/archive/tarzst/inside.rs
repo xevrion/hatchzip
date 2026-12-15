@@ -50,7 +50,6 @@ const STATE_MARGIN: u64 = 64 << 10;
 /// How much output decoded after a point a decoder restored from its
 /// snapshot must give the same as the running one before the point is
 /// journaled. The window held at the point comes before it.
-#[cfg_attr(not(zstd_snapshot), allow(dead_code))]
 const NEXT: u64 = 1 << 20;
 
 /// Why a point cannot be taken inside the stream's one frame `f`: the end
@@ -84,8 +83,9 @@ pub(super) fn side(window: u64, content: Option<u64>) -> u64 {
 /// What a point frees is the frame's bytes before it, and the output
 /// handed out by then is a window behind what was decoded, so this assumes
 /// the frame's bytes and the files on disk keep pace with the output across
-/// the frame. Points come after every block, which holds at most 128 KiB:
-/// between two of them the files grow by that, and after the last one by
+/// the frame. Points come after every block, which holds at most 128 KiB,
+/// once the window and [`NEXT`] bytes after the last point were checked:
+/// between two of them the files grow by those, and after the last one by
 /// the window handed out at the frame's end.
 pub(super) fn estimate(scanned: &super::Profile, f: &Frame, tar: u64) -> super::Profile {
     let files = scanned.files as f64;
@@ -97,7 +97,7 @@ pub(super) fn estimate(scanned: &super::Profile, f: &Frame, tar: u64) -> super::
     // everything but the window written, the whole frame but its last
     // block consumed.
     let lead = files * (1.0 - window / tar).max(0.0) - comp;
-    let gap = ((window + f64::from(128u32 << 10)) * per_tar).ceil();
+    let gap = ((window + NEXT as f64 + f64::from(128u32 << 10)) * per_tar).ceil();
     super::Profile {
         lead: (lead.ceil() as i128).max(scanned.lead),
         gap: (gap as u64).min(scanned.files).max(scanned.gap.min(4096)),
@@ -387,9 +387,10 @@ mod real {
         }
 
         /// Between two blocks, with nothing decoded ahead or past the window
-        /// left to hand out.
+        /// left to hand out, and, for a resumed decoder, its first output
+        /// already matched against what its point recorded.
         pub fn restartable(&self) -> bool {
-            self.ahead.is_empty() && self.decoder.can_snapshot()
+            self.ahead.is_empty() && self.expect.is_none() && self.decoder.can_snapshot()
         }
 
         /// Saves the decoder's state through `keep` and checks the copy

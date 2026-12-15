@@ -78,6 +78,16 @@ requires a decoder restored there to decode exactly as the one that went on.
    `fuzz/Cargo.toml`.
 4. Regenerate the patch with `git diff --relative=vendor/ruzstd` against the
    commit that copied the published crate.
+5. Keep the snapshot format (`HZS1`) loadable. A run stopped by the build
+   before the update resumes with the one after it, from a snapshot file the
+   old copy wrote. If the update changes what a decoder holds between blocks
+   (a new table, a counter that now means something else), `restore` must
+   still load `HZS1` into a decoder that decodes exactly as the old one
+   would. Otherwise the format gets a new magic and the journal a new
+   version (`journal::INSIDE_POINT_VERSION`), so the new build refuses the
+   old point instead of misreading it. `zstd_snapshot_tests.rs` restores
+   only what the same build saved, so it does not catch this: restore a
+   snapshot the old build wrote.
 
 ## License
 
