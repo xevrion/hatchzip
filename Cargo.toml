@@ -3,7 +3,9 @@ resolver = "3"
 members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/android"]
 # The fuzz targets are their own workspace, built with nightly and cargo-fuzz.
 # So is the Android storage probe, a measuring tool that needs the NDK.
-exclude = ["fuzz", "android/probe/native"]
+# The patched UnRAR bindings are a dependency, not a member: nothing of the
+# workspace lints or tests them.
+exclude = ["fuzz", "android/probe/native", "vendor/unrar-ng-sys"]
 
 [workspace.package]
 version = "0.2.0"
@@ -21,8 +23,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # `compress` is for the writer that `restore` builds a new header with. The
 # decoders are chosen by `hatchzip-core`'s features, so the methods it
-# accepts and the ones compiled in come from one place.
-sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }
+# accepts and the ones compiled in come from one place. Pinned exactly:
+# `archive::sevenz::bcj2_stream` reads a parsed block's `Debug` form, and a
+# test fails if a new version prints it differently.
+sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["compress"] }
 tar = "0.4.46"
 tempfile = "3.27.0"
 zstd = "0.14.3"
@@ -50,3 +54,9 @@ strip = "none"
 
 [profile.release.build-override]
 strip = false
+
+# UnRAR with a hook to read a volume from a descriptor the caller holds, for
+# the Android app: vendor/unrar-ng-sys/HATCHZIP.md. Desktop builds read
+# volumes by name as before.
+[patch.crates-io]
+unrar-ng-sys = { path = "vendor/unrar-ng-sys" }

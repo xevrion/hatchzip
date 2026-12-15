@@ -555,6 +555,10 @@ second installer with `InstallerType: wix` and an `AppsAndFeaturesEntries`
 entry carrying the MSI's `UpgradeCode` (in `windows/hatchzip.wxs`), and
 `HatchZip-x64.msi` added to `ASSETS` in the script.
 
+### Before each release
+
+In [CHANGELOG.md](../CHANGELOG.md), rename `## [Unreleased]` to the version and its date, as in `## [0.2.1] - 2026-12-20`, add an empty `## [Unreleased]` above it, and merge that before pushing the tag. The release workflow publishes the tag's section as the release notes; a tag with no section gets GitHub's generated list of pull requests instead.
+
 ### After each release
 
 The release workflow runs `update-manifests.py` after publishing and

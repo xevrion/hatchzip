@@ -28,6 +28,16 @@ FALLBACK = {
     "alloc-stdlib": ("alloc-no-stdlib", "LICENSE", "BSD-3-Clause"),
     # MIT OR Apache-2.0; used under Apache-2.0, which needs no copyright line.
     "jni": ("anyhow", "LICENSE-APACHE", "Apache-2.0"),
+    # The Rust bindings, MIT OR Apache-2.0, likewise. The UnRAR source they
+    # build has its own licence, added from EXTRA below.
+    "unrar-ng-sys": ("anyhow", "LICENSE-APACHE", "Apache-2.0"),
+}
+
+# Licence files a crate keeps below its root: the UnRAR licence, whose full
+# text must go with every copy of UnRAR (LICENSE-UNRAR at the repository's
+# root is the same text).
+EXTRA = {
+    "unrar-ng-sys": ["vendor/unrar/license.txt"],
 }
 
 
@@ -58,7 +68,8 @@ def texts(dir):
 
 def main():
     meta = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-linux-android"],
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-linux-android",
+         "--features", "hatchzip-android/rar"],
         cwd=REPO,
     ))
     crates, by_name = shipped(meta)
@@ -71,6 +82,8 @@ def main():
             src, file, used = FALLBACK[p["name"]]
             text = open(os.path.join(os.path.dirname(by_name[src]["manifest_path"]), file), encoding="utf-8").read().strip()
             found = [(f"{file}, used under {used}", text)]
+        for extra in EXTRA.get(p["name"], []):
+            found.append((extra, open(os.path.join(dir, extra), encoding="utf-8").read().strip()))
         body = "\n\n".join(f"-- {f}\n\n{t}" for f, t in found)
         parts.append(f"{head}\n\n{body}")
     apache = open(os.path.join(os.path.dirname(by_name["anyhow"]["manifest_path"]), "LICENSE-APACHE"), encoding="utf-8").read().strip()

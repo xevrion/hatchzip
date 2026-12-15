@@ -6,10 +6,13 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
+pub use super::unix::RAR_HELD;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::decode_rar_path;
 pub(crate) use super::unix::file_id;
 pub(crate) use super::unix::file_link_count;
+#[cfg(feature = "rar")]
+pub(crate) use super::unix::rar_descriptor;
 #[cfg(target_os = "linux")]
 pub use super::unix::{hold_exclusive, open_exclusive};
 // Android has its own, in `android.rs`.
@@ -374,9 +377,12 @@ fn flush_drive_cache(folder: &File) -> io::Result<()> {
 
 /// Whether `syncfs` on a file system of this kind writes the batch out to
 /// the drive without asking the drive to empty its own write cache. On ext4,
-/// XFS and Btrfs its `sync_fs` step does; FAT has no such step, and exFAT's
-/// does not always issue one. There a file's `fsync` (`fat_file_fsync`,
-/// `exfat_file_fsync`) ends with a cache flush of the whole device, and so
+/// XFS and Btrfs its `sync_fs` step does. FAT has no such step; exFAT had
+/// one until it was removed, and that one flushed the cache only when it
+/// changed the volume's dirty flag. `syncfs` then only writes and waits
+/// (`sync_filesystem` in `fs/sync.c`). There a file's `fsync`
+/// (`fat_file_fsync`, `exfat_file_fsync`, which folders use as well) ends
+/// with `blkdev_issue_flush`, a cache flush of the whole device, and so
 /// does one of the output folder: once `syncfs` has waited for every write,
 /// that one flush covers the batch, as one per file would.
 #[cfg(target_os = "linux")]
@@ -397,6 +403,10 @@ pub fn stage_file(file: &File, _out: &Path) -> io::Result<()> {
 pub fn stage_dir(dir: &Path, _out: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
+
+/// Asks for `len` bytes at `offset` to be read into the cache ahead of
+/// use. Not done here: it was only measured on macOS (see `macos.rs`).
+pub fn read_ahead(_file: &File, _offset: u64, _len: u64) {}
 
 /// Drops the cached pages that hold `len` bytes at `offset`, so the next
 /// read of them goes to the disk (see [`super::Uncached`]).
@@ -650,10 +660,11 @@ pub fn system_folders() -> Vec<std::path::PathBuf> {
 }
 
 /// An archive path as UnRAR's C interface takes it: a narrow string here.
-#[cfg(feature = "rar")]
+/// Android's bindings take a wide one, which `android.rs` has.
+#[cfg(all(feature = "rar", target_os = "linux"))]
 pub struct RarName(std::ffi::CString);
 
-#[cfg(feature = "rar")]
+#[cfg(all(feature = "rar", target_os = "linux"))]
 impl RarName {
     pub fn new(path: &Path) -> io::Result<Self> {
         use std::os::unix::ffi::OsStrExt;

@@ -210,6 +210,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         "passwordNeeded" -> ErrorDetail.PasswordNeeded
         "wrongPassword" -> ErrorDetail.WrongPassword
         "missingPart" -> ErrorDetail.MissingPart(o.optString("name"))
+        "nextVolume" -> ErrorDetail.NextVolume(o.optString("name"))
         "damaged" -> ErrorDetail.Damaged
         "refusedName" -> ErrorDetail.RefusedName
         "caseClash" -> ErrorDetail.CaseClash
@@ -247,6 +248,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         treeUri = if (o.isNull("treeUri")) null else o.optString("treeUri"),
         partNames = o.optJSONArray("partNames")?.strings() ?: emptyList(),
         outputTreeUri = if (o.isNull("outputTreeUri")) null else o.optString("outputTreeUri"),
+        bytesFreed = o.optLong("bytesFreed", 0),
     )
 
     private fun JSONArray.strings() = List(length()) { getString(it) }

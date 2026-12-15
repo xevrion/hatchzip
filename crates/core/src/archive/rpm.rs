@@ -89,7 +89,21 @@ pub fn open(storage: &Arc<Storage>, _tail: Option<Arc<Tail>>) -> Result<Opened> 
             }
             0o100000 if h.nlink > 1 && h.size == 0 => {
                 cpio.skip(0)?;
-                waiting.entry((h.dev, h.ino)).or_default().push(name);
+                let names = waiting.entry((h.dev, h.ino)).or_default();
+                // An empty file's names all have no data, so its last name
+                // is known only by the count.
+                if (names.len() as u64 + 1) < h.nlink {
+                    names.push(name);
+                    continue;
+                }
+                items.push(item(Kind::File, 0));
+                entries.push(Entry {
+                    index,
+                    target: None,
+                });
+                for other in waiting.remove(&(h.dev, h.ino)).unwrap_or_default() {
+                    links.push((other, path.clone()));
+                }
             }
             0o100000 => {
                 cpio.skip(h.size)?;

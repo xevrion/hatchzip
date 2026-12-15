@@ -159,7 +159,7 @@ class FakeEngine(
     override fun listRuns(): List<UnfinishedRun> = synchronized(lock) {
         runs.values.onEach { doneOf(it) }
             .filter { it.state != RunState.Finished }
-            .map { UnfinishedRun(it.id, it.name, it.uri, it.outputDir, doneOf(it), it.total, outputTreeUri = it.outputTreeUri) }
+            .map { UnfinishedRun(it.id, it.name, it.uri, it.outputDir, doneOf(it), it.total, outputTreeUri = it.outputTreeUri, bytesFreed = doneOf(it)) }
     }
 
     override fun restore(run: RunId): EngineResult<Restored> = synchronized(lock) {

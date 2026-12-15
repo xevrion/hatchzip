@@ -1,6 +1,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+mod drag_wayland;
+mod drag_x11;
+
 /// The preview directory belongs to this user and the file is read-only.
 pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
@@ -152,16 +155,149 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     super::rename_checked(from, to)
 }
 
-/// winit has no way to start a drag from the window here, on X11 or
-/// Wayland, so rows can't be dragged out; "Extract selected…" does it.
-pub const DRAG_OUT: bool = false;
+/// Rows dragged out go to the file manager as a `text/uri-list` of files:
+/// over XDND on X11 and through the data device on Wayland, both started by
+/// helpers of this app's own, since winit has no drag source.
+pub const DRAG_OUT: bool = true;
 
-/// Nothing is dragged, so there is nothing to limit.
-pub const DRAG_LIMIT: Option<u64> = None;
+/// The file manager is handed files that exist, so the entries are
+/// extracted before the drop is complete, into a temporary folder; past
+/// this much, "Extract selected…", which shows its progress, is the way.
+pub const DRAG_LIMIT: Option<u64> = Some(1_000_000_000);
 
-/// Never called while [`DRAG_OUT`] is false; starts nothing.
-pub fn drag_out(_window: &slint::Window, _drag: crate::drag::Drag) -> bool {
-    false
+/// Where dragged entries go. A Flatpak's or a Snap's `/tmp` is its own,
+/// which no file manager outside can read, so in one of those they go in
+/// its cache folder under the home folder, which is the same path outside.
+pub fn drag_temp_dir() -> PathBuf {
+    drag_temp_dir_from(
+        std::env::var_os("FLATPAK_ID").is_some(),
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("SNAP_USER_COMMON"),
+        std::env::temp_dir(),
+    )
+}
+
+fn drag_temp_dir_from(
+    flatpak: bool,
+    cache: Option<OsString>,
+    snap: Option<OsString>,
+    temp: PathBuf,
+) -> PathBuf {
+    let absolute = |p: Option<OsString>| p.map(PathBuf::from).filter(|p| p.is_absolute());
+    match (flatpak.then(|| absolute(cache)).flatten(), absolute(snap)) {
+        (Some(cache), _) => cache,
+        (None, Some(snap)) => snap,
+        (None, None) => temp,
+    }
+}
+
+/// On Wayland, starts following the presses on the window, whose serial
+/// a drag needs; nothing to do on X11.
+pub fn prepare_drag_out(window: &slint::winit_030::winit::window::Window) {
+    use slint::winit_030::winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    if let Ok(display) = window.display_handle()
+        && let RawDisplayHandle::Wayland(wayland) = display.as_raw()
+    {
+        drag_wayland::prepare(wayland.display);
+    }
+}
+
+/// Starts dragging `drag` out of the window, from the press it is handling.
+/// False when this display can't start one; the press is then given back.
+pub fn drag_out(window: &slint::Window, drag: crate::drag::Drag) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{
+        HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+    };
+    window
+        .with_winit_window(|w| {
+            let (Ok(handle), Ok(display)) = (w.window_handle(), w.display_handle()) else {
+                return false;
+            };
+            match (handle.as_raw(), display.as_raw()) {
+                (RawWindowHandle::Xlib(window), RawDisplayHandle::Xlib(display)) => {
+                    display.display.is_some_and(|d| {
+                        drag_on_x11(d, u32::try_from(window.window).unwrap_or(0), drag)
+                    })
+                }
+                (RawWindowHandle::Wayland(window), RawDisplayHandle::Wayland(_)) => {
+                    drag_wayland::start(window.surface, drag)
+                }
+                _ => false,
+            }
+        })
+        .unwrap_or(false)
+}
+
+/// Takes the pointer from winit's connection for one of this drag's own,
+/// then follows it on a thread, which extracts the entries when they are
+/// dropped on a window that takes them.
+fn drag_on_x11(
+    display: std::ptr::NonNull<std::ffi::c_void>,
+    window: u32,
+    drag: crate::drag::Drag,
+) -> bool {
+    let Ok(session) = drag_x11::Session::new(window) else {
+        return false;
+    };
+    let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+        return false;
+    };
+    // SAFETY: winit's Display, open while its window is, used on the thread
+    // winit uses it on, between two of its events. The press gave winit
+    // the pointer; this hands it back so the drag's connection can take it.
+    unsafe {
+        (xlib.XUngrabPointer)(display.as_ptr().cast(), 0);
+        (xlib.XFlush)(display.as_ptr().cast());
+    }
+    if session.grab().is_err() {
+        return false;
+    }
+    std::thread::spawn(move || {
+        let result = (|| {
+            let work = crate::drag::new_work()?;
+            let list = uri_list(
+                drag.entries
+                    .iter()
+                    .map(|e| crate::drag::extracted(&work, &e.path)),
+            );
+            let ended = session.run(|| {
+                crate::drag::extract_all(&drag, &work)?;
+                Ok(list)
+            });
+            // Nothing took the files, so nothing reads the folder.
+            if !matches!(ended, Ok(drag_x11::Ended::Dropped)) {
+                let _ = std::fs::remove_dir_all(&work);
+            }
+            ended
+        })();
+        if let Err(e) = result {
+            crate::main_window::drag_failed(e);
+        }
+        crate::main_window::drag_ended();
+    });
+    true
+}
+
+/// A `text/uri-list` of `paths` (RFC 2483), each a `file://` URI with every
+/// byte but the unreserved ones and `/` percent-encoded (RFC 8089), so any
+/// name, in any encoding, reads back as the same bytes.
+fn uri_list(paths: impl IntoIterator<Item = PathBuf>) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut list = Vec::new();
+    for path in paths {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        list.extend_from_slice(b"file://");
+        for &b in path.as_os_str().as_bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                list.push(b);
+            } else {
+                list.extend_from_slice(format!("%{b:02X}").as_bytes());
+            }
+        }
+        list.extend_from_slice(b"\r\n");
+    }
+    list
 }
 
 /// No progress on the launcher here: the desktops that show one each want
@@ -224,6 +360,52 @@ mod tests {
         assert_eq!(
             config_dir_from(Some("/srv/conf".into()), None),
             Some(PathBuf::from("/srv/conf/hatchzip"))
+        );
+    }
+
+    #[test]
+    fn a_uri_list_names_each_file_with_every_odd_byte_encoded() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = std::ffi::OsStr::from_bytes(b"/tmp/x/caf\xe9 #1%.txt");
+        let list = uri_list([
+            PathBuf::from("/tmp/hatchzip-drag-7/0/out/game/readme.txt"),
+            PathBuf::from("/tmp/hatchzip-drag-7/0/out/Über ünd 日本"),
+            PathBuf::from(odd),
+        ]);
+        assert_eq!(
+            String::from_utf8(list).unwrap(),
+            "file:///tmp/hatchzip-drag-7/0/out/game/readme.txt\r\n\
+             file:///tmp/hatchzip-drag-7/0/out/%C3%9Cber%20%C3%BCnd%20%E6%97%A5%E6%9C%AC\r\n\
+             file:///tmp/x/caf%E9%20%231%25.txt\r\n"
+        );
+        assert!(uri_list(Vec::<PathBuf>::new()).is_empty());
+    }
+
+    #[test]
+    fn a_sandbox_keeps_dragged_files_where_the_file_manager_can_read_them() {
+        let temp = PathBuf::from("/tmp");
+        let cache = Some(OsString::from(
+            "/home/sam/.var/app/io.github.xevrion.hatchzip/cache",
+        ));
+        let snap = Some(OsString::from("/home/sam/snap/hatchzip/common"));
+        assert_eq!(drag_temp_dir_from(false, None, None, temp.clone()), temp);
+        // Outside a Flatpak the cache folder is no reason to leave /tmp.
+        assert_eq!(
+            drag_temp_dir_from(false, cache.clone(), None, temp.clone()),
+            temp
+        );
+        assert_eq!(
+            drag_temp_dir_from(true, cache.clone(), None, temp.clone()),
+            PathBuf::from("/home/sam/.var/app/io.github.xevrion.hatchzip/cache")
+        );
+        assert_eq!(
+            drag_temp_dir_from(false, None, snap.clone(), temp.clone()),
+            PathBuf::from("/home/sam/snap/hatchzip/common")
+        );
+        // A relative folder is no place to name in a URI.
+        assert_eq!(
+            drag_temp_dir_from(true, Some("cache".into()), None, temp.clone()),
+            temp
         );
     }
 

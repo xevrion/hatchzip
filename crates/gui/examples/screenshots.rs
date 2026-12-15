@@ -261,7 +261,13 @@ async fn main_and_settings(
     shots.take(ui.window(), "main-failed").await?;
 
     ui.set_task(TaskView::default());
+    // The first extraction that removes the archive asks first, once.
     ui.invoke_extract();
+    if !ui.get_safety_shown() {
+        bail!("the note before the first in-place extraction did not show");
+    }
+    shots.take(ui.window(), "main-safety-note").await?;
+    ui.invoke_safety_extract(false);
     wait_until("the extraction", || {
         matches!(ui.get_task().phase, Phase::Done | Phase::Failed)
     })
