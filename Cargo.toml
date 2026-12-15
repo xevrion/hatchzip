@@ -5,7 +5,7 @@ members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/an
 # So is the Android storage probe, a measuring tool that needs the NDK.
 # Vendored crates are dependencies, not members: nothing of the workspace
 # lints or tests them.
-exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2"]
+exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2", "vendor/unrar-ng-sys"]
 
 [workspace.package]
 version = "0.2.0"
@@ -23,8 +23,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # `compress` is for the writer that `restore` builds a new header with. The
 # decoders are chosen by `hatchzip-core`'s features, so the methods it
-# accepts and the ones compiled in come from one place.
-sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }
+# accepts and the ones compiled in come from one place. Pinned exactly:
+# `archive::sevenz::bcj2_stream` reads a parsed block's `Debug` form, and a
+# test fails if a new version prints it differently.
+sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["compress"] }
 tar = "0.4.46"
 tempfile = "3.27.0"
 zstd = "0.14.3"
@@ -53,10 +55,15 @@ strip = "none"
 [profile.release.build-override]
 strip = false
 
+# UnRAR with a hook to read a volume from a descriptor the caller holds, for
+# the Android app: vendor/unrar-ng-sys/HATCHZIP.md. Desktop builds read
+# volumes by name as before.
+#
 # lzma-rust2 with a way to save an LZMA2 decoder between two chunks and
 # restore it, so a one-block .tar.xz can be freed as it extracts:
 # vendor/lzma-rust2/HATCHZIP.md. A build against crates.io's copy (cargo
 # install ignores this section) leaves that out and refuses such an archive
 # in place, as before.
 [patch.crates-io]
+unrar-ng-sys = { path = "vendor/unrar-ng-sys" }
 lzma-rust2 = { path = "vendor/lzma-rust2" }

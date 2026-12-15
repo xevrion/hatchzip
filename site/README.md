@@ -19,6 +19,7 @@ The HatchZip website: static pages, no build step. The only scripts are Cloudfla
 | `indexnow.py`, `4114b1f4eb288ada55a869db5d3b852f.txt` | Submits the sitemap's URLs to IndexNow; the key file proves the site is ours |
 | `style.css` | All styles, light and dark |
 | `404.html` | Page shown for unknown addresses |
+| `.well-known/security.txt` | Where to report a vulnerability ([RFC 9116](https://www.rfc-editor.org/rfc/rfc9116)). `Expires` must stay in the future: move it a year on each December |
 | `favicon.svg` | Browser tab icon |
 | `robots.txt`, `sitemap.xml` | For search engines. `DOMAIN` is a placeholder. |
 | `_headers` | Security and cache headers for Cloudflare Pages and Netlify |

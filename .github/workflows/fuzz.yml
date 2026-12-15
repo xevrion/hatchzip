@@ -41,9 +41,14 @@ jobs:
       # A finding in one format says nothing about the others.
       fail-fast: false
       matrix:
-        # The rar target needs UnRAR's C++ build (`--features rar`) and is
-        # run locally for now.
         target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, sniff, names, journal, lzma2_restore]
+        include:
+          # UnRAR's C++ source, built with `--features rar`. clang compiles
+          # it with AddressSanitizer and libFuzzer's coverage hooks, so a
+          # memory error in the C++ code is a finding like one in Rust and
+          # the fuzzer is guided through UnRAR's decoder too.
+          - target: rar
+            features: rar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,19 +62,32 @@ jobs:
       # cargo-fuzz itself builds with the pinned stable toolchain.
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # cc-rs reads these for UnRAR's C++ build; the other targets keep the
+      # default compiler for their C code. unrar-ng-sys asks for libc++
+      # whenever the compiler accepts the flag, which clang does even where
+      # libc++ isn't installed; the flags here come last, so libstdc++, which
+      # the release builds use, wins.
+      - if: matrix.target == 'rar'
+        run: |
+          {
+            echo "CC=clang"
+            echo "CXX=clang++"
+            echo "CXXFLAGS=-stdlib=libstdc++ -fsanitize=address -fsanitize=fuzzer-no-link"
+          } >> "$GITHUB_ENV"
       # -max_len matches MAX_INPUT in fuzz/src/lib.rs. An input that takes
       # over a minute is a hang. Decoders allocate the dictionary an archive
       # declares in one piece, just under 4 GiB at most for LZMA, so memory
       # and any single allocation are limited just above that; anything more
       # is a finding.
       - run: >-
-          cargo +nightly fuzz run "$TARGET" --
+          cargo +nightly fuzz run "$TARGET" ${FEATURES:+--features "$FEATURES"} --
           -max_total_time=120
           -max_len=262144
           -timeout=60
           -rss_limit_mb=4096
         env:
           TARGET: ${{ matrix.target }}
+          FEATURES: ${{ matrix.features }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
