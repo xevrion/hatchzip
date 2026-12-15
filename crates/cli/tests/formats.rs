@@ -522,7 +522,9 @@ fn tar_links_before_their_targets_count_at_the_target_size() {
             .lines()
             .find(|l| l.contains("standard extraction needs"))
             .unwrap_or_else(|| panic!("{stdout}"));
-        assert!(needs.ends_with(" 2.0 MB"), "{name}: {needs}");
+        // Two copies of the 1 MB file, not one, and the run's own files,
+        // about 0.2 MB: the journal, with room for a resume point, twice.
+        assert!(needs.ends_with(" 2.2 MB"), "{name}: {needs}");
     }
 }
 

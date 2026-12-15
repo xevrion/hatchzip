@@ -2065,11 +2065,13 @@ pub fn plan(
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
-    // Files are counted in the blocks the output's disk allocates.
-    let block = fsutil::allocation_unit(out);
+    // Files are counted as the output's disk allocates them.
+    let alloc = fsutil::Alloc::of(out);
+    // The run's own files, there from start to end and deleted then.
+    let side = job.side_files(out, !resuming, alloc);
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
-    let (normal_needs, normal_end) = job.space_needed(!resuming, false, block);
+    let (normal_needs, normal_end) = job.space_needed(!resuming, false, alloc);
     let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
         (
             (normal_needs, normal_end),
@@ -2079,11 +2081,9 @@ pub fn plan(
         job.selected_volumes_space(out, !resuming)
     } else {
         let reclaims = job.storage.on_filesystem_of(out);
-        (job.space_needed(!resuming, reclaims, block), reclaims)
+        (job.space_needed(!resuming, reclaims, alloc), reclaims)
     };
-    // The saved index is deleted at the end, when the archive is kept too.
-    let tail = job.storage.original_len().saturating_sub(job.tail_start) as i128;
-    let normal_end = normal_end - if reclaims { tail } else { 0 };
+    let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
     let (needed, end) = if keep_archive {
         (normal_needs, normal_end)
     } else {
@@ -2893,8 +2893,12 @@ mod tests {
 
         let keep = plan(&job, &out, false, 0, true).unwrap();
         assert!(keep.keep_archive && keep.either);
-        // Every file, plus the copy of the index a resume would need.
-        assert_eq!(keep.needed, files + tail);
+        // Every file, plus the run's own files: the copy of the index a
+        // resume would need, the journal and the journal's temporary copy.
+        let alloc = fsutil::Alloc::of(&out);
+        let side = job.side_files(&out, true, alloc);
+        assert!(side >= alloc.file(tail) + 2 * (alloc.block + crate::engine::ENTRY_RECORD));
+        assert_eq!(keep.needed, files + side);
         assert_eq!(keep.normal_needs, keep.needed);
         assert!(!keep.solid_block_bound && !keep.archive_kept_whole);
         // Nothing of the archive comes back; the saved index does.
@@ -2986,6 +2990,89 @@ mod tests {
                 "nothing is saved as damaged: {left:?}"
             );
         }
+    }
+
+    /// Told before it plans that the run will go past damaged entries, a
+    /// job counts its journal with room for one for each file: the path at
+    /// its longest, the rest of the record, and the name of every volume.
+    #[test]
+    fn a_plan_told_of_skipping_damaged_counts_their_room() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-skip-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = sample_zip(&dir);
+        let (primary, paths) = locate(&archive).unwrap();
+        let reads = Arc::default();
+        let open_fresh =
+            || match open(&primary, &paths, Output::Default, None, false, None, &reads).unwrap() {
+                State::Fresh(job, out) => (job, out),
+                _ => panic!("a new archive opens fresh"),
+            };
+        let (plain, out) = open_fresh();
+        let (mut skipping, _) = open_fresh();
+        skipping.plan_skipping_damaged();
+        // Each path as JSON writes it: `"data/0.bin"` is 12 bytes, and on
+        // Windows, where the separator is a backslash that JSON escapes, 13.
+        let json = |p: &Path| crate::engine::json_len(p);
+        let longest = plain
+            .units
+            .iter()
+            .flat_map(|u| &u.items)
+            .map(|i| json(&i.path))
+            .max();
+        let each = longest.unwrap() + 160 + (json(Path::new("plan.zip")) + 4);
+        assert_eq!(
+            skipping.journal_bound(&out),
+            plain.journal_bound(&out) + 8 * each
+        );
+        // The plan counts the journal and its copy in whole blocks.
+        let alloc = fsutil::Alloc::of(&out);
+        let blocks = |job: &Job| alloc.file(job.journal_bound(&out));
+        assert_eq!(
+            plan(&skipping, &out, false, 0, true).unwrap().needed,
+            plan(&plain, &out, false, 0, true).unwrap().needed
+                + 2 * (blocks(&skipping) - blocks(&plain))
+        );
+        drop((plain, skipping));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A resumed job takes its journal as it was loaded, whose lists of
+    /// files set aside and folders made are fixed: the files a batch wrote
+    /// but never claimed, at the paths of entries left to do, do not count
+    /// as more to set aside, as they would for a fresh run.
+    #[test]
+    fn a_resumed_plan_takes_the_journal_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-resumed-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = sample_zip(&dir);
+        let (primary, paths) = locate(&archive).unwrap();
+        let reads = Arc::default();
+        let State::Fresh(job, out) =
+            open(&primary, &paths, Output::Default, None, true, None, &reads).unwrap()
+        else {
+            panic!("a new archive opens fresh");
+        };
+        let fresh = job.journal_bound(&out);
+        let journal = begin(&job, &paths, out.clone(), true, None).unwrap();
+        drop(job);
+        let resumed = |load: &Paths| {
+            let (journal, tail) = Journal::load(load).unwrap();
+            Job::resume(&journal, tail, false, None, Default::default()).unwrap()
+        };
+        let before = resumed(&paths).journal_bound(&out);
+        // A batch that was written and never claimed.
+        for i in 0..8 {
+            let at = out.join(format!("data/{i}.bin"));
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            fs::write(&at, b"written").unwrap();
+        }
+        assert_eq!(resumed(&paths).journal_bound(&out), before);
+        let len = serde_json::to_vec(&journal).unwrap().len() as u64;
+        assert!(before >= len, "{before} < {len}");
+        // The journal's own lists stand in for the output's: a fresh job's
+        // bound, made before anything was there, is no smaller.
+        assert!(fresh >= len, "{fresh} < {len}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Once an extraction that keeps the archive has begun, nothing can

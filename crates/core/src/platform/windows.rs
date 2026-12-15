@@ -1895,6 +1895,12 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
 /// exFAT, so nothing short of exFAT's largest is capped.
 pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
 
+/// Nothing: only APFS was seen to keep blocks past a large file's data
+/// (see `macos.rs`); the file systems here were not measured.
+pub fn large_file_slack(_dir: &Path) -> u64 {
+    0
+}
+
 /// The cluster size of the volume holding `dir`: a file of one byte that
 /// NTFS doesn't keep inside its file record takes this much. It is the
 /// figure `GetDiskFreeSpaceW` gives, asked of an open handle instead of a

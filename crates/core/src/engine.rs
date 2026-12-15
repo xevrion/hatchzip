@@ -59,6 +59,7 @@ use crate::archive::{
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
 use crate::download_mark::{self, Mark};
+use crate::fsutil::Alloc;
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::one_line;
 use crate::renames::Renames;
@@ -121,17 +122,150 @@ pub(crate) fn max_tail() -> u64 {
 /// such files stopped after 4,490 on a disk with exactly the planned space.
 pub const ENTRY_RECORD: u64 = 1024;
 
-/// What a unit's files and links take on a disk that allocates `block`
-/// bytes at a time: each one's data rounded up to whole blocks, so a file of
-/// one byte takes a block and one of exactly two blocks takes two, plus its
-/// record. Folders are counted once for the whole run, by [`new_folders`].
-fn on_disk(u: &Unit, block: u64) -> u64 {
+/// What the run's own files beside the archive take while it runs, on a
+/// disk that allocates as `alloc`, each in whole blocks with its record: the
+/// saved tail, the list of folders and the journal, which a fresh run
+/// writes, and the temporary copy each journal save writes before it takes
+/// the journal's place. `journal` is the most the journal will hold
+/// ([`Job::journal_bound`]). A resumed run already has the others, so only
+/// the copy is new. On an APFS image extracted to exactly the plan, the
+/// journal and the tail took a 4 KiB block each, and the plan, which counted
+/// the tail's 246 bytes and no journal, was 8.1 KB short.
+pub(crate) fn side_files(
+    units: &[Unit],
+    tail: u64,
+    journal: u64,
+    fresh: bool,
+    alloc: Alloc,
+) -> u64 {
+    let file = |bytes: u64| match bytes {
+        0 => 0,
+        n => alloc.file(n).saturating_add(ENTRY_RECORD),
+    };
+    let journal = file(journal);
+    if !fresh {
+        return journal;
+    }
+    let folders: u64 = units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::Dir)
+        // `{"path":…,"mode":…,"mtime":[…,…]},` with every number at its
+        // longest is the path and 71 bytes.
+        .map(|i| json_len(&i.path).saturating_add(80))
+        .fold(0, u64::saturating_add);
+    file(tail.max(1))
+        .saturating_add(file(folders))
+        .saturating_add(journal.saturating_mul(2))
+}
+
+/// How long `value` is written as JSON, as the journal writes it. A path
+/// JSON can't hold as text is counted as long as escaping could make it.
+pub(crate) fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(value: &T) -> u64 {
+    serde_json::to_vec(value).map_or_else(
+        |_| {
+            (value.as_ref().len() as u64)
+                .saturating_mul(6)
+                .saturating_add(2)
+        },
+        |b| b.len() as u64,
+    )
+}
+
+/// The most a gzip resume point adds to a journal: its window of the last
+/// 32 KiB of output, written as hex, and the rest of the point, the path of
+/// the file it lies in aside. Points of the other formats carry a few
+/// bytes of state at most.
+const POINT_BOUND: u64 = 2 * 32 * 1024 + 1024;
+
+/// What the journal of a run over `units` holds at most, besides what
+/// depends on the output folder ([`journal_bound_in`]) and on the archive's
+/// volumes: its fixed fields, every link with its path and target, a resume
+/// point when `streams`, inside the longest path (at least `longest`, an
+/// entry's name before it was renamed), and the entries saved as damaged
+/// when `damaged`: one for each file, up to the run's limit, each listing
+/// the archive's volumes, `parts` bytes of names.
+pub(crate) fn journal_bound_of(
+    units: &[Unit],
+    streams: bool,
+    damaged: bool,
+    parts: u64,
+    longest: u64,
+) -> u64 {
+    let items = || units.iter().flat_map(|u| &u.items);
+    let mut bytes: u64 = 4096;
+    for i in items() {
+        let link = match &i.kind {
+            // The target is the link's data, `size` bytes, any of which
+            // JSON may have to escape.
+            Kind::Symlink => i.size.saturating_mul(6),
+            Kind::HardLink(to) => json_len(to),
+            _ => continue,
+        };
+        bytes = bytes
+            .saturating_add(json_len(&i.path))
+            .saturating_add(link)
+            .saturating_add(64);
+    }
+    let longest = items()
+        .map(|i| json_len(&i.path))
+        .max()
+        .unwrap_or(0)
+        .max(longest);
+    if streams {
+        bytes = bytes.saturating_add(POINT_BOUND).saturating_add(longest);
+    }
+    if damaged {
+        let files = items().filter(|i| i.kind == Kind::File).count();
+        let each = longest.saturating_add(160).saturating_add(parts);
+        bytes = bytes.saturating_add((files.min(MAX_DAMAGED) as u64).saturating_mul(each));
+    }
+    bytes
+}
+
+/// What the journal holds that depends on the output folder `out`: its
+/// path, the folders the run creates there (the highest new folder of each
+/// branch), the entries already there that a run replacing files sets aside
+/// and lists, and `case_folders`, the folders where names differ in case.
+pub(crate) fn journal_bound_in(units: &[Unit], out: &Path, case_folders: u64) -> u64 {
+    let mut bytes = json_len(out)
+        .saturating_add(64)
+        .saturating_add(case_folders);
+    if fs::symlink_metadata(out).is_err() {
+        // Everything is new: the output folder is the one folder made.
+        return bytes.saturating_add(16);
+    }
+    let mut folders: BTreeSet<&Path> = BTreeSet::new();
+    for i in units.iter().flat_map(|u| &u.items) {
+        if fs::symlink_metadata(out.join(&i.path)).is_ok() && i.kind != Kind::Dir {
+            bytes = bytes.saturating_add(json_len(&i.path)).saturating_add(8);
+        }
+        let own = (i.kind == Kind::Dir).then_some(i.path.as_path());
+        folders.extend(own.into_iter().chain(i.path.ancestors().skip(1)));
+    }
+    for f in folders.into_iter().filter(|f| !f.as_os_str().is_empty()) {
+        let parent_there = f
+            .parent()
+            .is_none_or(|p| p.as_os_str().is_empty() || fs::symlink_metadata(out.join(p)).is_ok());
+        if parent_there && fs::symlink_metadata(out.join(f)).is_err() {
+            bytes = bytes.saturating_add(json_len(f)).saturating_add(8);
+        }
+    }
+    bytes
+}
+
+/// What a unit's files and links take on a disk that allocates as `alloc`
+/// says: each one's data rounded up to whole blocks, so a file of one byte
+/// takes a block and one of exactly two blocks takes two, plus what a large
+/// file may keep past its data ([`Alloc::file`]), plus its record. Folders
+/// are counted once for the whole run, by [`new_folders`].
+fn on_disk(u: &Unit, alloc: Alloc) -> u64 {
     u.items
         .iter()
         .filter(|i| i.kind != Kind::Dir)
         .fold(0u64, |sum, i| {
-            let size = i.size.checked_next_multiple_of(block).unwrap_or(u64::MAX);
-            sum.saturating_add(size).saturating_add(ENTRY_RECORD)
+            sum.saturating_add(alloc.file(i.size))
+                .saturating_add(ENTRY_RECORD)
         })
 }
 
@@ -175,6 +309,14 @@ pub struct Job {
     /// Whether the archive's filesystem can free bytes inside a file, and
     /// what punching costs around a range there. Probed once, on first use.
     punch: OnceLock<Option<Punch>>,
+    /// [`Job::journal_bound`], worked out once.
+    journal_bound: OnceLock<u64>,
+    /// How long a resumed run's journal is as it was loaded: its lists of
+    /// files set aside and folders made are fixed by then.
+    journal_len: Option<u64>,
+    /// The run will be allowed to go past damaged entries
+    /// ([`Job::plan_skipping_damaged`]), so the plan counts them.
+    skip_planned: bool,
     /// For an archive handed over open, the folder to try punching in: see
     /// [`Self::punch_beside`].
     punch_probe: Option<PathBuf>,
@@ -397,6 +539,15 @@ pub(crate) struct CaseClashes {
 }
 
 impl CaseClashes {
+    /// How long the folders where names meet are written in a journal, as
+    /// its `case_folders`, each with room for a separator.
+    pub(crate) fn folders_json_len(&self) -> u64 {
+        let folders = self.met_in.keys().chain(&self.recorded);
+        folders
+            .map(|f| json_len(f).saturating_add(4))
+            .fold(0, u64::saturating_add)
+    }
+
     /// `names` is every file, link and folder, sorted: the path with case
     /// folded, the path, and whether it is a file or link.
     fn of(names: &[(String, &Path, bool)]) -> Self {
@@ -802,8 +953,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
 
 /// The replay behind [`Job::space_needed`], one unit at a time, as the run
 /// extracts them when space is short ([`batch_room`]), over `units` highest
-/// offset first, in an archive that ends at `top` with a saved tail of `tail`
-/// bytes. `streamed` gives `(rise, net)` for a unit that frees its own bytes
+/// offset first, in an archive that ends at `top`. `streamed` gives `(rise, net)` for a unit that frees its own bytes
 /// while it is extracted, from its index and span; every other unit holds
 /// all of its files until it commits. Files are counted as the output's
 /// disk allocates them, in `block`s ([`on_disk`]), and every folder a unit
@@ -811,16 +961,15 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
 pub(crate) fn replay(
     units: &[Unit],
     top: u64,
-    tail: u64,
     fresh: bool,
     reclaims: bool,
-    block: u64,
+    alloc: Alloc,
     streamed: impl Fn(usize, i128) -> Option<(i128, i128)>,
 ) -> (u64, i128) {
-    let tail = tail as i128;
-    let block_i = i128::from(block);
-    // A fresh run also creates the output folder.
-    let mut extra: i128 = if fresh { tail + block_i } else { 0 };
+    let block_i = i128::from(alloc.block);
+    // A fresh run also creates the output folder. The run's own files are
+    // the same size throughout, so the plan adds them ([`side_files`]).
+    let mut extra: i128 = if fresh { block_i } else { 0 };
     let mut peak = extra;
     let folders = new_folders(units);
     for (i, u) in units.iter().enumerate() {
@@ -834,7 +983,7 @@ pub(crate) fn replay(
             extra += net;
             continue;
         }
-        let on_disk = on_disk(u, block) as i128;
+        let on_disk = on_disk(u, alloc) as i128;
         peak = peak.max(extra + on_disk);
         extra += on_disk;
         if reclaims {
@@ -842,10 +991,9 @@ pub(crate) fn replay(
         }
     }
     if reclaims {
-        // Whatever precedes the first unit is deleted at the very end,
-        // along with the saved tail.
+        // Whatever precedes the first unit is deleted at the very end.
         let stub = units.last().map_or(top, |u| u.start);
-        extra -= stub as i128 + tail;
+        extra -= stub as i128;
     }
     (peak.max(0) as u64, extra)
 }
@@ -1194,6 +1342,7 @@ impl Job {
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
         job.skipped = journal.skip_damaged;
+        job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -1263,6 +1412,9 @@ impl Job {
             tail_start: opened.tail_start,
             top,
             punch: OnceLock::new(),
+            journal_bound: OnceLock::new(),
+            journal_len: None,
+            skip_planned: false,
             punch_probe: None,
             resume: None,
             started: false,
@@ -1371,6 +1523,15 @@ impl Job {
             }
         }
         Ok(())
+    }
+
+    /// Says, before the plan is made, that this run will be allowed to save
+    /// damaged entries and go on ([`crate::session::skip_damaged`]), so that
+    /// the plan counts the journal with room for them. A front end that
+    /// allows it only after planning plans a journal without that room,
+    /// and the run keeps to the plan.
+    pub fn plan_skipping_damaged(&mut self) {
+        self.skip_planned = true;
     }
 
     /// Lets this run save damaged entries and go on. Only
@@ -1660,6 +1821,78 @@ impl Job {
     }
 
     /// The archive is one compressed stream, extracted front to back.
+    /// The most the journal of a run into `out` will hold, in bytes: see
+    /// [`journal_bound_of`] and [`journal_bound_in`], with the selection,
+    /// the entries renamed, and every volume of the archive.
+    pub(crate) fn journal_bound(&self, out: &Path) -> u64 {
+        *self.journal_bound.get_or_init(|| {
+            let skip = self.skip || self.skip_planned;
+            // Each damaged entry also lists the volumes its data lay in.
+            let parts: u64 = self
+                .storage
+                .parts()
+                .iter()
+                .map(|p| {
+                    p.path
+                        .file_name()
+                        .map_or(0, |n| json_len(Path::new(n)))
+                        .saturating_add(4)
+                })
+                .sum();
+            // A renamed entry's point names it as the archive does.
+            let originals = self.renamed.pairs();
+            let longest = originals
+                .iter()
+                .map(|(p, _)| json_len(p))
+                .max()
+                .unwrap_or(0);
+            // Room for a resume point whatever the units: whether a 7z
+            // block streams depends on how far the search for its restart
+            // points got, and the plan must not.
+            let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            if let Some(len) = self.journal_len {
+                // A resumed run's journal holds the lists of files set aside
+                // and folders made already, and the files it extracted are
+                // at their paths now: only links, damaged entries and a
+                // point can be added to it.
+                return len.saturating_add(growth);
+            }
+            let mut bytes = growth;
+            let case = self.case_clashes.folders_json_len();
+            bytes = bytes.saturating_add(journal_bound_in(&self.units, out, case));
+            for part in self.storage.parts() {
+                bytes = bytes
+                    .saturating_add(json_len(&part.path))
+                    .saturating_add(32);
+            }
+            for path in self.selection().unwrap_or(&[]) {
+                bytes = bytes.saturating_add(json_len(path)).saturating_add(8);
+            }
+            bytes = bytes.saturating_add(self.renamed.json_len());
+            bytes
+        })
+    }
+
+    /// What the run's own files take on the output's disk ([`side_files`]),
+    /// with the record of an archive handed over open and its temporary
+    /// copy, and the stub journal of a split ZIP.
+    pub fn side_files(&self, out: &Path, fresh: bool, alloc: Alloc) -> u64 {
+        let tail = self.storage.original_len().saturating_sub(self.tail_start);
+        let mut bytes = side_files(&self.units, tail, self.journal_bound(out), fresh, alloc);
+        let small = alloc.file(4096).saturating_add(ENTRY_RECORD);
+        if self.storage.is_held() {
+            let parts = self.storage.parts().len() as u64;
+            let held = alloc
+                .file(parts.saturating_mul(512).saturating_add(4096))
+                .saturating_add(ENTRY_RECORD);
+            bytes = bytes.saturating_add(held.saturating_mul(if fresh { 2 } else { 1 }));
+        }
+        if fresh && self.format_name == crate::archive::SPLIT_ZIP {
+            bytes = bytes.saturating_add(small.saturating_mul(2));
+        }
+        bytes
+    }
+
     pub fn is_stream(&self) -> bool {
         self.format.solid().is_some()
     }
@@ -2067,25 +2300,22 @@ impl Job {
     /// much it consumes once finished. `fresh` means the tail hasn't been
     /// saved yet; `reclaims` that freed archive space lands on the output's
     /// disk.
-    /// `block` is the unit the output's disk allocates files in
-    /// ([`fsutil::allocation_unit`]).
-    pub fn space_needed(&self, fresh: bool, reclaims: bool, block: u64) -> (u64, i128) {
+    /// `alloc` is how the output's disk allocates files ([`Alloc::of`]); a
+    /// bare block size counts nothing past the blocks.
+    pub fn space_needed(
+        &self,
+        fresh: bool,
+        reclaims: bool,
+        alloc: impl Into<Alloc>,
+    ) -> (u64, i128) {
+        let alloc = alloc.into();
         let streamed = |i: usize, span: i128| match self.streams_solid(i, reclaims) {
-            Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims, block)),
+            Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims, alloc)),
             None => self
                 .streams(i, reclaims)
-                .map(|s| self.stream_cost(i, &s, span, reclaims, block)),
+                .map(|s| self.stream_cost(i, &s, span, reclaims, alloc)),
         };
-        let tail = self.storage.original_len().saturating_sub(self.tail_start);
-        replay(
-            &self.units,
-            self.top,
-            tail,
-            fresh,
-            reclaims,
-            block,
-            streamed,
-        )
+        replay(&self.units, self.top, fresh, reclaims, alloc, streamed)
     }
 
     /// Replays whole units of a selected set against the destination drive.
@@ -2115,28 +2345,22 @@ impl Job {
         };
         let reclaimable = local_before(self.top);
         let mut previous = reclaimable;
-        let tail = if fresh {
-            i128::from(self.storage.original_len().saturating_sub(self.tail_start))
-        } else {
-            0
-        };
-        // As in `replay`: blocks for every file, and one per folder.
-        let block = fsutil::allocation_unit(out);
-        let block_i = i128::from(block);
-        let mut extra = tail + if fresh { block_i } else { 0 };
+        // As in `replay`: blocks for every file and one per folder.
+        let alloc = Alloc::of(out);
+        let block_i = i128::from(alloc.block);
+        let mut extra = if fresh { block_i } else { 0 };
         let mut peak = extra;
         let folders = new_folders(&self.units);
         for (unit, folders) in self.units.iter().zip(folders) {
             extra += i128::from(folders) * block_i;
-            extra += i128::from(on_disk(unit, block));
+            extra += i128::from(on_disk(unit, alloc));
             peak = peak.max(extra);
             let remaining = local_before(unit.start);
             extra -= i128::from(previous - remaining);
             previous = remaining;
         }
-        // The first volume's remaining headers only go at final cleanup,
-        // with the saved index.
-        extra -= i128::from(previous) + tail;
+        // The first volume's remaining headers only go at final cleanup.
+        extra -= i128::from(previous);
         ((peak.max(0) as u64, extra), reclaimable > 0)
     }
 
@@ -2160,13 +2384,13 @@ impl Job {
         s: &Stream,
         span: i128,
         reclaims: bool,
-        block: u64,
+        alloc: Alloc,
     ) -> (i128, i128) {
         let at = self.resumed(i);
         // What a crashed run already wrote is on disk, so the free space
         // measured now has paid for it.
-        let done = at.map_or(0, |r| r.written / block * block);
-        let out_left = on_disk(&self.units[i], block).saturating_sub(done) as i128;
+        let done = at.map_or(0, |r| r.written / alloc.block * alloc.block);
+        let out_left = on_disk(&self.units[i], alloc).saturating_sub(done) as i128;
         let read_to = at.map_or(s.data_start, |r| r.bit / 8);
         let data_left = (s.data_start + s.packed).saturating_sub(read_to) as i128;
         // At most this much was punched already. It is free now, so the
@@ -2215,7 +2439,7 @@ impl Job {
         p: &Profile,
         span: i128,
         reclaims: bool,
-        block: u64,
+        alloc: Alloc,
     ) -> (i128, i128) {
         // The profile measured every file in 4 KiB blocks. What the disk
         // takes beyond that, in larger blocks and a record per file, stays
@@ -2229,10 +2453,10 @@ impl Job {
             .fold(0u64, |sum, i| {
                 sum.saturating_add(i.size.checked_next_multiple_of(4096).unwrap_or(u64::MAX))
             });
-        let more = on_disk(unit, block).saturating_sub(in_4k);
+        let more = on_disk(unit, alloc).saturating_sub(in_4k);
         // A selection writes its own files, not every one the profile saw.
         let out_left = match self.only {
-            Some(_) => on_disk(unit, block),
+            Some(_) => on_disk(unit, alloc),
             None => (p.files + p.links).saturating_add(more),
         } as i128;
         // Assumed punched already, as for a single streamed file. The
@@ -3975,6 +4199,25 @@ impl Run<'_> {
         }
     }
 
+    /// The free space on the output's disk the run may fill: what is free,
+    /// less `--keep-free`, and less the room the next journal save's
+    /// temporary copy takes beside the journal, which the plan counted
+    /// ([`Job::side_files`]). A unit that took that room would leave the
+    /// batch unclaimed for want of a journal.
+    fn room(&self, out: &Path) -> Result<u64> {
+        Ok(fsutil::available_space(out)?
+            .saturating_sub(self.keep_free)
+            .saturating_sub(self.journal_room(out)))
+    }
+
+    /// See [`Run::room`].
+    fn journal_room(&self, out: &Path) -> u64 {
+        let alloc = Alloc::of(out);
+        alloc
+            .file(self.job.journal_bound(out).max(1))
+            .saturating_add(ENTRY_RECORD)
+    }
+
     /// Whether the files this run writes are read back before the archive
     /// bytes they came from are freed. A kept archive frees nothing, so it
     /// still holds whatever a file turns out not to.
@@ -4230,8 +4473,8 @@ impl Run<'_> {
         if self.job.is_stream() || self.job.resumed(i).is_some() || always_stream() {
             return Ok(Some(solid));
         }
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-        let need = on_disk(&self.job.units[i], fsutil::allocation_unit(out));
+        let avail = self.room(out)?;
+        let need = on_disk(&self.job.units[i], Alloc::of(out));
         Ok((need > avail).then_some(solid))
     }
 
@@ -4304,8 +4547,8 @@ impl Run<'_> {
         if always_stream() {
             return Ok(Some(stream));
         }
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-        let need = on_disk(&self.job.units[i], fsutil::allocation_unit(out));
+        let avail = self.room(out)?;
+        let need = on_disk(&self.job.units[i], Alloc::of(out));
         Ok((need > avail).then_some(stream))
     }
 
@@ -4546,7 +4789,7 @@ impl Run<'_> {
                 // there is nowhere to resume from, so nothing can be freed,
                 // and the run has to stop before the disk fills.
                 None => {
-                    let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+                    let avail = self.room(out)?;
                     if avail < STREAM_HEADROOM {
                         return Err(NoRoom {
                             message: format!(
@@ -4712,7 +4955,7 @@ impl Run<'_> {
             None => bail!("the archive is not a compressed stream"),
         };
         let mut left = match self.job.only {
-            Some(_) => on_disk(&self.job.units[i], fsutil::allocation_unit(out)),
+            Some(_) => on_disk(&self.job.units[i], Alloc::of(out)),
             None => profile.files,
         };
         // A file left out of the selection is read past, not written.
@@ -4921,9 +5164,7 @@ impl Run<'_> {
                         // Bytes still with the writers are not on disk yet,
                         // so the space they will take still shows as free.
                         let queued = pool.map_or(0, Pool::in_flight);
-                        let avail = fsutil::available_space(out)?
-                            .saturating_sub(self.keep_free)
-                            .saturating_sub(queued);
+                        let avail = self.room(out)?.saturating_sub(queued);
                         if avail < STREAM_HEADROOM {
                             return Err(NoRoom {
                                 message: format!(
@@ -5158,7 +5399,8 @@ impl Run<'_> {
     ) -> Result<()> {
         let avail = fsutil::available_space(out)?
             .saturating_add(credit)
-            .saturating_sub(self.keep_free);
+            .saturating_sub(self.keep_free)
+            .saturating_sub(self.journal_room(out));
         let left = left.next_multiple_of(fsutil::allocation_unit(out));
         // `kept` is what a punch may leave allocated, `None` when nothing
         // is punched.
@@ -5190,10 +5432,11 @@ impl Run<'_> {
     /// Pick units starting at `start` whose output fits in the space there is
     /// right now. Always takes at least one, or explains why it can't.
     fn next_batch(&self, start: usize, out: &Path, reclaims: bool) -> Result<usize> {
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+        let avail = self.room(out)?;
         let units = &self.job.units;
-        let block = fsutil::allocation_unit(out);
-        let need = |u: &Unit| on_disk(u, block);
+        let alloc = Alloc::of(out);
+        let block = alloc.block;
+        let need = |u: &Unit| on_disk(u, alloc);
         let first = need(&units[start]);
         if first > avail {
             // The upfront check makes this rare: it takes something else on
@@ -8455,7 +8698,7 @@ mod tests {
             let mut job = Job::build(storage.clone(), opened, 64).unwrap();
             job.resume = Some(point(0, 40 * 8));
             let profile = job.solid_of(0).unwrap().profile().clone();
-            job.solid_cost(0, &profile, 64, true, 4096).1
+            job.solid_cost(0, &profile, 64, true, 4096.into()).1
         };
         assert_eq!(net(Some(30)) - net(None), -30);
         // A floor before the unit's start is the unit's start.
@@ -8480,12 +8723,12 @@ mod tests {
             lead: size as i128,
             ..Default::default()
         };
-        let output = on_disk(&job.units[0], 4096) as i128;
+        let output = on_disk(&job.units[0], 4096.into()) as i128;
         let headroom = 2 * 1024 * 1024;
-        let solid = job.solid_cost(0, &profile, 64, true, 4096);
+        let solid = job.solid_cost(0, &profile, 64, true, 4096.into());
         assert_eq!(solid, (output + headroom, output - 64));
         assert_eq!(
-            job.solid_cost(0, &profile, 64, false, 4096),
+            job.solid_cost(0, &profile, 64, false, 4096.into()),
             (output, output)
         );
 
@@ -8495,11 +8738,11 @@ mod tests {
             codec: Codec::Deflate,
             crc: None,
         };
-        let deflate = job.stream_cost(0, &entry, 64, true, 4096);
+        let deflate = job.stream_cost(0, &entry, 64, true, 4096.into());
         assert_eq!(deflate, (output + headroom, output - 64));
         entry.codec = Codec::Stored;
         assert_eq!(
-            job.stream_cost(0, &entry, 64, true, 4096),
+            job.stream_cost(0, &entry, 64, true, 4096.into()),
             (output, output - 64)
         );
         fs::remove_dir_all(&dir).unwrap();
@@ -8576,12 +8819,21 @@ mod tests {
         // measured.
         let files = 100 + ENTRY_RECORD as i128;
         // Nothing freed yet, then 10 bytes into the unit at 20.
-        assert_eq!(job.solid_cost(1, &profile, 50, true, 4096).1, files - 50);
+        assert_eq!(
+            job.solid_cost(1, &profile, 50, true, 4096.into()).1,
+            files - 50
+        );
         job.resume = Some(point(20, 30 * 8));
-        assert_eq!(job.solid_cost(1, &profile, 50, true, 4096).1, files - 40);
+        assert_eq!(
+            job.solid_cost(1, &profile, 50, true, 4096.into()).1,
+            files - 40
+        );
         // A point before the unit's start frees nothing of it.
         job.resume = Some(point(20, 10 * 8));
-        assert_eq!(job.solid_cost(1, &profile, 50, true, 4096).1, files - 50);
+        assert_eq!(
+            job.solid_cost(1, &profile, 50, true, 4096.into()).1,
+            files - 50
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -9468,12 +9720,79 @@ mod tests {
                 .unwrap();
             assert!(err.is::<archive::Damaged>(), "{sizes:?}: {err:#}");
         }
-        assert_eq!(on_disk(&unit(0, "f", u64::MAX - 10), 4096), u64::MAX);
+        assert_eq!(on_disk(&unit(0, "f", u64::MAX - 10), 4096.into()), u64::MAX);
         let mut two = unit(0, "f", half);
         two.items.extend(unit(0, "g", half).items);
         assert_eq!(two.size(), u64::MAX);
-        assert_eq!(on_disk(&two, 4096), u64::MAX);
+        assert_eq!(on_disk(&two, 4096.into()), u64::MAX);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A gzip resume point, with its whole window and every number at its
+    /// largest, fits in the room the journal's bound gives a point beside
+    /// the path of the file it lies in.
+    #[test]
+    fn a_gzip_point_fits_in_its_bound() {
+        use crate::archive::targz::{CodecKind, StreamPoint, TarAt};
+        let path = PathBuf::from("d/".repeat(100) + "f\"\\");
+        let point = Resume {
+            unit: u64::MAX,
+            written: u64::MAX,
+            bit: u64::MAX,
+            crc: u32::MAX,
+            stream: Some(Box::new(StreamPoint {
+                kind: CodecKind::Gzip,
+                member_start: true,
+                member_crc: u32::MAX,
+                member_len: u64::MAX,
+                window: vec![0xab; 32 * 1024],
+                block: u64::MAX,
+                level: Some(9),
+                combined_crc: Some(u32::MAX),
+                tar_pos: u64::MAX,
+                at: TarAt::File {
+                    path: path.clone(),
+                    size: u64::MAX,
+                    mode: Some(u32::MAX),
+                    mtime: Some(i64::MIN),
+                    data_start: u64::MAX,
+                },
+            })),
+        };
+        let written = serde_json::to_vec(&Some(point)).unwrap().len() as u64;
+        assert!(written <= POINT_BOUND + json_len(&path), "{written}");
+    }
+
+    /// A folder's record in the list a fresh run saves, with every number
+    /// at its longest and the comma after it, fits in what the side files
+    /// count for it.
+    #[test]
+    fn a_folder_record_fits_in_its_bound() {
+        let path = PathBuf::from("d/".repeat(50) + "e\"");
+        let folder = crate::folders::Folder {
+            path: path.clone(),
+            mode: Some(u32::MAX),
+            mtime: Some((i64::MIN, u32::MAX)),
+        };
+        let written = serde_json::to_vec(&folder).unwrap().len() as u64 + 1;
+        assert!(written <= json_len(&path) + 80, "{written}");
+    }
+
+    /// The journal's bound counts the output folder's entries a run that
+    /// replaces files sets aside, and the highest new folder of each
+    /// branch it makes, by their names as JSON writes them.
+    #[test]
+    fn the_journal_bound_counts_what_the_output_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let units = vec![unit(0, "a/b/f.txt", 1), unit(10, "g.txt", 1)];
+        let fresh = journal_bound_in(&units, &out, 0);
+        fs::create_dir_all(out.join("a")).unwrap();
+        fs::write(out.join("g.txt"), b"there").unwrap();
+        let there = journal_bound_in(&units, &out, 0);
+        // `g.txt` is listed to be set aside, and `a/b` is made inside `a`.
+        let listed = json_len(Path::new("g.txt")) + 8 + json_len(Path::new("a/b")) + 8;
+        assert_eq!(there, fresh - 16 + listed);
     }
 }
 

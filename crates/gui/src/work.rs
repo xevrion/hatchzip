@@ -607,6 +607,10 @@ fn extract(
                 .map(|r| r.keep.iter().chain(r.both.iter()).cloned().collect())
                 .unwrap_or_default();
             let keep = session::keeps_archive(&journal, keep_archive)?;
+            // Planned with room in the journal for damaged entries.
+            if skip_damaged {
+                job.plan_skipping_damaged();
+            }
             let plan = session::plan(&job, &journal.output, true, keep_free, keep)?;
             if !plan.fits && short {
                 // Something else took the space that was freed.
