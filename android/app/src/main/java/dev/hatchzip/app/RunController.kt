@@ -1,6 +1,7 @@
 package dev.hatchzip.app
 
 import dev.hatchzip.app.engine.Engine
+import dev.hatchzip.app.engine.EngineError
 import dev.hatchzip.app.engine.EngineResult
 import dev.hatchzip.app.engine.Progress
 import dev.hatchzip.app.engine.RunId
@@ -141,16 +142,19 @@ class RunController(
      * Settles [run], which stopped without being watched (a queue's run
      * cancelled because another was going), as [poll] does at a watched
      * run's end, and tells [onSettled]. On io. [state] is left alone: it
-     * shows the run being watched.
+     * shows the run being watched, so a failed [Engine.finish] is returned
+     * for the caller to show instead.
      */
-    fun settleUnwatched(run: StartedRun, p: Progress) {
+    fun settleUnwatched(run: StartedRun, p: Progress): EngineError? {
         // settle gives back holds as for an adopted run, which took them.
         run.grantUris.forEach(GrantsInUse::hold)
-        settle(run, p)
+        val failed = settle(run, p)
         onSettled(ActiveRun(run, p))
+        return failed
     }
 
-    private fun settle(run: StartedRun, p: Progress) {
+    /** Settles [run] as it stopped; the error of a failed [Engine.finish], if any. */
+    private fun settle(run: StartedRun, p: Progress): EngineError? {
         if (p.state != RunState.Running) run.grantUris.forEach(GrantsInUse::letGo)
         when (p.state) {
             RunState.Finished -> {
@@ -180,12 +184,14 @@ class RunController(
                 // A split set's folder grant and a chosen output folder's go with the run.
                 grants.releaseUnlessARunHolds(run.grantUris, engine)
                 scan(filesUnder(run.outputDir))
+                return (r as? EngineResult.Err)?.error
             }
             // A failed or paused run keeps its journal and its grant, so it
             // can be continued or restored from the Start screen.
             RunState.Failed, RunState.Paused -> engine.release(run.archive)
             RunState.Running -> Unit
         }
+        return null
     }
 
     /**

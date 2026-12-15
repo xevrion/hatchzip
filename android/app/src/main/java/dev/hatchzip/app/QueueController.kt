@@ -8,6 +8,7 @@ import dev.hatchzip.app.engine.ErrorKind
 import dev.hatchzip.app.engine.RunState
 import dev.hatchzip.app.ui.OpenFailed
 import dev.hatchzip.app.ui.StartedRun
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -80,6 +81,15 @@ class QueueController(
 
     /** The run each started item waits on, completed by [settled]. */
     private val waiting = mutableMapOf<String, CompletableDeferred<ActiveRun>>()
+
+    /**
+     * Runs the queue cancelled that still went after [STOP_WAIT_MILLIS], by
+     * item, with their archive handles kept open: one that ends before
+     * Continue is settled then, its emptied document deleted while the
+     * handle still pins the file. For this process only; after a kill the
+     * engine lists the run and [begin] goes on from that.
+     */
+    private val outlived = mutableMapOf<String, StartedRun>()
 
     /**
      * Reads the saved queue, once per process, on an io thread. A queue that
@@ -201,7 +211,9 @@ class QueueController(
         val q = _state.value ?: return
         if (q.going || _working.value) return
         _state.value = null
+        val left = synchronized(outlived) { outlived.values.toList().also { outlived.clear() } }
         scope.launch(io + NonCancellable) {
+            left.forEach { engine.release(it.archive) }
             dropAll(q)
             save()
         }
@@ -258,6 +270,12 @@ class QueueController(
                 saveLater()
                 return
             }
+            // That run outlived the last wait, and may have ended since.
+            val left = synchronized(outlived) { outlived.remove(item.uri) }
+            if (left != null && settleIfEnded(item.uri, left)) {
+                if (finishedNow()) return
+                continue
+            }
             when (val b = withContext(io + NonCancellable) { beginOrSkip(item) }) {
                 is Begun.Skipped -> end(item.uri, ItemState.Skipped, b.skip)
                 Begun.Extracted -> end(item.uri, ItemState.Extracted)
@@ -275,29 +293,15 @@ class QueueController(
                     }
                     // The run cancelled for another one stops at its first
                     // batch boundary; until then the service stays (working).
-                    if (b.run != null && waitUntilStopped(b.run.run)) {
-                        val p = withContext(io) { engine.progress(b.run.run) }
-                        when (p.state) {
-                            // It ended before it saw the stop, within its first
-                            // batch: settled as a watched run is, the emptied
-                            // document deleted and its folder handed to the scanner.
-                            RunState.Finished, RunState.Failed -> {
-                                withContext(io + NonCancellable) { runs.settleUnwatched(b.run, p) }
-                                if (p.state == RunState.Finished) {
-                                    end(item.uri, ItemState.Extracted)
-                                } else {
-                                    end(item.uri, ItemState.Skipped, Skip(SkipReason.Stopped, error = p.error))
-                                }
-                                if (_state.value?.finished == true) {
-                                    _state.value?.let(onFinished)
-                                    return
-                                }
+                    if (b.run != null) {
+                        if (waitUntilStopped(b.run.run)) {
+                            if (settleIfEnded(item.uri, b.run)) {
+                                if (finishedNow()) return
                                 continue
                             }
-                            RunState.Paused, RunState.Running -> withContext(io) { engine.release(b.run.archive) }
+                        } else {
+                            synchronized(outlived) { outlived[item.uri] = b.run }
                         }
-                    } else if (b.run != null) {
-                        withContext(io) { engine.release(b.run.archive) }
                     }
                     if (continues != continuesBefore && _state.value?.going == true && runs.going == null) continue
                     _state.update { it?.copy(paused = true) }
@@ -326,12 +330,42 @@ class QueueController(
                     }
                 }
             }
-            val now = _state.value ?: return
-            if (now.finished) {
-                onFinished(now)
-                return
+            if (finishedNow()) return
+        }
+    }
+
+    /** Tells [onFinished] when the last item has ended; true then. */
+    private fun finishedNow(): Boolean {
+        val now = _state.value ?: return true
+        if (now.finished) onFinished(now)
+        return now.finished
+    }
+
+    /**
+     * [run], cancelled and now stopped, unwatched: one that ended before it
+     * saw the stop (within its first batch) is settled as a watched run is,
+     * the emptied document deleted and its folder handed to the scanner, and
+     * its item ended; true then. Otherwise its archive is let go, and the
+     * run waits paused to be continued.
+     */
+    private suspend fun settleIfEnded(uri: String, run: StartedRun): Boolean {
+        val p = withContext(io) { engine.progress(run.run) }
+        when (p.state) {
+            RunState.Finished -> {
+                val failed = withContext(io + NonCancellable) { runs.settleUnwatched(run, p) }
+                // Extracted, but its record could not be dropped: said under it.
+                end(uri, ItemState.Extracted, failed?.let { Skip(SkipReason.Stopped, error = it) })
+            }
+            RunState.Failed -> {
+                withContext(io + NonCancellable) { runs.settleUnwatched(run, p) }
+                end(uri, ItemState.Skipped, Skip(SkipReason.Stopped, error = p.error))
+            }
+            RunState.Paused, RunState.Running -> {
+                withContext(io) { engine.release(run.archive) }
+                return false
             }
         }
+        return true
     }
 
     private sealed interface Begun {
@@ -350,7 +384,6 @@ class QueueController(
         data class Deferred(val run: StartedRun? = null) : Begun
     }
 
-    /** Waits, off the main thread, for [run] to stop if the engine says it is still going and nobody watches it. */
     /**
      * Waits, off the main thread, for [run] to stop if the engine says it is
      * still going and nobody watches it; false if it still goes after
@@ -358,9 +391,11 @@ class QueueController(
      */
     private suspend fun waitUntilStopped(run: RunId): Boolean {
         if (runs.going?.run == run) return true
+        val since = System.nanoTime()
         var waited = 0L
         while (withContext(io) { engine.progress(run).state } == RunState.Running) {
-            if (waited >= STOP_WAIT_MILLIS) return false
+            // The time gone, slow engine calls included, or the delays, as a test's virtual time counts.
+            if (maxOf(waited, (System.nanoTime() - since) / 1_000_000) >= STOP_WAIT_MILLIS) return false
             delay(STOP_POLL_MILLIS)
             waited += STOP_POLL_MILLIS
         }
@@ -378,8 +413,9 @@ class QueueController(
     private fun beginOrSkip(item: QueueItem): Begun = try {
         begin(item)
     } catch (e: Throwable) {
-        // An Error too (out of memory while planning): the item must not stay going.
         opening?.let { runCatching { engine.release(it) } }
+        if (e is CancellationException) throw e
+        // An Error too (out of memory while planning): the item must not stay going.
         Begun.Skipped(Skip(SkipReason.Refused, detail = e.message ?: e.javaClass.simpleName))
     } finally {
         opening = null
