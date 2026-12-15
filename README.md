@@ -63,7 +63,7 @@ The **Filter by name** box above the contents list (Ctrl+F, or Cmd+F on macOS) s
 
 Double-click a supported document, image, audio or video file in the contents list to open a read-only temporary copy in the system's default app. **Enter** or **Open from archive…** does the same for the row under the cursor. HatchZip extracts only that file and never writes changes back to the archive. This does not restrict what the default app can do. HatchZip reuses the temporary copy when you reopen the same entry. When you open another archive or start an extraction, it keeps the three newest copies, since a viewer may still have them open, and tries to remove the older ones; while the kept copies add up to more than 2 GiB, older ones go too, but the newest always stays. It tries to remove the rest when it quits, and again at startup for copies more than a day old. Use **Extract selected…** to keep a permanent copy.
 
-On Windows and macOS, rows can also be dragged from the contents list into a folder in Explorer or the Finder. Dragging a selected row takes the whole selection; any other row goes alone. The archive is kept, as with **Extract selected…**. On Windows the entries are extracted when they are dropped, into a temporary folder that Explorer copies from and that is removed when HatchZip closes; up to 1 GB can be dragged at once. On macOS the Finder has each entry written straight into the folder it was dropped in. Linux has no drag out yet.
+Rows can also be dragged from the contents list into a folder in Explorer, the Finder or a Linux file manager (Linux from 0.2.1, on X11 and Wayland). Dragging a selected row takes the whole selection; any other row goes alone. The archive is kept, as with **Extract selected…**. On Windows and Linux the entries are extracted when they are dropped, into a temporary folder that the file manager copies from and that is removed when HatchZip closes; up to 1 GB can be dragged at once. On macOS the Finder has each entry written straight into the folder it was dropped in.
 
 While a run works, the taskbar button on Windows shows its progress, and the Dock icon on macOS shows its percentage. On Windows a run that fails while the window is in the background turns the taskbar button red until you switch to the window or start another run. When a run ends while the window is in the background, the app asks for attention once (a Dock bounce, a taskbar flash, or the window manager's urgency hint on Linux).
 
@@ -338,6 +338,7 @@ When the parts of a split archive (`.7z.001`, `.zip.001`, `.z01` ... `.zip`, or 
 | `--no-checksum-file` | Do not look for a checksum file next to the archive. Without `--sha256`, `<archive>.sha256`, `<archive>.sha512`, `SHA256SUMS`, `sha256sums.txt`, `SHA512SUMS` or `sha512sums.txt` (the first of them that lists the archive by name) is checked the same way: lines as `sha256sum` or `sha512sum` writes them, `<hex>  name` or `<hex> *name`, or the hash alone in `<archive>.sha256` or `<archive>.sha512`. For a split set, a line for a volume is that volume's hash, and a line for the name without the volume number (`game.7z` for `game.7z.001`) is the hash of all volumes joined. Volumes the file does not list are not checked. |
 | `--skip-damaged` | Go past damaged entries instead of stopping: what decodes of each is saved as `NAME.damaged`, and its data is then removed from the archive like the rest. Never applied unasked. See [Damaged entries](#damaged-entries). |
 | `--writers <n>` | Threads that write files of 1 MiB or more when one decoder hands them over in turn, as in a solid 7z block, a compressed tar or a RAR: `auto`, `off`, or 2 to 16. `auto`, the default, is 4 on Android's primary shared storage and off elsewhere. Not for `extract -`. See [Several writers](docs/how-it-works.md#several-writers). |
+| `--progress-json` | Write progress as JSON lines on standard output, for a launcher or another program that runs HatchZip; everything else goes to standard error. Requires `--yes`. See [Embedding HatchZip](docs/embedding.md). |
 | `--salvage` | Recover the complete entries of a ZIP whose end is missing or whose index is damaged, such as a download that stopped early. The archive is only read. See [Salvage a cut-off ZIP](#salvage-a-cut-off-zip). |
 | `-y, --yes` | Skip the confirmation prompt. Required when not run from a terminal, unless `--keep-archive` is given. |
 | `--nested` | After extracting, also extract the archives among the files it wrote, one level deep. See [Archives inside an archive](#archives-inside-an-archive). |
@@ -730,13 +731,15 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 | Field | Meaning |
 |---|---|
 | `needed_bytes` | Space required by the selected extraction mode |
+| `in_place_needed_bytes` | Space required to extract while removing the archive, or `null` when that mode cannot be selected |
+| `archive_kept_needed_bytes` | Space required to extract while keeping the archive, or `null` when that mode cannot be selected |
 | `available_bytes` | Usable available space |
 | `reserved_bytes` | Space reserved by `--keep-free` |
 | `fits_in_place` | Whether extraction fits while removing the archive |
 | `fits_with_archive_kept` | Whether extraction fits while keeping the archive |
 | `in_place_refusal_reason` | Why in-place extraction is unavailable, or `null` |
 
-A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
+The needed amounts are the peak of free space a run uses, without `reserved_bytes`: a mode fits when `available_bytes` is at least its needed amount plus `reserved_bytes`. A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
 
 When in-place extraction is refused, `check --json` exits with code `1`, sets `in_place_refusal_reason`, and leaves the archive result's `error` field as `null`. The archive can still be extracted with `--keep-archive` when that mode is supported.
 
@@ -761,6 +764,8 @@ Searching a block means reading its packed data from the start, so `check` spend
 Each archive result has an `error` field containing an error message or `null`. If one archive in a multi-archive command cannot be read, the other results are still emitted. The command continues through the inputs and exits with the status of the first archive that did not succeed.
 
 JSON output is written only to stdout. Progress messages and errors are written to stderr. Existing exit codes are preserved, including exit code `3` for insufficient disk space.
+
+`extract --progress-json` reports an extraction as it runs, one JSON object per line: the plan, the checks, the bytes extracted and the archive bytes freed, and how each archive ended. [docs/embedding.md](docs/embedding.md) documents it field by field, with how a launcher or installer should bundle and run HatchZip.
 
 ### Support line
 

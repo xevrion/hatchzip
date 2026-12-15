@@ -93,7 +93,7 @@
     <string name="home_hero_title">Extrae sin espacio de más</string>
     <string name="home_hero_description">Los ficheros pasan del archivo a una carpeta mientras el archivo se reduce, así que el espacio ocupado se mantiene casi igual.</string>
     <string name="home_how">Cómo funciona</string>
-    <string name="home_step_pick">Elige un archivo zip, 7z o tar.</string>
+    <string name="home_step_pick">Elige un archivo zip, 7z, rar o tar.</string>
     <string name="home_step_check">Mira cuánto espacio necesita antes de que cambie nada.</string>
     <string name="home_step_extract">Los ficheros salen uno a uno mientras el archivo se reduce, hasta que no queda nada de él.</string>
     <string name="check_compare_hatchzip">HatchZip necesita</string>

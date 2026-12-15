@@ -3,7 +3,9 @@ resolver = "3"
 members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/android"]
 # The fuzz targets are their own workspace, built with nightly and cargo-fuzz.
 # So is the Android storage probe, a measuring tool that needs the NDK.
-exclude = ["fuzz", "android/probe/native"]
+# The patched UnRAR bindings are a dependency, not a member: nothing of the
+# workspace lints or tests them.
+exclude = ["fuzz", "android/probe/native", "vendor/unrar-ng-sys"]
 
 [workspace.package]
 version = "0.2.0"
@@ -52,3 +54,9 @@ strip = "none"
 
 [profile.release.build-override]
 strip = false
+
+# UnRAR with a hook to read a volume from a descriptor the caller holds, for
+# the Android app: vendor/unrar-ng-sys/HATCHZIP.md. Desktop builds read
+# volumes by name as before.
+[patch.crates-io]
+unrar-ng-sys = { path = "vendor/unrar-ng-sys" }

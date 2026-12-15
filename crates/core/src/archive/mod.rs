@@ -147,6 +147,11 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// The archive was handed over open as one file, and its headers say
+    /// the set goes on in `expected`: it is the first volume of a set, not
+    /// a set with a gap. A front end that opens sets through their folder
+    /// can say to pick a later volume.
+    pub goes_on: bool,
     /// What to say in place of the general advice, where the check that
     /// found the gap knows more about it.
     why: Option<String>,
@@ -156,6 +161,7 @@ impl MissingVolume {
     pub(crate) fn new(expected: PathBuf) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: None,
         }
     }
@@ -163,6 +169,7 @@ impl MissingVolume {
     pub(crate) fn because(expected: PathBuf, why: String) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: Some(why),
         }
     }
@@ -596,6 +603,11 @@ pub const SPLIT_ZIP: &str = zip::SPLIT;
 /// them before anything is touched.
 pub const RAR_SUPPORTED: bool = cfg!(feature = "rar");
 
+/// Whether UnRAR can read an archive handed over open, through its
+/// descriptor. Only the Unix build can; elsewhere such a RAR is refused
+/// before anything is touched.
+pub const RAR_HELD: bool = platform::RAR_HELD;
+
 /// Why a build without UnRAR refuses a RAR archive.
 pub fn no_rar() -> anyhow::Error {
     anyhow::anyhow!(
@@ -713,6 +725,15 @@ pub trait Format: Send + Sync {
 
     fn password_check(&self) -> PasswordCheck {
         PasswordCheck::Sample
+    }
+
+    /// For [`PasswordCheck::Sample`]: whether decoding the start of `unit`
+    /// with a wrong password fails, because the decrypted bytes go through
+    /// a decompressor that refuses garbage. Data that is only decrypted
+    /// decodes with any password until its checksum, so the engine reads
+    /// its first file to the end instead.
+    fn sample_proves(&self, _unit: &Unit) -> bool {
+        true
     }
 
     /// Finds out which of the encodings a password may have is right, for
@@ -854,11 +875,12 @@ pub fn open(
     if storage.selected_volumes() && parts_in_one_folder_only(&name) {
         return Err(parts_in_one_folder(storage.primary(), &name));
     }
-    // UnRAR opens archives only by name, which an archive handed over open
-    // may not have, or may now be another file's.
-    if name == RAR && storage.is_held() {
+    // UnRAR opens an archive handed over open through its descriptors
+    // (vendor/unrar-ng-sys/HATCHZIP.md), which only the Unix build takes.
+    if name == RAR && storage.is_held() && !platform::RAR_HELD {
         bail!(
-            "{} is a RAR archive, which HatchZip can only open by its path. Nothing was modified",
+            "{} is a RAR archive, which HatchZip can only open by its path here. Nothing was \
+             modified",
             storage.primary().display()
         );
     }

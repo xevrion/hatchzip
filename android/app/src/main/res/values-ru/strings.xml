@@ -96,7 +96,7 @@
     <string name="home_hero_title">Извлечение без лишнего места</string>
     <string name="home_hero_description">Файлы переходят из архива в папку, а архив уменьшается, поэтому занятое место почти не меняется.</string>
     <string name="home_how">Как это работает</string>
-    <string name="home_step_pick">Выберите архив zip, 7z или tar.</string>
+    <string name="home_step_pick">Выберите архив zip, 7z, rar или tar.</string>
     <string name="home_step_check">Посмотрите, сколько места нужно, до каких-либо изменений.</string>
     <string name="home_step_extract">Файлы извлекаются один за другим, а архив уменьшается, пока от него ничего не останется.</string>
     <string name="check_compare_hatchzip">HatchZip нужно</string>

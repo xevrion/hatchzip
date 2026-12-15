@@ -209,16 +209,23 @@ class HomeViewModel(
                 }
                 return@openWith picked
             }
-            // The volumes are opened through one grant on their folder, so
-            // this one's own grant goes back at once.
-            documents.discard(picked)
-            if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath)) {
-                _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
-                return@openWith null
-            }
-            _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
-            null
+            askForSetFolder(picked)
         }
+    }
+
+    /**
+     * [picked] is one volume of a split set, whose volumes are opened through
+     * one grant on their folder: this one's own grant goes back at once and
+     * the folder is asked for. Returns null, so nothing goes to Check yet.
+     */
+    private fun askForSetFolder(picked: PickedArchive): PickedArchive? {
+        documents.discard(picked)
+        if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath)) {
+            _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
+            return null
+        }
+        _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
+        return null
     }
 
     /**
@@ -256,7 +263,12 @@ class HomeViewModel(
     }
 
     /** Opens [uri], which another app handed over ([Incoming.open]), for the Check screen. */
-    fun openShared(uri: String, type: String?) = openWith { Incoming.open(uri, type, documents) }
+    fun openShared(uri: String, type: String?) = openWith {
+        val picked = Incoming.open(uri, type, documents)
+        // A volume of a set ("Open with" on game.r00 or game.part2.rar) is
+        // opened with the rest of its set, as a picked one is.
+        if (isSplitSetPart(picked.displayName)) askForSetFolder(picked) else picked
+    }
 
     /**
      * Opens [run]'s document to continue it. A run that keeps its archive

@@ -120,7 +120,7 @@
     <string name="home_hero_title">Extract without the extra space</string>
     <string name="home_hero_description">Files move from the archive into a folder while the archive shrinks, so the storage used stays about the same.</string>
     <string name="home_how">How it works</string>
-    <string name="home_step_pick">Pick a zip, 7z or tar archive.</string>
+    <string name="home_step_pick">Pick a zip, 7z, rar or tar archive.</string>
     <string name="home_step_check">See how much space it needs before anything changes.</string>
     <string name="home_step_extract">Files come out one by one while the archive shrinks, until nothing is left of it.</string>
     <string name="check_compare_hatchzip">HatchZip needs</string>
