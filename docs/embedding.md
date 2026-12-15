@@ -246,7 +246,6 @@ def extract(hatchzip, archive, output):
         [hatchzip, "extract", archive, "-o", output, "--yes", "--progress-json"],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
     )
@@ -262,11 +261,10 @@ def extract(hatchzip, archive, output):
             print(f"{100 * event['bytes_done'] // event['total_bytes']}%")
         elif kind == "error":
             print(f"{event['kind']}: {event['message']}, resumable: {event['progress_saved']}")
-    log = proc.stderr.read()
     return proc.wait()
 ```
 
-Reading standard error only at the end is fine for a short log. For a long run, read it on another thread, or send it to a file, so a full pipe never blocks HatchZip.
+HatchZip inherits the launcher's standard error. To save diagnostics, pass an open log file as `stderr`. If a pipe is needed, read it while processing standard output so HatchZip can keep writing to both streams.
 
 ### C#
 
