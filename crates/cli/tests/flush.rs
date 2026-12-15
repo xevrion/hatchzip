@@ -473,8 +473,12 @@ fn a_commit_flushes_reads_back_journals_and_cuts_in_order() {
             "{batch:?}"
         );
         assert_eq!(folder, batch.len() - 1, "{batch:?}");
-        let out_staged = at(&|s| s.0 == "fsync" && named(s.1, "out")).unwrap();
-        assert!(out_staged < first_read, "{batch:?}");
+        // Linux stages nothing: the batch's `syncfs` below covers the
+        // output folder too.
+        if std::env::consts::OS != "linux" {
+            let out_staged = at(&|s| s.0 == "fsync" && named(s.1, "out")).unwrap();
+            assert!(out_staged < first_read, "{batch:?}");
+        }
         let batch_flush = at(&|s| s.0 == "full-flush" && named(s.1, "out"));
         match journal_drains {
             true => assert_eq!(batch_flush, None, "{batch:?}"),
