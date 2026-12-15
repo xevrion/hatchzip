@@ -1264,8 +1264,8 @@ fn check_reports_a_search_that_stopped_early_as_partial() {
 
     let result = check_json(&archive, &[], &reads("1"));
     assert!(result["error"].is_null());
-    // The plan is the one a whole search comes with.
-    let plan = &check_json(&archive, &[], &[])["space_plan"];
+    // Only the listing's search limit differs between the two checks.
+    let plan = &check_json(&archive, &[], &[SMALL_BLOCKS])["space_plan"];
     for same in ["needed_bytes", "fits_in_place", "fits_with_archive_kept"] {
         assert_eq!(result["space_plan"][same], plan[same], "{same}");
     }
