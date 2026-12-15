@@ -843,7 +843,9 @@ fn iso_files_by(z: &str, image: &Path) -> BTreeSet<String> {
         .output()
         .unwrap();
     assert!(out.status.success(), "{z} l -tiso failed");
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // Windows 7-Zip ends lines with CRLF and separates folders with a
+    // backslash.
+    let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
     let (_, items) = text.split_once("----------").expect("a listing");
     items
         .split("\n\n")
@@ -853,7 +855,7 @@ fn iso_files_by(z: &str, image: &Path) -> BTreeSet<String> {
                     .find_map(|l| l.strip_prefix(k))
                     .map(str::to_string)
             };
-            let path = field("Path = ")?;
+            let path = field("Path = ")?.replace('\\', "/");
             let folder = field("Folder = ").as_deref() == Some("+")
                 || field("Attributes = ").is_some_and(|a| a.starts_with('D'));
             (!folder).then_some(path)
