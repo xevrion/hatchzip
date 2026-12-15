@@ -2065,11 +2065,11 @@ pub fn plan(
     let stale: u64 =
         job.uncommitted(out).iter().map(|(_, n)| n).sum::<u64>() + job.past_resume_point(out);
     let free = fsutil::available_space(out)? + stale;
-    // Files are counted in the blocks the output's disk allocates.
-    let block = fsutil::allocation_unit(out);
+    // Files are counted as the output's disk allocates them.
+    let alloc = fsutil::Alloc::of(out);
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
-    let (normal_needs, normal_end) = job.space_needed(!resuming, false, block);
+    let (normal_needs, normal_end) = job.space_needed(!resuming, false, alloc);
     let ((in_place_needs, in_place_end), reclaims) = if keep_archive && resuming {
         (
             (normal_needs, normal_end),
@@ -2079,11 +2079,13 @@ pub fn plan(
         job.selected_volumes_space(out, !resuming)
     } else {
         let reclaims = job.storage.on_filesystem_of(out);
-        (job.space_needed(!resuming, reclaims, block), reclaims)
+        (job.space_needed(!resuming, reclaims, alloc), reclaims)
     };
-    // The saved index is deleted at the end, when the archive is kept too.
-    let tail = job.storage.original_len().saturating_sub(job.tail_start) as i128;
-    let normal_end = normal_end - if reclaims { tail } else { 0 };
+    // The run's own files are deleted at the end, when the archive is kept
+    // too.
+    let tail = job.storage.original_len().saturating_sub(job.tail_start);
+    let side = crate::engine::side_files(&job.units, tail, !resuming, alloc);
+    let normal_end = normal_end - if reclaims { side } else { 0 };
     let (needed, end) = if keep_archive {
         (normal_needs, normal_end)
     } else {
@@ -2887,8 +2889,14 @@ mod tests {
 
         let keep = plan(&job, &out, false, 0, true).unwrap();
         assert!(keep.keep_archive && keep.either);
-        // Every file, plus the copy of the index a resume would need.
-        assert_eq!(keep.needed, files + tail);
+        // Every file, plus the run's own files: the copy of the index a
+        // resume would need, the journal and the journal's temporary copy,
+        // a block and a record each.
+        assert!(tail <= block);
+        assert_eq!(
+            keep.needed,
+            files + 3 * (block + crate::engine::ENTRY_RECORD)
+        );
         assert_eq!(keep.normal_needs, keep.needed);
         assert!(!keep.solid_block_bound && !keep.archive_kept_whole);
         // Nothing of the archive comes back; the saved index does.

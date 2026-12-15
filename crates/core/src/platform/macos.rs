@@ -183,6 +183,19 @@ fn file_system_of(f: &File) -> io::Result<(String, bool)> {
     ))
 }
 
+/// What APFS may keep allocated past the data of a file larger than
+/// [`crate::fsutil::LARGE_FILE`], for the rest of a run: files of 256 MiB
+/// to 1 GiB written several at once kept up to 14.25 MiB each more than
+/// their size, in steps of 2 MiB, after `fsync`, `F_FULLFSYNC`, a rename and
+/// 20 s; files of 160 MiB or less never did. A file system that can't be
+/// asked is taken for APFS. HFS+ and the others were not measured.
+pub fn large_file_slack(dir: &Path) -> u64 {
+    match File::open(dir).and_then(|d| file_system_of(&d)) {
+        Ok((kind, _)) if kind != "apfs" => 0,
+        _ => 20 << 20,
+    }
+}
+
 /// Why pack does not remove files from the file system `dir` is on: one
 /// whose flush it cannot rely on, a network or FUSE mount, or one that
 /// cannot tell a changed file from an unchanged one, FAT and exFAT.

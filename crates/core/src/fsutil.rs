@@ -72,6 +72,50 @@ pub fn allocation_unit(path: &Path) -> u64 {
     plausible_unit(reported, platform::MAX_ALLOCATION_UNIT)
 }
 
+/// A file larger than this may take [`Alloc::large`] more than its blocks.
+/// Measured on APFS: 72 of 72 files of 256 MiB written twelve at a time
+/// kept extra blocks, and none of 36 files of 160 MiB written six at a time.
+pub const LARGE_FILE: u64 = 128 << 20;
+
+/// How the disk holding the output allocates files, for the space plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alloc {
+    /// What every file is rounded up to ([`allocation_unit`]).
+    pub block: u64,
+    /// What a file larger than [`LARGE_FILE`] may keep allocated past its
+    /// blocks until the run ends ([`platform::large_file_slack`]).
+    pub large: u64,
+}
+
+impl Alloc {
+    /// How the disk holding `path` allocates files.
+    pub fn of(path: &Path) -> Self {
+        let dir = existing_ancestor(path);
+        Self {
+            block: allocation_unit(path),
+            large: platform::large_file_slack(&dir),
+        }
+    }
+
+    /// What a file of `size` bytes is planned to take, besides its record.
+    pub fn file(&self, size: u64) -> u64 {
+        let blocks = size
+            .checked_next_multiple_of(self.block)
+            .unwrap_or(u64::MAX);
+        match size > LARGE_FILE {
+            true => blocks.saturating_add(self.large),
+            false => blocks,
+        }
+    }
+}
+
+/// Blocks of `block` bytes and nothing more, as on a disk not measured.
+impl From<u64> for Alloc {
+    fn from(block: u64) -> Self {
+        Self { block, large: 0 }
+    }
+}
+
 /// What the space plan takes for an allocation unit the system reported.
 /// Never below 4 KiB, what the plan assumed before it asked: a smaller unit
 /// is rare, and a file system that can't say, or says zero, is better

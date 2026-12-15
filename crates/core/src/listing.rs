@@ -164,9 +164,9 @@ impl Listing {
     /// while it streams needs its data offsets, which a listing doesn't
     /// have. So `peak` is never below what `hatchzip check` asks for the
     /// same archive, and can be above it for one large stored or deflated
-    /// entry on a filesystem that punches holes. `block` is the unit the
-    /// output's disk allocates files in ([`fsutil::allocation_unit`]).
-    pub fn space_needed(&self, reclaims: bool, block: u64) -> (u64, i128) {
+    /// entry on a filesystem that punches holes. `alloc` is how the output's
+    /// disk allocates files ([`fsutil::Alloc::of`]).
+    pub fn space_needed(&self, reclaims: bool, alloc: impl Into<fsutil::Alloc>) -> (u64, i128) {
         let tail = self.len - self.tail_start;
         engine::replay(
             &self.units,
@@ -174,7 +174,7 @@ impl Listing {
             tail,
             true,
             reclaims,
-            block,
+            alloc.into(),
             |_, _| None,
         )
     }
@@ -194,12 +194,13 @@ impl Listing {
         self.check_destination(&out)?;
         let reclaims = fsutil::same_filesystem(archive_dir, &out);
         let free = fsutil::available_space(&out)?;
-        let block = fsutil::allocation_unit(&out);
-        let (normal_needs, normal_end) = self.space_needed(false, block);
-        let (in_place_needs, in_place_end) = self.space_needed(reclaims, block);
-        // The saved index is deleted at the end, when the archive is kept too.
-        let tail = (self.len - self.tail_start) as i128;
-        let normal_end = normal_end - if reclaims { tail } else { 0 };
+        let alloc = fsutil::Alloc::of(&out);
+        let (normal_needs, normal_end) = self.space_needed(false, alloc);
+        let (in_place_needs, in_place_end) = self.space_needed(reclaims, alloc);
+        // The run's own files are deleted at the end, when the archive is
+        // kept too.
+        let side = engine::side_files(&self.units, self.len - self.tail_start, true, alloc);
+        let normal_end = normal_end - if reclaims { side } else { 0 };
         let (needed, end) = if keep_archive {
             (normal_needs, normal_end)
         } else {
@@ -511,11 +512,12 @@ mod tests {
     fn hard_links_count_at_their_targets_size() {
         let link = entry("link", EntryKind::HardLink("./data.bin".into()));
         let listing = zip_like(vec![link, file("data.bin", 10_240)]).unwrap();
-        // The index, the output folder, and two files of 12 KiB each with
-        // their records.
+        // The saved index in a block, the journal and its temporary copy in
+        // two blocks each with room for the link, the output folder, and two
+        // files of 12 KiB each, every file with its record.
         assert_eq!(
             listing.space_needed(false, 4096).0,
-            50 + 4096 + 2 * (12_288 + ENTRY_RECORD)
+            (4096 + ENTRY_RECORD) + 2 * (8192 + ENTRY_RECORD) + 4096 + 2 * (12_288 + ENTRY_RECORD)
         );
         let total: u64 = listing
             .units()
@@ -630,13 +632,22 @@ mod tests {
     fn the_replay_counts_files_and_frees_units() {
         let listing = zip_like((0..3).map(|i| file(&format!("f{i}"), 10_240)).collect()).unwrap();
         let files = 4096 + 3 * (12_288 + ENTRY_RECORD);
+        let side = side(4096);
         assert_eq!(
             listing.space_needed(false, 4096),
-            (50 + files, 50 + files as i128)
+            (side + files, (side + files) as i128)
         );
+        // The run's own files go at the end, with the archive.
         let (peak, end) = listing.space_needed(true, 4096);
-        assert_eq!(peak, 50 + files - 250);
+        assert_eq!(peak, side + files - 250);
         assert_eq!(end, files as i128 - 350);
+    }
+
+    /// The run's own files for a fresh run of an archive with no links and
+    /// no folder entries, whose saved index fits in a block: the index, the
+    /// journal and the journal's temporary copy, a block and a record each.
+    fn side(block: u64) -> u64 {
+        3 * (block + ENTRY_RECORD)
     }
 
     /// Issue 603: a file of one byte takes a whole block of the output's
@@ -648,10 +659,11 @@ mod tests {
             let (peak, _) = tiny.space_needed(false, block);
             assert!(peak >= 2_000 * block, "{block}: {peak}");
             let exact = zip_like(vec![file("f", 2 * block)]).unwrap();
-            // The index, the output folder, and the file with its record.
+            // The run's own files, the output folder, and the file with its
+            // record.
             assert_eq!(
                 exact.space_needed(false, block).0,
-                50 + block + 2 * block + ENTRY_RECORD
+                side(block) + block + 2 * block + ENTRY_RECORD
             );
         }
     }
@@ -677,9 +689,10 @@ mod tests {
             ])
             .unwrap();
             let one = zip_like(vec![file("f", 1)]).unwrap();
+            // And the list of folders the run saves, in a block of its own.
             assert_eq!(
                 listed.space_needed(false, block).0,
-                one.space_needed(false, block).0 + 2 * block
+                one.space_needed(false, block).0 + 2 * block + block + ENTRY_RECORD
             );
         }
     }

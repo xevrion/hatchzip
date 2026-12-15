@@ -184,12 +184,15 @@ fn the_space_plan_counts_only_the_selection() {
     let plan = session::plan(&job, &out, false, 0, true).unwrap();
     let tail = job.storage.original_len() - job.tail_start;
     let config = files["game/config/settings.ini"].len() as u64;
-    // The file in whole blocks with its record, and a block each for the
-    // output folder, `game` and `game/config`.
+    // The file in whole blocks with its record, a block each for the
+    // output folder, `game` and `game/config`, and the run's own files: the
+    // saved index, the journal and the journal's temporary copy, a block
+    // and a record each.
     let block = hatchzip_core::allocation_unit(&out);
+    assert!(tail <= block);
     assert_eq!(
         plan.needed,
-        config.next_multiple_of(block) + ENTRY_RECORD + 3 * block + tail
+        config.next_multiple_of(block) + ENTRY_RECORD + 3 * block + 3 * (block + ENTRY_RECORD)
     );
     assert_eq!(job.item_count(), 1);
     assert_eq!(job.remaining_size(), config);

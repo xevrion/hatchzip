@@ -496,6 +496,12 @@ const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
 const NFS_MAGIC: i64 = 0x6969;
 
+/// Nothing: only APFS was seen to keep blocks past a large file's data
+/// (see `macos.rs`); the file systems here were not measured.
+pub fn large_file_slack(_dir: &Path) -> u64 {
+    0
+}
+
 /// The unit files take space in where `dir` lives, from `statvfs`, except
 /// where that figure is not one. ZFS reports its record size, 128 KiB by
 /// default and often 1 MiB, which is only the largest block a file gets: a
