@@ -444,8 +444,11 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
         Screen.Pro -> {
             val pro by app.pro.state.collectAsStateWithLifecycle()
             val activity = LocalActivity.current
-            // An error stays on the screen while it is open, not after.
-            DisposableEffect(Unit) { onDispose(app.pro::problemShown) }
+            // An error stays on the screen while it is open, not after. A
+            // rotation rebuilds the screen without closing it.
+            DisposableEffect(Unit) {
+                onDispose { if (activity?.isChangingConfigurations != true) app.pro.problemShown() }
+            }
             ProScreen(
                 state = pro,
                 onBuy = { activity?.let(app.pro::buy) },
