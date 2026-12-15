@@ -1,5 +1,5 @@
 {
-    "version": "0.1.14",
+    "version": "0.2.0",
     "description": "Extract huge archives in place, without needing room for both the archive and its contents.",
     "homepage": "https://hatchzip.dev",
     "license": {
@@ -13,8 +13,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/xevrion/hatchzip/releases/download/v0.1.14/hatchzip-x86_64-windows.zip",
-            "hash": "8a0f58a9bd02595a3f9b0d89ffbf4824ccd62d6759e19cd78b140326a9dc5b2d"
+            "url": "https://github.com/xevrion/hatchzip/releases/download/v0.2.0/hatchzip-x86_64-windows.zip",
+            "hash": "ee494b3464aa1123de98100ea39e915c0681e8d4501a868daaac2eed7468d310"
         }
     },
     "bin": [
