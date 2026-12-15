@@ -122,6 +122,10 @@ pub struct Settings {
     /// more, at most once every 30 days.
     #[serde(deserialize_with = "true_or_default")]
     pub support_line: bool,
+    /// The short note on what happens after a crash was shown before an
+    /// in-place extraction and "Don't show this again" was left ticked.
+    #[serde(deserialize_with = "or_default")]
+    pub safety_note_shown: bool,
     /// The language picked in Settings: `en` or a folder name in
     /// `translations/`. `None` follows the system.
     #[serde(
@@ -182,6 +186,7 @@ impl Default for Settings {
             keep_archive: false,
             close_when_done: true,
             support_line: true,
+            safety_note_shown: false,
             language: None,
             appearance: Appearance::System,
             after_extracting: AfterExtracting::Nothing,
@@ -395,6 +400,7 @@ mod tests {
             keep_archive: true,
             close_when_done: false,
             support_line: false,
+            safety_note_shown: true,
             language: Some("zh_CN".into()),
             appearance: Appearance::Dark,
             after_extracting: AfterExtracting::OpenFolder,

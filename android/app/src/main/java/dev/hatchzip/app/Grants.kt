@@ -24,6 +24,9 @@ interface Grants {
 
     /** Whether the app still holds a persisted grant on [uri]; the person can revoke one in Settings. */
     fun holds(uri: String): Boolean = true
+
+    /** How many persisted grants the app holds, against Android's cap of 512. */
+    fun count(): Int = 0
 }
 
 /**
@@ -173,16 +176,27 @@ fun Engine.openPicked(picked: PickedArchive): EngineResult<OpenedArchive> = when
 
 /**
  * Whether the picked document's name says it is one volume of a split set
- * (`game.7z.001`, `game.zip.002`, `game.z01`), whose volumes are opened
- * through one grant on their folder. Only by name, as the engine finds the
- * volumes. A `.zip` is opened as a whole archive, so the split ZIP it ends
- * is picked by one of its `.z01`, `.z02` volumes. RAR volumes are not
- * extracted.
+ * (`game.7z.001`, `game.zip.002`, `game.z01`, `game.part1.rar`, `game.r00`),
+ * whose volumes are opened through one grant on their folder. Only by name,
+ * as the engine finds the volumes. A `.zip` is opened as a whole archive, so
+ * the split ZIP it ends is picked by one of its `.z01`, `.z02` volumes; a
+ * plain `.rar` likewise, so a set named `.rar`, `.r00`, ... is picked by its
+ * `.r00` or a later volume.
  */
 fun isSplitSetPart(displayName: String): Boolean =
-    NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName)
+    NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName) ||
+        RAR_PART.matches(displayName) || isOldRarVolume(displayName)
+
+/**
+ * `game.r00` to `game.r99`, the volumes after `game.rar` in RAR's old naming.
+ * A set of more than 101 volumes goes on in `.s00` and beyond, names other
+ * files have too (`setup.x64`), so those are not taken by name.
+ */
+fun isOldRarVolume(displayName: String): Boolean = OLD_RAR_VOLUME.matches(displayName)
 
 private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
+private val RAR_PART = Regex("""[^/]*[^./][^/]*\.part\d+\.rar""", RegexOption.IGNORE_CASE)
+private val OLD_RAR_VOLUME = Regex("""[^/]*[^./][^/]*\.[rR]\d\d""")
 // `.z01` to `.z99`, then `.z100` with no padding, as the core reads them.
 private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
 
@@ -235,6 +249,13 @@ interface DocumentOpener {
     fun takeFolder(treeUri: String): ChosenFolder? = null
 
     /**
+     * For a queue: takes a persisted grant on [uri] when the provider gives
+     * one, without opening it, and reads its name. Throws with a message the
+     * person can act on when the document can't be read at all.
+     */
+    fun hold(uri: String): Held = error("queues are not supported here")
+
+    /**
      * Opens the volumes of a split set "rw", first to last: [parts] maps each
      * name to its document URI, null for one not in the folder, which gets
      * fd -1 (the engine accepts that only for a volume the run emptied). The
@@ -248,6 +269,9 @@ interface DocumentOpener {
         continuing: Boolean,
     ): PickedArchive = error("split archives are not supported here")
 }
+
+/** A document a queue holds: [persisted] when a persisted grant is held, [grantModesTaken] the modes [DocumentOpener.hold] took. */
+data class Held(val uri: String, val displayName: String, val persisted: Boolean, val grantModesTaken: Int)
 
 /** A folder's files by display name, with their document URIs, and the grant modes listing it took. */
 data class Folder(val files: Map<String, String>, val grantModesTaken: Int)

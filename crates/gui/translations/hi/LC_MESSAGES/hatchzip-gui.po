@@ -345,8 +345,29 @@ msgstr "हर प्रविष्टि की जाँच हो रही 
 msgid "Pausing after the current batch…"
 msgstr "वर्तमान बैच के बाद रोका जाएगा…"
 
-msgid "Verifying archive before extracting…"
-msgstr "एक्सट्रैक्ट करने से पहले आर्काइव की जाँच हो रही है…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "चरण 2 में से 1: आर्काइव की जाँच हो रही है। अभी कुछ भी बदला नहीं गया है।"
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "चरण 2 में से 2: एक्सट्रैक्ट हो रहा है। आर्काइव जाँच में सही निकला।"
+
+msgid "If something goes wrong"
+msgstr "अगर कुछ गड़बड़ हो जाए"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "आर्काइव का डेटा तभी हटाया जाता है जब उससे एक्सट्रैक्ट हुई सामग्री डिस्क पर सेव होकर दोबारा पढ़ ली जाती है।"
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "अगर कंप्यूटर क्रैश हो जाए या बिजली चली जाए, तो आर्काइव फिर से खोलें और \"एक्सट्रैक्शन फिर शुरू करें\" या \"पूरा करें\" चुनें। यह वहीं से आगे बढ़ता है जहाँ रुका था।"
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "पूरी तरह रोकने के लिए, \"आर्काइव पुनर्स्थापित करें\" ज़्यादातर मामलों में बचे हुए हिस्से को फिर से सामान्य आर्काइव बना देता है, और पहले से एक्सट्रैक्ट हुई फ़ाइलें बनी रहती हैं। जब यह संभव न हो, जैसे किसी कंप्रेस्ड tar, 7z सॉलिड ब्लॉक या बड़ी फ़ाइल के बीच में, तो यह कुछ भी बदलने से पहले बता देता है, और एक्सट्रैक्शन पूरा करना होगा।"
+
+msgid "How it works"
+msgstr "यह कैसे काम करता है"
+
+msgid "Don't show this again"
+msgstr "फिर से न दिखाएँ"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "प्रगति सहेज ली गई है। एक्सट्रैक्शन अभी या बाद में फिर शुरू किया जा सकता है।"

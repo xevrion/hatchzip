@@ -818,3 +818,140 @@ export component ReplacePrompt inherits Rectangle {
         }
     }
 }
+
+// Shown once, before the first extraction that removes the archive: what
+// happens if the computer stops halfway, which is the fear people have
+// before they let a program delete what it extracts from.
+export component SafetyPrompt inherits Rectangle {
+    in-out property <bool> dont-show: true;
+    callback extract(bool);
+    callback cancel();
+    callback learn-more();
+    property <bool> shown;
+
+    background: Theme.scrim;
+    // Fades in like the other prompts.
+    opacity: self.shown ? 1 : 0;
+    animate opacity {
+        duration: 150ms;
+        easing: ease-out;
+    }
+    // Swallows clicks meant for what is underneath.
+    TouchArea { }
+
+    scope := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancel();
+                return accept;
+            }
+            if event.text == Key.Return {
+                root.extract(root.dont-show);
+                return accept;
+            }
+            reject
+        }
+
+        Rectangle {
+            width: min(460px, root.width - 32px);
+            height: card.preferred-height;
+            background: Palette.background;
+            border-radius: Theme.card-radius;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow;
+
+            card := VerticalLayout {
+                padding: Theme.gutter;
+                spacing: 8px;
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("If something goes wrong");
+                    font-size: Theme.heading-size;
+                    font-weight: 600;
+                }
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("Archive data is deleted only after what was extracted from it is saved to disk and read back.");
+                    wrap: word-wrap;
+                }
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped.");
+                    wrap: word-wrap;
+                }
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished.");
+                    wrap: word-wrap;
+                }
+                // Tab reaches it and Enter or Space opens it, as in About.
+                link := FocusScope {
+                    accessible-role: button;
+                    accessible-label: link-label.text;
+                    accessible-action-default => {
+                        root.learn-more();
+                    }
+                    key-pressed(event) => {
+                        if event.text == Key.Return || event.text == " " {
+                            root.learn-more();
+                            return accept;
+                        }
+                        reject
+                    }
+                    HorizontalLayout {
+                        alignment: Theme.lead;
+                        link-label := Text {
+                            text: @tr("How it works");
+                            color: Palette.accent-background;
+                            accessible-role: none;
+                            Rectangle {
+                                y: parent.height;
+                                height: 1px;
+                                background: link.has-focus ? Palette.accent-background : transparent;
+                            }
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.learn-more();
+                        }
+                    }
+                }
+                CheckBox {
+                    text: @tr("Don't show this again");
+                    checked <=> root.dont-show;
+                }
+                FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: @tr("Cancel");
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                    Button {
+                        text: @tr("Extract");
+                        primary: true;
+                        clicked => {
+                            root.extract(root.dont-show);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    init => {
+        scope.focus();
+        if root.opacity == 0 {
+            root.shown = true;
+        }
+    }
+}

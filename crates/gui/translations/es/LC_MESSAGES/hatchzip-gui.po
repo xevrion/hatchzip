@@ -345,8 +345,29 @@ msgstr "Verificando todas las entradas. No se escribe ningún fichero."
 msgid "Pausing after the current batch…"
 msgstr "Pausando después del lote actual…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Verificando el archivo antes de extraer…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Paso 1 de 2: verificando el archivo. Todavía no se ha cambiado nada."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Paso 2 de 2: extrayendo. El archivo superó la verificación."
+
+msgid "If something goes wrong"
+msgstr "Si algo sale mal"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Los datos del archivo se eliminan solo después de que lo extraído de ellos se guarda en el disco y se vuelve a leer."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Si el equipo se bloquea o se queda sin corriente, abre el archivo de nuevo y elige \"Reanudar extracción\" o \"Finalizar\". Continúa donde se detuvo."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Para detenerla del todo, \"Restaurar archivo\" convierte lo que queda en un archivo normal en la mayoría de los casos, y los ficheros ya extraídos se quedan. Cuando no puede, a mitad de un tar comprimido, de un bloque sólido de 7z o de un fichero grande, lo indica antes de cambiar nada, y la extracción tiene que terminarse."
+
+msgid "How it works"
+msgstr "Cómo funciona"
+
+msgid "Don't show this again"
+msgstr "No volver a mostrar"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "El progreso está guardado. La extracción se puede reanudar ahora o más tarde."

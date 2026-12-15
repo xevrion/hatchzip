@@ -53,6 +53,9 @@ internal fun localized(error: EngineError, kinds: Map<ErrorKind, Int> = kindText
         ErrorDetail.PasswordNeeded -> Message.Text(R.string.error_password_needed)
         ErrorDetail.WrongPassword -> Message.Text(R.string.error_wrong_password)
         is ErrorDetail.MissingPart -> Message.Text(R.string.error_missing_part, listOf(d.name))
+        // A picked .rar whose set goes on in its .r00, which is likely right
+        // next to it: picking that opens the whole set through its folder.
+        is ErrorDetail.NextVolume -> Message.Text(R.string.error_missing_rar_volume, listOf(d.name))
         ErrorDetail.Damaged -> Message.Text(R.string.error_damaged)
         ErrorDetail.RefusedName -> Message.Text(R.string.error_refused_name)
         ErrorDetail.CaseClash -> Message.Text(R.string.error_case_clash)

@@ -11,6 +11,7 @@ import dev.hatchzip.app.ui.OpenFailed
 object Incoming {
     const val VIEW = "android.intent.action.VIEW"
     const val SEND = "android.intent.action.SEND"
+    const val SEND_MULTIPLE = "android.intent.action.SEND_MULTIPLE"
 
     /**
      * Android's own providers, whose documents the picker hands out too: a
@@ -24,7 +25,7 @@ object Incoming {
 
     /** The names taken; the manifest's path patterns match the same. */
     internal val SUFFIXES = listOf(
-        ".zip", ".7z", ".tar",
+        ".zip", ".7z", ".rar", ".r00", ".tar",
         ".tar.gz", ".tgz",
         ".tar.bz2", ".tbz2", ".tbz",
         ".tar.xz", ".txz",
@@ -50,6 +51,10 @@ object Incoming {
         "application/zip",
         "application/x-zip-compressed",
         "application/x-7z-compressed",
+        "application/vnd.rar",
+        "application/x-rar-compressed",
+        "application/x-rar",
+        "application/rar",
         "application/x-tar",
         "application/x-gtar",
         "application/x-compressed-tar",
@@ -77,6 +82,17 @@ object Incoming {
         return uri?.takeIf { it.startsWith("content://") }
     }
 
+    /** The documents a SEND_MULTIPLE hands over that can be taken, each once, in order. */
+    fun uris(streams: List<String>): List<String> = streams.filter { it.startsWith("content://") }.distinct()
+
+    /** Why a SEND_MULTIPLE can't be taken at all; null when [uris] takes one, or it hands over nothing. */
+    @StringRes
+    fun refusal(streams: List<String>): Int? = when {
+        streams.isEmpty() || uris(streams).isNotEmpty() -> null
+        streams.any { it.startsWith("file://") } -> R.string.share_file_path
+        else -> R.string.share_unreadable
+    }
+
     /**
      * Why an intent that hands over something can't be taken, for Home to
      * say; null when [uri] takes it or it hands over nothing.
@@ -92,10 +108,14 @@ object Incoming {
         return if (given.startsWith("file://")) R.string.share_file_path else R.string.share_unreadable
     }
 
-    /** A zip, 7z or tar archive by its name, or by its type when the name says nothing. */
+    /**
+     * A zip, 7z, RAR or tar archive by its name, or by its type when the name
+     * says nothing. A later RAR volume (`.r00`) is taken too: it opens the
+     * whole set through its folder, as a picked one does.
+     */
     fun supported(name: String, type: String?): Boolean {
         val lower = name.lowercase()
-        if (SUFFIXES.any { lower.endsWith(it) }) return true
+        if (SUFFIXES.any { lower.endsWith(it) } || isOldRarVolume(name)) return true
         val hasSuffix = lower.substringAfterLast('/').contains('.')
         return !hasSuffix && type?.lowercase() in TYPES
     }

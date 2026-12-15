@@ -345,8 +345,29 @@ msgstr "Kontrollerar alla poster. Inga filer skrivs."
 msgid "Pausing after the current batch…"
 msgstr "Pausar när den aktuella omgången är klar…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Kontrollerar arkivet före uppackningen…"
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Steg 1 av 2: kontrollerar arkivet. Inget har ändrats än."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Steg 2 av 2: packar upp. Arkivet klarade kontrollen."
+
+msgid "If something goes wrong"
+msgstr "Om något går fel"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Data i arkivet tas bort först när det som packats upp ur den har sparats på disken och lästs tillbaka."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Om datorn kraschar eller strömmen går, öppna arkivet igen och välj ”Återuppta uppackningen” eller ”Slutför”. Den fortsätter där den stannade."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Om du vill sluta helt gör ”Återställ arkivet” i de flesta fall det som är kvar till ett vanligt arkiv igen, och filerna som redan packats upp ligger kvar. När det inte går, mitt i en komprimerad tar, ett solitt 7z-block eller en stor fil, säger den det innan något ändras, och uppackningen måste slutföras."
+
+msgid "How it works"
+msgstr "Så fungerar det"
+
+msgid "Don't show this again"
+msgstr "Visa inte igen"
 
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "Förloppet har sparats. Du kan återuppta uppackningen nu eller senare."

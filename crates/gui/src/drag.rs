@@ -1,4 +1,5 @@
-//! Dragging entries out of the contents tree into Explorer or the Finder.
+//! Dragging entries out of the contents tree into Explorer, the Finder or a
+//! Linux file manager.
 //!
 //! The entries are extracted the way "Extract selected…" extracts them: by
 //! the engine, with the archive kept, so nothing here can change the archive
@@ -12,7 +13,11 @@
 //! folder of this process under the system's temporary folder, which the
 //! file manager then copies from; those folders go when the app closes. On
 //! macOS the Finder asks for each entry once it knows the folder, and the
-//! entry is extracted next to it and moved into place.
+//! entry is extracted next to it and moved into place. On X11 it is when the
+//! button is released over a window that takes the files, and on Wayland as
+//! soon as the drag starts, since the compositor tells nobody about the
+//! release before the target asks for the files; both into the same kind
+//! of folder as on Windows.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -118,10 +123,10 @@ impl std::error::Error for NoSpace {}
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 
 /// Held while entries are being extracted for a drop.
-struct Busy;
+pub(crate) struct Busy;
 
 impl Busy {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         BUSY.fetch_add(1, Ordering::SeqCst);
         Self
     }
@@ -140,10 +145,25 @@ pub fn busy() -> bool {
     BUSY.load(Ordering::SeqCst) > 0
 }
 
-/// The folder this process extracts dragged entries into, under the system's
-/// temporary folder.
+/// The folder this process extracts dragged entries into, under the
+/// folder the platform keeps them in (the system's temporary folder, unless
+/// a sandbox keeps that one from the file manager).
 fn root() -> PathBuf {
-    std::env::temp_dir().join(format!("{PREFIX}{}", std::process::id()))
+    crate::platform::drag_temp_dir().join(format!("{PREFIX}{}", process_tag()))
+}
+
+/// This process's id and when it started. The id alone is not enough: in
+/// a Flatpak every copy of the app has a PID namespace of its own, where it
+/// is often 2, and all of them share one cache folder.
+fn process_tag() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| {
+        let started = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("{}-{started}", std::process::id())
+    })
 }
 
 /// Whether `path` lies in a folder a drag wrote.
@@ -331,8 +351,15 @@ fn not_one_file(entry: &Path, selected: &[&hatchzip_core::archive::Item]) -> Opt
 /// the file manager was told it would be.
 #[allow(dead_code)] // Only the platforms that extract before the drop use it.
 pub fn extract_all(drag: &Drag, work: &Path) -> Result<()> {
+    extract_all_until(drag, work, &AtomicBool::new(false))
+}
+
+/// [`extract_all`], given up once `stop` is set: a drag that ends with no
+/// drop needs nothing it was extracting.
+#[allow(dead_code)] // Only the platforms that extract before the drop use it.
+pub fn extract_all_until(drag: &Drag, work: &Path, stop: &AtomicBool) -> Result<()> {
     let entries: Vec<PathBuf> = drag.entries.iter().map(|e| e.path.clone()).collect();
-    extract(&drag.source, &entries, work)?;
+    extract_temporary(&drag.source, &entries, work, false, stop)?;
     for e in &drag.entries {
         missing(&e.path, &extracted(work, &e.path))?;
     }
@@ -504,7 +531,12 @@ pub fn cleanup() {
 
 /// Removes old temporary drag and preview folders left by an interrupted run.
 pub fn clean_stale() {
-    clean_stale_in(&std::env::temp_dir(), Duration::from_secs(24 * 60 * 60));
+    let day = Duration::from_secs(24 * 60 * 60);
+    clean_stale_in(&std::env::temp_dir(), day);
+    let drags = crate::platform::drag_temp_dir();
+    if drags != std::env::temp_dir() {
+        clean_stale_in(&drags, day);
+    }
     clean_drops_in(&drop_records());
 }
 

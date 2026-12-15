@@ -186,6 +186,99 @@ fn wrong_password_changes_nothing() {
     }
 }
 
+/// Files bigger than the sample the password check decodes, made small
+/// here with `HATCHZIP_PASSWORD_SAMPLE`, and than the 1 MiB it reads at a
+/// time.
+fn big_files() -> Files {
+    let mut files = Files::new();
+    files.insert("game/a.bin".into(), noise(3_000_000, 1));
+    files.insert("game/b.bin".into(), noise(2_500_000, 2));
+    files
+}
+
+const SMALL_SAMPLE: (&str, &str) = ("HATCHZIP_PASSWORD_SAMPLE", "65536");
+
+/// Only decrypted, never decompressed: any password decodes the data.
+fn build_7z_copy(dir: &Path, files: &Files) -> PathBuf {
+    let path = dir.join("locked.7z");
+    let mut w = ArchiveWriter::create(&path).unwrap();
+    w.set_content_methods(vec![
+        AesEncoderOptions::new(Password::new(PW)).into(),
+        EncoderMethod::COPY.into(),
+    ]);
+    // The file list in the clear, as `7z -mx0 -p` writes it, so a wrong
+    // password gets past opening the archive.
+    w.set_encrypt_header(false);
+    w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(EMPTY_DIR), None)
+        .unwrap();
+    for (name, data) in files {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    w.finish().unwrap();
+    path
+}
+
+/// A wrong password decodes data that is only encrypted, stored ZIP
+/// entries or a 7z of AES and Copy, without an error, so a sample of it
+/// proves nothing. It is refused at the first file's CRC, before anything
+/// is touched, as a wrong password, and the right one still works.
+#[test]
+fn a_wrong_password_on_data_that_is_only_encrypted_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let files = big_files();
+    let sevenz = build_7z_copy(&folder(tmp.path(), "s"), &files);
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.add_directory(format!("{EMPTY_DIR}/"), SimpleFileOptions::default())
+        .unwrap();
+    for (name, data) in &files {
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .with_deprecated_encryption(PW.as_bytes())
+            .unwrap();
+        zip.start_file(name, opts).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let zip_path = folder(tmp.path(), "z").join("locked.zip");
+    fs::write(&zip_path, &bytes).unwrap();
+    // A wrong password that ZipCrypto's check byte lets through, as about
+    // one in 256 does.
+    let mut reader = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let smallest = (0..reader.len())
+        .filter_map(|i| {
+            let e = reader.by_index_raw(i).unwrap();
+            (!e.is_dir()).then(|| (e.size(), i))
+        })
+        .min()
+        .unwrap()
+        .1;
+    let passes = (0..100_000)
+        .map(|i| format!("wrong {i}"))
+        .find(|p| reader.by_index_decrypt(smallest, p.as_bytes()).is_ok())
+        .expect("a wrong password past the check byte");
+
+    for (archive, wrong) in [(&sevenz, "wrong"), (&zip_path, passes.as_str())] {
+        let before = fs::read(archive).unwrap();
+        let out = archive.with_file_name("out");
+        let run = extract_with(archive, &out, Some(wrong), &[SMALL_SAMPLE]);
+        assert_eq!(
+            run.status.code(),
+            Some(5),
+            "{}: {}",
+            archive.display(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_untouched(archive, &before);
+        assert!(!out.exists());
+
+        assert_ok(&extract_with(archive, &out, Some(PW), &[SMALL_SAMPLE]));
+        assert_tree(&out, &files);
+        assert_consumed(archive);
+    }
+}
+
 #[test]
 fn missing_password_without_a_terminal_says_how_to_give_one() {
     let tmp = TempDir::new().unwrap();

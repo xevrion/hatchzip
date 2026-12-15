@@ -1,7 +1,7 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon, DropIcon } from "theme.slint";
 import { Messages } from "messages.slint";
-import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt } from "parts.slint";
+import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
 
 export enum Screen { empty, loading, opened, error, pack }
@@ -416,6 +416,8 @@ export component MainWindow inherits Window {
     in property <string> replace-text;
     in property <string> replace-note;
     in property <string> replace-rest;
+    // Before the first extraction that removes the archive.
+    in property <bool> safety-shown;
     // The right-click menu setting exists where hatchzip-shell supports it.
     in property <bool> shell-menu-available;
     // Names the file manager where the platform has one name for it.
@@ -481,6 +483,9 @@ export component MainWindow inherits Window {
     callback pack-start();
     callback pack-confirmed(string);
     callback pack-confirm-cancel();
+    callback safety-extract(bool);
+    callback safety-cancel();
+    callback safety-learn-more();
     callback pack-pause();
     callback pack-resume();
     callback pack-put-back();
@@ -1357,6 +1362,18 @@ export component MainWindow inherits Window {
         }
         cancel => {
             root.replace-cancel();
+        }
+    }
+
+    if root.safety-shown: SafetyPrompt {
+        extract(dont-show) => {
+            root.safety-extract(dont-show);
+        }
+        cancel => {
+            root.safety-cancel();
+        }
+        learn-more => {
+            root.safety-learn-more();
         }
     }
 }
