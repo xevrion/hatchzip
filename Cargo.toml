@@ -5,7 +5,7 @@ members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/an
 # So is the Android storage probe, a measuring tool that needs the NDK.
 # Vendored crates are dependencies, not members: nothing of the workspace
 # lints or tests them.
-exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2", "vendor/unrar-ng-sys"]
+exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2", "vendor/unrar-ng-sys", "vendor/tar"]
 
 [workspace.package]
 version = "0.2.0"
@@ -67,3 +67,6 @@ strip = false
 [patch.crates-io]
 unrar-ng-sys = { path = "vendor/unrar-ng-sys" }
 lzma-rust2 = { path = "vendor/lzma-rust2" }
+
+# Accept PAX extended-attribute values with embedded newlines (issue #712).
+tar = { path = "vendor/tar" }
