@@ -222,6 +222,7 @@ When you change the app's text, mark it with `@tr()` and update every catalog in
 - New functionality comes with tests of it in the automated suite that `cargo test` runs: end to end tests in `crates/cli/tests/`, or unit tests next to the code.
 - Fill in the pull request template, including how the change was verified.
 - Paste the output of the verify skill's drive step (`.claude/skills/verify/SKILL.md`) in the description, or say which feature you could not drive and why.
+- Leave [CHANGELOG.md](CHANGELOG.md) alone; the maintainer adds each user-visible change to its Unreleased section.
 
 ## Reporting bugs
 

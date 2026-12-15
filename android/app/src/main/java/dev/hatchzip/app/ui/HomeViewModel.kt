@@ -61,6 +61,8 @@ data class HomeState(
      * after the app was closed: asked for, then [HomeViewModel.submitRestorePassword].
      */
     val askPassword: RestorePassword? = null,
+    /** The person picked this many archives without Pro, which a queue of several needs: offered Pro. */
+    val askPro: Int? = null,
 )
 
 /** [run]'s restore needs its archive's password; [wrong]: the one given didn't open it. */
@@ -93,13 +95,18 @@ private fun savedFolderAsk(saved: SavedStateHandle): FolderAsk? {
  * Android's 512. Only once, at startup, because later a grant can be in use
  * without a run yet: one just taken by a pick, or held by the Check screen.
  */
-class OrphanGrants(private val engine: Engine, private val grants: Grants) {
+class OrphanGrants(
+    private val engine: Engine,
+    private val grants: Grants,
+    /** Grants no run names yet but a queue's archives still need. */
+    private val queued: () -> Set<String> = { emptySet() },
+) {
     private var done = false
 
     @Synchronized
     fun sweepOnce() {
         if (done) return
-        grants.keepOnly(engine.listRuns().flatMap { it.grantUris }.toSet())
+        grants.keepOnly(engine.listRuns().flatMap { it.grantUris }.toSet() + queued())
         done = true
     }
 }
@@ -202,16 +209,23 @@ class HomeViewModel(
                 }
                 return@openWith picked
             }
-            // The volumes are opened through one grant on their folder, so
-            // this one's own grant goes back at once.
-            documents.discard(picked)
-            if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath)) {
-                _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
-                return@openWith null
-            }
-            _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
-            null
+            askForSetFolder(picked)
         }
+    }
+
+    /**
+     * [picked] is one volume of a split set, whose volumes are opened through
+     * one grant on their folder: this one's own grant goes back at once and
+     * the folder is asked for. Returns null, so nothing goes to Check yet.
+     */
+    private fun askForSetFolder(picked: PickedArchive): PickedArchive? {
+        documents.discard(picked)
+        if (treeRootsRefused && folderThePickerRefuses(picked.sharedPath)) {
+            _state.update { it.copy(message = movePartsMessage(picked.displayName)) }
+            return null
+        }
+        _state.update { it.copy(askFolder = FolderAsk(picked.displayName, picked.uri)) }
+        return null
     }
 
     /**
@@ -249,7 +263,12 @@ class HomeViewModel(
     }
 
     /** Opens [uri], which another app handed over ([Incoming.open]), for the Check screen. */
-    fun openShared(uri: String, type: String?) = openWith { Incoming.open(uri, type, documents) }
+    fun openShared(uri: String, type: String?) = openWith {
+        val picked = Incoming.open(uri, type, documents)
+        // A volume of a set ("Open with" on game.r00 or game.part2.rar) is
+        // opened with the rest of its set, as a picked one is.
+        if (isSplitSetPart(picked.displayName)) askForSetFolder(picked) else picked
+    }
 
     /**
      * Opens [run]'s document to continue it. A run that keeps its archive
@@ -506,6 +525,11 @@ class HomeViewModel(
         generateSequence(e) { it.cause }.any { it is java.io.FileNotFoundException }
 
     fun showMessage(message: Message) = _state.update { it.copy(message = message) }
+
+    /** [count] archives were picked at once without Pro: say a queue is Pro, and open nothing. */
+    fun askPro(count: Int) = _state.update { it.copy(askPro = count) }
+
+    fun proAsked() = _state.update { it.copy(askPro = null) }
 
     fun messageShown() = _state.update { it.copy(message = null) }
 

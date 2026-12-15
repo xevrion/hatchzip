@@ -21,7 +21,7 @@ decoder can begin.
 | `one-piece.7z` | `-m0=lzma2:d=64k -mmt=1` | 44,439 B | 450,025 B | LZMA2, 64 KiB dictionary | None: one thread writes the stream in one piece. |
 | `lzma.7z` | `-m0=lzma` | 2,834 B | 25,122 B | LZMA | Not mapped: LZMA has no chunks. |
 | `ppmd.7z` | `-m0=ppmd` | 2,033 B | 25,122 B | PPMd | Not mapped. |
-| `filter.7z` | `-m0=bcj -m1=lzma2` | 2,842 B | 25,122 B | x86 BCJ, then LZMA2 | Not mapped: a filter in front of LZMA2. |
+| `filter.7z` | `-m0=bcj -m1=lzma2` | 2,842 B | 25,122 B | x86 BCJ, then LZMA2 | None: one thread writes the stream in one piece. |
 | `bcj2.7z` | `-m0=bcj2 -m1=lzma2 -m2=lzma -m3=lzma -mb0:1 -mb0s1:2 -mb0s2:3` | 2,884 B | 25,122 B | BCJ2 over LZMA2 and two LZMA streams, four packed streams | Not mapped. |
 | `encrypted.7z` | `-mx=1 -pfixture` | 2,966 B | 25,122 B | LZMA2, then AES-256 | Not mapped. The password is `fixture`; the header is not encrypted. |
 
@@ -36,6 +36,36 @@ then again from every restart point with a fresh decoder that is given only
 the bytes from that point on, and compare. If a fixture is regenerated with
 another 7-Zip version, the offsets the tests assert may move; the table is
 what 26.05 wrote.
+
+## Filters in front of LZMA2
+
+Made with `7zz` 26.06 (arm64). Each is one solid block of a 200,000-byte
+file the filter is made for and a 30,000-byte text file, `notes.txt`,
+which the filter goes over too: it applies to the whole block. The 64 KiB
+LZMA2 blocks put a restart point every 64 KiB of the filter's input. The
+tests walk each from every point with the filter state the walk from the
+start saved there.
+
+| File | 7-Zip switches | Size | Filter, on |
+|---|---|---|---|
+| `bcj-resets.7z` | `-m0=bcj -m1=lzma2:d=64k:c=64k -mmt=4` | 57,204 B | x86 BCJ, on `tool.exe`: x86-like code with CALL and JMP to a few targets |
+| `arm64-resets.7z` | `-m0=arm64 -m1=lzma2:d=64k:c=64k -mmt=4` | 44,693 B | ARM64, on `tool.bin`: ARM64 words with BL and ADRP |
+| `delta-resets.7z` | `-m0=delta:4 -m1=lzma2:d=64k:c=64k -mmt=4` | 25,734 B | Delta, distance 4, on `samples.wav`: slowly rising 32-bit numbers |
+
+## BCJ2
+
+Made with `7zz` 26.06 (arm64), each one solid block whose `tool.exe` is
+x86-like code with CALL, JMP and conditional jumps (`0F 8x`). 7-Zip's own
+analysis gives a file BCJ2 at Ultra only when it is a real executable, so
+`bcj2-ultra.7z` asks for the filter with `-mf=BCJ2`; the chain it gets is
+Ultra's. In both, the packed streams lie in the order MAIN (LZMA2), RC
+(stored), CALL (LZMA), JUMP (LZMA), so MAIN comes first.
+
+| File | 7-Zip switches | Size | Methods | MAIN restart points |
+|---|---|---|---|---|
+| `bcj2-ultra.7z` | `-mx9 -mf=BCJ2 -mmt=4`, 150,000 bytes | 44,253 B | BCJ2, LZMA2 (192 KiB dictionary), LZMA twice (lc0 lp2) | None at this size |
+| `bcj2-resets.7z` | `-m0=BCJ2 -m1=LZMA2:d=64k:c=64k -m2=LZMA:d=64k -m3=LZMA:d=64k -mb0s0:1 -mb0s1:2 -mb0s2:3 -mmt=4`, 200,000 bytes and a 30,000-byte `notes.txt` | 59,178 B | BCJ2 over LZMA2 and two LZMA streams | Every 64 KiB of MAIN |
+| `bcj2-link.7z` | the switches of `bcj2-resets.7z` and `-snl`, on 200,000 bytes of code and `game/link`, a symbolic link to `tool.exe` | 55,385 B | BCJ2 over LZMA2 and two LZMA streams | Every 64 KiB of MAIN; the link's target is read through BCJ2 |
 
 ## Blocks too large to decode ahead
 
