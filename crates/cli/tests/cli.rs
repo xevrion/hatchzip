@@ -1002,9 +1002,16 @@ fn check_json(archive: &Path, args: &[&str], env: &[(&str, &str)]) -> serde_json
 fn check_json_reports_restart_points_of_large_7z_blocks() {
     let tmp = TempDir::new().unwrap();
     let block = |points: serde_json::Value, spacing: serde_json::Value, why: serde_json::Value| {
+        // Only a BCJ2 block's spacing is an estimate, and none is given
+        // without a spacing.
+        let estimated = match spacing {
+            serde_json::Value::Null => serde_json::Value::Null,
+            _ => false.into(),
+        };
         serde_json::json!({
             "restart_points": points,
             "max_restart_spacing_bytes": spacing,
+            "max_restart_spacing_estimated": estimated,
             "no_restart_points_reason": why,
         })
     };
@@ -1037,10 +1044,11 @@ fn check_json_reports_restart_points_of_large_7z_blocks() {
             "BCJ_X86 LZMA2",
             block(0.into(), null.clone(), "no_dictionary_resets".into()),
         ),
+        // 7-Zip's BCJ2 chain is searched in its MAIN stream.
         (
             "bcj2.7z",
             "BCJ2 LZMA2 LZMA LZMA",
-            block(null.clone(), null.clone(), "bcj2".into()),
+            block(0.into(), null.clone(), "no_dictionary_resets".into()),
         ),
         (
             "ppmd.7z",
@@ -1205,7 +1213,7 @@ fn check_notes_restart_points_without_promising_anything() {
     assert!(without.contains("has no restart points"), "{without}");
     assert!(without.contains(whole), "{without}");
 
-    let unsearched = check("bcj2.7z", &[], &[SMALL_BLOCKS]);
+    let unsearched = check("ppmd.7z", &[], &[SMALL_BLOCKS]);
     assert!(
         unsearched.contains("was not searched for restart points"),
         "{unsearched}"

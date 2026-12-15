@@ -1,8 +1,8 @@
 # Maintainer: Yash Bavadiya <krbavadiya11 at gmail dot com>
 
 pkgname=hatchzip
-pkgver=0.1.14
-pkgrel=2
+pkgver=0.2.0
+pkgrel=1
 pkgdesc='Extract huge archives in place, without needing room for both the archive and its contents'
 arch=('x86_64' 'aarch64')
 url='https://hatchzip.dev'
@@ -26,7 +26,7 @@ conflicts=('hatchzip-bin')
 # symbols. The release profile already does its own thin LTO.
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/xevrion/hatchzip/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('0ae917bbd33d470431ca53449d615c430cad538365f2fad3f1189c3fbec8fe14')
+sha256sums=('a35c574c8a75ccdda2d4ea298654c6564b42acd1551402f2a35d2f43279433ee')
 
 # rust-toolchain.toml pins the compiler upstream builds releases with; the
 # packaged one is used instead, which only has to be 1.93 or newer.

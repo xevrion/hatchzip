@@ -39,8 +39,15 @@ pub(crate) struct Fid {
     off: usize,
 }
 
-/// Every folder of the tree, for restore.
-pub(crate) type Folders = Vec<Folder>;
+/// Every folder of the tree, and each metadata file with its mirror, for
+/// restore.
+#[derive(Default)]
+pub(crate) struct Folders {
+    list: Vec<Folder>,
+    /// Where a metadata file's data lies and where its mirror's does, both
+    /// by logical offset, image offset and length.
+    mirrors: Vec<(Stretches, Stretches)>,
+}
 
 /// What restore needs to rewrite a folder: where its entry and data lie.
 pub(crate) struct Folder {
@@ -55,6 +62,8 @@ pub(crate) struct Folder {
     ads: Vec<Ad>,
     /// Blocks recorded by descriptors past its data, which a cut frees.
     beyond: u64,
+    /// Each continuation: how many of `ads` come before it, and its blocks.
+    continuations: Vec<(usize, u64)>,
     size: u64,
 }
 
@@ -73,19 +82,25 @@ struct Ad {
     step: u64,
 }
 
-/// The patches that take the records `gone` out of their folders. Each
-/// folder's kept records move up over the gap, with the block their tag
-/// names corrected, and its entry gets the new size, extents ending
-/// exactly there, and new checksums.
+/// The patches that take the records `gone` out of their folders, with
+/// any records already marked deleted there, which readers ignoring the
+/// mark would list too. Each folder's kept records move up over the gap,
+/// with the block their tag names corrected, and its entry gets the new
+/// size, extents ending exactly there, and new checksums. What changes in
+/// a metadata file changes in its mirror too, where the image still holds
+/// a true copy of it below `keep` and no file's data, `files` being every
+/// file's extents.
 pub(crate) fn without(
     reader: &mut Reader,
     len: u64,
     folders: &Folders,
     gone: &HashSet<Fid>,
+    keep: u64,
+    files: &[(u64, u64)],
 ) -> Result<Vec<(u64, Vec<u8>)>> {
     let mut patches = Vec::new();
     let changed: HashSet<usize> = gone.iter().map(|f| f.folder).collect();
-    for (index, folder) in folders.iter().enumerate() {
+    for (index, folder) in folders.list.iter().enumerate() {
         if !changed.contains(&index) {
             continue;
         }
@@ -98,6 +113,8 @@ pub(crate) fn without(
         }
         let mut new = Vec::with_capacity(old.len());
         let mut off = 0;
+        // Records only move up, so the stretch each lands in only moves on.
+        let mut cursor = 0;
         while off + 38 <= old.len() {
             let iu_len = le16(&old[off + 36..]) as usize;
             let total = (38 + iu_len + old[off + 19] as usize).next_multiple_of(4);
@@ -107,10 +124,13 @@ pub(crate) fn without(
                 .get(off..(off + total).min(old.len()))
                 .filter(|r| r.len() >= total - 3)
                 .ok_or_else(|| damaged("a UDF folder record runs past its folder"))?;
-            if !gone.contains(&Fid { folder: index, off }) {
+            // A parent record stays even marked deleted: it is no file.
+            let chars = old[off + 18];
+            let deleted = chars & 0x04 != 0 && chars & 0x08 == 0;
+            if !deleted && !gone.contains(&Fid { folder: index, off }) {
                 let mut rec = rec.to_vec();
                 if let Some(blocks) = &folder.blocks {
-                    let block = block_at(&folder.map, blocks, new.len())?;
+                    let block = block_at(&folder.map, blocks, new.len(), &mut cursor)?;
                     rec[12..16].copy_from_slice(&block.to_le_bytes());
                     rec[4] = tag_checksum(&rec);
                 }
@@ -130,17 +150,86 @@ pub(crate) fn without(
         // Records kept in the entry itself fall under its CRC.
         patches.extend(resize(reader, len, folder, size, moved)?);
     }
+    let mirrored = mirror(reader, len, &folders.mirrors, &patches, keep, files)?;
+    patches.extend(mirrored);
     Ok(patches)
 }
 
-/// The block a folder's data has at byte `offset`.
-fn block_at(map: &Stretches, blocks: &[u32], offset: usize) -> Result<u32> {
+/// The block a folder's data has at byte `offset`, searching its stretches
+/// from `cursor` on, where the last offset asked for was.
+fn block_at(map: &Stretches, blocks: &[u32], offset: usize, cursor: &mut usize) -> Result<u32> {
     let o = offset as u64;
-    map.iter()
-        .zip(blocks)
-        .find(|&(&(l, _, n), _)| o >= l && o < l + n)
-        .map(|(&(l, _, _), &b)| b + ((o - l) / SECTOR) as u32)
-        .ok_or_else(|| damaged("a UDF folder record lies outside its folder"))
+    while let Some(&(l, _, n)) = map.get(*cursor) {
+        if o < l + n {
+            if o < l {
+                break;
+            }
+            return Ok(blocks[*cursor] + ((o - l) / SECTOR) as u32);
+        }
+        *cursor += 1;
+    }
+    bail!(damaged("a UDF folder record lies outside its folder"))
+}
+
+/// The same bytes as `patches` written in each metadata file's mirror,
+/// where they fall in the metadata file and the mirror still lies below
+/// `keep`. The mirror is never read, so a damaged or crafted one may point
+/// anywhere: a piece is written only where the image holds the same bytes
+/// as the metadata file there now, and never over a file's data.
+fn mirror(
+    reader: &mut Reader,
+    len: u64,
+    mirrors: &[(Stretches, Stretches)],
+    patches: &[(u64, Vec<u8>)],
+    keep: u64,
+    files: &[(u64, u64)],
+) -> Result<Vec<(u64, Vec<u8>)>> {
+    let mut files: Vec<(u64, u64)> = files
+        .iter()
+        .filter(|e| e.0 != ZEROS && e.1 > 0)
+        .copied()
+        .collect();
+    files.sort_unstable();
+    // Whether [from, to) touches any file's extent. Extents may overlap, so
+    // the longest one starting before `to` decides.
+    let mut reach = Vec::with_capacity(files.len());
+    let mut most = 0;
+    for &(at, n) in &files {
+        most = most.max(at + n);
+        reach.push(most);
+    }
+    let over_a_file = |from: u64, to: u64| {
+        let i = files.partition_point(|e| e.0 < to);
+        i > 0 && reach[i - 1] > from
+    };
+    let mut out = Vec::new();
+    for (main, copy) in mirrors {
+        for (at, bytes) in patches {
+            let end = at + bytes.len() as u64;
+            for &(l, m, n) in main {
+                let (from, to) = ((*at).max(m), end.min(m + n));
+                if from >= to {
+                    continue;
+                }
+                // The logical stretch [from, to) of the metadata file.
+                let (lf, lt) = (l + from - m, l + to - m);
+                for &(cl, cm, cn) in copy {
+                    let (f, t) = (lf.max(cl), lt.min(cl + cn));
+                    let (cf, ct) = (cm + f - cl, cm + t - cl);
+                    if f >= t || ct > keep || over_a_file(cf, ct) {
+                        continue;
+                    }
+                    let mf = m + f - l;
+                    if read_at(reader, mf, t - f, len)? != read_at(reader, cf, t - f, len)? {
+                        continue;
+                    }
+                    let slice = &bytes[(mf - at) as usize..(mf + t - f - at) as usize];
+                    out.push((cf, slice.to_vec()));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `patches`, the folder's rewritten data, with those giving its entry the
@@ -187,6 +276,24 @@ fn resize(
             }
         }
         let (i, keep) = cut.ok_or_else(|| damaged("a UDF folder's extents are short"))?;
+        // A continuation past the cut goes too. Its block counts among
+        // those recorded only when the writer counted continuations at all.
+        let data: u64 = folder
+            .ads
+            .iter()
+            .filter(|ad| ad.raw_len >> 30 == 0)
+            .map(|ad| ((ad.raw_len & 0x3FFF_FFFF) as u64).div_ceil(SECTOR))
+            .sum::<u64>()
+            + folder.beyond;
+        let all: u64 = folder.continuations.iter().map(|c| c.1).sum();
+        if le64(&d[recorded_at..]) == data + all {
+            freed += folder
+                .continuations
+                .iter()
+                .filter(|c| c.0 > i)
+                .map(|c| c.1)
+                .sum::<u64>();
+        }
         let ad = folder.ads[i];
         let raw = (ad.raw_len & 0xC000_0000) | keep as u32;
         patches.push((ad.at, raw.to_le_bytes().to_vec()));
@@ -376,7 +483,12 @@ pub(crate) fn scan(
                 if id.starts_with(b"*UDF Sparable Partition") {
                     spaces.push(Space::Physical(start_of(le16(&map[38..]))?));
                 } else if id.starts_with(b"*UDF Metadata Partition") {
-                    metadata_maps.push((spaces.len(), le16(&map[38..]), le32(&map[40..])));
+                    metadata_maps.push((
+                        spaces.len(),
+                        le16(&map[38..]),
+                        le32(&map[40..]),
+                        le32(&map[44..]),
+                    ));
                     spaces.push(Space::Mapped(Vec::new()));
                 } else {
                     bail!(
@@ -392,19 +504,24 @@ pub(crate) fn scan(
     let mut volume = Volume { spaces };
     // A metadata partition's blocks are the data of its metadata file, a
     // file entry in the partition under it.
-    for (index, number, file_at) in metadata_maps {
+    let mut mirrors = Vec::new();
+    for (index, number, file_at, mirror_at) in metadata_maps {
         // A space of its own past the maps, which no record names.
         let under = volume.spaces.len() as u16;
         volume.spaces.push(Space::Physical(start_of(number)?));
         let entry = Entry::read(reader, &volume, under, file_at, len, metadata_end)?;
-        let mut map = Vec::new();
-        let mut logical = 0;
-        for &(at, n) in &entry.extents {
-            if at != ZEROS {
-                map.push((logical, at, n));
-                *metadata_end = (*metadata_end).max(at + n);
-            }
-            logical += n;
+        let map = stretches(&entry.extents);
+        for &(_, at, n) in &map {
+            *metadata_end = (*metadata_end).max(at + n);
+        }
+        // The mirror is only kept in step, never read from, so it may lie
+        // anywhere, even past data a cut frees, and need not be readable.
+        let mirror = Entry::read(reader, &volume, under, mirror_at, len, &mut 0)
+            .ok()
+            .filter(|m| m.file_type == 251)
+            .map(|m| stretches(&m.extents));
+        if let Some(copy) = mirror {
+            mirrors.push((map.clone(), copy));
         }
         volume.spaces[index] = Space::Mapped(map);
     }
@@ -418,7 +535,7 @@ pub(crate) fn scan(
     }
     let (root_block, root_part) = (le32(&fsd[404..]), le16(&fsd[408..]));
     let mut found = Vec::new();
-    let mut folders = Vec::new();
+    let mut folders = Folders::default();
     let mut all_extents = 0;
     let mut seen = HashSet::new();
     let mut stack = vec![(root_part, root_block, PathBuf::new(), 0usize)];
@@ -436,13 +553,14 @@ pub(crate) fn scan(
             bail!(damaged("its folders have too many extents"));
         }
         let (data, map) = dir.data(reader, len, budget)?;
-        let folder = folders.len();
-        folders.push(Folder {
+        let folder = folders.list.len();
+        folders.list.push(Folder {
             entry: dir.at,
             map: map.clone(),
             blocks: dir.embedded.is_none().then(|| dir.blocks.clone()),
             ads: dir.ads.clone(),
             beyond: dir.beyond,
+            continuations: dir.continuations.clone(),
             size: data.len() as u64,
         });
         for &(at, n) in &dir.extents {
@@ -525,7 +643,22 @@ pub(crate) fn scan(
             });
         }
     }
+    folders.mirrors = mirrors;
     Ok((found, folders))
+}
+
+/// Where each recorded extent of a file lies: logical offset, image offset
+/// and length.
+fn stretches(extents: &[(u64, u64)]) -> Stretches {
+    let mut map = Vec::new();
+    let mut logical = 0;
+    for &(at, n) in extents {
+        if at != ZEROS {
+            map.push((logical, at, n));
+        }
+        logical += n;
+    }
+    map
 }
 
 /// The anchor of sector 256 made over for sector `at`, the last of an
@@ -662,10 +795,11 @@ struct Entry {
     at: u64,
     /// The block each of `extents` starts at.
     blocks: Vec<u32>,
-    /// A folder's allocation descriptors giving data, in order, and the
-    /// blocks those past its data record.
+    /// A folder's allocation descriptors giving data, in order, the blocks
+    /// those past its data record, and its continuations.
     ads: Vec<Ad>,
     beyond: u64,
+    continuations: Vec<(usize, u64)>,
 }
 
 impl Entry {
@@ -710,6 +844,7 @@ impl Entry {
             blocks: Vec::new(),
             ads: Vec::new(),
             beyond: 0,
+            continuations: Vec::new(),
         };
         if ad_kind == 3 {
             let mut bytes = ads;
@@ -755,6 +890,10 @@ impl Entry {
                     }
                     let l = (le32(&aed[20..]) as usize).min(SECTOR as usize - 24);
                     list = aed[24..24 + l].to_vec();
+                    if file_type == 4 {
+                        let blocks = n.div_ceil(SECTOR).max(1);
+                        entry.continuations.push((entry.ads.len(), blocks));
+                    }
                     (holder, list_at, lad_at) = (at, at + 24, at + 20);
                     continue 'lists;
                 }
@@ -855,6 +994,21 @@ mod tests {
     #[test]
     fn the_crc_is_ecma_167s() {
         assert_eq!(crc_itu(&[0x70, 0x6A, 0x77]), 0x3299);
+    }
+
+    #[test]
+    fn a_folder_offset_finds_its_block_moving_forward_only() {
+        let s = SECTOR;
+        let map = vec![(0, 10 * s, 2 * s), (2 * s, 50 * s, s), (3 * s, 70 * s, 100)];
+        let blocks = [10, 50, 70];
+        let mut cursor = 0;
+        let at = |o: u64, c: &mut usize| block_at(&map, &blocks, o as usize, c).unwrap();
+        assert_eq!(at(0, &mut cursor), 10);
+        assert_eq!(at(s + 5, &mut cursor), 11);
+        assert_eq!(at(2 * s, &mut cursor), 50);
+        assert_eq!(cursor, 1);
+        assert_eq!(at(3 * s + 99, &mut cursor), 70);
+        assert!(block_at(&map, &blocks, (3 * s + 100) as usize, &mut cursor).is_err());
     }
 
     #[test]

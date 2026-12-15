@@ -6,6 +6,22 @@ mod ar;
 pub(crate) mod bound_volume;
 pub(crate) mod iso;
 pub mod lzma2;
+#[cfg(all(test, lzma_snapshot))]
+mod lzma2_snapshot_tests;
+
+/// The workspace builds the patched lzma-rust2 (vendor/lzma-rust2), so the
+/// snapshot code and its tests are compiled in. Without this, a build script
+/// that stopped seeing the patched copy would quietly drop the tests above
+/// and leave one-block .tar.xz refused in place.
+#[cfg(test)]
+#[test]
+fn the_workspace_builds_the_patched_lzma_rust2() {
+    // Through `black_box`, since the value is fixed when the test is built.
+    assert!(
+        std::hint::black_box(cfg!(lzma_snapshot)),
+        "cfg(lzma_snapshot) is off: crates/core/build.rs did not see the patched lzma-rust2"
+    );
+}
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
@@ -63,6 +79,11 @@ pub trait SolidStream: Send + Sync {
     /// freed.
     fn verified(&self) -> bool {
         true
+    }
+    /// The first archive byte a walk's points may free, if not the unit's
+    /// start: what lies before it is freed only when the unit commits.
+    fn punch_floor(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -766,6 +787,10 @@ pub enum Restarts {
         /// The most output between two neighbouring places decoding can
         /// start at, the block's start and end included.
         widest: u64,
+        /// Whether `widest` is an upper bound, not a measure: a BCJ2 block's
+        /// points are found in MAIN, and how much output lies between them
+        /// takes decoding to know.
+        estimated: bool,
     },
     /// The walk was ended before the block's end ([`lzma2::Budget::until`]),
     /// so only the block's beginning is known. No spacing is given: the
@@ -789,7 +814,8 @@ pub enum Unmapped {
     /// A filter sits in front of the LZMA2 data that a restart cannot
     /// carry: RISC-V, a BCJ filter given a start offset, or more than one.
     Filter,
-    /// BCJ2 reads four packed streams at once.
+    /// BCJ2 in a chain other than 7-Zip's: BCJ2 fed by LZMA2 (MAIN), two
+    /// LZMA coders and a stored stream, which is searched as MAIN.
     Bcj2,
     Encrypted,
     /// Any other method, such as PPMd or Bzip2.
