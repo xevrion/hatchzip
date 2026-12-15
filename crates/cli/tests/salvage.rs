@@ -919,7 +919,6 @@ fn signatureless_descriptors_and_cut_empty_zip64_descriptors() {
 
     let mut raw = Vec::new();
     push_unsigned_descriptor_entry(&mut raw, "dir/", 0, &[], 0, 0);
-    push_unsigned_descriptor_entry(&mut raw, "empty.txt", 0, &[], 0, 0);
     push_unsigned_descriptor_entry(
         &mut raw,
         "stored.bin",
@@ -940,7 +939,6 @@ fn signatureless_descriptors_and_cut_empty_zip64_descriptors() {
     let (o, out) = run(tmp.path(), "unsigned.zip", &raw);
     assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
     assert!(out.join("dir").is_dir());
-    assert_eq!(fs::read(out.join("empty.txt")).unwrap(), b"");
     assert_eq!(fs::read(out.join("stored.bin")).unwrap(), stored_payload);
     assert_eq!(fs::read(out.join("after.txt")).unwrap(), plain_after);
 
@@ -1003,6 +1001,49 @@ fn offset_zero_padding_with_embedded_zip_is_not_split() {
         let list = fs::read_to_string(out.join(LIST)).unwrap();
         assert!(list.contains("b.txt"), "{list}");
         assert!(list.contains("the archive ends inside it"), "{list}");
+    }
+
+    // Truncated inside a.bin (4 KiB and 2 MiB tails) and truncated inside b.txt
+    // after a 2 MiB a.bin (crossing the 1 MiB scan chunk boundary).
+    for (label, tail_len) in [("4k", 4 * 1024), ("2m", 2 * 1024 * 1024)] {
+        let mut payload = vec![0u8; 12];
+        payload.extend_from_slice(&embedded);
+        payload.extend(vec![b'x'; tail_len]);
+        let full = zip_bytes(
+            &[
+                entry("a.bin", payload.clone(), STORED),
+                entry("b.txt", b"real second entry payload".to_vec(), STORED),
+            ],
+            true,
+        );
+
+        let cut_in_a = data_start(&full, "a.bin") as usize + payload.len() - 64;
+        let (o, out) = run(
+            tmp.path(),
+            &format!("embed-cut-a-{label}.zip"),
+            &full[..cut_in_a],
+        );
+        assert_eq!(o.status.code(), Some(INCOMPLETE), "{label}\n{}", text(&o));
+        assert!(!out.join("a.bin").exists());
+        assert!(!out.join("evil.txt").exists());
+        let list = fs::read_to_string(out.join(LIST)).unwrap();
+        assert!(list.contains("a.bin"), "{list}");
+        assert!(list.contains("the archive ends inside it"), "{list}");
+
+        if tail_len > 1024 * 1024 {
+            let cut_in_b = data_start(&full, "b.txt") as usize + 5;
+            let (o, out) = run(
+                tmp.path(),
+                &format!("embed-cut-b-{label}.zip"),
+                &full[..cut_in_b],
+            );
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{label}\n{}", text(&o));
+            assert_eq!(fs::read(out.join("a.bin")).unwrap(), payload);
+            assert!(!out.join("evil.txt").exists());
+            let list = fs::read_to_string(out.join(LIST)).unwrap();
+            assert!(list.contains("b.txt"), "{list}");
+            assert!(list.contains("the archive ends inside it"), "{list}");
+        }
     }
 
     // Cut entry starting with 12 zeros and an implausible PK\x03\x04 must report Cut.

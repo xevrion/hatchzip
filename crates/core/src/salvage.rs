@@ -955,8 +955,6 @@ fn stored_to_descriptor(
         let last = n < buf.len();
         let scan = if last { n } else { CHUNK };
         let mut hashed = 0;
-        let mut flushed = 0;
-        let mut empty_unsigned = None;
         for i in 0..scan {
             let signed = buf[i..n].starts_with(&DESCRIPTOR);
             let at_eof = |len: usize| last && i + len == n;
@@ -968,11 +966,8 @@ fn stored_to_descriptor(
                 continue;
             }
             crc.update(&buf[hashed..i]);
+            put(sink, &buf[hashed..i])?;
             hashed = i;
-            if empty_unsigned.is_none() {
-                put(sink, &buf[flushed..i])?;
-                flushed = i;
-            }
             let size = pos + i as u64 - start;
             let got = Got {
                 crc: crc.clone().finalize(),
@@ -980,7 +975,6 @@ fn stored_to_descriptor(
                 usize: size,
             };
             if signed && let Some(len) = descriptor_fields(&buf[i + 4..n], &got, h.zip64) {
-                put(sink, &buf[flushed..i])?;
                 return Ok(Ok((start + size + 4 + len as u64, size, got.crc)));
             }
             if has_unsigned
@@ -988,18 +982,16 @@ fn stored_to_descriptor(
                     unsigned_descriptor_len(&buf[i..n], &got, h.zip64, at_eof, next_sig)
             {
                 if size > 0 {
-                    put(sink, &buf[flushed..i])?;
                     return Ok(Ok((start + size + len as u64, size, got.crc)));
                 }
-                if plausible_after(src, start + len as u64)? {
-                    match index.confirms_empty(src, h)? {
-                        Some(false) => {}
-                        Some(true) => return Ok(Ok((start + len as u64, 0, 0))),
-                        None if h.name.ends_with('/') || h.name.ends_with('\\') => {
-                            return Ok(Ok((start + len as u64, 0, 0)));
-                        }
-                        None => empty_unsigned = Some(len),
+                if plausible_after(src, start + len as u64)?
+                    && match index.confirms_empty(src, h)? {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => h.name.ends_with('/') || h.name.ends_with('\\'),
                     }
+                {
+                    return Ok(Ok((start + len as u64, 0, 0)));
                 }
             }
             if sized_only.is_none() {
@@ -1024,18 +1016,10 @@ fn stored_to_descriptor(
                 } else {
                     None
                 };
-                if sized_only.is_some() && empty_unsigned.is_some() {
-                    empty_unsigned = None;
-                    put(sink, &buf[flushed..i])?;
-                    flushed = i;
-                }
             }
         }
-        if let Some(len) = empty_unsigned {
-            return Ok(Ok((start + len as u64, 0, 0)));
-        }
         crc.update(&buf[hashed..scan]);
-        put(sink, &buf[flushed..scan])?;
+        put(sink, &buf[hashed..scan])?;
         pos += scan as u64;
         if last {
             return Ok(Err(Fail {
