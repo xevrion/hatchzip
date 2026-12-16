@@ -230,12 +230,19 @@ fn units<R: Read + Seek>(
     let meta = zip.metadata();
     // Names the archive does not say the encoding of; see `names`. A name
     // with a matching Unicode Path field arrives here as UTF-8 and flagged.
+    let explicit_legacy = names.and_then(NameEncoding::decoder).is_some();
     let legacy: Vec<Option<Vec<u8>>> = (0..meta.len())
         .map(|index| {
             let e = meta.entry(index).ok()?;
             let flagged = e.flags().as_u16() & UTF8_FLAG != 0;
             let raw = e.name_raw();
-            (!flagged && std::str::from_utf8(raw).is_err()).then(|| raw.to_vec())
+            let needs_decode = !flagged
+                && if explicit_legacy {
+                    !raw.is_ascii()
+                } else {
+                    std::str::from_utf8(raw).is_err()
+                };
+            needs_decode.then(|| raw.to_vec())
         })
         .collect();
     let found: Vec<&[u8]> = legacy.iter().flatten().map(Vec::as_slice).collect();
@@ -2766,5 +2773,60 @@ mod tests {
         t[0..4].copy_from_slice(&ZIP64_EOCD.to_le_bytes());
         t[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(zip64_end_in(&t, 60), None);
+    }
+
+    #[test]
+    fn explicit_name_encoding_decodes_unflagged_gbk_that_looks_like_utf8() {
+        // GBK bytes for "目录/a.txt" are also valid UTF-8 ("Ŀ¼/a.txt").
+        let raw_name = b"\xC4\xBF\xC2\xBC/a.txt";
+        assert_eq!(std::str::from_utf8(raw_name).unwrap(), "Ŀ¼/a.txt");
+
+        let mut buf = Vec::new();
+        let lfh_off = 0u32;
+        buf.extend_from_slice(&LOCAL.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags (no UTF-8 bit)
+        buf.extend_from_slice(&0u16.to_le_bytes()); // stored
+        buf.extend_from_slice(&[0u8; 4]); // time + date
+        buf.extend_from_slice(&crc32fast::hash(b"hi").to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(raw_name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(raw_name);
+        buf.extend_from_slice(b"hi");
+
+        let cd_off = buf.len() as u32;
+        buf.extend_from_slice(&CDFH.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 4]);
+        buf.extend_from_slice(&crc32fast::hash(b"hi").to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(raw_name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&[0u8; 12]);
+        buf.extend_from_slice(&lfh_off.to_le_bytes());
+        buf.extend_from_slice(raw_name);
+
+        let cd_size = buf.len() as u32 - cd_off;
+        buf.extend_from_slice(&EOCD.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 4]);
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_off.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut zip = ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
+        let (auto_units, auto_enc) = units(&mut zip, None).unwrap();
+        assert_eq!(auto_enc, None);
+        assert_eq!(auto_units[0].items[0].path, PathBuf::from("Ŀ¼/a.txt"));
+
+        let (gbk_units, gbk_enc) = units(&mut zip, Some(NameEncoding::Gbk)).unwrap();
+        assert_eq!(gbk_enc, Some(NameEncoding::Gbk));
+        assert_eq!(gbk_units[0].items[0].path, PathBuf::from("目录/a.txt"));
     }
 }
