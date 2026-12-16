@@ -1,5 +1,7 @@
 #![no_main]
 
+use std::io::Read;
+
 use libfuzzer_sys::fuzz_target;
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
