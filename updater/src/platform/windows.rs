@@ -20,9 +20,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForSingleObject,
 };
 
 use super::Trust;
@@ -161,10 +161,31 @@ fn fold(path: OsString) -> String {
         .to_lowercase()
 }
 
-/// No console window, and not in the app's process group, so it keeps
-/// running after the app quits.
-pub fn detach(command: &mut Command) {
-    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+/// Starts `command` with no console window, outside the app's process
+/// group, and out of the app's job object where the job allows it, so
+/// neither the app quitting nor whatever started the app (a launcher
+/// whose job kills its children when it closes) ends it. A job that
+/// forbids breaking away refuses the first try; the second starts it
+/// inside that job.
+pub fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    match command
+        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+    {
+        Ok(child) => Ok(child),
+        Err(_) => command.creation_flags(flags).spawn(),
+    }
+}
+
+/// This user's own app data folder for the updater, not shared with other
+/// users the way a name in the temporary folder can be.
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("HatchZip")
+        .join("updater")
 }
 
 /// Opens the file for reading so that, while the handle is open, others may

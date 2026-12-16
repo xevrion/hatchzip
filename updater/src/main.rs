@@ -20,7 +20,7 @@
 //!
 //! ```text
 //! hatchzip-updater install --current 0.2.0 --version 0.2.1 --asset HatchZip-x64-setup.exe \
-//!     --kind setup --app-pid 1234 --relaunch C:\...\hatchzip-gui.exe [--seen 1765800000]
+//!     --app-pid 1234 --relaunch C:\...\hatchzip-gui.exe [--seen 1765800000]
 //! ```
 //!
 //! prints `{"status":"downloading","done":..,"total":..}` lines, then one of
@@ -35,7 +35,7 @@
 //! hatchzip-updater result
 //! ```
 //!
-//! prints how the last install ended, `{"status":"installed"|"busy"|"failed",...}`,
+//! prints how the last install ended, `{"status":"installed"|"busy"|"failed"|"running",...}`,
 //! once, or `{"status":"none"}`.
 
 use std::ffi::OsString;
@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 const USAGE: &str =
     "usage: hatchzip-updater check --current <version> [--seen <unix time>] [--asset <file name>]
        hatchzip-updater install --current <version> --version <version> --asset <file name>
-           --kind setup|msi --app-pid <pid> --relaunch <program> [--seen <unix time>]
+           --app-pid <pid> --relaunch <program> [--seen <unix time>]
        hatchzip-updater result";
 
 fn main() -> ExitCode {
@@ -164,11 +164,6 @@ impl Flags {
             .ok_or_else(|| format!("--app-pid is required and must be a process id; {USAGE}"))
     }
 
-    fn kind(&self) -> Result<Kind, String> {
-        let text = self.required("kind")?;
-        Kind::parse(text).ok_or_else(|| format!("{text:?} is not an installer kind"))
-    }
-
     fn asset(&self) -> Result<Option<String>, String> {
         match self.text("asset")? {
             Some(name) if !safe_name(name) => Err(format!("{name:?} is not a download name")),
@@ -232,15 +227,17 @@ fn check(flags: &Flags) -> Result<Value, String> {
 }
 
 fn install(flags: &Flags) -> Result<Value, String> {
-    flags.only(&[
-        "current", "version", "asset", "kind", "app-pid", "relaunch", "seen",
-    ])?;
+    flags.only(&["current", "version", "asset", "app-pid", "relaunch", "seen"])?;
     let current = flags.version("current")?;
     let wanted = flags.version("version")?;
     let asset_name = flags
         .asset()?
         .ok_or_else(|| format!("--asset is required; {USAGE}"))?;
-    let kind = flags.kind()?;
+    // The installer is told by the file name, here and again in `apply`,
+    // so a portable zip or a dmg can't be run as a setup.
+    Kind::of_asset(&asset_name).ok_or_else(|| {
+        format!("{asset_name} is not an installer HatchZip can run; open its download instead")
+    })?;
     let app_pid = flags.pid()?;
     let relaunch = flags.path("relaunch")?;
     let seen = flags.number("seen")?;
@@ -318,7 +315,6 @@ fn install(flags: &Flags) -> Result<Value, String> {
         .arg("--file")
         .arg(&file)
         .args(["--sha256", &asset.sha256])
-        .args(["--kind", kind.name()])
         .args(["--version", &release.feed.version])
         .args(["--app-pid", &app_pid.to_string()])
         .arg("--relaunch")
@@ -327,9 +323,7 @@ fn install(flags: &Flags) -> Result<Value, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    platform::detach(&mut apply);
-    apply
-        .spawn()
+    platform::spawn_detached(&mut apply)
         .map_err(|e| format!("could not start the install: {e}"))?;
     let authenticode = match got {
         Trust::Valid => "valid",
@@ -340,14 +334,21 @@ fn install(flags: &Flags) -> Result<Value, String> {
 }
 
 fn apply(flags: &Flags) -> Result<Value, String> {
-    flags.only(&["file", "sha256", "kind", "version", "app-pid", "relaunch"])?;
+    flags.only(&["file", "sha256", "version", "app-pid", "relaunch"])?;
+    let file = flags.path("file")?;
+    let kind = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(Kind::of_asset)
+        .ok_or_else(|| format!("{} is not an installer", file.display()))?;
     let job = Apply {
-        file: flags.path("file")?,
+        file,
         sha256: flags.required("sha256")?.to_owned(),
-        kind: flags.kind()?,
+        kind,
         version: flags.required("version")?.to_owned(),
         app_pid: flags.pid()?,
         relaunch: flags.path("relaunch")?,
+        quit_timeout: install::APP_QUIT_TIMEOUT,
         busy_timeout: install::BUSY_TIMEOUT,
         result: install::result_file(),
     };

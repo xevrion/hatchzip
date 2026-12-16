@@ -77,8 +77,18 @@ the download). See `src/install.rs` and `src/main.rs`.
    open, `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
    /CLOSEAPPLICATIONS /LOG=...` or `msiexec /i ... /qn /norestart /l*v ...`
    (from System32). Both install for the current user, so no admin prompt.
-4. It starts the app again, new version or old, and leaves how it went for
-   `hatchzip-updater result`, which the app reads on its next start.
+   The installer is chosen by the download's name (`*-setup.exe` or
+   `*.msi`), never by an argument, and gets thirty minutes.
+4. It starts the app again, new version or old, and leaves how it went in
+   `%LOCALAPPDATA%\HatchZip\updater\update-result.json` for
+   `hatchzip-updater result`, which the app reads on its next start. It
+   does not start the app if the app never quit (it is still open) or the
+   installer is still running after thirty minutes.
+
+`apply` is started outside the app's process group and, where Windows
+allows it, outside its job object, so neither the app quitting nor a
+launcher that ends its children can stop it halfway. Its output goes
+nowhere: the app reads `install`'s output only up to `ready`.
 
 An interrupted extraction is not running, so it doesn't hold the update
 back: its journal sits next to its archive, and every HatchZip version

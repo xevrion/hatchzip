@@ -20,7 +20,13 @@ pub fn running_from(_dir: &Path, _except: &[u32]) -> Vec<PathBuf> {
     Vec::new()
 }
 
-pub fn detach(_command: &mut Command) {}
+pub fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
+    command.spawn()
+}
+
+pub fn state_dir() -> PathBuf {
+    std::env::temp_dir().join("hatchzip-updater")
+}
 
 pub fn open_unwritable(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)

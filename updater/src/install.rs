@@ -44,6 +44,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The installer a download is, from its name; `None` for anything
+    /// that is not one, such as the portable zip.
+    pub fn of_asset(name: &str) -> Option<Self> {
+        if name.ends_with("-setup.exe") {
+            Some(Kind::Setup)
+        } else if name.ends_with(".msi") {
+            Some(Kind::Msi)
+        } else {
+            None
+        }
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "setup" => Some(Kind::Setup),
@@ -108,14 +120,21 @@ const WORK_PREFIX: &str = "hatchzip-update-";
 /// A new folder for one install's download, log and running copy of the
 /// helper, under this user's temporary folder, with a random name so no
 /// path in it can be prepared beforehand. Folders of earlier installs are
-/// removed first, those still in use excepted.
+/// removed first once a day old, long after any `apply` that ran from one
+/// has given up (its waits add up to well under an hour).
 pub fn new_work_dir() -> std::io::Result<PathBuf> {
     let temp = std::env::temp_dir();
+    let day_ago = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
     if let Ok(entries) = fs::read_dir(&temp) {
         for entry in entries.flatten() {
             let name = entry.file_name();
+            let old = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t < day_ago);
             if name.to_string_lossy().starts_with(WORK_PREFIX)
                 && entry.file_type().is_ok_and(|t| t.is_dir())
+                && old
             {
                 let _ = fs::remove_dir_all(entry.path());
             }
@@ -128,10 +147,16 @@ pub fn new_work_dir() -> std::io::Result<PathBuf> {
 }
 
 /// What `apply` leaves for the app to read on its next start, through
-/// `hatchzip-updater result`.
+/// `hatchzip-updater result`: in this user's own app data, not a name in
+/// the shared temporary folder.
 pub fn result_file() -> PathBuf {
-    std::env::temp_dir().join("hatchzip-update-result.json")
+    platform::state_dir().join("update-result.json")
 }
+
+/// How long an installer may run before `apply` stops waiting for it. It
+/// is not stopped, since a half-run installer is worse; the app is then
+/// not started again either, as the installer may still be replacing it.
+pub const INSTALLER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "lowercase")]
@@ -147,6 +172,11 @@ pub enum Outcome {
     Failed {
         version: String,
         message: String,
+    },
+    /// The installer had not finished after [`INSTALLER_TIMEOUT`].
+    Running {
+        version: String,
+        log: String,
     },
 }
 
@@ -183,38 +213,56 @@ pub struct Apply {
     pub version: String,
     pub app_pid: u32,
     pub relaunch: PathBuf,
-    /// [`BUSY_TIMEOUT`], shorter in the tests.
+    /// [`APP_QUIT_TIMEOUT`] and [`BUSY_TIMEOUT`], shorter in the tests.
+    pub quit_timeout: Duration,
     pub busy_timeout: Duration,
     /// [`result_file`], elsewhere in the tests.
     pub result: PathBuf,
 }
 
 /// The second half, run from the copy in the work folder after the app
-/// was told to quit. Always starts the app again, new version or old.
+/// was told to quit. Starts the app again, new version or old, except
+/// when the app never quit (it is still open) or the installer is still
+/// running.
 pub fn apply(job: &Apply) -> Outcome {
-    let outcome = apply_inner(job);
+    let (outcome, relaunch) = apply_inner(job);
+    if let Some(dir) = job.result.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
     if let Ok(text) = serde_json::to_vec(&outcome) {
         let _ = fs::write(&job.result, text);
     }
-    let mut app = std::process::Command::new(&job.relaunch);
-    if let Some(dir) = job.relaunch.parent() {
-        app.current_dir(dir);
+    if relaunch {
+        let mut app = std::process::Command::new(&job.relaunch);
+        if let Some(dir) = job.relaunch.parent() {
+            app.current_dir(dir);
+        }
+        let _ = app.spawn();
     }
-    let _ = app.spawn();
     if matches!(outcome, Outcome::Installed { .. }) {
         let _ = fs::remove_file(&job.file);
     }
     outcome
 }
 
-fn apply_inner(job: &Apply) -> Outcome {
+/// The outcome, and whether to start the app again.
+fn apply_inner(job: &Apply) -> (Outcome, bool) {
     let failed = |message: String| Outcome::Failed {
         version: job.version.clone(),
         message,
     };
-    if !platform::wait_for_exit(job.app_pid, APP_QUIT_TIMEOUT) {
-        return failed("HatchZip did not quit, so the update was not installed".into());
+    if !platform::wait_for_exit(job.app_pid, job.quit_timeout) {
+        return (
+            failed("HatchZip did not quit, so the update was not installed".into()),
+            false,
+        );
     }
+    let outcome = installed(job, failed);
+    let relaunch = !matches!(outcome, Outcome::Running { .. });
+    (outcome, relaunch)
+}
+
+fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
     let Some(dir) = job.relaunch.parent() else {
         return failed(format!("{} is not in a folder", job.relaunch.display()));
     };
@@ -245,16 +293,36 @@ fn apply_inner(job: &Apply) -> Outcome {
     drop(bytes);
     let log = job.file.with_extension("log");
     let (program, args) = job.kind.command(&job.file, &log);
-    match std::process::Command::new(&program).args(&args).status() {
-        Ok(status) if job.kind.succeeded(status.code()) => Outcome::Installed {
+    let mut child = match std::process::Command::new(&program).args(&args).spawn() {
+        Ok(child) => child,
+        Err(e) => return failed(format!("could not start {}: {e}", program.display())),
+    };
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < INSTALLER_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Ok(None) => {
+                return Outcome::Running {
+                    version: job.version.clone(),
+                    log: log.display().to_string(),
+                };
+            }
+            Err(e) => return failed(format!("could not wait for the installer: {e}")),
+        }
+    };
+    if job.kind.succeeded(status.code()) {
+        Outcome::Installed {
             version: job.version.clone(),
-        },
-        Ok(status) => failed(format!(
+        }
+    } else {
+        failed(format!(
             "the {} installer stopped with {status}; its log is {}",
             job.kind.name(),
             log.display()
-        )),
-        Err(e) => failed(format!("could not start {}: {e}", program.display())),
+        ))
     }
 }
 
@@ -316,6 +384,10 @@ mod tests {
             r#"{"status":"busy","version":"0.2.1","programs":["hatchzip.exe"]}"#
         );
         assert_eq!(Kind::parse("msi"), Some(Kind::Msi));
+        assert_eq!(Kind::of_asset("HatchZip-x64-setup.exe"), Some(Kind::Setup));
+        assert_eq!(Kind::of_asset("HatchZip-x64.msi"), Some(Kind::Msi));
+        assert_eq!(Kind::of_asset("HatchZip-x64-portable.zip"), None);
+        assert_eq!(Kind::of_asset("HatchZip-aarch64.dmg"), None);
         assert_eq!(Kind::parse("dmg"), None);
     }
 
@@ -353,6 +425,7 @@ mod tests {
             version: "0.2.1".into(),
             app_pid: pid,
             relaunch: app.clone(),
+            quit_timeout: Duration::from_secs(5),
             busy_timeout: Duration::from_secs(3),
             result: work.join("result.json"),
         };
@@ -392,6 +465,29 @@ mod tests {
         // Wait for the app apply started again to finish before the next run
         // counts it as busy.
         std::thread::sleep(Duration::from_secs(2));
+
+        // The app never quit: nothing installed, and no second copy of it
+        // started next to the one still open.
+        let mut open_app = Command::new(&ping)
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut still_open = job(&sha256);
+        still_open.app_pid = open_app.id();
+        still_open.quit_timeout = Duration::from_secs(1);
+        let outcome = apply(&still_open);
+        assert!(
+            matches!(&outcome, Outcome::Failed { message, .. } if message.contains("did not quit")),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            super::busy(&app_dir, &[std::process::id(), open_app.id()]),
+            Vec::<String>::new(),
+            "the app was started again"
+        );
+        open_app.kill().unwrap();
+        let _ = open_app.wait();
 
         // Nothing else running: the installer runs (and fails on switches
         // whoami doesn't take), and the log path is in the message.
