@@ -74,23 +74,25 @@ pub fn update_url() -> String {
     update_url_for(appimage().is_some(), cfg!(target_arch = "x86_64"))
 }
 
-/// Flatpak and Snap set these in every process they start, and both update
-/// their apps on their own (GNOME Software and snapd by default). A deb, an
-/// rpm, an AppImage or an AUR package can't be told from a copy put there by
-/// hand, so those count as downloads.
+/// Flatpak and Snap name the app they start in its environment, and both
+/// update it on their own (GNOME Software and snapd by default). The names
+/// are checked, not just set: a terminal in another snap or flatpak, such
+/// as VS Code's, passes its own on to anything started from it. A deb, an
+/// rpm, an AppImage or an AUR package can't be told from a copy put there
+/// by hand, so those count as downloads.
 pub fn update_channel() -> super::Channel {
-    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    channel_for(set("FLATPAK_ID"), set("SNAP"))
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    channel_for(&var("FLATPAK_ID"), &var("SNAP_NAME"))
 }
 
-fn channel_for(flatpak: bool, snap: bool) -> super::Channel {
-    if flatpak {
+fn channel_for(flatpak_id: &str, snap_name: &str) -> super::Channel {
+    if flatpak_id == crate::APP_ID {
         super::Channel::Manager {
             name: "Flatpak",
             command: "flatpak update io.github.xevrion.hatchzip",
             updates_itself: true,
         }
-    } else if snap {
+    } else if snap_name == "hatchzip" {
         super::Channel::Manager {
             name: "Snap",
             command: "snap refresh hatchzip",
@@ -454,10 +456,19 @@ mod tests {
 
     #[test]
     fn flatpak_and_snap_update_themselves() {
-        assert_eq!(channel_for(false, false), super::super::Channel::Download);
+        assert_eq!(channel_for("", ""), super::super::Channel::Download);
+        // Inherited from another app's sandbox, as in VS Code's terminal.
+        assert_eq!(
+            channel_for("com.visualstudio.code", "code"),
+            super::super::Channel::Download
+        );
         for (flatpak, snap, command) in [
-            (true, false, "flatpak update io.github.xevrion.hatchzip"),
-            (false, true, "snap refresh hatchzip"),
+            (
+                "io.github.xevrion.hatchzip",
+                "",
+                "flatpak update io.github.xevrion.hatchzip",
+            ),
+            ("", "hatchzip", "snap refresh hatchzip"),
         ] {
             let channel = channel_for(flatpak, snap);
             assert!(channel.updates_itself());

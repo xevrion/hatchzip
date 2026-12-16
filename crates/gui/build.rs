@@ -62,7 +62,10 @@ fn main() {
 fn embed_highlights() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let path = manifest.join("../../CHANGELOG.md");
-    println!("cargo:rerun-if-changed={}", path.display());
+    // A missing path would rerun this script on every build.
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     // A source tree without the file builds, with nothing to show.
     let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -99,6 +102,13 @@ fn commit_date(dir: &Path) -> Option<u64> {
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
+    // A source tarball unpacked inside some other repository would get that
+    // repository's date; only HatchZip's own checkout counts.
+    let root = std::fs::canonicalize(dir.join("../..")).ok()?;
+    let top = std::fs::canonicalize(git(&["rev-parse", "--show-toplevel"])?).ok()?;
+    if top != root {
+        return None;
+    }
     // HEAD's log changes with every commit and checkout, in a worktree too.
     if let Some(log) = git(&[
         "rev-parse",

@@ -85,33 +85,40 @@ fn version_notices() {
         ui.global::<Palette>().set_color_scheme(scheme);
         let now = BUILT + 61 * DAY;
         main_window::startup_notices(true, Some(BUILT), now);
-        let notes = main_window::whats_new_window().expect("What's new opens after an update");
-        notes.global::<Palette>().set_color_scheme(scheme);
-        assert!(notes.window().is_visible());
-        assert_eq!(notes.get_version(), updates::VERSION);
-        let lines = notes.get_highlights();
-        assert_eq!(lines.row_count(), updates::highlights().len());
-        assert!(lines.row_count() > 0);
+        // A version bumped before its CHANGELOG section has no notes, and
+        // then no window.
+        let notes = main_window::whats_new_window();
+        assert_eq!(notes.is_some(), !updates::highlights().is_empty());
+        if let Some(notes) = &notes {
+            notes.global::<Palette>().set_color_scheme(scheme);
+            assert!(notes.window().is_visible());
+            assert_eq!(notes.get_version(), updates::VERSION);
+            assert_eq!(
+                notes.get_highlights().row_count(),
+                updates::highlights().len()
+            );
+        }
         assert_eq!(
             ui.get_old_version_text(),
             "This version is 2 months old. Newer versions may have fixes."
         );
-        shot(notes.window(), &format!("whats-new-{scheme:?}"));
         shot(ui.window(), &format!("old-version-{scheme:?}"));
-
-        press_escape(notes.window());
-        assert!(!notes.window().is_visible(), "Escape closes What's new");
+        if let Some(notes) = &notes {
+            shot(notes.window(), &format!("whats-new-{scheme:?}"));
+            press_escape(notes.window());
+            assert!(!notes.window().is_visible(), "Escape closes What's new");
+        }
         ui.invoke_hide_old_version();
         assert_eq!(ui.get_old_version_text(), "");
 
         // Started again 13 days later: the version was saved and the
         // reminder was shown, so neither comes back yet.
         main_window::startup_notices(true, Some(BUILT), now + 13 * DAY);
-        assert!(!notes.window().is_visible());
+        assert!(notes.as_ref().is_none_or(|n| !n.window().is_visible()));
         assert_eq!(ui.get_old_version_text(), "");
         // After 14 days the reminder is due again; the notes are not.
         main_window::startup_notices(true, Some(BUILT), now + 14 * DAY);
-        assert!(!notes.window().is_visible());
+        assert!(notes.as_ref().is_none_or(|n| !n.window().is_visible()));
         assert_ne!(ui.get_old_version_text(), "");
         ui.hide().unwrap();
     }
@@ -138,6 +145,17 @@ fn version_notices() {
     press_escape(command.window());
     // Escape only asks; the app's handler hides it.
     command.hide().unwrap();
+
+    // Started with an archive, the start screen never shows, so the reminder
+    // is neither shown nor counted: it comes on the next plain start.
+    let ui = open(Settings::default());
+    ui.set_screen(hatchzip_gui::Screen::Loading);
+    main_window::startup_notices(true, Some(BUILT), BUILT + 61 * DAY);
+    assert_eq!(ui.get_old_version_text(), "");
+    ui.set_screen(hatchzip_gui::Screen::Empty);
+    main_window::startup_notices(true, Some(BUILT), BUILT + 62 * DAY);
+    assert_ne!(ui.get_old_version_text(), "");
+    ui.hide().unwrap();
 
     // A build that could not tell its date never reminds.
     let ui = open(Settings::default());

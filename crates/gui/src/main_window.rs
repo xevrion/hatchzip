@@ -2914,7 +2914,10 @@ impl App {
         if start == updates::Start::Upgraded && s.whats_new && !updates::highlights().is_empty() {
             self.show_whats_new();
         }
+        // The reminder lives on the start screen. Started with an archive,
+        // the window never shows it, so it isn't counted as shown either.
         if s.old_version_reminder
+            && self.ui().get_screen() == Screen::Empty
             && !platform::update_channel().updates_itself()
             && let Some(months) = updates::old_version_months(source_date, s.old_version_shown, now)
         {

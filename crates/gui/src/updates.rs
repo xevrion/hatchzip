@@ -75,16 +75,18 @@ pub fn should_save(last: Option<&str>, current: &str) -> bool {
 
 /// How many whole months old this build is, when the reminder is due: the
 /// source is at least [`OLD_AFTER_DAYS`] old and the reminder was last shown
-/// [`REMIND_EVERY_DAYS`] ago or more. A clock set back counts as not due,
-/// as the support line does.
+/// [`REMIND_EVERY_DAYS`] ago or more. A clock set before the build counts
+/// as not due.
 pub fn old_version_months(source: Option<u64>, last_shown: Option<u64>, now: u64) -> Option<u64> {
     let source = source?;
     let age = now.checked_sub(source)?;
     if age < OLD_AFTER_DAYS * DAY {
         return None;
     }
-    if let Some(last) = last_shown
-        && now.checked_sub(last)? < REMIND_EVERY_DAYS * DAY
+    // A time in the future, saved while the clock ran ahead, would keep it
+    // quiet until then, so it counts as never shown.
+    if let Some(last) = last_shown.filter(|&last| last <= now)
+        && now - last < REMIND_EVERY_DAYS * DAY
     {
         return None;
     }
@@ -228,21 +230,25 @@ mod tests {
             old_version_months(Some(built), Some(shown), shown + 14 * DAY),
             Some(2)
         );
-        // A clock set before the build or before the last reminder.
+        // A clock set before the build.
         assert_eq!(old_version_months(Some(built), None, built - DAY), None);
+        // A reminder saved in the future, once the clock is right again.
         assert_eq!(
-            old_version_months(Some(built), Some(shown), shown - DAY),
-            None
+            old_version_months(Some(built), Some(built + 900 * DAY), shown),
+            Some(2)
         );
     }
 
     #[test]
-    fn this_build_knows_its_date_and_notes() {
-        // CI and every release build from a git checkout.
-        let date = source_date().expect("the build embeds a source date");
-        assert!(date <= now(), "{date} is in the future");
-        assert!(!highlights().is_empty());
+    fn this_build_has_a_sane_date_and_notes() {
+        // A build without git or SOURCE_DATE_EPOCH has no date, and a
+        // version bumped before its CHANGELOG section has no notes; both
+        // only turn the notices off, so neither fails here.
+        if let Some(date) = source_date() {
+            assert!(date <= now(), "{date} is in the future");
+        }
         assert!(highlights().len() <= 8);
+        assert!(highlights().iter().all(|l| !l.trim().is_empty()));
         assert!(release_notes_url().ends_with(&format!("/tag/v{VERSION}")));
     }
 }
