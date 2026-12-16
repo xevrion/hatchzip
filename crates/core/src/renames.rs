@@ -118,6 +118,17 @@ impl Renames {
         self.0.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
 
+    /// How long the journal's list of these is, at most.
+    pub(crate) fn json_len(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|(path, name)| {
+                let path = serde_json::to_vec(path).map_or(path.as_os_str().len() * 6, |b| b.len());
+                (path + name.len() * 6 + 16) as u64
+            })
+            .sum()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

@@ -306,7 +306,10 @@ impl Reading {
                 let start = std::time::Instant::now();
                 let mut bar: Option<ProgressBar> = None;
                 while !stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(50));
+                    std::thread::park_timeout(Duration::from_millis(50));
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let total = reads.total.load(Ordering::Relaxed);
                     let done = reads.done.load(Ordering::Relaxed).min(total);
                     if bar.is_none() && start.elapsed() >= Self::DELAY && done < total {
@@ -341,6 +344,8 @@ impl Reading {
     fn finish(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
+            // A short check need not wait for the next progress tick.
+            t.thread().unpark();
             let _ = t.join();
         }
     }
@@ -3125,6 +3130,10 @@ fn extract(
             } else if keep && !opts.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
+            // Planned with room in the journal for damaged entries.
+            if opts.skip_damaged {
+                job.plan_skipping_damaged();
+            }
             let (fits, short) =
                 report_short(&job, &journal.output, Some(&journal), keep_free, keep)?;
             if !fits {
@@ -3182,6 +3191,7 @@ fn extract(
             }
             if opts.skip_damaged {
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
+                job.plan_skipping_damaged();
             }
             if !report(&job, &out, None, keep_free, opts.keep)? {
                 return no_space;

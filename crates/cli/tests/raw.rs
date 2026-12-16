@@ -439,7 +439,8 @@ fn sparse_image_resumes_in_a_zero_run() {
         let tmp = TempDir::new().unwrap();
         let archive = Codec::Xz.build(tmp.path(), &data);
         let out = tmp.path().join("out");
-        if kept {
+        // What the run that finished said, for an allocation failure.
+        let last = if kept {
             let original = fs::read(&archive).unwrap();
             let check = hatchzip(
                 &[
@@ -454,8 +455,10 @@ fn sparse_image_resumes_in_a_zero_run() {
             let doc: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
             let plan = &doc["archives"][0]["space_plan"];
             assert!(plan["needed_bytes"].as_u64().unwrap() >= data.len() as u64);
-            assert_ok(&keep(&archive, &out));
+            let run = keep(&archive, &out);
+            assert_ok(&run);
             assert_eq!(fs::read(&archive).unwrap(), original);
+            run
         } else {
             let crash = extract(
                 &archive,
@@ -470,9 +473,11 @@ fn sparse_image_resumes_in_a_zero_run() {
             assert!((4 * CHUNK..8 * CHUNK).contains(&n), "point at {n}");
             let part = out.join("disk.img.hatchzip-part");
             assert!(fs::read(part).unwrap() == data[..n]);
-            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            let run = extract(&archive, &out, &stream_env(&[]));
+            assert_ok(&run);
             assert_consumed(&archive);
-        }
+            run
+        };
         let path = out.join("disk.img");
         let file = fs::File::open(&path).unwrap();
         assert_eq!(file.metadata().unwrap().len(), data.len() as u64);
@@ -483,7 +488,8 @@ fn sparse_image_resumes_in_a_zero_run() {
             // 1 MiB more here (see #715). The resume fix has its own test.
             assert!(
                 used < 4 * CHUNK as u64,
-                "{used} bytes allocated, kept={kept}"
+                "{used} bytes allocated, kept={kept}, stderr:\n{}",
+                String::from_utf8_lossy(&last.stderr)
             );
         }
     }
@@ -530,7 +536,8 @@ fn sparse_image_resumes_without_backing_old_holes() {
                     assert!(after != "0", "{what}: never stopped");
                     break;
                 }
-                assert_ok(&extract(&archive, &out, &stream_env(&[])));
+                let resume = extract(&archive, &out, &stream_env(&[]));
+                assert_ok(&resume);
                 assert_consumed(&archive);
                 let path = out.join("disk.img");
                 assert_eq!(Sha256::digest(fs::read(&path).unwrap()), digest, "{what}");
@@ -538,7 +545,9 @@ fn sparse_image_resumes_without_backing_old_holes() {
                     let used = fs::File::open(&path).unwrap().allocated_size().unwrap();
                     assert!(
                         used <= 3 * CHUNK as u64 / 2 + SPARSE_SLACK,
-                        "{what}: {used} bytes allocated"
+                        "{what}: {used} bytes allocated, crash stderr:\n{}\nresume stderr:\n{}",
+                        String::from_utf8_lossy(&crash.stderr),
+                        String::from_utf8_lossy(&resume.stderr)
                     );
                 }
             }

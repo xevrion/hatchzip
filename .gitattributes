@@ -21,3 +21,4 @@ vendor/unrar-ng-sys/** -text
 # all that differs. No line-ending normalisation.
 vendor/lzma-rust2/** -text
 vendor/ruzstd/** -text
+vendor/tar/** -text

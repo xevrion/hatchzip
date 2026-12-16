@@ -186,6 +186,19 @@ fn file_system_of(f: &File) -> io::Result<(String, bool)> {
     ))
 }
 
+/// What APFS may keep allocated past the data of a file larger than
+/// [`crate::fsutil::LARGE_FILE`], for the rest of a run: files of 256 MiB
+/// to 1 GiB written several at once kept up to 14.25 MiB each more than
+/// their size, in steps of 2 MiB, after `fsync`, `F_FULLFSYNC`, a rename and
+/// 20 s; files of 160 MiB or less never did. A file system that can't be
+/// asked is taken for APFS. HFS+ and the others were not measured.
+pub fn large_file_slack(dir: &Path) -> u64 {
+    match File::open(dir).and_then(|d| file_system_of(&d)) {
+        Ok((kind, _)) if kind != "apfs" => 0,
+        _ => 20 << 20,
+    }
+}
+
 /// Why pack does not remove files from the file system `dir` is on: one
 /// whose flush it cannot rely on, a network or FUSE mount, or one that
 /// cannot tell a changed file from an unchanged one, FAT and exFAT.
@@ -366,6 +379,16 @@ pub fn stage_dir(dir: &Path, out: &Path) -> io::Result<()> {
     stage(&File::open(dir)?, out)
 }
 
+/// Whether a full flush (`File::sync_all`) of a file in the folder `dir`
+/// also does what [`sync_batch`] does for `out`: `dir` is on the same
+/// volume, one of [`flushes_together`], so that `F_FULLFSYNC` drains what
+/// was staged for `out` too. False when it can't be told.
+pub fn full_flush_covers(dir: &Path, out: &Path) -> bool {
+    File::open(dir)
+        .and_then(|d| staged_with(&d, out))
+        .unwrap_or(false)
+}
+
 /// Not needed here: each file and folder is flushed on its own, whatever
 /// file system it is on.
 pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
@@ -502,7 +525,13 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
                 }
                 return Ok(false);
             }
-            _ => return Err(e),
+            _ => {
+                // The sparse writer turns punching off on this too, silently.
+                if cfg!(debug_assertions) {
+                    eprintln!("hatchzip: F_PUNCHHOLE failed for {len} bytes at {off}: {e}");
+                }
+                return Err(e);
+            }
         }
     }
 }
@@ -514,6 +543,11 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
 /// filesystem can't say. The file's position is put back where it was, as
 /// the caller writes from there next, and only failing that is an error.
 pub(super) fn hole_before(file: &File, end: u64) -> io::Result<Option<u64>> {
+    // Only APFS was measured to back an old hole again, and only its answers
+    // are trusted with a punch.
+    if !on_apfs(file) {
+        return Ok(None);
+    }
     let fd = file.as_raw_fd();
     let was = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
     if was == -1 {
@@ -548,7 +582,27 @@ fn first_hole_byte(file: &File, end: u64) -> io::Result<u64> {
             lo = mid + 1;
         }
     }
+    // A second opinion from the other direction: a hole really starts at
+    // `lo`. Anything else and nothing is punched.
+    if lo < end {
+        let at = i64::try_from(lo).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let hole = unsafe { libc::lseek(file.as_raw_fd(), at, libc::SEEK_HOLE) };
+        if hole != at {
+            return Err(io::Error::other("SEEK_HOLE disagrees with SEEK_DATA"));
+        }
+    }
     Ok(lo)
+}
+
+fn on_apfs(file: &File) -> bool {
+    // SAFETY: all zeros is a valid `statfs`, which the call fills.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return false;
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    kind.to_bytes() == b"apfs"
 }
 
 /// Asks for `len` bytes at `offset` to be read into the cache ahead of

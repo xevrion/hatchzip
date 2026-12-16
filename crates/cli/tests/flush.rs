@@ -414,3 +414,93 @@ fn one_file_system_takes_no_extra_flush() {
     assert_tree(&out, &files);
     assert_consumed(&archive);
 }
+
+/// A commit's steps come in this order, batch after batch: every file and
+/// folder of the batch handed to the drive, the read back, the journal's new
+/// contents flushed in full, its rename and its folder's flush, and only
+/// then the cut. On macOS, where the journal is on the output's volume, its
+/// full flush drains the drive for the batch too, and the batch's own is
+/// left out; elsewhere the batch's comes before the read back.
+#[test]
+fn a_commit_flushes_reads_back_journals_and_cuts_in_order() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = zip(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let log = tmp.path().join("steps.log");
+    let run = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "8"),
+            ("HATCHZIP_STEP_LOG", log.to_str().unwrap()),
+        ],
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+
+    let text = fs::read_to_string(&log).unwrap();
+    let steps: Vec<(&str, &Path)> = text
+        .lines()
+        .map(|l| l.split_once(' ').unwrap())
+        .map(|(step, path)| (step, Path::new(path)))
+        .collect();
+    let named = |p: &Path, name: &str| p.file_name().is_some_and(|n| n == name);
+    let mut batches = Vec::new();
+    let mut from = 0;
+    for (i, (step, _)) in steps.iter().enumerate() {
+        if *step == "cut" {
+            batches.push(&steps[from..i]);
+            from = i + 1;
+        }
+    }
+    assert!(batches.len() > 2, "{text}");
+    let journal_drains = std::env::consts::OS == "macos";
+    for batch in batches {
+        let at = |want: &dyn Fn(&(&str, &Path)) -> bool| batch.iter().rposition(want);
+        let reads: Vec<usize> = (0..batch.len())
+            .filter(|&i| batch[i].0 == "read-back")
+            .collect();
+        let first_read = *reads.first().expect("every batch is read back");
+        let last_read = *reads.last().unwrap();
+        // The journal written before the first batch comes earlier, so
+        // these are the last of each.
+        let flushed = at(&|s| s.0 == "full-flush" && named(s.1, "game.zip.hatchzip.tmp")).unwrap();
+        let renamed = at(&|s| s.0 == "rename" && named(s.1, "game.zip.hatchzip")).unwrap();
+        let folder = at(&|s| s.0 == "full-flush" && s.1 == renamed_dir(batch[renamed].1)).unwrap();
+        assert!(
+            last_read < flushed && flushed < renamed && renamed < folder,
+            "{batch:?}"
+        );
+        assert_eq!(folder, batch.len() - 1, "{batch:?}");
+        // Linux stages nothing: the batch's `syncfs` below covers the
+        // output folder too.
+        if std::env::consts::OS != "linux" {
+            let out_staged = at(&|s| s.0 == "fsync" && named(s.1, "out")).unwrap();
+            assert!(out_staged < first_read, "{batch:?}");
+        }
+        let batch_flush = at(&|s| s.0 == "full-flush" && named(s.1, "out"));
+        match journal_drains {
+            true => assert_eq!(batch_flush, None, "{batch:?}"),
+            false => assert!(batch_flush.is_some_and(|i| i < first_read), "{batch:?}"),
+        }
+        // Linux flushes a batch with one `syncfs` and stages no file.
+        if std::env::consts::OS != "linux" {
+            for &r in &reads {
+                let file = batch[r].1;
+                let staged = batch[..first_read]
+                    .iter()
+                    .any(|s| s.0 == "fsync" && s.1 == file);
+                assert!(
+                    staged,
+                    "{} was read back but not staged: {batch:?}",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+fn renamed_dir(journal: &Path) -> &Path {
+    journal.parent().unwrap()
+}

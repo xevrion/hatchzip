@@ -105,9 +105,8 @@ const LEAVE_ARCHIVE_VERSION: u32 = 16;
 pub(crate) const INSIDE_POINT_VERSION: u32 = 17;
 /// A run left to its front end ([`LEAVE_ARCHIVE_VERSION`]) whose resume
 /// point is inside an xz block or a zstd frame is written as version 18
-/// while the point is
-/// in force. 0.2.0 reads version 16, and would take such a point for a
-/// block header; it refuses 18 as newer.
+/// while the point is in force. 0.2.0 reads version 16, and would take such
+/// a point for a block or frame header; it refuses 18 as newer.
 pub(crate) const LEAVE_INSIDE_VERSION: u32 = 18;
 const READABLE: [u32; 17] = [
     2,
@@ -437,8 +436,8 @@ pub struct Paths {
     /// [`Self::held`]. `None` for an archive opened by path.
     pub identity: Option<PathBuf>,
     /// The two files a decoder state is saved to for a resume point inside
-    /// an xz block or a zstd frame, used in turn so that the one the journal names is never
-    /// the one being written.
+    /// an xz block or a zstd frame, used in turn so that the one the journal
+    /// names is never the one being written.
     pub state: [PathBuf; 2],
 }
 

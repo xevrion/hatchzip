@@ -93,15 +93,16 @@ pub struct StreamPoint {
     /// Xz: the point is inside block `block`, between two LZMA2 chunks, and
     /// decoding goes on from a saved decoder state rather than from a block
     /// header. Zstd: the same inside the stream's one frame, between two of
-    /// its blocks. Builds before it never write it, and a journal holding one is
-    /// written as a version they refuse (see `journal::INSIDE_POINT_VERSION`).
+    /// its blocks. Builds before it never write it, and a journal holding
+    /// one is written as a version they refuse (see
+    /// `journal::INSIDE_POINT_VERSION`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inside: Option<Inside>,
 }
 
 /// A point inside an xz block or a zstd frame: what the decoder needs
-/// besides the archive bytes from the point on. See docs/how-it-works.md, "Inside one xz block
-/// or zstd frame".
+/// besides the archive bytes from the point on. See docs/how-it-works.md,
+/// "Inside one xz block or zstd frame".
 ///
 /// Two are equal when the journal would record them the same: `state_file`
 /// is where a load found the snapshot, not part of the point. A held run
@@ -241,9 +242,9 @@ pub struct Profile {
     /// run ahead before anything can be freed.
     pub gap: u64,
     /// The snapshot files a stream with points inside an xz block or a
-    /// zstd frame keeps
-    /// next to its journal: two of the largest state it can save, one in
-    /// force while the next is written. 0 for every other stream.
+    /// zstd frame keeps next to its journal: two of the largest state it can
+    /// save, one in force while the next is written. 0 for every other
+    /// stream.
     pub side: u64,
     /// `lead` and `gap` are worked out, not measured: the scan's decoder
     /// had no points where a run that frees the archive takes them (inside

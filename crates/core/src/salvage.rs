@@ -196,6 +196,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
     let mut written = Vec::new();
     // Where the central directory starts, once the scan gets there.
     let mut index_at = None;
+    let mut index_cache = IndexCache::new(first);
     let mut at = first;
     loop {
         let mut sig = [0; 4];
@@ -247,7 +248,15 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
                 break;
             }
         };
-        match salvage_one(&mut src, &header, &out, keep_free, &mut done, &mut written)? {
+        match salvage_one(
+            &mut src,
+            &header,
+            &out,
+            keep_free,
+            &mut done,
+            &mut written,
+            &mut index_cache,
+        )? {
             Next::At(n) => at = n,
             Next::Search => match next_entry(&mut src, header.data_start)? {
                 Some(n) => at = n,
@@ -320,6 +329,7 @@ fn salvage_one(
     keep_free: u64,
     done: &mut Salvaged,
     written: &mut Vec<Written>,
+    index: &mut IndexCache,
 ) -> Result<Next> {
     let lose = |done: &mut Salvaged, why: Loss| {
         done.lost.push(Lost {
@@ -400,7 +410,7 @@ fn salvage_one(
         }
     };
 
-    let result = match decode(src, h, sized, part.as_ref().map(|(_, f, _)| f)) {
+    let result = match decode(src, h, sized, part.as_ref().map(|(_, f, _)| f), index) {
         Ok(r) => r,
         Err(e) => {
             drop_part(&mut part);
@@ -518,8 +528,108 @@ struct Written {
 struct Record {
     name: String,
     crc: u32,
+    csize: u64,
     size: u64,
+    offset: u64,
     mode: Option<u32>,
+}
+
+struct IndexCache {
+    first: u64,
+    records: Option<Vec<Record>>,
+}
+
+impl IndexCache {
+    fn new(first: u64) -> Self {
+        Self {
+            first,
+            records: None,
+        }
+    }
+
+    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
+        let records = match &self.records {
+            Some(r) => r,
+            None => self.records.insert(reachable_index(src, self.first)?),
+        };
+        Ok(records
+            .iter()
+            .find(|r| r.offset == h.at && r.name == h.name)
+            .map(|r| r.csize == 0 && r.size == 0 && r.crc == 0))
+    }
+}
+
+/// Reads the central directory reachable from the end of `src`, when the
+/// archive is single-disk and its end record is intact.
+fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
+    const LOC64: [u8; 4] = *b"PK\x06\x07";
+    const MAX_TAIL: u64 = 22 + 0xFFFF;
+    let tail_len = src.len.min(MAX_TAIL) as usize;
+    if tail_len < 22 {
+        return Ok(Vec::new());
+    }
+    let base = src.len - tail_len as u64;
+    let mut tail = vec![0; tail_len];
+    let n = src.read_at(base, &mut tail)?;
+    tail.truncate(n);
+    for i in (0..=tail.len().saturating_sub(22)).rev() {
+        if !tail[i..].starts_with(&END) {
+            continue;
+        }
+        let u16_ = |o: usize| u16::from_le_bytes([tail[i + o], tail[i + o + 1]]);
+        if i + 22 + usize::from(u16_(20)) != tail.len() {
+            continue;
+        }
+        let eocd_at = base + i as u64;
+        let (disk, cd_disk) = (u16_(4), u16_(6));
+        if (disk != 0 && disk != 0xFFFF) || (cd_disk != 0 && cd_disk != 0xFFFF) {
+            return Ok(Vec::new());
+        }
+        let mut cd_size = u64::from(u32_at(&tail, i + 12).expect("in EOCD"));
+        let mut cd_off = u64::from(u32_at(&tail, i + 16).expect("in EOCD"));
+        if eocd_at >= 20
+            && (cd_off == 0xFFFF_FFFF
+                || cd_size == 0xFFFF_FFFF
+                || disk == 0xFFFF
+                || cd_disk == 0xFFFF)
+        {
+            let mut loc = [0; 20];
+            if src.read_at(eocd_at - 20, &mut loc)? == 20 && loc.starts_with(&LOC64) {
+                let loc_off = u64_at(&loc, 8).expect("in ZIP64 locator");
+                for z64_at in [loc_off, loc_off.saturating_add(first)] {
+                    let mut z64 = [0; 56];
+                    if src.read_at(z64_at, &mut z64)? == 56 && z64.starts_with(&END64) {
+                        if u32_at(&z64, 16) != Some(0) || u32_at(&z64, 20) != Some(0) {
+                            return Ok(Vec::new());
+                        }
+                        cd_size = u64_at(&z64, 40).expect("in ZIP64 EOCD");
+                        cd_off = u64_at(&z64, 48).expect("in ZIP64 EOCD");
+                        break;
+                    }
+                }
+            }
+        }
+        for cand in [
+            cd_off,
+            eocd_at.saturating_sub(cd_size),
+            cd_off.saturating_add(first),
+        ] {
+            if cand >= eocd_at {
+                continue;
+            }
+            let mut sig = [0; 4];
+            if src.read_at(cand, &mut sig)? == 4 && sig == CENTRAL {
+                let delta = cand.saturating_sub(cd_off);
+                let mut records = central_records(src, cand)?;
+                for r in &mut records {
+                    r.offset = r.offset.saturating_add(delta);
+                }
+                return Ok(records);
+            }
+        }
+        return Ok(Vec::new());
+    }
+    Ok(Vec::new())
 }
 
 const S_IFMT: u32 = 0o170_000;
@@ -542,10 +652,10 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         if src.read_at(at + 46, &mut var)? < var.len() {
             return Ok(records);
         }
+        let mut csize = u64::from(u32_(20));
         let mut size = u64::from(u32_(24));
-        if size == 0xFFFF_FFFF {
-            // The ZIP64 field starts with the uncompressed size when the
-            // 32-bit one overflowed.
+        let mut offset = u64::from(u32_(42));
+        if size == 0xFFFF_FFFF || csize == 0xFFFF_FFFF || offset == 0xFFFF_FFFF {
             let mut extra = &var[name_len..];
             while extra.len() >= 4 {
                 let id = u16::from_le_bytes([extra[0], extra[1]]);
@@ -553,10 +663,25 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
                 let Some(field) = extra.get(4..4 + len) else {
                     break;
                 };
-                if id == 0x0001
-                    && let Some(v) = u64_at(field, 0)
-                {
-                    size = v;
+                if id == 0x0001 {
+                    let mut o = 0;
+                    if size == 0xFFFF_FFFF
+                        && let Some(v) = u64_at(field, o)
+                    {
+                        size = v;
+                        o += 8;
+                    }
+                    if csize == 0xFFFF_FFFF
+                        && let Some(v) = u64_at(field, o)
+                    {
+                        csize = v;
+                        o += 8;
+                    }
+                    if offset == 0xFFFF_FFFF
+                        && let Some(v) = u64_at(field, o)
+                    {
+                        offset = v;
+                    }
                 }
                 extra = &extra[4 + len..];
             }
@@ -569,7 +694,9 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         records.push(Record {
             name: decode_name(&var[..name_len], u16_(8) as u16),
             crc: u32_(16),
+            csize,
             size,
+            offset,
             mode: (matches!(host, 3 | 19) && mode != 0).then_some(mode),
         });
         at += (46 + name_len + extra_len + comment_len) as u64;
@@ -697,10 +824,11 @@ fn decode(
     h: &Header,
     sized: bool,
     sink: Option<&File>,
+    index: &mut IndexCache,
 ) -> Result<Result<(u64, u64, u32), Fail>> {
     let got = match (h.method, sized) {
         (0, true) => stored(src, h.data_start, h.csize, sink)?,
-        (0, false) => return stored_to_descriptor(src, h, sink),
+        (0, false) => return stored_to_descriptor(src, h, sink, index),
         _ => deflated(src, h.data_start, sized.then_some(h.csize), sink)?,
     };
     // Past the data of an entry whose values cannot be checked, the
@@ -736,12 +864,24 @@ fn decode(
     }
     let (crc, usize, next) = if h.descriptor() {
         match descriptor_at(src, end, &got, h.zip64)? {
-            Some(len) => (got.crc, got.usize, end + len),
+            Some(len) => (got.crc, got.usize, end.saturating_add(len)),
             None => {
-                let truncated = src.len < end + 16;
+                let mut sig = [0; 4];
+                let signed = src.read_at(end, &mut sig)? == 4 && sig == DESCRIPTOR;
+                let need = u64::from(if signed { 4u8 } else { 0 })
+                    + if h.zip64 || got.csize > u32::MAX as u64 || got.usize > u32::MAX as u64 {
+                        20
+                    } else {
+                        12
+                    };
+                let truncated = src.len.saturating_sub(end) < need;
                 return Ok(Err(Fail {
                     why: if truncated { Loss::Cut } else { Loss::Checksum },
-                    end: Some(past(src, end)?),
+                    end: if truncated {
+                        None
+                    } else {
+                        Some(past(src, end)?)
+                    },
                 }));
             }
         }
@@ -809,6 +949,7 @@ fn stored_to_descriptor(
     src: &mut Source,
     h: &Header,
     sink: Option<&File>,
+    index: &mut IndexCache,
 ) -> Result<Result<(u64, u64, u32), Fail>> {
     const AHEAD: usize = 24;
     let start = h.data_start;
@@ -822,28 +963,66 @@ fn stored_to_descriptor(
         let scan = if last { n } else { CHUNK };
         let mut hashed = 0;
         for i in 0..scan {
-            if !buf[i..n].starts_with(&DESCRIPTOR) {
+            let signed = buf[i..n].starts_with(&DESCRIPTOR);
+            let at_eof = |len: usize| last && i + len == n;
+            let next_sig = |len: usize| {
+                i + len + 4 <= n && buf[i + len] == b'P' && is_next_signature(&buf[i + len..n])
+            };
+            let has_unsigned = at_eof(12) || next_sig(12) || at_eof(20) || next_sig(20);
+            if !signed && !has_unsigned {
                 continue;
             }
             crc.update(&buf[hashed..i]);
             put(sink, &buf[hashed..i])?;
             hashed = i;
             let size = pos + i as u64 - start;
-            let mut got = Got {
+            let got = Got {
                 crc: crc.clone().finalize(),
                 csize: size,
                 usize: size,
             };
-            let fields = &buf[i + 4..n];
-            if let Some(len) = descriptor_fields(fields, &got, h.zip64) {
+            if signed && let Some(len) = descriptor_fields(&buf[i + 4..n], &got, h.zip64) {
                 return Ok(Ok((start + size + 4 + len as u64, size, got.crc)));
             }
-            if sized_only.is_none()
-                && let Some(stored) = u32_at(fields, 0)
+            if has_unsigned
+                && let Some(len) =
+                    unsigned_descriptor_len(&buf[i..n], &got, h.zip64, at_eof, next_sig)
             {
-                got.crc = stored;
-                sized_only = descriptor_fields(fields, &got, h.zip64)
-                    .map(|len| start + size + 4 + len as u64);
+                if size > 0 {
+                    return Ok(Ok((start + size + len as u64, size, got.crc)));
+                }
+                if plausible_after(src, start + len as u64)?
+                    && match index.confirms_empty(src, h)? {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => h.name.ends_with('/') || h.name.ends_with('\\'),
+                    }
+                {
+                    return Ok(Ok((start + len as u64, 0, 0)));
+                }
+            }
+            if sized_only.is_none() {
+                sized_only = if signed
+                    && let Some(stored) = u32_at(&buf[i + 4..n], 0)
+                    && let Some(len) =
+                        descriptor_fields(&buf[i + 4..n], &Got { crc: stored, ..got }, h.zip64)
+                {
+                    Some(start + size + 4 + len as u64)
+                } else if has_unsigned
+                    && size > 0
+                    && let Some(stored) = u32_at(&buf[i..n], 0)
+                    && let Some(len) = unsigned_descriptor_len(
+                        &buf[i..n],
+                        &Got { crc: stored, ..got },
+                        h.zip64,
+                        at_eof,
+                        next_sig,
+                    )
+                {
+                    Some(start + size + len as u64)
+                } else {
+                    None
+                };
             }
         }
         crc.update(&buf[hashed..scan]);
@@ -860,6 +1039,42 @@ fn stored_to_descriptor(
             }));
         }
     }
+}
+
+/// Whether `at` starts a plausible next ZIP header, index record, or clean EOF.
+fn plausible_after(src: &mut Source, at: u64) -> Result<bool> {
+    if at == src.len {
+        return Ok(true);
+    }
+    let mut b = [0; 56];
+    let n = src.read_at(at, &mut b)?;
+    let b = &b[..n];
+    let u16_ = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    if b.starts_with(&LOCAL) {
+        if !plausible(b) {
+            return Ok(false);
+        }
+        let need = 30 + u64::from(u16_(26)) + u64::from(u16_(28));
+        return Ok(src.len - at >= need);
+    }
+    if b.starts_with(&CENTRAL) {
+        if n < 46 {
+            return Ok(false);
+        }
+        let ok = (u16_(6) & 0xFF) <= 63 && matches!(u16_(10), 0..=20 | 93..=99) && u16_(28) > 0;
+        let need = 46 + u64::from(u16_(28)) + u64::from(u16_(30)) + u64::from(u16_(32));
+        return Ok(ok && src.len - at >= need);
+    }
+    if b.starts_with(&END) {
+        return Ok(n >= 22 && at + 22 + u64::from(u16_(20)) == src.len);
+    }
+    if b.starts_with(&END64) {
+        return Ok(n >= 56
+            && u64_at(b, 4)
+                .and_then(|s| s.checked_add(12))
+                .is_some_and(|need| need >= 56 && src.len - at >= need));
+    }
+    Ok(false)
 }
 
 fn deflated(
@@ -926,28 +1141,72 @@ fn descriptor_at(src: &mut Source, at: u64, got: &Got, zip64: bool) -> Result<Op
     let mut b = [0; 24];
     let n = src.read_at(at, &mut b)?;
     let b = &b[..n];
-    let (skip, rest) = match b.strip_prefix(&DESCRIPTOR) {
-        Some(rest) => (4, rest),
-        None => (0, b),
-    };
-    Ok(descriptor_fields(rest, got, zip64).map(|len| (skip + len) as u64))
+    if let Some(rest) = b.strip_prefix(&DESCRIPTOR)
+        && let Some(len) = descriptor_fields(rest, got, zip64)
+    {
+        return Ok(Some((4 + len) as u64));
+    }
+    Ok(descriptor_fields(b, got, zip64).map(|len| len as u64))
+}
+
+fn is_next_signature(b: &[u8]) -> bool {
+    b.get(..4)
+        .is_some_and(|s| [LOCAL, CENTRAL, END, END64].iter().any(|sig| s == sig))
+}
+
+fn short_matches(b: &[u8], got: &Got) -> bool {
+    u32_at(b, 0) == Some(got.crc)
+        && u32_at(b, 4).map(u64::from) == Some(got.csize)
+        && u32_at(b, 8).map(u64::from) == Some(got.usize)
+}
+
+fn long_matches(b: &[u8], got: &Got) -> bool {
+    u32_at(b, 0) == Some(got.crc)
+        && u64_at(b, 4) == Some(got.csize)
+        && u64_at(b, 12) == Some(got.usize)
+}
+
+fn unsigned_descriptor_len(
+    fields: &[u8],
+    got: &Got,
+    zip64: bool,
+    at_eof: impl Fn(usize) -> bool,
+    next_sig: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let order = if zip64 { [20, 12] } else { [12, 20] };
+    for len in order {
+        let matched = match len {
+            20 => (at_eof(20) || next_sig(20)) && long_matches(fields, got),
+            12 => {
+                let end_ok = if zip64 && got.usize == 0 {
+                    next_sig(12)
+                } else {
+                    at_eof(12) || next_sig(12)
+                };
+                end_ok && short_matches(fields, got)
+            }
+            _ => false,
+        };
+        if matched {
+            return Some(len);
+        }
+    }
+    None
 }
 
 /// The length of the descriptor fields in `b` (after any signature) when
 /// they hold `got`'s CRC-32 and sizes, in the 32-bit or the ZIP64 layout.
 fn descriptor_fields(b: &[u8], got: &Got, zip64: bool) -> Option<usize> {
-    let short = || {
-        (u32_at(b, 0)? == got.crc
-            && u64::from(u32_at(b, 4)?) == got.csize
-            && u64::from(u32_at(b, 8)?) == got.usize)
-            .then_some(12)
-    };
-    let long = || {
-        (u32_at(b, 0)? == got.crc && u64_at(b, 4)? == got.csize && u64_at(b, 12)? == got.usize)
-            .then_some(20)
-    };
+    let short = || short_matches(b, got).then_some(12);
+    let long = || long_matches(b, got).then_some(20);
     match zip64 {
-        true => long().or_else(short),
+        true => long().or_else(|| {
+            // A truncated 20-byte ZIP64 descriptor has 0 in bytes 8..12 (high
+            // half of csize) whenever csize fits in 32 bits, so it can only
+            // match the 12-byte layout when usize is 0.
+            let unambiguous = got.usize != 0 || b.get(12..).is_some_and(is_next_signature);
+            unambiguous.then(short).flatten()
+        }),
         false => short().or_else(long),
     }
 }
@@ -960,11 +1219,9 @@ fn skip_descriptor(src: &mut Source, at: u64) -> Result<u64> {
     let n = src.read_at(at, &mut b)?;
     let b = &b[..n];
     let signed = b.starts_with(&DESCRIPTOR);
-    let lens: &[usize] = if signed { &[16, 24] } else { &[12, 20] };
+    let lens: &[usize] = if signed { &[16, 24, 12, 20] } else { &[12, 20] };
     for &len in lens {
-        if b.get(len..len + 4)
-            .is_some_and(|s| [LOCAL, CENTRAL, END, END64].iter().any(|sig| s == sig))
-        {
+        if b.get(len..).is_some_and(is_next_signature) {
             return Ok(len as u64);
         }
     }
@@ -1256,8 +1513,22 @@ mod tests {
         let b = short(0xDEAD_BEEF, 10, 20);
         let g = got(0xDEAD_BEEF, 10, 20);
         assert_eq!(descriptor_fields(&b, &g, false), Some(12));
-        // An entry marked ZIP64 whose writer still used the short layout.
+        // An entry marked ZIP64 whose writer still used the short layout,
+        // including when cut 2 bytes into the next header.
         assert_eq!(descriptor_fields(&b, &g, true), Some(12));
+        let mut cut_next = b.clone();
+        cut_next.extend_from_slice(b"PK");
+        assert_eq!(descriptor_fields(&cut_next, &g, true), Some(12));
+        // An empty ZIP64 entry still needs a following signature so a cut
+        // 20-byte descriptor cannot match the 12-byte layout.
+        let empty = short(0, 0, 0);
+        assert_eq!(descriptor_fields(&empty, &got(0, 0, 0), true), None);
+        let mut empty_next = empty.clone();
+        empty_next.extend_from_slice(&LOCAL);
+        assert_eq!(
+            descriptor_fields(&empty_next, &got(0, 0, 0), true),
+            Some(12)
+        );
         assert_eq!(
             descriptor_fields(&b, &got(0xDEAD_BEEE, 10, 20), false),
             None
@@ -1293,6 +1564,21 @@ mod tests {
         let g = got(9, 5, 0);
         assert_eq!(descriptor_fields(&b, &g, false), Some(12));
         assert_eq!(descriptor_fields(&b, &g, true), Some(20));
+    }
+
+    #[test]
+    fn descriptor_at_reads_unsigned_descriptor_with_signature_crc() {
+        let crc = u32::from_le_bytes(DESCRIPTOR);
+        let (_dir, mut src) = source(&short(crc, 4, 4));
+        assert_eq!(
+            descriptor_at(&mut src, 0, &got(crc, 4, 4), false).unwrap(),
+            Some(12)
+        );
+        let (_dir, mut src) = source(&long(crc, 4, 4));
+        assert_eq!(
+            descriptor_at(&mut src, 0, &got(crc, 4, 4), true).unwrap(),
+            Some(20)
+        );
     }
 
     fn header(version: u16, method: u16, name_len: u16) -> [u8; 30] {

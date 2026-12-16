@@ -33,6 +33,7 @@ rar = ["hatchzip-core/rar"]
 unrar-ng-sys = { path = "../vendor/unrar-ng-sys" }
 lzma-rust2 = { path = "../vendor/lzma-rust2" }
 ruzstd = { path = "../vendor/ruzstd" }
+tar = { path = "../vendor/tar" }
 
 # Line tables, so the stack trace of a finding names the line.
 [profile.release]
