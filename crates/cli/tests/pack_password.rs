@@ -21,6 +21,19 @@ use common::{assert_ok, hatchzip, hatchzip_input, manifest, sample};
 /// reuses another's. The right one keeps a letter outside ASCII.
 static PW: Secret = Secret::new("caf\u{e9} hunter2 ");
 static OTHER: Secret = Secret::new("not the one ");
+/// A password with a letter that Central European Windows writes in its
+/// code page and Western European Windows does not, so its form there is
+/// never the one this system writes.
+static CENTRAL: Secret = Secret::new("k\u{151} hunter2 ");
+
+/// `CENTRAL` in Windows-1250, the form a Central European Windows computer
+/// encrypts it with.
+fn central_1250() -> Vec<u8> {
+    CENTRAL
+        .chars()
+        .map(|c| if c == '\u{151}' { 0xf5 } else { c as u8 })
+        .collect()
+}
 
 struct Secret {
     base: &'static str,
@@ -561,4 +574,62 @@ fn a_finished_pack_needs_no_password_to_take_its_name() {
     assert!(t.archive.exists() && !t.journal.exists());
     assert_ok(&extract(&t.archive, &t.src, &pw(&PW)));
     assert_eq!(manifest(&t.src), before);
+}
+
+/// A pack begun on a computer that encrypts the password in another form
+/// (forced here with the debug knob, as a Central European Windows would)
+/// goes on and is put back on this one with the same password: the check
+/// finds the form the archive holds and the run keeps to it, so every entry
+/// of the finished archive is in that one form.
+#[test]
+fn a_pack_begun_where_the_password_has_another_form_resumes_and_restores() {
+    assert_ne!(
+        bytes_of(&CENTRAL),
+        central_1250(),
+        "this system writes 1250"
+    );
+    let begun = |t: &Tree| {
+        let out = remove(
+            t,
+            &["--encrypt"],
+            &[
+                ("HATCHZIP_PASSWORD", &*CENTRAL),
+                ("HATCHZIP_PACK_PASSWORD_FORM", "windows-1250"),
+                ("HATCHZIP_BATCH_ENTRIES", "3"),
+                ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+                ("HATCHZIP_CRASH_AFTER", "4"),
+            ],
+        );
+        assert!(!out.status.success(), "should have crashed: {out:?}");
+    };
+
+    let t = tree();
+    let before = manifest(&t.src);
+    begun(&t);
+    assert_ok(&remove(&t, &[], &pw(&CENTRAL)));
+    assert!(!t.src.exists() && t.archive.exists());
+    let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+    for i in 0..zip.len() {
+        let raw = zip.by_index_raw(i).unwrap();
+        let name = raw.name().unwrap().into_owned();
+        let file = raw.encrypted();
+        drop(raw);
+        if file {
+            let mut data = Vec::new();
+            zip.by_index_decrypt(i, &central_1250())
+                .unwrap_or_else(|e| panic!("{name} is not in the form it began with: {e}"))
+                .read_to_end(&mut data)
+                .unwrap();
+        }
+    }
+    drop(zip);
+    assert_ok(&extract(&t.archive, &t.src, &pw(&CENTRAL)));
+    assert_eq!(manifest(&t.src), before);
+
+    let t = tree();
+    begun(&t);
+    assert_status(&restore(&t, &pw(&OTHER)), 5, "wrong password");
+    assert_ok(&restore(&t, &pw(&CENTRAL)));
+    assert_eq!(manifest(&t.src), before);
+    assert!(!t.archive.exists() && !t.work.exists() && !t.journal.exists());
 }

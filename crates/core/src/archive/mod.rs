@@ -44,6 +44,7 @@ mod zip;
 
 pub use sevenz_walk::{ReadChanged, WrongLength};
 pub(crate) use zip::read_back as read_back_zip;
+pub(crate) use zip::zip_password_bytes;
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};

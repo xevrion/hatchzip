@@ -54,8 +54,9 @@ pub const OVERHEAD: u64 = (SALT + CHECK + CODE) as u64;
 /// so they are the ones 7-Zip reads it as on this system: on Windows the
 /// ANSI code page (7-Zip 26 turns every ZIP password into it, its UTF-8
 /// branch compiled out), when every character has a form there, and UTF-8
-/// everywhere else, as 7-Zip on macOS and Linux reads it. HatchZip's own
-/// extraction tries both.
+/// everywhere else, as 7-Zip on macOS and Linux reads it. A pack resumed or
+/// restored tries every form extraction tries (`zip_password_bytes`) and
+/// keeps the one the archive was encrypted with.
 #[derive(Clone)]
 pub struct Password {
     text: Zeroizing<String>,
@@ -67,11 +68,34 @@ impl Password {
         if text.is_empty() {
             bail!("the password is empty");
         }
-        let bytes = crate::platform::ansi_bytes(text).unwrap_or_else(|| text.as_bytes().to_vec());
+        let bytes = forced_form(text)
+            .or_else(|| crate::platform::ansi_bytes(text))
+            .unwrap_or_else(|| text.as_bytes().to_vec());
         Ok(Self {
             text: Zeroizing::new(text.to_owned()),
             bytes: Zeroizing::new(bytes),
         })
+    }
+
+    /// Every form the password may have been encrypted with, the one this
+    /// system writes first.
+    pub(super) fn forms(&self) -> Vec<Zeroizing<Vec<u8>>> {
+        let mut out = vec![self.bytes.clone()];
+        for form in crate::archive::zip_password_bytes(&self.text) {
+            if !out.iter().any(|o| **o == form) {
+                out.push(Zeroizing::new(form));
+            }
+        }
+        out
+    }
+
+    /// The same password in another form, as an archive was found to be
+    /// encrypted with.
+    pub(super) fn in_form(&self, bytes: &[u8]) -> Self {
+        Self {
+            text: self.text.clone(),
+            bytes: Zeroizing::new(bytes.to_vec()),
+        }
     }
 
     /// The password as it was given.
@@ -84,6 +108,16 @@ impl Password {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// Lets the tests encrypt with a form another system would write:
+/// `HATCHZIP_PACK_PASSWORD_FORM=<encoding label>`, such as `windows-1250`.
+/// Debug builds only.
+fn forced_form(text: &str) -> Option<Vec<u8>> {
+    let label = super::knob("HATCHZIP_PACK_PASSWORD_FORM")?;
+    let page = encoding_rs::Encoding::for_label(label.as_bytes())?;
+    let (bytes, _, unmappable) = page.encode(text);
+    (!unmappable).then(|| bytes.into_owned())
 }
 
 impl std::fmt::Debug for Password {
