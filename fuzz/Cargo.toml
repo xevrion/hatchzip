@@ -14,6 +14,8 @@ hatchzip-core = { path = "../crates/core" }
 libfuzzer-sys = "0.4.13"
 # The lzma2_restore target drives the patched decoder directly.
 lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std"] }
+# The zstd_restore target drives the patched ruzstd directly.
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 serde_json = "1.0.154"
 
 [features]
@@ -25,11 +27,12 @@ rar = ["hatchzip-core/rar"]
 # and cargo-fuzz.
 [workspace]
 
-# The same patched UnRAR and lzma-rust2 the main workspace builds
-# (vendor/unrar-ng-sys, vendor/lzma-rust2).
+# The same patched UnRAR, lzma-rust2 and ruzstd the main workspace builds
+# (vendor/unrar-ng-sys, vendor/lzma-rust2, vendor/ruzstd).
 [patch.crates-io]
 unrar-ng-sys = { path = "../vendor/unrar-ng-sys" }
 lzma-rust2 = { path = "../vendor/lzma-rust2" }
+ruzstd = { path = "../vendor/ruzstd" }
 tar = { path = "../vendor/tar" }
 
 # Line tables, so the stack trace of a finding names the line.
@@ -138,6 +141,13 @@ bench = false
 [[bin]]
 name = "lzma2_restore"
 path = "fuzz_targets/lzma2_restore.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_restore"
+path = "fuzz_targets/zstd_restore.rs"
 test = false
 doc = false
 bench = false

@@ -1878,6 +1878,12 @@ pub struct SpacePlan {
     /// every volume. Only when the plan does not fit and nothing else
     /// explains it.
     pub file_bound: Option<FileBound>,
+    /// `in_place_needs` is an estimate, not a measure: a one-frame `.tar.zst`
+    /// is listed with a decoder that has no restart points inside the frame,
+    /// so where a run that frees it can restart is worked out from the
+    /// frame's size and window. The run checks the free space again at
+    /// every point it takes.
+    pub in_place_estimated: bool,
 }
 
 /// One file that has to be extracted whole before any of the archive space
@@ -2143,6 +2149,7 @@ pub fn plan(
         solid_block_bound,
         archive_kept_whole: !keep_archive && job.kept_whole(reclaims),
         file_bound,
+        in_place_estimated: reclaims && job.space_estimated(),
     })
 }
 

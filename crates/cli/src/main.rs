@@ -701,6 +701,11 @@ fn report_short(
             human(plan.needed),
             human(plan.keep_free)
         );
+        if plan.in_place_estimated {
+            say!(
+                "  {DIM}note: the required space is estimated; the extraction checks the free space again as it goes{DIM:#}"
+            );
+        }
         if !plan.reclaims {
             say!(
                 "  {DIM}note: the destination is on another drive, so removing the archive does not free space there{DIM:#}"

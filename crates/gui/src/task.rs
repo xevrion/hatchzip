@@ -604,6 +604,7 @@ mod tests {
             solid_block_bound: false,
             archive_kept_whole: false,
             file_bound: None,
+            in_place_estimated: false,
         }
     }
 

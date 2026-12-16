@@ -32,6 +32,14 @@ use super::{
 };
 use crate::journal::Resume;
 
+mod inside;
+mod xxh64;
+
+#[cfg(test)]
+pub(super) fn xxh64_saved_len() -> usize {
+    xxh64::SAVED_LEN
+}
+
 pub const NAME: &str = "tar.zst";
 
 /// A `.zst` that holds one file, not a tar: see [`super::raw`].
@@ -221,49 +229,7 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
             window
         };
 
-        loop {
-            if pos + 3 > len {
-                return Err(damaged!(
-                    "the archive ends inside a zstd frame; it is truncated"
-                ));
-            }
-            let mut h = [0u8; 3];
-            taken(reader, pos, &mut h)?;
-            let header = u32::from_le_bytes([h[0], h[1], h[2], 0]);
-            pos += 3;
-            let last = header & 1 != 0;
-            let kind = (header >> 1) & 0x03;
-            let size = u64::from(header >> 3);
-            let data = match kind {
-                0 | 2 => size,
-                1 => 1,
-                _ => {
-                    return Err(damaged!(
-                        "a zstd frame uses a reserved block type; the archive is damaged"
-                    ));
-                }
-            };
-            pos = pos
-                .checked_add(data)
-                .filter(|end| *end <= len)
-                .ok_or_else(|| {
-                    damaged!(
-                        "a zstd block says it holds {data} bytes, more than the archive has; it is \
-                     truncated"
-                    )
-                })?;
-            if last {
-                break;
-            }
-        }
-        if checksum {
-            pos = pos
-                .checked_add(4)
-                .filter(|end| *end <= len)
-                .ok_or_else(|| {
-                    damaged!("the archive ends before a zstd frame's checksum; it is truncated")
-                })?;
-        }
+        let pos = frame_end(reader, pos, len, checksum)?;
         frames.push(Frame {
             start: at,
             end: pos,
@@ -285,6 +251,102 @@ fn parse_frames<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<V
         );
     }
     Ok(frames)
+}
+
+/// Runs ruzstd through `f`, with a panic in it, which its block decoder
+/// has `assert!`s for on some malformed input, taken as damage to zstd frame
+/// `frame` rather than as a crash, as `tarxz` does for lzma-rust2.
+fn unpanicked<T>(frame: u64, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(damaged!(
+            "the zstd decoder failed on frame {frame}; the archive is damaged"
+        ))
+    })
+}
+
+/// Where the frame whose first block header is at `pos` ends, its checksum
+/// (when `checksum`) included, from its block headers.
+fn frame_end<R: Read + Seek>(
+    reader: &mut R,
+    mut pos: u64,
+    len: u64,
+    checksum: bool,
+) -> Result<u64> {
+    loop {
+        if pos + 3 > len {
+            return Err(damaged!(
+                "the archive ends inside a zstd frame; it is truncated"
+            ));
+        }
+        let mut h = [0u8; 3];
+        reader.seek(SeekFrom::Start(pos))?;
+        reader.read_exact(&mut h).map_err(|e| {
+            damaged!("the archive is shorter than its zstd frame says; it is damaged: {e}")
+        })?;
+        let header = u32::from_le_bytes([h[0], h[1], h[2], 0]);
+        pos += 3;
+        let last = header & 1 != 0;
+        let kind = (header >> 1) & 0x03;
+        let size = u64::from(header >> 3);
+        let data = match kind {
+            0 | 2 => size,
+            1 => 1,
+            _ => {
+                return Err(damaged!(
+                    "a zstd frame uses a reserved block type; the archive is damaged"
+                ));
+            }
+        };
+        pos = pos
+            .checked_add(data)
+            .filter(|end| *end <= len)
+            .ok_or_else(|| {
+                damaged!(
+                    "a zstd block says it holds {data} bytes, more than the archive has; it is \
+                     truncated"
+                )
+            })?;
+        if last {
+            break;
+        }
+    }
+    if checksum {
+        pos = pos
+            .checked_add(4)
+            .filter(|end| *end <= len)
+            .ok_or_else(|| {
+                damaged!("the archive ends before a zstd frame's checksum; it is truncated")
+            })?;
+    }
+    Ok(pos)
+}
+
+/// The rest of the stream's one frame from a resume point inside it, at
+/// `from`, a block header: where the frame ends, after which nothing but
+/// skippable frames may follow, as when the point was taken.
+fn rest_of_frame<R: Read + Seek>(reader: &mut R, len: u64, from: u64) -> Result<u64> {
+    let end = frame_end(reader, from, len, true)?;
+    let mut at = end;
+    while at < len {
+        let mut b = [0u8; 8];
+        let n = (len - at).min(8) as usize;
+        reader.seek(SeekFrom::Start(at))?;
+        reader.read_exact(&mut b[..n])?;
+        let magic = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        if n < 8 || magic & 0xFFFF_FFF0 != SKIPPABLE_MAGIC {
+            bail!(
+                "the journal's resume point is inside the stream's one zstd frame, but the \
+                 archive goes on past it with more than skippable frames; the archive will not \
+                 be modified"
+            );
+        }
+        let size = u64::from(u32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+        at = at
+            .checked_add(8 + size)
+            .filter(|e| *e <= len)
+            .ok_or_else(|| damaged!("a skippable zstd frame runs past the archive's end"))?;
+    }
+    Ok(end)
 }
 
 /// Serves the frame walk's small reads from large ones. The walk reads a
@@ -426,10 +488,36 @@ impl Solid {
                 (r.bit / 8, s.block)
             }
         };
+        let inside = from
+            .and_then(|r| r.stream.as_ref())
+            .and_then(|s| s.inside.as_ref());
         let frames = {
             let mut reader = Window::new(storage.reader(None));
-            parse_frames(&mut reader, storage.original_len(), from_byte)
-                .context("reading the zstd stream's structure")?
+            match inside {
+                // Inside the stream's one frame, at a block header: its own
+                // header may be freed, so what the point recorded stands in
+                // for it, and the rest is parsed from the point on.
+                Some(point) => {
+                    if from_index != 0 {
+                        bail!(
+                            "the journal's resume point is inconsistent; the archive will not \
+                             be modified"
+                        );
+                    }
+                    let end = rest_of_frame(&mut reader, storage.original_len(), from_byte)
+                        .context("reading the zstd stream's structure")?;
+                    vec![Frame {
+                        start: from_byte,
+                        end,
+                        checksum: true,
+                        window: u64::from(point.dict),
+                        dictionary: None,
+                        content: None,
+                    }]
+                }
+                None => parse_frames(&mut reader, storage.original_len(), from_byte)
+                    .context("reading the zstd stream's structure")?,
+            }
         };
         // A resume reads the same container, so it meets the same refusals;
         // a journal that names a frame this build cannot decode fails here
@@ -480,7 +568,26 @@ impl Solid {
 
     /// Walks the whole of what `from` leaves, or the whole archive.
     pub fn walk(&self, from: Option<&Resume>) -> Result<Walker> {
-        Walker::new(self, from)
+        Walker::new(self, from, false)
+    }
+
+    /// The resumed run's point, if it is inside the stream's one frame.
+    fn resumed_inside(&self) -> Option<&targz::Inside> {
+        self.from.as_ref()?.stream.as_ref()?.inside.as_ref()
+    }
+
+    /// The stream's one frame, from its start, when a run that frees the
+    /// archive takes points inside it.
+    fn inside_frame(&self) -> Option<&Frame> {
+        match self.frames.as_slice() {
+            [f] if self.from_index == 0
+                && self.resumed_inside().is_none()
+                && inside::usable(f).is_ok() =>
+            {
+                Some(f)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -512,6 +619,21 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    // A point inside the frame decodes only with the patched ruzstd. A build
+    // without it (crates.io's, as `cargo install` makes) says so rather than
+    // reporting damage: the archive is fine, the build that started the run
+    // finishes it.
+    if !cfg!(zstd_snapshot)
+        && from
+            .and_then(|r| r.stream.as_ref())
+            .is_some_and(|s| s.inside.is_some())
+    {
+        return Err(anyhow::Error::new(Unsupported(anyhow!(
+            "the journal's resume point is inside a zstd frame, which this build cannot resume \
+             from; complete the extraction with the build that started it"
+        ))))
+        .with_context(|| format!("checking {name} (nothing was changed)"));
+    }
     let total = storage
         .original_len()
         .saturating_sub(from.map_or(0, |r| r.bit / 8));
@@ -544,6 +666,18 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         })
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
+    // A run that frees the archive takes points inside a stream's one frame
+    // and keeps its decoder state in two snapshot files, which the space
+    // plan counts. Its profile is estimated: the scan decoded with libzstd,
+    // which has no points inside the frame to measure.
+    if let Some(point) = solid.resumed_inside() {
+        solid.profile.side = inside::side(u64::from(point.dict), None);
+    } else if let Some(f) = solid.inside_frame() {
+        let tar = f.content.unwrap_or(solid.profile.files);
+        let mut profile = inside::estimate(&solid.profile, f, tar);
+        profile.side = inside::side(f.window, f.content);
+        solid.profile = profile;
+    }
     let empty = items.iter().all(|i| i.size == 0);
     Ok(Opened {
         name: if is_raw { RAW } else { NAME },
@@ -590,14 +724,25 @@ impl Format for TarZst {
         };
         Some(match (whole, unchecked) {
             (true, false) if self.empty => return None,
+            // Points inside the frame let it be freed as it decodes.
+            (true, false) if self.solid.resumed_inside().is_some() => return None,
             (true, true) => format!(
                 "the archive's whole {what} is inside one zstd frame and its frames carry no \
                  checksum, so nothing of it can be freed as it is extracted"
             ),
-            (true, false) => format!(
-                "the archive's whole {what} is inside one zstd frame, so nothing of the archive \
-                 can be freed as it is extracted"
-            ),
+            (true, false) => match frames.as_slice() {
+                [f] => match inside::usable(f) {
+                    Ok(()) => return None,
+                    Err(why) => format!(
+                        "the archive's whole {what} is inside one zstd frame{why}, so nothing of \
+                         the archive can be freed as it is extracted"
+                    ),
+                },
+                _ => format!(
+                    "the archive's whole {what} is inside one zstd frame, so nothing of the \
+                     archive can be freed as it is extracted"
+                ),
+            },
             (false, true) => String::from(
                 "the archive's zstd frames do not all carry a checksum, so damage inside them \
                  could not be detected before the bytes behind are freed",
@@ -614,6 +759,19 @@ impl SolidStream for Solid {
 
     fn walk(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>> {
         Ok(Box::new(self.walk(from)?))
+    }
+
+    /// The stream's one frame decodes with ruzstd, whose decoder can be
+    /// saved between blocks, in place of libzstd.
+    fn walk_freeing(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>> {
+        Ok(Box::new(Walker::new(self, from, true)?))
+    }
+
+    /// The scan decoded a fresh one-frame stream with libzstd, so ruzstd's
+    /// walk has to pass the frame's checksum once before anything is freed.
+    /// A resumed run's scan from inside the frame was already ruzstd's.
+    fn verified_freeing(&self) -> bool {
+        self.inside_frame().is_none()
     }
 }
 
@@ -667,6 +825,13 @@ struct ZstdFeed {
     /// A byte the end-of-frame probe read, handed out on the next fill.
     pending: Option<u8>,
     ended: bool,
+    /// The stream's one frame has resume points inside it and decodes
+    /// with ruzstd: see [`inside`].
+    inside: bool,
+    /// The decoder of such a frame, in place of `decoder`.
+    inner: Option<inside::Inner>,
+    /// A resumed run's point inside the frame.
+    resume_inside: Option<targz::Inside>,
 }
 
 impl ZstdFeed {
@@ -679,7 +844,41 @@ impl ZstdFeed {
             decoder: None,
             pending: None,
             ended: false,
+            inside: false,
+            inner: None,
+            resume_inside: None,
         }
+    }
+
+    /// Takes points inside the stream's one frame, decoding it with ruzstd.
+    fn inside(mut self, resume: Option<targz::Inside>) -> Self {
+        self.inside = true;
+        self.resume_inside = resume;
+        self
+    }
+
+    /// The frame with points inside it, decoded from its start or from the
+    /// resumed run's point.
+    fn fill_inside(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.ended {
+            return Ok(0);
+        }
+        let f = &self.frames[self.frame];
+        let inner = match &mut self.inner {
+            Some(inner) => inner,
+            None => self.inner.insert(match self.resume_inside.take() {
+                Some(point) => inside::Inner::resumed(&self.storage, f.start, f.end, &point)?,
+                None => inside::Inner::fresh(&self.storage, f.start, f.end, f.window)?,
+            }),
+        };
+        let frame = self.base + self.frame as u64 + 1;
+        let n = unpanicked(frame, || inner.fill(buf))
+            .with_context(|| format!("decoding zstd frame {frame}; the archive is damaged"))?;
+        if n == 0 {
+            self.frame += 1;
+            self.ended = true;
+        }
+        Ok(n)
     }
 
     fn build(&self) -> Result<zstd::stream::read::Decoder<'static, BufReader<Bytes>>> {
@@ -731,6 +930,9 @@ impl Feed for ZstdFeed {
     fn fill(&mut self, buf: &mut [u8]) -> Result<usize> {
         if buf.is_empty() || self.ended {
             return Ok(0);
+        }
+        if self.inside {
+            return self.fill_inside(buf);
         }
         let mut start = 0;
         if let Some(byte) = self.pending.take() {
@@ -793,9 +995,22 @@ impl Feed for ZstdFeed {
     }
 
     fn restartable(&self) -> bool {
+        // Inside a frame with points inside it: between two blocks, once
+        // its decoder is running.
+        if self.inside {
+            return !self.ended && self.inner.as_ref().is_some_and(|i| i.restartable());
+        }
         // A frame boundary is the one place this stream restarts from, and
         // its checksum was just verified.
         self.decoder.is_none() && !self.ended
+    }
+
+    fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
+        let frame = self.base + self.frame as u64 + 1;
+        match &mut self.inner {
+            Some(inner) => unpanicked(frame, || inner.keep_state(keep)),
+            None => Ok(true),
+        }
     }
 
     fn point(&self, tar_pos: u64, at: TarAt, written: u64) -> Result<Resume> {
@@ -803,11 +1018,18 @@ impl Feed for ZstdFeed {
             .frames
             .get(self.frame)
             .ok_or_else(|| anyhow!("the stream has no zstd frame a resume point could follow"))?;
+        let (byte, inside) = match &self.inner {
+            Some(inner) => {
+                let (byte, inside) = inner.point()?;
+                (byte, Some(inside))
+            }
+            None => (f.start, None),
+        };
         Ok(Resume {
             unit: 0,
             written,
-            // Frame starts are whole bytes.
-            bit: f.start * 8,
+            // Frame starts and block headers are whole bytes.
+            bit: byte * 8,
             crc: 0,
             zstd: None,
             stream: Some(Box::new(StreamPoint {
@@ -821,7 +1043,7 @@ impl Feed for ZstdFeed {
                 combined_crc: None,
                 tar_pos,
                 at,
-                inside: None,
+                inside,
             })),
         })
     }
@@ -829,6 +1051,8 @@ impl Feed for ZstdFeed {
     fn point_byte(&self) -> Option<u64> {
         if self.ended {
             None
+        } else if let Some(inner) = &self.inner {
+            Some(inner.at())
         } else {
             self.frames.get(self.frame).map(|f| f.start)
         }
@@ -843,9 +1067,17 @@ pub struct Walker {
 }
 
 impl Walker {
-    fn new(solid: &Solid, from: Option<&Resume>) -> Result<Self> {
+    /// `freeing`: for a run that frees the archive, which takes points
+    /// inside the stream's one frame where it can.
+    fn new(solid: &Solid, from: Option<&Resume>, freeing: bool) -> Result<Self> {
         let feed = match from {
-            None => ZstdFeed::new(solid.storage.clone(), solid.frames.clone(), 0, 0),
+            None => {
+                let feed = ZstdFeed::new(solid.storage.clone(), solid.frames.clone(), 0, 0);
+                match solid.inside_frame() {
+                    Some(_) if freeing => feed.inside(None),
+                    _ => feed,
+                }
+            }
             Some(r) => {
                 let s = r.stream.as_ref().ok_or_else(|| {
                     anyhow!("the journal's resume point does not belong to a compressed tar")
@@ -874,7 +1106,28 @@ impl Walker {
                          the archive will not be modified"
                     );
                 }
-                ZstdFeed::new(solid.storage.clone(), solid.frames.clone(), s.block, 0)
+                let feed = ZstdFeed::new(solid.storage.clone(), solid.frames.clone(), s.block, 0);
+                match &s.inside {
+                    None => feed,
+                    Some(point) => {
+                        // Points inside a frame are only taken in a stream
+                        // of one, which starts the stream: what it gave
+                        // before the point is where the tar is. The window
+                        // is within the cap, and the check is zstd's.
+                        if s.block != 0
+                            || point.check != 0
+                            || s.tar_pos != point.out
+                            || u64::from(point.dict) > inside::MAX_WINDOW
+                            || xxh64::Xxh64::load(&point.xxh64).is_none()
+                        {
+                            bail!(
+                                "the journal's resume point is inconsistent; the archive will \
+                                 not be modified"
+                            );
+                        }
+                        feed.inside(Some(point.clone()))
+                    }
+                }
             }
         };
         Ok(Self {
@@ -906,6 +1159,10 @@ impl SolidWalker for Walker {
 
     fn point_byte(&self) -> Option<u64> {
         self.point_byte()
+    }
+
+    fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
+        self.inner.keep_state(keep)
     }
 }
 
@@ -1247,14 +1504,35 @@ mod tests {
         assert!(all.contains_key(std::path::Path::new("game/README.txt")));
     }
 
+    /// A build that can save the decoder takes points inside the one frame
+    /// and frees it as it goes; one that cannot refuses it.
     #[test]
-    fn a_single_frame_is_refused_in_place() {
+    fn a_single_frame_is_freed_from_inside_or_refused() {
         let (_dir, o) = opened("one");
-        let why = o
-            .format
-            .refuses_in_place()
-            .expect("one frame cannot be freed");
+        let why = o.format.refuses_in_place();
+        assert_eq!(why.is_none(), cfg!(zstd_snapshot), "got: {why:?}");
+        if let Some(why) = why {
+            assert!(why.contains("one zstd frame"), "got: {why}");
+        }
+        // The plan counts two snapshot files, and its profile is worked out.
+        let p = o.format.solid().unwrap().profile();
+        assert_eq!(p.side > 0, cfg!(zstd_snapshot));
+        assert_eq!(p.estimated, cfg!(zstd_snapshot));
+    }
+
+    /// A window over the cap (here `--long=27`, 128 MiB) is refused in
+    /// place, saying why, in every build.
+    #[test]
+    fn a_single_frame_with_a_long_window_is_refused_in_place() {
+        let (_dir, o) = opened("long27");
+        let why = o.format.refuses_in_place().expect("a 128 MiB window");
         assert!(why.contains("one zstd frame"), "got: {why}");
+        if cfg!(zstd_snapshot) {
+            assert!(
+                why.contains("134.2 MB window (zstd --long), which needs too much room to resume"),
+                "got: {why}"
+            );
+        }
     }
 
     /// One checked frame holding `tar`, as `zstd` writes it by default.
@@ -1304,8 +1582,12 @@ mod tests {
         h.set_mode(0o644);
         b.append_data(&mut h, "one", &b"x"[..]).unwrap();
         let (_dir, o) = opened_tar(&b.into_inner().unwrap());
-        let why = o.format.refuses_in_place().expect("one byte is file data");
-        assert!(why.contains("one zstd frame"), "got: {why}");
+        // One byte is file data: freed from inside the frame, or refused.
+        let why = o.format.refuses_in_place();
+        assert_eq!(why.is_none(), cfg!(zstd_snapshot), "got: {why:?}");
+        if let Some(why) = why {
+            assert!(why.contains("one zstd frame"), "got: {why}");
+        }
     }
 
     #[test]
@@ -1354,7 +1636,8 @@ mod tests {
     }
 
     /// A zstd file that is not a tar opens as the one file it holds, named
-    /// after the archive. One frame frees nothing, so it is kept.
+    /// after the archive. One frame is freed from inside where the build
+    /// can, and refused in place otherwise.
     #[test]
     fn a_bare_zstd_file_opens_as_one_file() {
         let (_dir, storage) = storage_of("notar", "notar.zst");
@@ -1368,11 +1651,14 @@ mod tests {
         };
         assert_eq!(item.path, std::path::Path::new("notar"));
         assert_eq!(item.kind, Kind::File);
-        let refusal = o.format.refuses_in_place().unwrap_or_default();
-        assert!(
-            refusal.contains("whole file is inside one zstd frame"),
-            "{refusal}"
-        );
+        let refusal = o.format.refuses_in_place();
+        assert_eq!(refusal.is_none(), cfg!(zstd_snapshot), "{refusal:?}");
+        if let Some(refusal) = refusal {
+            assert!(
+                refusal.contains("whole file is inside one zstd frame"),
+                "{refusal}"
+            );
+        }
     }
 
     #[test]
@@ -1435,6 +1721,211 @@ mod tests {
         assert!(
             err.contains("copy or download the archive again"),
             "got: {err}"
+        );
+    }
+
+    /// A tar of files of word-like text and random bytes, several MiB, in
+    /// one checked frame with a 128 KiB window, as written to `dir`.
+    #[cfg(zstd_snapshot)]
+    fn one_frame_archive(dir: &std::path::Path) -> std::sync::Arc<super::super::storage::Storage> {
+        let mut x = 5u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut b = tar::Builder::new(Vec::new());
+        for i in 0..40 {
+            let len = (next() % 300_000) as usize;
+            let data: Vec<u8> = if i % 3 == 0 {
+                (0..len).map(|_| next() as u8).collect()
+            } else {
+                (0..len).map(|j| b"in place frame "[(j + i) % 15]).collect()
+            };
+            let mut h = tar::Header::new_ustar();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            b.append_data(&mut h, format!("f{i:02}"), &data[..])
+                .unwrap();
+        }
+        let tar = b.into_inner().unwrap();
+        let mut e = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        e.window_log(17).unwrap();
+        e.include_checksum(true).unwrap();
+        std::io::Write::write_all(&mut e, &tar).unwrap();
+        let path = dir.join("a.tar.zst");
+        std::fs::write(&path, e.finish().unwrap()).unwrap();
+        std::sync::Arc::new(super::super::storage::Storage::open(&path, false).unwrap())
+    }
+
+    /// Walks a run that frees the archive, taking every point inside the
+    /// frame it can, each with its state in a file of its own. The files,
+    /// and the points with where their state is.
+    #[cfg(zstd_snapshot)]
+    fn freeing_walk(
+        o: &super::super::Opened,
+        dir: &std::path::Path,
+        spoil: bool,
+    ) -> (
+        std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+        Vec<Resume>,
+    ) {
+        use super::super::targz::Event;
+        let mut w = o.format.solid().unwrap().walk_freeing(None).unwrap();
+        let mut points = Vec::new();
+        let mut all = std::collections::BTreeMap::new();
+        let mut current: Option<(std::path::PathBuf, Vec<u8>)> = None;
+        loop {
+            match w.next(usize::MAX).unwrap() {
+                Event::Entry { item, .. } => {
+                    current = Some((item.path.clone(), Vec::new()));
+                }
+                Event::Data(d) => current.as_mut().unwrap().1.extend_from_slice(d),
+                Event::FileEnd => {
+                    let (path, data) = current.take().unwrap();
+                    all.insert(path, data);
+                }
+                Event::Point => {
+                    let path = dir.join(format!("state-{}", points.len()));
+                    let mut keep = |state: &[u8]| {
+                        std::fs::write(&path, state)?;
+                        let mut read_back = std::fs::read(&path)?;
+                        if spoil {
+                            *read_back.last_mut().unwrap() ^= 1;
+                        }
+                        Ok(super::super::Kept { slot: 0, read_back })
+                    };
+                    if w.keep_state(Some(&mut keep)).unwrap() {
+                        let mut p = w.point().unwrap();
+                        let s = p.stream.as_mut().unwrap();
+                        s.inside.as_mut().unwrap().state_file = Some(path.clone());
+                        points.push(p);
+                    }
+                }
+                Event::End => return (all, points),
+            }
+        }
+    }
+
+    /// Points inside the one frame are taken all through it, and a walk
+    /// resumed from any of them, its decoder restored from the state file,
+    /// gives the rest of every file exactly as the whole walk did. The
+    /// freeing walk itself gives what libzstd's does.
+    #[cfg(zstd_snapshot)]
+    #[test]
+    fn a_walk_resumed_inside_the_frame_gives_the_same_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = one_frame_archive(dir.path());
+        let o = open(&storage, None).unwrap();
+        assert_eq!(o.format.refuses_in_place(), None);
+        let whole = files(&mut *o.format.solid().unwrap().walk(None).unwrap());
+        let (freed, points) = freeing_walk(&o, dir.path(), false);
+        assert_eq!(freed, whole);
+        // A point is taken once the window and a MiB decoded after the last one
+        // were compared, so about every 1.1 MiB of this 6 MB tar.
+        assert!(points.len() >= 4, "{} points", points.len());
+        for p in [0, points.len() / 3, points.len() / 2, points.len() - 1] {
+            let point = &points[p];
+            let inside = point.stream.as_ref().unwrap().inside.as_ref().unwrap();
+            assert_eq!(inside.xxh64.len(), xxh64::SAVED_LEN);
+            let o = open(&storage, Some(point)).unwrap();
+            assert_eq!(o.format.refuses_in_place(), None);
+            let solid = o.format.solid().unwrap();
+            assert!(solid.profile().side > 0 && solid.verified_freeing());
+            let rest = files(&mut *solid.walk_freeing(Some(point)).unwrap());
+            assert!(!rest.is_empty(), "point {p}");
+            for (path, data) in &rest {
+                assert!(whole[path].ends_with(data), "point {p}: {}", path.display());
+            }
+            // Every file after the open one is there, whole.
+            let after = whole.keys().filter(|k| *k > rest.keys().next().unwrap());
+            assert!(after.into_iter().all(|k| rest[k] == whole[k]), "point {p}");
+        }
+    }
+
+    /// A state that does not read back as it was written is never trusted:
+    /// no point is taken. One changed after the point refuses the resume.
+    #[cfg(zstd_snapshot)]
+    #[test]
+    fn a_state_that_reads_back_wrong_takes_no_point_and_a_changed_one_no_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = one_frame_archive(dir.path());
+        let o = open(&storage, None).unwrap();
+        let (_, points) = freeing_walk(&o, dir.path(), true);
+        assert!(points.is_empty());
+        let (_, points) = freeing_walk(&o, dir.path(), false);
+        let point = &points[points.len() / 2];
+        let file = point
+            .stream
+            .as_ref()
+            .unwrap()
+            .inside
+            .as_ref()
+            .unwrap()
+            .state_file
+            .clone()
+            .unwrap();
+        let mut state = std::fs::read(&file).unwrap();
+        *state.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, state).unwrap();
+        let err = match open(&storage, Some(point)) {
+            Ok(o) => match o.format.solid().unwrap().walk_freeing(Some(point)) {
+                Ok(mut w) => loop {
+                    match w.next(usize::MAX) {
+                        Ok(super::super::targz::Event::End) => panic!("a changed state resumed"),
+                        Ok(_) => {}
+                        Err(e) => break format!("{e:#}"),
+                    }
+                },
+                Err(e) => format!("{e:#}"),
+            },
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(err.contains("does not match the journal"), "{err}");
+    }
+
+    /// Listing, checking and a run that keeps the archive decode with
+    /// libzstd: only a run that frees it takes points inside the frame.
+    #[cfg(zstd_snapshot)]
+    #[test]
+    fn only_a_freeing_walk_takes_points_inside_the_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = one_frame_archive(dir.path());
+        let o = open(&storage, None).unwrap();
+        let solid = o.format.solid().unwrap();
+        assert!(!solid.verified_freeing() && solid.verified());
+        let mut w = solid.walk(None).unwrap();
+        loop {
+            match w.next(usize::MAX).unwrap() {
+                super::super::targz::Event::Point => assert_eq!(w.point_byte(), Some(0)),
+                super::super::targz::Event::End => break,
+                _ => {}
+            }
+        }
+    }
+
+    /// A build without the patched ruzstd, handed a journal whose point is
+    /// inside the frame, says the build that started the run finishes it,
+    /// and does not report the archive as damaged.
+    #[cfg(not(zstd_snapshot))]
+    #[test]
+    fn a_build_without_the_fork_refuses_a_point_inside_the_frame_as_unsupported() {
+        let xxh64 = "00".repeat(xxh64::SAVED_LEN);
+        let point: Resume = serde_json::from_str(&format!(
+            r#"{{"unit":0,"written":0,"bit":800,"crc":0,"stream":{{"kind":"zstd","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":7000,"at":"boundary","inside":{{"out":7000,"check":0,"dict":65536,"xxh64":"{xxh64}","slot":0,"len":3,"sha256":"00","next_len":0,"next_sha256":"00"}}}}}}"#
+        ))
+        .unwrap();
+        let (_dir, storage) = storage_of("one", "one");
+        let e = open(&storage, Some(&point)).err().unwrap();
+        assert!(
+            e.chain().any(|c| c.is::<super::super::Unsupported>()),
+            "{e:#}"
+        );
+        assert!(!e.chain().any(|c| c.is::<super::super::Damaged>()), "{e:#}");
+        assert!(
+            format!("{e:#}").contains("complete the extraction with the build that started it"),
+            "{e:#}"
         );
     }
 }

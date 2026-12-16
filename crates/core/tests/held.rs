@@ -1985,6 +1985,48 @@ fn a_held_one_block_tar_xz_left_to_its_app_journals_version_18_and_resumes() {
     assert_left_emptied_then_finished(tmp.path(), &l, &files);
 }
 
+/// One zstd frame holding the whole tar, as the `zstd` CLI writes it, with
+/// a small window so points inside it come often.
+fn one_frame_tar_zst(files: &Files) -> Vec<u8> {
+    let mut e = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    e.window_log(17).unwrap();
+    e.include_checksum(true).unwrap();
+    e.write_all(&tar_bytes(files)).unwrap();
+    e.finish().unwrap()
+}
+
+/// A held one-frame .tar.zst is freed from inside its frame, and a run that
+/// crashed after a point inside it is taken up by the next run handed the
+/// same file: the journal it loaded, the frame's XXH64 state among it, must
+/// compare equal to the one on the disk.
+#[test]
+fn a_crashed_held_one_frame_tar_zst_resumes_from_inside_its_frame() {
+    let files = files();
+    let bytes = one_frame_tar_zst(&files);
+    for point in ["stream-after-journal", "stream-after-punch"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.tar.zst");
+        l.put_archive(&bytes);
+        let env = [
+            ("HATCHZIP_CRASH_AFTER", "1"),
+            ("HELD_IN_PLACE", "1"),
+            ("HATCHZIP_STREAM_STEP", "65536"),
+        ];
+        let said_all = crash_until_done(tmp.path(), &l, &env, point);
+        assert!(said_all.len() > 1, "{point}: the run never crashed");
+        assert!(
+            said_all.iter().any(|s| s.contains("resumed")),
+            "{point}: no run was resumed"
+        );
+        assert_tree(&l.out, &files);
+        let finished = said_all
+            .last()
+            .unwrap()
+            .contains("finished after the last commit");
+        assert_finished(&l, point, !finished);
+    }
+}
+
 /// A held run that leaves the archive to the app stops at emptied, the
 /// archive emptied through the file it holds.
 #[test]
