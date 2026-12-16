@@ -419,7 +419,6 @@ impl Format for Zip {
         Ok(Box::new(ZipWorker {
             source: self,
             zip,
-            buffered: None,
             passwords,
         }))
     }
@@ -509,30 +508,31 @@ fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
 struct ZipWorker<'a> {
     source: &'a Zip,
     zip: ZipArchive<Reader>,
-    buffered: Option<ZipArchive<BufReader<Reader>>>,
     /// What the password may be in bytes, the one known to be right first.
     passwords: Option<Vec<Vec<u8>>>,
 }
 
-/// Some decoders yield a fraction of the sink's buffer at a time. Fill
-/// that same buffer before writing, without a second allocation or copy.
-/// A checksum error after a partial read must still fail the whole item.
-struct Blocks<R>(R);
+/// Limit read-ahead below the buffer. Even a discarded read beyond the
+/// entry would count towards progress and could consume a neighbour's fault.
+struct EntryReader<R> {
+    inner: R,
+    end: u64,
+}
 
-impl<R: Read> Read for Blocks<R> {
+impl<R: Read + Seek> Read for EntryReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut used = 0;
-        while used < buf.len() {
-            let n = match self.0.read(&mut buf[used..]) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                result => result?,
-            };
-            if n == 0 {
-                break;
-            }
-            used += n;
+        let left = self.end.saturating_sub(self.inner.stream_position()?);
+        let n = left.min(buf.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
         }
-        Ok(used)
+        self.inner.read(&mut buf[..n])
+    }
+}
+
+impl<R: Seek> Seek for EntryReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
     }
 }
 
@@ -547,12 +547,25 @@ impl Worker for ZipWorker<'_> {
             if entry.compressed_size() >= 512 * 1024
                 && entry.compression() != CompressionMethod::Stored
             {
-                let zip = self.buffered.get_or_insert_with(|| {
-                    let r = BufReader::with_capacity(256 * 1024, self.source.storage.reader(None));
-                    // Safety: same archive and lifetime as the direct reader.
-                    unsafe { ZipArchive::unsafe_new_with_metadata(r, self.source.meta.clone()) }
-                });
-                return sink.item(&unit.items[0], &mut Blocks(zip.by_index(unit.key)?));
+                // Locate the payload using the unbuffered reader first.
+                let end = self
+                    .zip
+                    .by_index_raw(unit.key)?
+                    .data_start()
+                    .and_then(|start| start.checked_add(entry.compressed_size()))
+                    .context("cannot locate the end of the ZIP entry")?;
+                let reader = EntryReader {
+                    inner: self.source.storage.reader(None),
+                    end,
+                };
+                let reader = BufReader::with_capacity(256 * 1024, reader);
+                // Safety: the same storage and metadata as the worker's
+                // direct reader. Only this entry is opened through it.
+                let mut zip = unsafe {
+                    ZipArchive::unsafe_new_with_metadata(reader, self.source.meta.clone())
+                };
+                let mut data = zip.by_index(unit.key)?;
+                return sink.item(&unit.items[0], &mut data);
             }
             let mut data = self.zip.by_index(unit.key)?;
             return sink.item(&unit.items[0], &mut data);
@@ -1942,37 +1955,23 @@ mod tests {
     }
 
     #[test]
-    fn blocks_combine_short_reads_and_report_late_errors() {
-        let mut buf = [0; 8];
-        let mut joined = Blocks(b"abc".as_slice().chain(b"de".as_slice()));
-        assert_eq!(joined.read(&mut buf).unwrap(), 5);
-        assert_eq!(&buf[..5], b"abcde");
-        assert_eq!(joined.read(&mut buf).unwrap(), 0);
-
-        struct Once(bool);
-        impl Read for Once {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                if std::mem::take(&mut self.0) {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                Ok(0)
-            }
-        }
-        let mut retry = Blocks(b"a".as_slice().chain(Once(true)).chain(b"b".as_slice()));
-        assert_eq!(retry.read(&mut buf).unwrap(), 2);
-        assert_eq!(&buf[..2], b"ab");
-
-        struct Bad;
-        impl Read for Bad {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::InvalidData.into())
-            }
-        }
-        let mut bad = Blocks(b"abc".as_slice().chain(Bad));
-        assert_eq!(
-            bad.read(&mut buf).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
+    fn buffered_fills_stop_before_the_next_entry() {
+        let mut r = BufReader::with_capacity(
+            256 * 1024,
+            EntryReader {
+                inner: Cursor::new(b"headerpayloadnext"),
+                end: 13,
+            },
         );
+        r.seek(SeekFrom::Start(6)).unwrap();
+        let mut byte = [0];
+        r.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'p']);
+        assert_eq!(r.get_ref().inner.position(), 13);
+        let mut rest = Vec::new();
+        r.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"ayload");
+        assert_eq!(r.get_ref().inner.position(), 13);
     }
 
     #[test]
