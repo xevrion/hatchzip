@@ -284,7 +284,8 @@ async fn main_and_settings(
         (0, "settings-general"),
         (1, "settings-extraction"),
         (2, "settings-integration"),
-        (3, "settings-advanced"),
+        (3, "settings-passwords"),
+        (4, "settings-advanced"),
     ] {
         // Integration exists only where the right-click menu can be changed.
         if section == 2 && !sw.get_shell_menu_available() {

@@ -29,6 +29,7 @@ use hatchzip_core::archive::{
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
+use hatchzip_core::saved::SavedPasswords;
 use hatchzip_core::session::{self, State, Waited, display_name, locate};
 use hatchzip_core::sha256::{ChecksumFile, Sha256Sum, Unread};
 use hatchzip_core::writers::Writers;
@@ -140,9 +141,8 @@ fn fail(e: &anyhow::Error) -> u8 {
 /// --password and refuse it next to the other two.
 fn resolve(secret: &mut Secret) -> Result<()> {
     if secret.password.is_some() {
-        return Ok(());
-    }
-    if let Some(file) = &secret.password_file {
+        // Given on the command line already.
+    } else if let Some(file) = &secret.password_file {
         secret.password = Some(session::password_from_file(file)?);
     } else if secret.password_stdin {
         let mut line = String::new();
@@ -160,6 +160,17 @@ fn resolve(secret: &mut Secret) -> Result<()> {
             bail!("HATCHZIP_PASSWORD is not valid UTF-8");
         };
         secret.password = Some(v.to_string());
+    }
+    if secret.saved_passwords {
+        let list = SavedPasswords::system()
+            .and_then(|s| s.load())
+            .context("--saved-passwords cannot read the saved passwords. Nothing was modified")?;
+        // The password given is tried first already.
+        let list = list
+            .into_iter()
+            .filter(|p| Some(p) != secret.password.as_ref())
+            .collect();
+        secret.saved = std::rc::Rc::new(list);
     }
     Ok(())
 }
@@ -210,6 +221,11 @@ fn open(
     let mut tries = 0;
     let mut earlier = secret.typed.borrow().clone();
     let mut trying_earlier = false;
+    // Saved passwords are tried quietly, one after another, before the
+    // prompt; each is proven like a typed one before anything is touched.
+    let mut saved = secret.saved.iter();
+    let mut trying_saved = false;
+    let mut said_slow = false;
     let mut asked = false;
     let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
@@ -232,27 +248,39 @@ fn open(
             if trying_earlier {
                 trying_earlier = false;
                 eprintln!("The password typed for an earlier archive does not open this one.");
-            } else if wrong && can_prompt && tries < 3 {
+            } else if wrong && !trying_saved && can_prompt && tries < 3 {
                 // Only before asking again: otherwise the error that ends
                 // the run says it.
                 eprintln!("{ERROR}Incorrect password.{ERROR:#}");
             }
+            trying_saved = false;
             if let Some(p) = earlier.take() {
                 trying_earlier = true;
                 asked = true;
                 return Some(p);
+            }
+            if let Some(p) = saved.next() {
+                trying_saved = true;
+                // The list is tried on every archive anyway; carrying one
+                // as typed would only try it twice.
+                asked = false;
+                return Some(p.clone());
             }
             tries += 1;
             if tries > 3 || !can_prompt {
                 return None;
             }
             let typed = prompt_password();
-            asked |= typed.is_some();
+            asked = typed.is_some();
             typed
         },
         |file, size| {
-            // Small files decode in a moment; say nothing then.
-            if size >= 64 << 20 && !QUIET.load(Ordering::Relaxed) {
+            // Small files decode in a moment; say nothing then. Once per
+            // archive: each saved password tried is checked the same way.
+            if size >= 64 << 20
+                && !QUIET.load(Ordering::Relaxed)
+                && !std::mem::replace(&mut said_slow, true)
+            {
                 eprintln!(
                     "Checking the password by decoding '{}' ({}). Nothing in this archive \
                      proves it sooner, so this may take a while.",
@@ -462,12 +490,15 @@ fn run(mut command: Command) -> Result<u8> {
             password,
             password_file,
             password_stdin,
+            saved_passwords,
         } => {
             let secret = Secret {
                 password,
                 password_file,
                 password_stdin,
                 typed: Default::default(),
+                saved_passwords,
+                saved: Default::default(),
                 name_encoding: None,
             };
             restore(&archive, output.as_deref(), secret)
@@ -523,6 +554,7 @@ fn run(mut command: Command) -> Result<u8> {
                 pack_folder(&folder, output, method, check)
             }
         }
+        Command::Passwords(action) => passwords(action),
         Command::Completions { shell } => {
             // Named after however we were called, so `hz completions bash`
             // completes the `hz` alias.
@@ -543,6 +575,74 @@ fn run(mut command: Command) -> Result<u8> {
             Ok(0)
         }
     }
+}
+
+/// `hatchzip passwords`. Nothing here prints a password, only counts.
+fn passwords(action: cli::Passwords) -> Result<u8> {
+    let saved = SavedPasswords::system()?;
+    match action {
+        cli::Passwords::Add => {
+            let password = read_secret()?;
+            if saved.add(&password)? {
+                say!("Password saved. {}.", saved_count(saved.count()?));
+            } else {
+                say!("That password was saved already. It is now tried first.");
+            }
+        }
+        cli::Passwords::List { count } => {
+            let n = saved.count()?;
+            if count {
+                println!("{n}");
+            } else {
+                println!("{}.", saved_count(n));
+            }
+        }
+        cli::Passwords::Remove => {
+            let password = read_secret()?;
+            if !saved.remove(&password)? {
+                bail!("that password is not among the saved ones. Nothing was removed");
+            }
+            say!("Password removed. {}.", saved_count(saved.count()?));
+        }
+        cli::Passwords::Clear => {
+            let n = saved.clear()?;
+            say!(
+                "{}",
+                match n {
+                    1 => "Removed 1 saved password.".to_string(),
+                    n => format!("Removed {n} saved passwords."),
+                }
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn saved_count(n: usize) -> String {
+    match n {
+        0 => "No passwords are saved".into(),
+        1 => "1 password is saved".into(),
+        n => format!("{n} passwords are saved"),
+    }
+}
+
+/// A password for `passwords add` or `remove`: typed with hidden input on
+/// a terminal, else the first line of standard input.
+fn read_secret() -> Result<String> {
+    let password = if io::stdin().is_terminal() {
+        rpassword::prompt_password("Password: ").context("cannot read the password")?
+    } else {
+        let mut line = String::new();
+        io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("cannot read the password from standard input")?;
+        line.trim_end_matches(['\r', '\n']).to_string()
+    };
+    if password.is_empty() {
+        bail!("no password was given. Nothing was changed");
+    }
+    Ok(password)
 }
 
 /// With `--parts`, the first part as the one archive, and the other parts
@@ -2106,6 +2206,10 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
     let mut given = secret.password.take();
     let mut password = None;
     let mut tries = 0;
+    // Tried after the one given and before the prompt, quietly, as for
+    // extract; restore proves each before it writes anything.
+    let mut saved = secret.saved.iter();
+    let mut trying_saved = false;
     let r = loop {
         let e = match hatchzip_core::restore::restore_with_password(
             archive,
@@ -2122,10 +2226,17 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
             password = Some(p);
             continue;
         }
+        if (wrong || e.is::<PasswordNeeded>())
+            && let Some(p) = saved.next()
+        {
+            password = Some(p.clone());
+            trying_saved = true;
+            continue;
+        }
         if !(wrong || e.is::<PasswordNeeded>()) || !can_prompt || tries == 3 {
             return Err(e);
         }
-        if wrong {
+        if wrong && !std::mem::take(&mut trying_saved) {
             eprintln!("{ERROR}Incorrect password.{ERROR:#}");
         }
         tries += 1;

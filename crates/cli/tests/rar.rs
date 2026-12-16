@@ -2003,6 +2003,50 @@ fn a_wrong_or_missing_password_changes_nothing() {
     }
 }
 
+/// A saved password opens every encrypted set, RAR 4 and 5, with and
+/// without encrypted file names, after a wrong one; with only wrong ones
+/// saved the run ends with the password status and nothing changes.
+#[test]
+fn saved_passwords_open_encrypted_sets() {
+    for set in ["rar5-pw", "rar4-pw"].into_iter().chain(HP_SETS) {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let keychain = tmp.path().join("keychain");
+        let env = [("HATCHZIP_FAKE_KEYCHAIN", keychain.to_str().unwrap())];
+        let before = snapshot_dir(tmp.path());
+        let a = archive.to_str().unwrap();
+        let out = tmp.path().join("out");
+        let o = out.to_str().unwrap();
+        let args = [
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--saved-passwords",
+        ];
+
+        assert_ok(&hatchzip_input(&["passwords", "add"], &env, "Secret\n"));
+        let wrong = hatchzip(&args, &env);
+        assert_eq!(wrong.status.code(), Some(5), "{set}: {}", stderr(&wrong));
+        assert_unchanged(&before);
+        refused_untouched(tmp.path(), &wrong);
+
+        assert_ok(&hatchzip_input(
+            &["passwords", "add"],
+            &env,
+            &format!("{PW}\n"),
+        ));
+        assert_ok(&hatchzip_input(&["passwords", "add"], &env, "wrong\n"));
+        let run = hatchzip(&args, &env);
+        assert_ok(&run);
+        assert_tree(&out, &small());
+        assert_consumed(&archive);
+    }
+}
+
 // -- Encrypted file names ------------------------------------------------------------
 
 const WITH_PW: [(&str, &str); 1] = [("HATCHZIP_PASSWORD", PW)];

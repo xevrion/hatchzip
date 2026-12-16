@@ -62,6 +62,7 @@ pub fn run(mut args: TaskArgs, queue: Option<Owner>) -> Result<()> {
     // translated messages as the rest, and the picker still runs on the
     // thread that will show it.
     let settings = Settings::saved();
+    crate::password::set_try_saved(settings.saved_passwords);
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
     // Refused before anything runs, in a dialog: this window has nowhere

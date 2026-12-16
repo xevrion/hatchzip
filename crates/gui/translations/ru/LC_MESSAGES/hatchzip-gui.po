@@ -986,3 +986,69 @@ msgstr "Этот архив состоит из одного файла разм
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Один файл в этом архиве занимает {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."
+
+msgid "Remember this password"
+msgstr "Запомнить этот пароль"
+
+msgid "Passwords"
+msgstr "Пароли"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "Когда архиву нужен пароль, сначала пробуются сохранённые пароли. Каждый проверяется на зашифрованном файле, прежде чем что-либо будет извлечено или удалено. Они хранятся в системном хранилище паролей, а не в файле настроек."
+
+msgid "Try saved passwords"
+msgstr "Пробовать сохранённые пароли"
+
+msgid "Saved passwords"
+msgstr "Сохранённые пароли"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "Сохранён {} пароль."
+msgstr[1] "Сохранено {} пароля."
+msgstr[2] "Сохранено {} паролей."
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Сохранённые пароли никогда не показываются. Чтобы удалить пароль, введите его и нажмите «Удалить»."
+
+msgid "Remove all saved passwords"
+msgstr "Удалить все сохранённые пароли"
+
+msgid "The password was saved."
+msgstr "Пароль сохранён."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Этот пароль уже был сохранён. Теперь он пробуется первым."
+
+msgid "The password was removed."
+msgstr "Пароль удалён."
+
+msgid "That password is not among the saved ones."
+msgstr "Этого пароля нет среди сохранённых."
+
+msgid "Every saved password was removed."
+msgstr "Все сохранённые пароли удалены."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Этот пакет не может обратиться к системному хранилищу паролей, поэтому сохранённые пароли недоступны. Установите HatchZip со страницы релизов или дайте пакету доступ к Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "Системное хранилище паролей заблокировано, или в доступе отказано. Разблокируйте его и повторите попытку."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "Не удаётся прочитать список сохранённых паролей. Удалите все сохранённые пароли, чтобы начать новый список."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "Список заполнен. Удалите пароль, прежде чем добавлять новый."
+
+msgid "That password is too long to save."
+msgstr "Этот пароль слишком длинный для сохранения."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "Не удалось открыть системное хранилище паролей. В Linux для сохранённых паролей нужна служба Secret Service, например GNOME Keyring или KWallet."

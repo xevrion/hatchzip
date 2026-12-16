@@ -148,6 +148,10 @@ pub struct Settings {
     pub destination_folder: Option<PathBuf>,
     #[serde(deserialize_with = "or_default")]
     pub existing_files: Existing,
+    /// Try the saved passwords, kept in the system's password store and
+    /// never here, before asking for one. Off until the person turns it on.
+    #[serde(deserialize_with = "or_default")]
+    pub saved_passwords: bool,
 }
 
 /// A value this version can't read, such as a choice added by a newer one,
@@ -189,6 +193,7 @@ impl Default for Settings {
             destination: Destination::NextToArchive,
             destination_folder: None,
             existing_files: Existing::Ask,
+            saved_passwords: false,
         }
     }
 }
@@ -402,6 +407,7 @@ mod tests {
             destination: Destination::Folder,
             destination_folder: Some(dir.path().join("Extracted")),
             existing_files: Existing::Skip,
+            saved_passwords: true,
         };
         s.save_to(&Settings::default(), &path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
