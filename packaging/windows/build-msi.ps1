@@ -14,7 +14,7 @@ $WixVersion = '5.0.2'
 
 # hatchzip.wxs lists each file by name, unlike the setup, which takes the
 # whole folder. A file added to the zip must be added there too.
-$expected = 'hatchzip.exe', 'hatchzip-gui.exe', 'hatchzip-completion.ps1', 'README.md',
+$expected = 'hatchzip.exe', 'hatchzip-gui.exe', 'hatchzip-updater.exe', 'hatchzip-completion.ps1', 'README.md',
     'LICENSE-MIT.txt', 'LICENSE-APACHE.txt', 'LICENSE-UNRAR.txt'
 $found = Get-ChildItem -Path $Payload -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path $Payload).Path.Length + 1) }
 $missing = $expected | Where-Object { $found -notcontains $_ }

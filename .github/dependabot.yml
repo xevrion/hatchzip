@@ -36,6 +36,26 @@ updates:
           - minor
           - patch
 
+  # The update helper, a workspace of its own (updater/README.md). Its TLS
+  # and HTTP crates are the ones most likely to get security fixes, which
+  # skip the cooldown.
+  - package-ecosystem: cargo
+    directory: /updater
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
   # The Android app's Gradle plugins and libraries (android/app). Same
   # weekly grouping and cooldown as the crates.
   - package-ecosystem: gradle

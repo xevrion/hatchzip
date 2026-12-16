@@ -1,0 +1,53 @@
+# cargo-deny for the updater alone, which has its own Cargo.lock. The
+# extractor's deny.toml, at the top of the repository, bans every
+# networking crate; this program is the one place they are allowed, so it
+# lives outside that workspace and is checked here instead:
+#
+#   cargo deny --manifest-path updater/Cargo.toml --locked check
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# One TLS stack: rustls, with aws-lc and the system's certificate checks.
+# Nothing that brings another, nothing that reads cookies, and no second
+# HTTP client.
+deny = [
+    { crate = "native-tls", reason = "the updater uses rustls only" },
+    { crate = "openssl", reason = "the updater uses rustls only" },
+    { crate = "openssl-sys", reason = "the updater uses rustls only" },
+    { crate = "ring", reason = "the updater uses aws-lc through rustls; one crypto library" },
+    { crate = "webpki-roots", reason = "certificates are checked by the system, not a bundled list" },
+    { crate = "cookie_store", reason = "the updater sends no cookies" },
+    { crate = "reqwest", reason = "one HTTP client: ureq" },
+    { crate = "hyper", reason = "one HTTP client: ureq" },
+    { crate = "curl", reason = "one HTTP client: ureq" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

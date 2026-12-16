@@ -159,8 +159,14 @@ jobs:
           persist-credentials: false
       # .cargo/config.toml links the C runtime in, so no redistributable is
       # needed; cc-rs sees crt-static and builds UnRAR with /MT to match.
+      # The update helper is a workspace of its own (updater/README.md), with
+      # its target folder copied next to the others' so the steps below
+      # find all three programs in one place.
       - name: build
-        run: cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+        run: |
+          cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+          cargo build --release --locked --manifest-path updater/Cargo.toml
+          cp updater/target/release/hatchzip-updater.exe target/release/
       - name: signing
         run: |
           echo "signing with ${SIGNER:-nothing, signing is not set up for this run}"
@@ -183,7 +189,7 @@ jobs:
         if: env.SIGNER != ''
         run: |
           mkdir signing-programs
-          cp target/release/hatchzip.exe target/release/hatchzip-gui.exe signing-programs/
+          cp target/release/hatchzip.exe target/release/hatchzip-gui.exe target/release/hatchzip-updater.exe signing-programs/
           cp dist/uninstaller/uninst-*.e32 signing-programs/uninstaller.exe
       # The SignPath artifact configurations require these parameters: the
       # programs' version, and the product name and version Inno Setup puts
@@ -248,7 +254,7 @@ jobs:
         # SignPath returns the signed files; Azure signs them where they are.
         run: |
           $signed = '${{ env.SIGNER == 'signpath' && 'signed-programs' || 'signing-programs' }}'
-          packaging/windows/check-signed.ps1 $signed target/release hatchzip.exe hatchzip-gui.exe
+          packaging/windows/check-signed.ps1 $signed target/release hatchzip.exe hatchzip-gui.exe hatchzip-updater.exe
           $uninstaller = (Get-ChildItem dist/uninstaller -Filter 'uninst-*.e32').FullName
           packaging/windows/check-signed.ps1 $signed dist/uninstaller uninstaller.exe
           Move-Item -Force dist/uninstaller/uninstaller.exe $uninstaller
@@ -269,12 +275,14 @@ jobs:
           target/release/hatchzip.exe completions powershell > "dist/$name/hatchzip-completion.ps1"
           (cd "dist/$name" && 7z a -tzip "../$name.zip" . > /dev/null)
           (cd dist && sha256sum "$name.zip" > "$name.zip.sha256")
-      # The setup and the MSI hold what the zip holds, plus the desktop app.
+      # The setup and the MSI hold what the zip holds, plus the desktop app
+      # and its update helper, which the no-networking check above leaves
+      # out on purpose: it is the one program that may connect.
       - name: stage the installers
         run: |
           mkdir -p dist/payload
           cp -r dist/hatchzip-x86_64-windows/. dist/payload/
-          cp target/release/hatchzip-gui.exe dist/payload/
+          cp target/release/hatchzip-gui.exe target/release/hatchzip-updater.exe dist/payload/
       # The same files with nothing to install: unzip anywhere and run
       # hatchzip-gui.exe. Settings, "Show in the Explorer context menu" adds
       # the right-click entries for wherever it is, and removes them again.
@@ -387,10 +395,16 @@ jobs:
       - name: build
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar --target aarch64-apple-darwin
-          cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar --target x86_64-apple-darwin
+          for arch in aarch64 x86_64; do
+            cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar --target "$arch-apple-darwin"
+            # The update helper, a workspace of its own (updater/README.md),
+            # copied next to the others.
+            cargo build --release --locked --manifest-path updater/Cargo.toml --target "$arch-apple-darwin"
+            cp "updater/target/$arch-apple-darwin/release/hatchzip-updater" "target/$arch-apple-darwin/release/"
+          done
           file target/x86_64-apple-darwin/release/hatchzip | grep -q x86_64
           file target/x86_64-apple-darwin/release/hatchzip-gui | grep -q x86_64
+          file target/x86_64-apple-darwin/release/hatchzip-updater | grep -q x86_64
       - name: signing
         run: |
           if [ "$MACOS_SIGNING" = true ]; then
@@ -442,7 +456,7 @@ jobs:
         if: env.MACOS_SIGNING == 'true'
         run: |
           for arch in aarch64 x86_64; do
-            for bin in hatchzip hatchzip-gui; do
+            for bin in hatchzip hatchzip-gui hatchzip-updater; do
               codesign --force --timestamp --options runtime --sign "$MACOS_SIGN_IDENTITY" "target/$arch-apple-darwin/release/$bin"
               codesign --verify --strict --verbose=2 "target/$arch-apple-darwin/release/$bin"
             done
@@ -483,7 +497,8 @@ jobs:
           "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --no-deps --require-hashes -r packaging/macos/requirements-dmg.txt
           export DMGBUILD="$RUNNER_TEMP/dmgbuild/bin/dmgbuild"
           for arch in aarch64 x86_64; do
-            sh packaging/macos/build-dmg.sh "$arch" "target/$arch-apple-darwin/release/hatchzip-gui" "dist/hatchzip-$arch-macos"
+            sh packaging/macos/build-dmg.sh "$arch" "target/$arch-apple-darwin/release/hatchzip-gui" "dist/hatchzip-$arch-macos" \
+              "target/$arch-apple-darwin/release/hatchzip-updater"
           done
 
       # The dmg is the outermost container, so it's what is notarized: the
@@ -648,8 +663,14 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libfontconfig1-dev
+      # The update helper goes into the AppImage only: a deb or rpm is
+      # updated by its package manager.
       - name: build
-        run: cargo build --release --locked -p hatchzip-gui --features rar
+        run: |
+          cargo build --release --locked -p hatchzip-gui --features rar
+          if [ "${{ matrix.rpm-and-appimage }}" = true ]; then
+            cargo build --release --locked --manifest-path updater/Cargo.toml
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-${{ matrix.arch }}
@@ -683,7 +704,7 @@ jobs:
           fi
       - name: AppImage
         if: matrix.rpm-and-appimage
-        run: sh packaging/linux/build-appimage.sh target/release/hatchzip-gui
+        run: sh packaging/linux/build-appimage.sh target/release/hatchzip-gui updater/target/release/hatchzip-updater
       - name: install and run each package
         run: sh packaging/linux/test-packages.sh "${{ matrix.deb-arch }}"
       - name: checksums
@@ -849,7 +870,8 @@ jobs:
     needs: [linux, linux-arm, windows, macos, linux-packages, sbom]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Building the feed signer takes a few minutes of that.
+    timeout-minutes: 25
     permissions:
       contents: write
       # Signed build provenance: anyone can check that a download was built
@@ -867,6 +889,39 @@ jobs:
           path: dist
           pattern: '{linux-*,windows-*,macos,linux-packages*,sbom}'
           merge-multiple: true
+      # Checked out into its own folder so the checkout can't clean dist/.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      # A minisign signature next to every download, and the update feed the
+      # desktop app's update helper reads (updater/README.md), signed with
+      # the release key in the secret HATCHZIP_UPDATE_KEY. Skipped while
+      # neither the secret nor the key in updater/hatchzip-update.pub
+      # exists; either one without the other fails the release, since the
+      # updaters it ships would refuse every feed, or a feed would be
+      # signed that no updater checks.
+      - name: sign the downloads and write the update feed
+        env:
+          HATCHZIP_UPDATE_KEY: ${{ secrets.HATCHZIP_UPDATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          has_public=false
+          grep -q '^RW' src/updater/hatchzip-update.pub && has_public=true
+          if [ -z "$HATCHZIP_UPDATE_KEY" ] && [ "$has_public" = false ]; then
+            echo "no release key yet: downloads not minisigned, no update feed"
+            exit 0
+          fi
+          if [ -z "$HATCHZIP_UPDATE_KEY" ]; then
+            echo "::error::updater/hatchzip-update.pub has a key but the secret HATCHZIP_UPDATE_KEY is not set"
+            exit 1
+          fi
+          awk -v head="## [${TAG#v}]" '
+            index($0, "## [") == 1 { if (on) exit; on = (index($0, head) == 1); next }
+            on
+          ' src/CHANGELOG.md > "$RUNNER_TEMP/feed-notes.md"
+          cargo run --release --locked --manifest-path src/updater/Cargo.toml --example release-feed -- \
+            --tag "$TAG" --notes "$RUNNER_TEMP/feed-notes.md" --dist dist
       - id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -919,12 +974,7 @@ jobs:
       # The AUR, winget, Homebrew, Scoop, Chocolatey and Snap manifests for
       # this release, rewritten from the .sha256 files above and uploaded as
       # an artifact to review. Nothing is pushed or submitted: that stays
-      # manual, see "Package managers" in packaging/README.md. Checked out
-      # into its own folder so the checkout can't clean dist/.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          path: src
+      # manual, see "Package managers" in packaging/README.md.
       - name: package manager manifests
         env:
           TAG: ${{ github.ref_name }}

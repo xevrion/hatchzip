@@ -89,13 +89,13 @@ $kindBefore = PathKind
 
 Write-Host 'install'
 Msiexec '/i', "`"$Msi`""
-foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-completion.ps1', 'README.md',
+foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe', 'hatchzip-completion.ps1', 'README.md',
         'LICENSE-MIT.txt', 'LICENSE-APACHE.txt', 'LICENSE-UNRAR.txt') {
     Check (Test-Path (Join-Path $dir $f)) "$f is missing"
 }
 # A signed build installs only signed programs.
 if ($env:SIGNER) {
-    foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe') {
+    foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe') {
         try { Assert-Signed (Join-Path $dir $f) } catch { Check $false "$_" }
     }
 }
