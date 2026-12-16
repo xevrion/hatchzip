@@ -229,6 +229,12 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      # Programs other than HatchZip that read what a RAR restore leaves.
+      # The tests skip one that is missing, except here; see
+      # HATCHZIP_EXPECT_RAR_READERS below.
+      - if: runner.os == 'Linux' && matrix.features == 'rar'
+        name: UnRAR and 7-Zip
+        run: sudo apt-get install -y unrar 7zip
       # The disc image tests check restored images with `7z t` and `7z x`.
       # The macOS runner's `7z` is p7zip 17.05, which predates 7-Zip 23.01
       # and lists UDF records marked deleted, so the tests run both: the
@@ -258,6 +264,7 @@ jobs:
         shell: bash
         env:
           HATCHZIP_EXPECT_PUNCH: '1'
+          HATCHZIP_EXPECT_RAR_READERS: ${{ runner.os == 'Linux' && matrix.features == 'rar' && '1' || '' }}
           FEATURES: ${{ matrix.features }}
           SHARD: ${{ matrix.shard }}
       # The X11 drag out of the app's window, against a scripted XDND
@@ -285,6 +292,7 @@ jobs:
           cargo nextest run -p hatchzip-core --locked --features rar --test kept_rar_volumes
         env:
           HATCHZIP_RAR_TEST_OTHER_FILESYSTEM: /dev/shm
+          HATCHZIP_EXPECT_RAR_READERS: '1'
       # The quick check lints Linux only; code behind `cfg(windows)` and
       # `cfg(target_os = "macos")`, and test helpers only Unix tests use,
       # get linted here.

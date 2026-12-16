@@ -25,6 +25,9 @@ pub(crate) struct VolumeBinding {
     fingerprints: Vec<Fingerprint>,
     #[serde(skip)]
     checked_id: OnceLock<platform::FileId>,
+    /// See [`Self::note_overwritten`].
+    #[serde(skip)]
+    overwritten: OnceLock<Vec<(u64, Vec<u8>)>>,
 }
 
 impl PartialEq for VolumeBinding {
@@ -66,7 +69,36 @@ impl VolumeBinding {
             prefix,
             fingerprints,
             checked_id: OnceLock::new(),
+            overwritten: OnceLock::new(),
         })
+    }
+
+    /// Takes the bytes a restore writes over, as `undo` in the journal has
+    /// them: where each lies in the joined archive, and what was there. The
+    /// volume begins at `start` there and is `len` long. From now on
+    /// [`Self::matches`] reads those ranges as they were, so the volume is
+    /// recognized before, during and after the write.
+    pub(crate) fn note_overwritten(&self, start: u64, len: u64, undo: &[(u64, Vec<u8>)]) {
+        let inside = undo.iter().filter_map(|(at, saved)| {
+            let from = start.max(*at);
+            let to = (start + len).min(at + saved.len() as u64);
+            (from < to).then(|| {
+                let bytes = &saved[(from - at) as usize..(to - at) as usize];
+                (from - start, bytes.to_vec())
+            })
+        });
+        let _ = self.overwritten.set(inside.collect());
+    }
+
+    /// Reads the start of `file`, with what a restore wrote over put back.
+    fn read_start(&self, file: &File, bytes: &mut [u8]) -> io::Result<()> {
+        read_into(file, bytes)?;
+        for (at, saved) in self.overwritten.get().into_iter().flatten() {
+            let from = (*at).min(bytes.len() as u64) as usize;
+            let n = saved.len().min(bytes.len() - from);
+            bytes[from..from + n].copy_from_slice(&saved[..n]);
+        }
+        Ok(())
     }
 
     /// During restore only bytes below the append point are original.
@@ -77,7 +109,7 @@ impl VolumeBinding {
         }
         let mut prefix = [0; PREFIX_LEN];
         let count = available.min(self.prefix.len() as u64) as usize;
-        read_into(file, &mut prefix[..count])?;
+        self.read_start(file, &mut prefix[..count])?;
         if !self.prefix.starts_with(&prefix[..count]) {
             return Ok(false);
         }
@@ -138,7 +170,7 @@ impl VolumeBinding {
             .find(|sample| sample.len as u64 <= available)
         {
             let mut bytes = vec![0; sample.len];
-            read_into(file, &mut bytes)?;
+            self.read_start(file, &mut bytes)?;
             if <[u8; 32]>::from(Sha256::digest(&bytes)) != sample.sha256 {
                 return Ok(false);
             }
@@ -313,6 +345,40 @@ mod tests {
         changed[200] ^= 0xff;
         let lookalike = file_with(&changed[..1000]);
         assert!(!binding.matches(lookalike.as_file(), u64::MAX).unwrap());
+    }
+
+    #[test]
+    fn a_volume_a_restore_wrote_over_is_still_the_original() {
+        let data = varied(1000);
+        let mut patched = data.clone();
+        patched[8..20].fill(0);
+        patched[300..310].fill(0);
+        let file = file_with(&patched);
+        // The volume begins at 500 in the joined archive. Only the part of
+        // the second range inside it counts, and nothing of the last one.
+        let undo = [
+            (508, data[8..20].to_vec()),
+            (800, data[300..310].to_vec()),
+            (1500, vec![0; 40]),
+        ];
+        let binding = reloaded(&VolumeBinding::capture(file_with(&data).as_file()).unwrap());
+        assert!(!binding.matches(file.as_file(), u64::MAX).unwrap());
+        binding.note_overwritten(500, 1000, &undo);
+        assert!(binding.matches(file.as_file(), u64::MAX).unwrap());
+        // Before the write, too, and cut in the middle of a range.
+        assert!(binding.matches(file_with(&data).as_file(), 1000).unwrap());
+        let cut = file_with(&patched[..12]);
+        assert!(binding.matches(cut.as_file(), u64::MAX).unwrap());
+
+        // Any other byte that differs still makes it another file.
+        for at in [4, 600] {
+            let mut changed = patched.clone();
+            changed[at] ^= 0xff;
+            let binding = reloaded(&binding);
+            binding.note_overwritten(500, 1000, &undo);
+            let other = file_with(&changed);
+            assert!(!binding.matches(other.as_file(), u64::MAX).unwrap());
+        }
     }
 
     #[test]
