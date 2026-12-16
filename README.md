@@ -202,7 +202,9 @@ brew upgrade xevrion/tap/hatchzip        # command line
 brew upgrade --cask xevrion/tap/hatchzip # app
 ```
 
-winget and Chocolatey install the same setup as a manual install, so the app cannot tell them apart and opens the setup too.
+winget and Chocolatey install the same setup as a manual install. The app recognizes a Chocolatey install by the package folder Chocolatey keeps, and a Homebrew cask by its Caskroom folder; for those, and for Flatpak and Snap installs, **Check for updates** shows the command that updates it, with a button that copies it. A winget install leaves nothing the app can see, so it opens the setup like a manual install.
+
+After an update, the first start shows a short **What's new** window with the main changes of the new version, from the release notes built into the app, and a button for the full release notes. It does not appear on a first install. When the version running is 60 days old or more, the start screen shows one line saying how old it is, with **Check for updates**, at most once every 14 days. Installs from the Microsoft Store, Flatpak and Snap update themselves and never show it. Both are worked out from the version and the date of the source built into the app; nothing is fetched. Settings > General turns each off.
 
 ### With Cargo
 

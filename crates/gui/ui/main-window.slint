@@ -429,6 +429,8 @@ export component MainWindow inherits Window {
     // A second, smaller line under the notice, empty for most.
     in property <string> notice-detail;
     in property <bool> notice-bad;
+    // The start screen's line once this build is old; empty when not due.
+    in property <string> old-version-text;
     // A folder being packed into a ZIP.
     in property <PackView> pack;
     // Off keeps the folder: the archive is written next to it and nothing
@@ -476,6 +478,7 @@ export component MainWindow inherits Window {
     callback back();
     callback about();
     callback check-for-updates();
+    callback hide-old-version();
     callback quit();
     callback pack-folder();
     callback pack-change-output();
@@ -639,6 +642,57 @@ export component MainWindow inherits Window {
                     color: Theme.muted;
                     font-size: Theme.small-size;
                     horizontal-alignment: center;
+                }
+            }
+            // One quiet line, like the support line: Check for updates opens
+            // the download or shows the package manager's command, and Hide
+            // takes it away until the next reminder.
+            if root.old-version-text != "": FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                spacing: 8px;
+                alignment: center;
+                padding-top: 6px;
+                Text {
+                    text: root.old-version-text;
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: @tr("Check for updates");
+                    color: Palette.accent-background;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => {
+                        root.check-for-updates();
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.check-for-updates();
+                        }
+                    }
+                }
+                Text {
+                    // Hides the reminder that this version is old.
+                    text: @tr("Hide");
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => {
+                        root.hide-old-version();
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.hide-old-version();
+                        }
+                    }
                 }
             }
         }

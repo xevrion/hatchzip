@@ -962,3 +962,32 @@ msgstr "Bu arşiv {0} boyutunda tek bir dosyadır. Arşivde kapladığı alan an
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Bu arşivdeki bir dosya {0} boyutunda. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Bu sürüm {} aylık. Daha yeni sürümlerde düzeltmeler olabilir."
+msgstr[1] "Bu sürüm {} aylık. Daha yeni sürümlerde düzeltmeler olabilir."
+
+msgid "What's new in HatchZip {}"
+msgstr "HatchZip {} sürümündeki yenilikler"
+
+msgid "Full release notes"
+msgstr "Tüm sürüm notları"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip {} ile kuruldu. Güncellemek için bu komutu çalıştırın:"
+
+msgid "Copy"
+msgstr "Kopyala"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "Yeni bir sürüm ilk kez başladığında, uygulamanın içindeki sürüm notlarından alınan başlıca değişiklikler bir pencerede listelenir."
+
+msgid "Show what's new after an update"
+msgstr "Güncellemeden sonra yenilikleri göster"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "Bu sürüm 60 günlük olduğunda başlangıç ekranında tek bir satır, 14 günde en fazla bir kez. Uygulama çevrimiçi kontrol yapmaz."
+
+msgid "Remind me when this version is old"
+msgstr "Bu sürüm eskidiğinde bana hatırlat"

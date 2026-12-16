@@ -74,6 +74,33 @@ pub fn update_url() -> String {
     update_url_for(appimage().is_some(), cfg!(target_arch = "x86_64"))
 }
 
+/// Flatpak and Snap set these in every process they start, and both update
+/// their apps on their own (GNOME Software and snapd by default). A deb, an
+/// rpm, an AppImage or an AUR package can't be told from a copy put there by
+/// hand, so those count as downloads.
+pub fn update_channel() -> super::Channel {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    channel_for(set("FLATPAK_ID"), set("SNAP"))
+}
+
+fn channel_for(flatpak: bool, snap: bool) -> super::Channel {
+    if flatpak {
+        super::Channel::Manager {
+            name: "Flatpak",
+            command: "flatpak update io.github.xevrion.hatchzip",
+            updates_itself: true,
+        }
+    } else if snap {
+        super::Channel::Manager {
+            name: "Snap",
+            command: "snap refresh hatchzip",
+            updates_itself: true,
+        }
+    } else {
+        super::Channel::Download
+    }
+}
+
 /// The AppImage file this app runs from, if it runs from one. Inside an
 /// AppImage the executable sits in a mount that disappears when the app
 /// exits, so the right-click menu entries run this file instead.
@@ -423,6 +450,21 @@ mod tests {
             update_url_for(true, false),
             "https://github.com/xevrion/hatchzip/releases/latest"
         );
+    }
+
+    #[test]
+    fn flatpak_and_snap_update_themselves() {
+        assert_eq!(channel_for(false, false), super::super::Channel::Download);
+        for (flatpak, snap, command) in [
+            (true, false, "flatpak update io.github.xevrion.hatchzip"),
+            (false, true, "snap refresh hatchzip"),
+        ] {
+            let channel = channel_for(flatpak, snap);
+            assert!(channel.updates_itself());
+            assert!(
+                matches!(channel, super::super::Channel::Manager { command: c, .. } if c == command)
+            );
+        }
     }
 
     #[test]

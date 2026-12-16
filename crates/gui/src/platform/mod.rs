@@ -12,6 +12,39 @@ pub fn download_url(asset: &str) -> String {
     format!("{RELEASES}/download/{asset}")
 }
 
+/// How this install gets newer versions, as far as cheap local checks can
+/// tell: the folder it runs from, the environment and the package identity.
+/// Nothing is asked of the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// A download replaced by hand. Check for updates opens the new file.
+    Download,
+    /// The Microsoft Store, which installs updates itself. Check for updates
+    /// opens the app's Store page.
+    // Only Windows has a Store build.
+    #[allow(dead_code)]
+    Store,
+    /// A package manager. Check for updates shows its command; Flatpak and
+    /// Snap also install updates on their own.
+    Manager {
+        name: &'static str,
+        command: &'static str,
+        updates_itself: bool,
+    },
+}
+
+impl Channel {
+    /// Installs that update without the person, which the reminder that
+    /// this version is old leaves alone.
+    pub fn updates_itself(self) -> bool {
+        match self {
+            Channel::Download => false,
+            Channel::Store => true,
+            Channel::Manager { updates_itself, .. } => updates_itself,
+        }
+    }
+}
+
 /// Moves `from` to `to` unless something is already at `to`, checked just
 /// before the move: what a system or volume without a rename that refuses
 /// an existing name can do.

@@ -962,3 +962,32 @@ msgstr "यह आर्काइव {0} की एक ही फ़ाइल �
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "इस आर्काइव में एक फ़ाइल {0} की है। पूरी फ़ाइल निकलने के बाद ही आर्काइव में उसकी जगह खाली होती है, इसलिए पूरी फ़ाइल के लिए जगह चाहिए। {1} और जगह खाली करें, या इसे किसी दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "यह संस्करण {} महीना पुराना है। नए संस्करणों में सुधार हो सकते हैं।"
+msgstr[1] "यह संस्करण {} महीने पुराना है। नए संस्करणों में सुधार हो सकते हैं।"
+
+msgid "What's new in HatchZip {}"
+msgstr "HatchZip {} में नया क्या है"
+
+msgid "Full release notes"
+msgstr "पूरे रिलीज़ नोट्स"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip को {} से इंस्टॉल किया गया था। इसे अपडेट करने के लिए यह कमांड चलाएँ:"
+
+msgid "Copy"
+msgstr "कॉपी करें"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "नया संस्करण पहली बार शुरू होने पर, ऐप में शामिल रिलीज़ नोट्स से उसके मुख्य बदलाव एक विंडो में दिखते हैं।"
+
+msgid "Show what's new after an update"
+msgstr "अपडेट के बाद नया क्या है दिखाएँ"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "यह संस्करण 60 दिन पुराना होने पर शुरुआती स्क्रीन पर एक पंक्ति, 14 दिनों में ज़्यादा से ज़्यादा एक बार। ऐप ऑनलाइन कुछ नहीं जाँचता।"
+
+msgid "Remind me when this version is old"
+msgstr "यह संस्करण पुराना होने पर याद दिलाएँ"

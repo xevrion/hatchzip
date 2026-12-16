@@ -22,6 +22,7 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Site: a `security.txt`** at `/.well-known/security.txt`. (#688)
 - **Android: extract RAR archives,** single files and volume sets, with passwords. (#677)
 - **Android: extract several archives in a queue,** picked together or shared together. (#699, #717)
+- **App: What's new after an update, and a reminder when the version is old.** The first start of a newer version shows its highlights from the release notes built into the app, never on a first install. A build 60 days old or more says so on the start screen at most once every 14 days, except in Microsoft Store, Flatpak and Snap installs, which update themselves. Help > Check for updates shows the update command for Chocolatey, Homebrew cask, Flatpak and Snap installs. Nothing is fetched; Settings turns both notices off.
 
 ### Changed
 

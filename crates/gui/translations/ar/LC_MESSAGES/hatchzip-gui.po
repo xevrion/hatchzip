@@ -1058,3 +1058,36 @@ msgstr "هذا الأرشيف ملف واحد بحجم {0}. لا تُحرَّر 
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "أحد الملفات في هذا الأرشيف حجمه {0}. لا تُحرَّر مساحته في الأرشيف إلا بعد استخراجه كاملًا، لذا يلزم مكان للملف كله. حرّر {1} إضافية، أو استخرجه إلى محرك أقراص آخر."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "مضى على هذا الإصدار أقل من شهر. قد تتضمن الإصدارات الأحدث إصلاحات."
+msgstr[1] "مضى على هذا الإصدار شهر واحد. قد تتضمن الإصدارات الأحدث إصلاحات."
+msgstr[2] "مضى على هذا الإصدار شهران. قد تتضمن الإصدارات الأحدث إصلاحات."
+msgstr[3] "مضى على هذا الإصدار {} أشهر. قد تتضمن الإصدارات الأحدث إصلاحات."
+msgstr[4] "مضى على هذا الإصدار {} شهرًا. قد تتضمن الإصدارات الأحدث إصلاحات."
+msgstr[5] "مضى على هذا الإصدار {} شهر. قد تتضمن الإصدارات الأحدث إصلاحات."
+
+msgid "What's new in HatchZip {}"
+msgstr "ما الجديد في HatchZip {}"
+
+msgid "Full release notes"
+msgstr "ملاحظات الإصدار كاملة"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "ثُبّت HatchZip باستخدام {}. لتحديثه، شغّل هذا الأمر:"
+
+msgid "Copy"
+msgstr "نسخ"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "عند تشغيل إصدار جديد لأول مرة، تعرض نافذة أهم تغييراته من ملاحظات الإصدار المضمّنة في التطبيق."
+
+msgid "Show what's new after an update"
+msgstr "عرض الجديد بعد التحديث"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "سطر واحد في شاشة البدء بعد أن يمضي على هذا الإصدار 60 يومًا، مرة واحدة كل 14 يومًا على الأكثر. لا يتحقق التطبيق عبر الإنترنت."
+
+msgid "Remind me when this version is old"
+msgstr "تذكيري عندما يصبح هذا الإصدار قديمًا"
