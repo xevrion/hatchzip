@@ -3411,6 +3411,41 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(list.accessible_enabled(), Some(true));
     assert!(row_names(&ui).contains(&"日本語ファイル.txt".to_string()));
     shot(ui.window(), &format!("{tag}-names-1-japanese"));
+
+    // With the encoding picker still up, the missing amount's unit can
+    // wrap to a third line. It must stay above the fade without scrolling.
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    let plan = ui.get_plan();
+    ui.set_plan(PlanView {
+        fits: false,
+        short: "999.2 MB".into(),
+        ..plan.clone()
+    });
+    for (language, extract) in [("sv", "Packa upp"), ("ru", "Извлечь")] {
+        slint::select_bundled_translation(language).unwrap();
+        assert_eq!(
+            inside_window(&ui, extract).accessible_enabled(),
+            Some(false)
+        );
+        let pane = ElementHandle::find_by_element_id(&ui, "MainWindow::space-scroll")
+            .next()
+            .unwrap();
+        let verdict = ElementHandle::find_by_element_type_name(&ui, "SpaceVerdict")
+            .next()
+            .unwrap();
+        let bottom = verdict.absolute_position().y + verdict.size().height;
+        let fade =
+            pane.absolute_position().y + pane.size().height - (pane.size().height / 6.0).min(36.0);
+        assert!(
+            bottom <= fade + 0.5,
+            "{language}: verdict ends at {bottom}, fade starts at {fade}"
+        );
+        shot(ui.window(), &format!("{tag}-names-blocked-{language}"));
+    }
+    slint::select_bundled_translation("en").unwrap();
+    ui.set_plan(plan);
+    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+
     pick_encoding(&ui, "Chinese Simplified (GBK)");
     let w = ui.as_weak();
     wait_until("the names read as GBK", move || {
