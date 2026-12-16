@@ -1361,26 +1361,30 @@ pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<
     Ok(())
 }
 
-pub fn available_space(path: &Path) -> io::Result<u64> {
+/// Available and total bytes for the caller. Query the destination just
+/// as allocation_unit does with its directory handle. The share or drive
+/// root can be on the other side of a mount, junction or symbolic link.
+pub(crate) fn directory_space(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-    // Ask the destination directory directly for the caller's quota-aware
-    // free bytes. Fall back to fs4 for files and unsupported paths.
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut avail = 0u64;
-    // Safety: wide is NUL-terminated and avail lives through the call.
-    // The other two outputs are optional.
-    if unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut avail,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } != 0
-    {
+    let (mut avail, mut total, mut total_free) = (0, 0, 0);
+    // Supply all three buffers. With a null last argument some shares
+    // (including WSL) put filesystem-wide free bytes in the first output,
+    // which can overstate what this caller may write.
+    // SAFETY: the path is NUL-terminated and all outputs live through the call.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut total_free) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((avail, total))
+}
+
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
+    if let Ok((avail, _)) = directory_space(path) {
         return Ok(avail);
     }
     match fs4::available_space(path) {
@@ -2397,8 +2401,11 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         // Other programs may write in between, so allow some drift.
         let close = |a: u64, b: u64| a.abs_diff(b) < 256 << 20;
-        let direct = super::available_space(dir).unwrap();
+        let (direct, total) = super::directory_space(dir).unwrap();
+        assert!(close(direct, super::available_space(dir).unwrap()));
         assert!(close(direct, fs4::available_space(dir).unwrap()));
+        assert_eq!(total, crate::fsutil::total_space(&dir.join("future")));
+        assert!(super::allocation_unit(dir).unwrap() > 0);
         // GetDiskFreeSpaceExW refuses a file; the fs4 path answers.
         let via_file = super::available_space(&file).unwrap();
         assert!(close(via_file, direct));

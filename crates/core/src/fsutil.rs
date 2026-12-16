@@ -62,7 +62,12 @@ pub fn total_space(path: &Path) -> u64 {
     {
         return available_space(path).unwrap_or(0);
     }
-    fs4::total_space(existing_ancestor(path)).unwrap_or(0)
+    let dir = existing_ancestor(path);
+    #[cfg(windows)]
+    if let Ok((_, total)) = platform::directory_space(&dir) {
+        return total;
+    }
+    fs4::total_space(dir).unwrap_or(0)
 }
 
 /// The unit the disk holding `path` allocates files in, which the space
