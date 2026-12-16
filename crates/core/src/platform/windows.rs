@@ -1039,6 +1039,11 @@ pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     Ok(Vec::new())
 }
 
+/// Never: [`sync_batch`] has nothing to drain here.
+pub fn full_flush_covers(_dir: &Path, _out: &Path) -> bool {
+    false
+}
+
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
 /// it is finished, and [`rename_flushed`] flushes the new name of every
 /// other rename.
@@ -1898,6 +1903,12 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
 /// volume's real cluster size, which reaches 2 MiB on NTFS and 32 MiB on
 /// exFAT, so nothing short of exFAT's largest is capped.
 pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
+
+/// Nothing: only APFS was seen to keep blocks past a large file's data
+/// (see `macos.rs`); the file systems here were not measured.
+pub fn large_file_slack(_dir: &Path) -> u64 {
+    0
+}
 
 /// The cluster size of the volume holding `dir`: a file of one byte that
 /// NTFS doesn't keep inside its file record takes this much. It is the

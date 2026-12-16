@@ -186,6 +186,19 @@ fn file_system_of(f: &File) -> io::Result<(String, bool)> {
     ))
 }
 
+/// What APFS may keep allocated past the data of a file larger than
+/// [`crate::fsutil::LARGE_FILE`], for the rest of a run: files of 256 MiB
+/// to 1 GiB written several at once kept up to 14.25 MiB each more than
+/// their size, in steps of 2 MiB, after `fsync`, `F_FULLFSYNC`, a rename and
+/// 20 s; files of 160 MiB or less never did. A file system that can't be
+/// asked is taken for APFS. HFS+ and the others were not measured.
+pub fn large_file_slack(dir: &Path) -> u64 {
+    match File::open(dir).and_then(|d| file_system_of(&d)) {
+        Ok((kind, _)) if kind != "apfs" => 0,
+        _ => 20 << 20,
+    }
+}
+
 /// Why pack does not remove files from the file system `dir` is on: one
 /// whose flush it cannot rely on, a network or FUSE mount, or one that
 /// cannot tell a changed file from an unchanged one, FAT and exFAT.
@@ -364,6 +377,16 @@ pub fn stage_file(file: &File, out: &Path) -> io::Result<()> {
 /// Stages a folder that holds new names of a batch; see [`stage`].
 pub fn stage_dir(dir: &Path, out: &Path) -> io::Result<()> {
     stage(&File::open(dir)?, out)
+}
+
+/// Whether a full flush (`File::sync_all`) of a file in the folder `dir`
+/// also does what [`sync_batch`] does for `out`: `dir` is on the same
+/// volume, one of [`flushes_together`], so that `F_FULLFSYNC` drains what
+/// was staged for `out` too. False when it can't be told.
+pub fn full_flush_covers(dir: &Path, out: &Path) -> bool {
+    File::open(dir)
+        .and_then(|d| staged_with(&d, out))
+        .unwrap_or(false)
 }
 
 /// Not needed here: each file and folder is flushed on its own, whatever

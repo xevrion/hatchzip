@@ -112,6 +112,41 @@ fn append_entry(
     tar.append_data(&mut header, path, bytes).unwrap();
 }
 
+#[test]
+fn reads_bsdtar_style_pax_attributes_with_newlines() {
+    let tmp = TempDir::new().unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    let payload = b"sample tar member\n";
+    let mut attribute = b"line one\nline two\n".to_vec();
+    attribute.extend(std::iter::repeat_n(b'x', 512));
+    tar.append_pax_extensions([
+        ("SCHILY.xattr.user.pax-test", attribute.as_slice()),
+        ("path", b"from-pax.txt".as_slice()),
+    ])
+    .unwrap();
+    append_entry(
+        &mut tar,
+        "header-name.txt",
+        tar::EntryType::Regular,
+        0o644,
+        1,
+        payload,
+    );
+    let bytes = tar.into_inner().unwrap();
+
+    let archive = tmp.path().join("named.tar");
+    fs::write(&archive, &bytes).unwrap();
+    assert_ok(&hatchzip(
+        &["check", archive.to_str().unwrap(), "--keep-free", "0"],
+        &[],
+    ));
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+
+    let out = tmp.path().join("out");
+    assert_ok(&pipe(&bytes, &out, &[], &[]));
+    assert_eq!(fs::read(out.join("from-pax.txt")).unwrap(), payload);
+}
+
 fn assert_folder_time(path: &Path, seconds: u64) {
     assert_eq!(
         fs::metadata(path).unwrap().modified().unwrap(),
