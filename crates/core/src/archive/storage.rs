@@ -1273,7 +1273,7 @@ impl Storage {
             let room = if i == last {
                 rest.len()
             } else {
-                ((p.start + p.len - at) as usize).min(rest.len())
+                (p.start + p.len - at).min(rest.len() as u64) as usize
             };
             let (now, later) = rest.split_at(room);
             self.write_part(i, at - p.start, now)

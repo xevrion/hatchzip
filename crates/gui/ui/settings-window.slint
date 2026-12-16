@@ -5,6 +5,26 @@ import { Theme, Line, VLine, PathBlock, PathLine } from "theme.slint";
 // name it and still follow a language change.
 export enum FileManager { explorer, finder, files }
 
+// The outcome of the last change to the saved passwords, worded here so it
+// follows the language.
+export enum PasswordNotice {
+    none,
+    saved,
+    already-saved,
+    removed,
+    not-saved,
+    cleared,
+    // The system's password store could not be opened.
+    unavailable,
+    // A Flatpak or snap without access to the Secret Service.
+    sandboxed,
+    // The store is locked, or the person said no to opening it.
+    denied,
+    damaged,
+    full,
+    too-long,
+}
+
 // One entry of the sidebar.
 component SectionItem inherits Rectangle {
     in property <string> text;
@@ -232,7 +252,7 @@ component ResetPrompt inherits Rectangle {
 // Every setting in one place. Changes apply and are saved at once, so there
 // is no Save button; the main window's own controls follow along.
 export component SettingsWindow inherits Window {
-    // 0 General, 1 Extraction, 2 Integration, 3 Advanced.
+    // 0 General, 1 Extraction, 2 Integration, 3 Passwords, 4 Advanced.
     in-out property <int> section: 0;
 
     // "Use the system language", then every language in its own script.
@@ -265,6 +285,15 @@ export component SettingsWindow inherits Window {
     in property <string> shell-notice;
     in property <bool> shell-notice-bad;
 
+    in-out property <bool> saved-passwords;
+    // How many are saved, once the store has been read.
+    in property <int> saved-count;
+    in property <bool> saved-count-known;
+    in property <PasswordNotice> password-notice;
+    // A change to the store is under way; the buttons wait for it.
+    in property <bool> passwords-busy;
+    property <string> password-text;
+
     // Empty when settings are kept in memory only, as in tests.
     in property <string> settings-path;
     property <bool> confirm-reset;
@@ -286,6 +315,10 @@ export component SettingsWindow inherits Window {
     callback browse-destination();
     callback choose-existing(int);
     callback shell-menu-toggled();
+    callback saved-passwords-toggled();
+    callback add-password(string);
+    callback remove-password(string);
+    callback clear-passwords();
     callback show-settings-file();
     callback reset();
     callback close-requested();
@@ -293,7 +326,7 @@ export component SettingsWindow inherits Window {
     function step-section(delta: int) {
         let next = root.section + delta;
         let skipped = (next == 2 && !root.shell-menu-available) ? next + delta : next;
-        root.section = max(0, min(3, skipped));
+        root.section = max(0, min(4, skipped));
     }
 
     title: @tr("Settings");
@@ -379,12 +412,22 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         SectionItem {
-                            text: @tr("Advanced");
+                            text: @tr("Passwords");
                             selected: root.section == 3;
                             focused: sidebar.has-focus && root.keyboard-nav;
                             clicked => {
                                 root.keyboard-nav = false;
                                 root.section = 3;
+                                sidebar.focus();
+                            }
+                        }
+                        SectionItem {
+                            text: @tr("Advanced");
+                            selected: root.section == 4;
+                            focused: sidebar.has-focus && root.keyboard-nav;
+                            clicked => {
+                                root.keyboard-nav = false;
+                                root.section = 4;
                                 sidebar.focus();
                             }
                         }
@@ -413,7 +456,7 @@ export component SettingsWindow inherits Window {
 
                     Text {
                         horizontal-alignment: Theme.text-lead;
-                        text: root.section == 0 ? @tr("General") : root.section == 1 ? @tr("Extraction") : root.section == 2 ? @tr("Integration") : @tr("Advanced");
+                        text: root.section == 0 ? @tr("General") : root.section == 1 ? @tr("Extraction") : root.section == 2 ? @tr("Integration") : root.section == 3 ? @tr("Passwords") : @tr("Advanced");
                         font-size: Theme.title-size;
                         font-weight: 600;
                     }
@@ -626,6 +669,89 @@ export component SettingsWindow inherits Window {
                     }
 
                     if root.section == 3: VerticalLayout {
+                        spacing: 20px;
+                        Field {
+                            note: @tr("When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file.");
+                            SwitchRow {
+                                text: @tr("Try saved passwords");
+                                checked <=> root.saved-passwords;
+                                toggled => {
+                                    root.saved-passwords-toggled();
+                                }
+                            }
+                        }
+                        if root.saved-passwords: Field {
+                            label: @tr("Saved passwords");
+                            note: root.saved-count-known ? @tr("{} password is saved." | "{} passwords are saved." % root.saved-count, root.saved-count) : "";
+                            FlexboxLayout {
+                                flex-direction: Theme.flow;
+                                flex-wrap: no-wrap;
+                                alignment: stretch;
+                                spacing: 8px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    input-type: password;
+                                    placeholder-text: @tr("Password");
+                                    accessible-label: @tr("Password");
+                                    text <=> root.password-text;
+                                    accepted(text) => {
+                                        if text != "" && !root.passwords-busy {
+                                            root.add-password(text);
+                                            root.password-text = "";
+                                        }
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Add");
+                                    enabled: root.password-text != "" && !root.passwords-busy;
+                                    clicked => {
+                                        root.add-password(root.password-text);
+                                        root.password-text = "";
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Remove");
+                                    enabled: root.password-text != "" && !root.passwords-busy;
+                                    clicked => {
+                                        root.remove-password(root.password-text);
+                                        root.password-text = "";
+                                    }
+                                }
+                            }
+                        }
+                        if root.saved-passwords: Field {
+                            note: @tr("Saved passwords are never shown. To remove one, type it and choose Remove.");
+                            HorizontalLayout {
+                                alignment: Theme.lead;
+                                Button {
+                                    text: @tr("Remove all saved passwords");
+                                    enabled: !root.passwords-busy && (!root.saved-count-known || root.saved-count > 0);
+                                    clicked => {
+                                        root.clear-passwords();
+                                    }
+                                }
+                            }
+                        }
+                        if root.password-notice != PasswordNotice.none: Text {
+                            horizontal-alignment: Theme.text-lead;
+                            text: root.password-notice == PasswordNotice.saved ? @tr("The password was saved.")
+                                : root.password-notice == PasswordNotice.already-saved ? @tr("That password was saved already. It is now tried first.")
+                                : root.password-notice == PasswordNotice.removed ? @tr("The password was removed.")
+                                : root.password-notice == PasswordNotice.not-saved ? @tr("That password is not among the saved ones.")
+                                : root.password-notice == PasswordNotice.cleared ? @tr("Every saved password was removed.")
+                                : root.password-notice == PasswordNotice.sandboxed ? @tr("This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service.")
+                                : root.password-notice == PasswordNotice.denied ? @tr("The system's password store is locked, or access to it was refused. Unlock it and try again.")
+                                : root.password-notice == PasswordNotice.damaged ? @tr("The saved password list cannot be read. Remove all saved passwords to start a new list.")
+                                : root.password-notice == PasswordNotice.full ? @tr("The list is full. Remove a password before adding another.")
+                                : root.password-notice == PasswordNotice.too-long ? @tr("That password is too long to save.")
+                                : @tr("The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet.");
+                            wrap: word-wrap;
+                            height: self.preferred-height;
+                            color: root.password-notice == PasswordNotice.saved || root.password-notice == PasswordNotice.already-saved || root.password-notice == PasswordNotice.removed || root.password-notice == PasswordNotice.cleared ? Palette.foreground : Theme.danger;
+                        }
+                    }
+
+                    if root.section == 4: VerticalLayout {
                         spacing: 20px;
                         Field {
                             label: @tr("Settings file");

@@ -1008,6 +1008,15 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
+/// The largest LZMA2 dictionary a resume point inside an xz block saves.
+/// The state is about that large, and checking it holds up to four copies
+/// in memory for a moment. A 32-bit build gets 16 MiB.
+pub const SNAPSHOT_DICT_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    64 << 20
+} else {
+    16 << 20
+};
+
 /// A batch's finished files are flushed together at its commit, on many
 /// threads, instead of one at a time as each is finished. Formats decoded
 /// on one thread (a compressed tar, a solid 7z block, RAR) otherwise wait
@@ -1028,6 +1037,11 @@ pub fn parallel_writers(_out: &Path) -> Option<usize> {
 /// file system it is on.
 pub fn mounts_below(_out: &Path) -> io::Result<Vec<std::path::PathBuf>> {
     Ok(Vec::new())
+}
+
+/// Never: [`sync_batch`] has nothing to drain here.
+pub fn full_flush_covers(_dir: &Path, _out: &Path) -> bool {
+    false
 }
 
 /// Nothing to do: every file is flushed, by [`super::flush_files`] or as
@@ -1729,6 +1743,28 @@ fn staged_target(part: &Path, text: &[u8]) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Credential Manager, where the saved password list is kept.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        windows_native_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+/// Credential Manager is open to every program the person runs, packaged
+/// or not.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    None
+}
+
+/// Kept on this computer only. The store's default, Enterprise, roams
+/// with a domain profile to every machine the person signs in to.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[("persistence", "Local")]
+}
+
 /// Makes a real link at `link` to the folder `target`, for tests, which
 /// fails without the rights [`create_symlink`] does without.
 #[cfg(test)]
@@ -1889,6 +1925,12 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
 /// volume's real cluster size, which reaches 2 MiB on NTFS and 32 MiB on
 /// exFAT, so nothing short of exFAT's largest is capped.
 pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
+
+/// Nothing: only APFS was seen to keep blocks past a large file's data
+/// (see `macos.rs`); the file systems here were not measured.
+pub fn large_file_slack(_dir: &Path) -> u64 {
+    0
+}
 
 /// The cluster size of the volume holding `dir`: a file of one byte that
 /// NTFS doesn't keep inside its file record takes this much. It is the

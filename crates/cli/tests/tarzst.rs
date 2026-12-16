@@ -73,6 +73,18 @@ fn single_frame(dir: &Path, files: &Files) -> PathBuf {
     path
 }
 
+/// One frame with a 128 KiB window, so points inside it come often: one
+/// after the window and a MiB more are out.
+fn single_frame_small_window(dir: &Path, files: &Files) -> PathBuf {
+    let path = dir.join("game.tar.zst");
+    let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    enc.window_log(17).unwrap();
+    enc.include_checksum(true).unwrap();
+    enc.write_all(&tar_bytes(files)).unwrap();
+    fs::write(&path, enc.finish().unwrap()).unwrap();
+    path
+}
+
 fn stream_env<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let mut env = vec![("HATCHZIP_STREAM_STEP", STEP)];
     env.extend_from_slice(extra);
@@ -155,7 +167,8 @@ fn real_pzstd_frames_extract() {
 fn check_json_reports_in_place_refusal() {
     let files = sample_files();
     let tmp = TempDir::new().unwrap();
-    let archive = single_frame(tmp.path(), &files);
+    let archive = tmp.path().join("game.tar.zst");
+    fs::write(&archive, zstd(&tar_bytes(&files), usize::MAX, false)).unwrap();
 
     let run = hatchzip(
         &[
@@ -189,22 +202,30 @@ fn check_json_reports_in_place_refusal() {
     assert!(refusal.contains("one zstd frame"), "{refusal}");
 }
 
+/// One frame, as the `zstd` CLI writes it, is freed from inside as it
+/// decodes, between its blocks, and extracts when kept. `check` says the
+/// space it needs in place is estimated.
 #[test]
-fn a_single_frame_is_refused_in_place_and_extracts_when_kept() {
-    let files = sample_files();
+fn a_single_frame_is_freed_from_inside_and_extracts_when_kept() {
+    let files = files();
     let tmp = TempDir::new().unwrap();
     let archive = single_frame(tmp.path(), &files);
     let original = fs::read(&archive).unwrap();
-    let out = tmp.path().join("out");
-    let refused = extract(&archive, &out, &[]);
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("one zstd frame"), "{stderr}");
-    assert!(stderr.contains("--keep-archive"), "{stderr}");
-    assert_eq!(fs::read(&archive).unwrap(), original);
-    assert!(!out.exists());
+    let check = hatchzip(
+        &["check", archive.to_str().unwrap(), "--keep-free", "0"],
+        &[],
+    );
+    assert_ok(&check);
+    let text = String::from_utf8_lossy(&check.stdout);
+    assert!(text.contains("required space is estimated"), "{text}");
+    let out = tmp.path().join("in-place");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
     assert_no_side_files(&archive);
 
+    fs::write(&archive, &original).unwrap();
+    let out = tmp.path().join("out");
     assert_ok(&hatchzip(
         &[
             "extract",
@@ -313,7 +334,7 @@ fn allocated(_path: &Path) -> Option<u64> {
     None
 }
 
-fn crash_at_every_point(files: &Files, afters: &[u32]) {
+fn crash_at_every_point(build: impl Fn(&Path) -> PathBuf, files: &Files, afters: &[u32]) {
     for point in [
         "stream-after-sync",
         "stream-after-journal",
@@ -321,7 +342,7 @@ fn crash_at_every_point(files: &Files, afters: &[u32]) {
     ] {
         for after in afters {
             let tmp = TempDir::new().unwrap();
-            let archive = build(tmp.path(), files);
+            let archive = build(tmp.path());
             let original = fs::read(&archive).unwrap();
             let out = tmp.path().join("out");
             let after_s = after.to_string();
@@ -347,7 +368,8 @@ fn crash_at_every_point(files: &Files, afters: &[u32]) {
 
 #[test]
 fn multi_frame_runs_survive_crashes() {
-    crash_at_every_point(&sample_files(), &[0, 1, 2]);
+    let files = sample_files();
+    crash_at_every_point(|d| build(d, &files), &files, &[0, 1, 2]);
 }
 
 /// `list` and `check` offer `restore` only while it can still give the
@@ -463,21 +485,21 @@ fn damage_is_refused_before_anything_is_touched() {
     }
 }
 
-/// A zstd file that is not a tar is the one file it holds. In one frame it
-/// frees nothing as it decodes, so it is refused in place and kept.
+/// A zstd file that is not a tar is the one file it holds, in place from
+/// inside its one frame, and when kept.
 #[test]
-fn a_plain_zstd_file_extracts_as_one_file_when_kept() {
+fn a_plain_zstd_file_extracts_as_one_file_in_place_and_when_kept() {
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("notes.zst");
     fs::write(&archive, zstd(b"not a tar archive\n", usize::MAX, true)).unwrap();
     let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("in-place");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("notes")).unwrap(), b"not a tar archive\n");
+    assert_consumed(&archive);
+
+    fs::write(&archive, &original).unwrap();
     let out = tmp.path().join("out");
-    let run = extract(&archive, &out, &[]);
-    assert!(!run.status.success());
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(stderr.contains("--keep-archive"), "{stderr}");
-    assert_eq!(fs::read(&archive).unwrap(), original);
-    assert!(!out.exists());
 
     assert_ok(&hatchzip(
         &[
@@ -866,4 +888,207 @@ fn a_tar_zst_point_inside_a_dragged_writers_file_claims_only_what_is_written() {
         assert_consumed(&archive);
     }
     assert!(inside >= 3, "only {inside} points fell inside {HUGE}");
+}
+
+/// One frame holding the whole tar. Points are taken between its blocks,
+/// with the decoder state in a snapshot file, so a crash at any step
+/// resumes from inside the frame.
+#[test]
+fn a_single_frame_tar_zst_is_freed_from_inside_and_survives_crashes() {
+    let files = files();
+    crash_at_every_point(|d| single_frame_small_window(d, &files), &files, &[0, 2, 4]);
+    // Saving the state comes before the steps every point has: a crash
+    // there leaves the point before in force, with its own snapshot file.
+    for after in [0u32, 2] {
+        let tmp = TempDir::new().unwrap();
+        let archive = single_frame_small_window(tmp.path(), &files);
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let what = format!("stream-after-state#{after}");
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[
+                ("HATCHZIP_CRASH_AT", "stream-after-state"),
+                ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+            ]),
+        );
+        assert!(!crashed.status.success(), "{what}");
+        check_crashed(&archive, &original, false, &what);
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+        assert_no_side_files(&archive);
+    }
+}
+
+/// A point inside the frame is journaled at version 17 with the snapshot
+/// file that holds its decoder state and the frame's XXH64 so far. Without
+/// that file, or with it changed or cut short, a resume is refused before
+/// anything is touched, and with it put back it goes on.
+#[test]
+fn a_missing_or_changed_snapshot_file_stops_the_resume_unchanged() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_frame_small_window(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+    let j = journal(&archive);
+    assert_eq!(j["version"], 17, "{j}");
+    let inside = &j["resume"]["stream"]["inside"];
+    assert!(
+        inside["xxh64"].as_str().is_some_and(|h| !h.is_empty()),
+        "{j}"
+    );
+    let slot = inside["slot"].as_u64().expect("a point inside the frame") as usize;
+    let state = state_files(&archive)[slot].clone();
+    let saved = fs::read(&state).unwrap();
+    assert_eq!(saved.len() as u64, inside["len"].as_u64().unwrap());
+
+    let unchanged = |what: &str| {
+        let before = (fs::read(&archive).unwrap(), journal(&archive));
+        let run = extract(&archive, &out, &stream_env(&[]));
+        assert!(!run.status.success(), "{what}");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            stderr.contains(&*state.to_string_lossy()),
+            "{what}: {stderr}"
+        );
+        assert!(stderr.contains("nothing was modified"), "{what}: {stderr}");
+        assert!(
+            before == (fs::read(&archive).unwrap(), journal(&archive)),
+            "{what}"
+        );
+    };
+    let mut changed = saved.clone();
+    changed[saved.len() / 2] ^= 1;
+    fs::write(&state, &changed).unwrap();
+    unchanged("changed");
+    fs::write(&state, &saved[..saved.len() - 1]).unwrap();
+    unchanged("cut short");
+    fs::remove_file(&state).unwrap();
+    unchanged("missing");
+    // Restore never decodes from the point, so it does not need the file:
+    // it refuses a partly freed tar.zst for its own reason.
+    let run = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("cannot be restored"), "{stderr}");
+    assert!(!stderr.contains(&*state.to_string_lossy()), "{stderr}");
+
+    fs::write(&state, &saved).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+}
+
+/// Kept whole, a one-frame archive frees nothing, so it decodes with
+/// libzstd, takes no point inside its frame and writes no state file.
+#[test]
+fn a_kept_single_frame_tar_zst_writes_no_state() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_frame_small_window(tmp.path(), &files);
+    let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let a = archive.to_str().unwrap();
+    let o = out.to_str().unwrap();
+    let args = ["extract", a, "-o", o, "--keep-archive", "--yes"];
+    let run = hatchzip(
+        &args,
+        &stream_env(&[("HATCHZIP_CRASH_AT", "stream-after-state")]),
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert_eq!(fs::read(&archive).unwrap(), original);
+    assert_no_side_files(&archive);
+}
+
+/// A snapshot that reads back differently from what was written is never
+/// journaled: no point is taken inside the frame, and the run goes on to
+/// the end, freeing nothing more.
+#[test]
+fn a_snapshot_that_fails_its_check_is_never_trusted_and_the_run_goes_on() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_frame_small_window(tmp.path(), &files);
+    let out = tmp.path().join("out");
+    let run = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_SPOIL_STATE", "1"),
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+        ]),
+    );
+    assert_ok(&run);
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+}
+
+/// A link planted where a snapshot file goes is replaced by the file, never
+/// written through.
+#[cfg(unix)]
+#[test]
+fn a_link_at_a_snapshot_file_name_is_not_written_through() {
+    let files = files();
+    let tmp = TempDir::new().unwrap();
+    let archive = single_frame_small_window(tmp.path(), &files);
+    let victim = tmp.path().join("victim.txt");
+    fs::write(&victim, b"keep me").unwrap();
+    for state in state_files(&archive) {
+        std::os::unix::fs::symlink(&victim, &state).unwrap();
+    }
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "2"),
+        ]),
+    );
+    assert!(!crashed.status.success());
+    assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_eq!(fs::read(&victim).unwrap(), b"keep me");
+    assert_no_side_files(&archive);
+}
+
+/// The real one-frame fixture, as the `zstd` CLI wrote it, extracts in
+/// place. One written with `--long=27` names a 128 MiB window, over what a
+/// point inside the frame may hold, and is refused in place saying so.
+#[test]
+fn real_one_frame_extracts_in_place_and_a_long_window_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_fixture(tmp.path(), "zst-one.tar.zst");
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert!(out.join("game/README.txt").is_file());
+    assert_consumed(&archive);
+    assert_no_side_files(&archive);
+
+    let archive = copy_fixture(tmp.path(), "zst-long27.tar.zst");
+    let original = fs::read(&archive).unwrap();
+    let run = extract(&archive, &tmp.path().join("long"), &[]);
+    assert!(!run.status.success());
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stderr.contains("window (zstd --long), which needs too much room to resume"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--keep-archive"), "{stderr}");
+    assert_eq!(fs::read(&archive).unwrap(), original);
+    assert_no_side_files(&archive);
 }

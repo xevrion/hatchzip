@@ -488,6 +488,9 @@ fn restore_loaded(
     fsutil::sync_dir(paths.journal.parent().unwrap_or(Path::new(".")))?;
     remove(&paths.tail)?;
     remove(&paths.folders)?;
+    for state in &paths.state {
+        remove(state)?;
+    }
     if let Some(identity) = &paths.identity {
         remove(identity)?;
     }

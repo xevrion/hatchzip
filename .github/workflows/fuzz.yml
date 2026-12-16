@@ -41,7 +41,7 @@ jobs:
       # A finding in one format says nothing about the others.
       fail-fast: false
       matrix:
-        target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, sniff, names, journal, lzma2_restore]
+        target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, sniff, names, journal, lzma2_restore, zstd_restore]
         include:
           # UnRAR's C++ source, built with `--features rar`. clang compiles
           # it with AddressSanitizer and libFuzzer's coverage hooks, so a

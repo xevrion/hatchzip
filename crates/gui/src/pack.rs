@@ -227,7 +227,11 @@ pub struct Counters {
 }
 
 /// Asks for the password of the pack into `archive` until `check` takes
-/// one, or the person gives up. Runs on a worker thread.
+/// one, or the person gives up: saved passwords first when Settings turns
+/// them on, as an extraction does, then the prompt. Each is checked in
+/// every form it may have been encrypted with, as a typed one is, and one
+/// typed with "Remember this password" is saved once it is proven. Runs on
+/// a worker thread.
 fn ask_password(
     archive: &Path,
     check: impl Fn(&Password) -> Result<()>,
@@ -236,9 +240,10 @@ fn ask_password(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let mut asker = crate::password::Asker::new(&name);
     let mut wrong = false;
     loop {
-        let Some(typed) = crate::password::ask(&name, wrong) else {
+        let Some(typed) = asker.ask(wrong) else {
             return Ok(None);
         };
         let Ok(password) = Password::new(&typed) else {
@@ -246,7 +251,10 @@ fn ask_password(
             continue;
         };
         match check(&password) {
-            Ok(()) => return Ok(Some(password)),
+            Ok(()) => {
+                asker.proven(&typed);
+                return Ok(Some(password));
+            }
             Err(e) if e.is::<WrongPassword>() => wrong = true,
             Err(e) => return Err(e),
         }

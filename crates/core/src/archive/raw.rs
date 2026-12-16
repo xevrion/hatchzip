@@ -289,6 +289,10 @@ impl<F: Feed> RawStream<F> {
     pub(super) fn point_byte(&self) -> Option<u64> {
         self.feed.point_byte()
     }
+
+    pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
+        self.feed.keep_state(keep)
+    }
 }
 
 /// What a walk parses its decoded stream as: a tar, or one file.
@@ -323,6 +327,14 @@ impl<F: Feed> Body<F> {
         match self {
             Body::Tar(t) => t.point_byte(),
             Body::Raw(r) => r.point_byte(),
+        }
+    }
+
+    /// See [`super::SolidWalker::keep_state`].
+    pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
+        match self {
+            Body::Tar(t) => t.keep_state(keep),
+            Body::Raw(r) => r.keep_state(keep),
         }
     }
 }

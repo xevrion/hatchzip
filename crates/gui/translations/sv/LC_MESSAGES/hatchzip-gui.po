@@ -977,3 +977,68 @@ msgstr "Lösenorden stämmer inte överens."
 
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "Varje fil krypteras med AES-256, som 7-Zip och WinZip kan öppna. Namnen på filer och mappar går fortfarande att läsa. Lösenordet sparas ingenstans, och utan det går filerna inte att öppna."
+
+msgid "Remember this password"
+msgstr "Kom ihåg lösenordet"
+
+msgid "Passwords"
+msgstr "Lösenord"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "När ett arkiv kräver lösenord provas de sparade lösenorden först. Vart och ett kontrolleras mot en krypterad fil innan något packas upp eller tas bort. De sparas i systemets lösenordslager, aldrig i inställningsfilen."
+
+msgid "Try saved passwords"
+msgstr "Prova sparade lösenord"
+
+msgid "Saved passwords"
+msgstr "Sparade lösenord"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "{} lösenord är sparat."
+msgstr[1] "{} lösenord är sparade."
+
+msgid "Add"
+msgstr "Lägg till"
+
+msgid "Remove"
+msgstr "Ta bort"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Sparade lösenord visas aldrig. Skriv in ett lösenord och välj Ta bort för att ta bort det."
+
+msgid "Remove all saved passwords"
+msgstr "Ta bort alla sparade lösenord"
+
+msgid "The password was saved."
+msgstr "Lösenordet sparades."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Lösenordet var redan sparat. Nu provas det först."
+
+msgid "The password was removed."
+msgstr "Lösenordet togs bort."
+
+msgid "That password is not among the saved ones."
+msgstr "Lösenordet finns inte bland de sparade."
+
+msgid "Every saved password was removed."
+msgstr "Alla sparade lösenord togs bort."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Det här paketet når inte systemets lösenordslager, så sparade lösenord är inte tillgängliga. Installera HatchZip från versionssidan, eller ge paketet åtkomst till Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "Systemets lösenordslager är låst, eller så nekades åtkomst. Lås upp det och försök igen."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "Listan med sparade lösenord kan inte läsas. Ta bort alla sparade lösenord för att börja på en ny lista."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "Listan är full. Ta bort ett lösenord innan du lägger till ett nytt."
+
+msgid "That password is too long to save."
+msgstr "Lösenordet är för långt för att sparas."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "Systemets lösenordslager kunde inte öppnas. På Linux kräver sparade lösenord en Secret Service som GNOME Keyring eller KWallet."

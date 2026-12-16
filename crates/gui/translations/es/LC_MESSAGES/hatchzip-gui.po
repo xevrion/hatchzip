@@ -977,3 +977,68 @@ msgstr "Las contraseñas no coinciden."
 
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "Cada fichero se cifra con AES-256, que abren 7-Zip y WinZip. Los nombres de ficheros y carpetas siguen siendo legibles. La contraseña no se guarda en ningún sitio y, sin ella, los ficheros no se pueden abrir."
+
+msgid "Remember this password"
+msgstr "Recordar esta contraseña"
+
+msgid "Passwords"
+msgstr "Contraseñas"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "Cuando un archivo necesita contraseña, primero se prueban las contraseñas guardadas. Cada una se comprueba con un fichero cifrado antes de extraer o eliminar nada. Se guardan en el almacén de contraseñas del sistema, nunca en el fichero de ajustes."
+
+msgid "Try saved passwords"
+msgstr "Probar las contraseñas guardadas"
+
+msgid "Saved passwords"
+msgstr "Contraseñas guardadas"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "Hay {} contraseña guardada."
+msgstr[1] "Hay {} contraseñas guardadas."
+
+msgid "Add"
+msgstr "Añadir"
+
+msgid "Remove"
+msgstr "Quitar"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Las contraseñas guardadas nunca se muestran. Para quitar una, escríbela y elige Quitar."
+
+msgid "Remove all saved passwords"
+msgstr "Quitar todas las contraseñas guardadas"
+
+msgid "The password was saved."
+msgstr "Se guardó la contraseña."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Esa contraseña ya estaba guardada. Ahora se prueba primero."
+
+msgid "The password was removed."
+msgstr "Se quitó la contraseña."
+
+msgid "That password is not among the saved ones."
+msgstr "Esa contraseña no está entre las guardadas."
+
+msgid "Every saved password was removed."
+msgstr "Se quitaron todas las contraseñas guardadas."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Este paquete no puede acceder al almacén de contraseñas del sistema, así que las contraseñas guardadas no están disponibles. Instala HatchZip desde la página de versiones o da al paquete acceso al Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "El almacén de contraseñas del sistema está bloqueado o se denegó el acceso. Desbloquéalo y vuelve a intentarlo."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "No se puede leer la lista de contraseñas guardadas. Quita todas las contraseñas guardadas para empezar una lista nueva."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "La lista está llena. Quita una contraseña antes de añadir otra."
+
+msgid "That password is too long to save."
+msgstr "Esa contraseña es demasiado larga para guardarla."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "No se pudo abrir el almacén de contraseñas del sistema. En Linux, las contraseñas guardadas necesitan un Secret Service como GNOME Keyring o KWallet."

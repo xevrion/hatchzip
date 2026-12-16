@@ -185,6 +185,11 @@ pub const SYNC_EACH_FILE: bool = true;
 /// an 8 MiB dictionary each), the one being handed out included.
 pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
 
+/// The largest LZMA2 dictionary a resume point inside an xz block saves:
+/// checking a saved state holds up to four copies of it in memory for a
+/// moment, about 64 MiB at this size, where a desktop allows 64 MiB each.
+pub const SNAPSHOT_DICT_MAX: u32 = 16 << 20;
+
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -247,6 +252,25 @@ pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
         0 => Ok(()),
         e => Err(io::Error::from_raw_os_error(e)),
     }
+}
+
+/// Android keeps no saved password list; the app has its own prompt.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    Err(keyring_core::Error::NotSupportedByStore(
+        "Android has no saved password list".into(),
+    ))
+}
+
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    None
+}
+
+/// The store takes no settings for its items here.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[]
 }
 
 #[cfg(test)]

@@ -427,7 +427,11 @@ impl Runner {
             .map_or_else(String::new, |t| t.name().to_string());
         std::thread::spawn(move || {
             before(&counters);
+            let asker = std::cell::RefCell::new(password::Asker::new(&name));
             let send = |u: Update| {
+                if let Update::Unlocked(p) = &u {
+                    asker.borrow_mut().proven(p);
+                }
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(r) = RUNNER.with(|r| r.borrow().clone()) {
                         r.on_update(u);
@@ -438,7 +442,7 @@ impl Runner {
                 &request,
                 &counters,
                 &send,
-                &mut |wrong| password::ask(&name, wrong),
+                &mut |wrong| asker.borrow_mut().ask(wrong),
                 &mut replace::ask,
             );
         });

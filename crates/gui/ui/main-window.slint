@@ -392,6 +392,11 @@ export component MainWindow inherits Window {
     // the run began.
     in-out property <int> names-index: -1;
     in property <bool> names-locked;
+    // Make room for the encoding row without clipping a three-line space
+    // warning. Grow the four margins and three footer gaps back together
+    // as the window gets taller, so the list never shrinks on resize.
+    private property <length> vertical-gap: root.names-index < 0 ? Theme.gutter
+        : 5px + max(0px, root.height - root.min-height) / 7;
     // The descriptive part is translated; the code page names are what
     // people search for, so they stay as they are.
     out property <[string]> name-encodings: [
@@ -411,6 +416,7 @@ export component MainWindow inherits Window {
     in property <bool> can-open: true;
     in property <bool> password-shown;
     in property <bool> password-wrong;
+    in property <bool> password-can-remember;
     in property <string> password-name;
     in property <bool> replace-shown;
     in property <string> replace-text;
@@ -456,7 +462,7 @@ export component MainWindow inherits Window {
     callback extract-selected();
     callback open-entry(int);
     callback names-chosen(int);
-    callback password-ok(string);
+    callback password-ok(string, bool);
     callback password-cancel();
     callback replace-answer(int, bool);
     callback replace-cancel();
@@ -789,8 +795,8 @@ export component MainWindow inherits Window {
             GridLayout {
                 padding-left: Theme.rtl ? 12px : Theme.gutter;
                 padding-right: Theme.rtl ? Theme.gutter : 12px;
-                padding-top: 14px;
-                padding-bottom: 12px;
+                padding-top: min(root.vertical-gap, 14px);
+                padding-bottom: min(root.vertical-gap, 12px);
                 spacing: 12px;
                 VerticalLayout {
                     row: 0;
@@ -935,8 +941,9 @@ export component MainWindow inherits Window {
             // the whole space panel above it.
             if root.task.phase == Phase.idle: VerticalLayout {
                 padding: Theme.gutter;
-                padding-top: 12px;
-                spacing: 8px;
+                padding-top: min(root.vertical-gap, 12px);
+                padding-bottom: min(root.vertical-gap, Theme.gutter);
+                spacing: min(root.vertical-gap, 8px);
 
                 if root.mode == Mode.resume || root.mode == Mode.orphan: Text {
                     horizontal-alignment: Theme.text-lead;
@@ -1341,8 +1348,9 @@ export component MainWindow inherits Window {
     if root.password-shown: PasswordPrompt {
         name: root.password-name;
         wrong: root.password-wrong;
-        ok(text) => {
-            root.password-ok(text);
+        can-remember: root.password-can-remember;
+        ok(text, remember) => {
+            root.password-ok(text, remember);
         }
         cancel => {
             root.password-cancel();

@@ -170,15 +170,19 @@ jobs:
       - if: needs.changes.outputs.core == 'true'
         run: cargo clippy -p hatchzip-core --no-default-features --all-targets --locked -- -D warnings
       # The core as `cargo install` builds it, which ignores [patch.crates-io]:
-      # against crates.io's lzma-rust2, with the snapshot code left out
-      # (crates/core/build.rs) and a one-block .tar.xz refused in place.
-      # Last, since it drops the patch entry and so changes the lock.
+      # against crates.io's lzma-rust2 and ruzstd, with the snapshot code left
+      # out (crates/core/build.rs) and a one-block .tar.xz and a one-frame
+      # .tar.zst refused in place. Each patch line is deleted on its own and
+      # checked gone; UnRAR's stays. Last, since it changes the lock.
       - if: needs.changes.outputs.core == 'true'
         run: |
           sed -i '/^lzma-rust2 = { path = "vendor\/lzma-rust2" }$/d' Cargo.toml
+          sed -i '/^ruzstd = { path = "vendor\/ruzstd" }$/d' Cargo.toml
           ! grep -q 'vendor/lzma-rust2" }' Cargo.toml
+          ! grep -q 'vendor/ruzstd" }' Cargo.toml
+          grep -q '^unrar-ng-sys = { path = "vendor/unrar-ng-sys" }$' Cargo.toml
           cargo clippy -p hatchzip-core --all-targets -- -D warnings
-          cargo test -p hatchzip-core --lib tarxz::
+          cargo test -p hatchzip-core --lib -- tarxz:: tarzst::
 
   # Truncation, free space checks and file renames all behave differently per
   # OS and filesystem, so main runs the tests on all three; a pull request
@@ -307,7 +311,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           arguments: ${{ matrix.arguments }}
           command-arguments: --hide-inclusion-graph

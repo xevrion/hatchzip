@@ -904,7 +904,10 @@ fn needed(archive: &Path, env: &[(&str, &str)]) -> (f64, String) {
 
 #[test]
 fn the_space_check_for_a_tar_gz_counts_freeing_only_where_it_works() {
-    let files = files();
+    let mut files = files();
+    // Leave enough reclaimable data for the saving to exceed the room
+    // reserved by the runtime guard, even with large punch margins.
+    files.insert("photo.raw".into(), noise(8 * 1024 * 1024, 73));
     let tmp = TempDir::new().unwrap();
     let archive = build(tmp.path(), &files);
     let total: u64 = files.values().map(|d| d.len() as u64).sum();
@@ -925,6 +928,54 @@ fn the_space_check_for_a_tar_gz_counts_freeing_only_where_it_works() {
         streaming + saving < whole,
         "with punching it should need less than {whole}, not {streaming}"
     );
+}
+
+/// Use a dedicated hole-punching test volume: another writer moving its
+/// available space between the plan and extraction would spoil the boundary.
+#[test]
+#[ignore = "set HATCHZIP_EXACT_SPACE_VOLUME to an isolated hole-punching test volume"]
+fn extracts_a_tar_gz_with_exactly_the_planned_space() {
+    let volume = std::env::var_os("HATCHZIP_EXACT_SPACE_VOLUME").unwrap();
+    let tmp = TempDir::new_in(volume).unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let files = Files::from([("sample.txt".into(), b"sample data ".repeat(1 << 20))]);
+    let archive = tmp.path().join("sample.tar.gz");
+    fs::write(&archive, gzip(&tar_bytes(&files), &[], 1)).unwrap();
+    let a = archive.to_str().unwrap();
+    let o = out.to_str().unwrap();
+    let env = stream_env(&[]);
+    let check = |reserve: &str| {
+        let run = hatchzip(
+            &["check", a, "-o", o, "--keep-free", reserve, "--json"],
+            &env,
+        );
+        assert_ok(&run);
+        let text: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        text["archives"][0]["space_plan"].clone()
+    };
+    let needed = check("0")["needed_bytes"].as_u64().unwrap();
+    let reserve = fs4::available_space(&out)
+        .unwrap()
+        .checked_sub(needed)
+        .expect("the test volume must have at least the planned space")
+        .to_string();
+    let plan = check(&reserve);
+    assert_eq!(plan["fits_in_place"], true);
+    assert_eq!(
+        plan["available_bytes"].as_u64().unwrap() - plan["reserved_bytes"].as_u64().unwrap(),
+        needed
+    );
+
+    assert_ok(&hatchzip(
+        &["extract", a, "-o", o, "--keep-free", &reserve, "--yes"],
+        &env,
+    ));
+    assert_eq!(
+        fs::read(out.join("sample.txt")).unwrap(),
+        files["sample.txt"]
+    );
+    assert_consumed(&archive);
 }
 
 /// On a filesystem that can't punch holes, the archive stays whole until

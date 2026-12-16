@@ -416,7 +416,11 @@ impl Format for Zip {
         if let (Some(passwords), Some(&known)) = (&mut passwords, self.known.get()) {
             passwords.swap(0, known);
         }
-        Ok(Box::new(ZipWorker { zip, passwords }))
+        Ok(Box::new(ZipWorker {
+            source: self,
+            zip,
+            passwords,
+        }))
     }
 
     fn settle_password(&self, unit: &Unit, limit: u64) {
@@ -536,17 +540,68 @@ const WINDOWS_ANSI_PAGES: [&encoding_rs::Encoding; 14] = [
     encoding_rs::EUC_KR,
 ];
 
-struct ZipWorker {
+struct ZipWorker<'a> {
+    source: &'a Zip,
     zip: ZipArchive<Reader>,
     /// What the password may be in bytes, the one known to be right first.
     passwords: Option<Vec<Vec<u8>>>,
 }
 
-impl Worker for ZipWorker {
+/// Limit read-ahead below the buffer. Even a discarded read beyond the
+/// entry would count towards progress and could consume a neighbour's fault.
+struct EntryReader<R> {
+    inner: R,
+    end: u64,
+}
+
+impl<R: Read + Seek> Read for EntryReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.end.saturating_sub(self.inner.stream_position()?);
+        let n = left.min(buf.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        self.inner.read(&mut buf[..n])
+    }
+}
+
+impl<R: Seek> Seek for EntryReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl Worker for ZipWorker<'_> {
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
         // The zip crate checks the CRC as the stream ends, so corruption
         // surfaces as a read error inside the sink.
         if !unit.encrypted {
+            // Stored entries already read directly into the sink's buffer.
+            // A seek past a short entry would discard most read-ahead.
+            let entry = self.source.meta.entry(unit.key)?;
+            if entry.compressed_size() >= 512 * 1024
+                && entry.compression() != CompressionMethod::Stored
+            {
+                // Locate the payload using the unbuffered reader first.
+                let end = self
+                    .zip
+                    .by_index_raw(unit.key)?
+                    .data_start()
+                    .and_then(|start| start.checked_add(entry.compressed_size()))
+                    .context("cannot locate the end of the ZIP entry")?;
+                let reader = EntryReader {
+                    inner: self.source.storage.reader(None),
+                    end,
+                };
+                let reader = BufReader::with_capacity(256 * 1024, reader);
+                // Safety: the same storage and metadata as the worker's
+                // direct reader. Only this entry is opened through it.
+                let mut zip = unsafe {
+                    ZipArchive::unsafe_new_with_metadata(reader, self.source.meta.clone())
+                };
+                let mut data = zip.by_index(unit.key)?;
+                return sink.item(&unit.items[0], &mut data);
+            }
             let mut data = self.zip.by_index(unit.key)?;
             return sink.item(&unit.items[0], &mut data);
         }
@@ -1977,6 +2032,26 @@ mod tests {
         assert_eq!(format.known.get(), None);
         let err = contents(&format, &unit).unwrap_err();
         assert!(err.is::<WrongPassword>(), "{err:#}");
+    }
+
+    #[test]
+    fn buffered_fills_stop_before_the_next_entry() {
+        let mut r = BufReader::with_capacity(
+            256 * 1024,
+            EntryReader {
+                inner: Cursor::new(b"headerpayloadnext"),
+                end: 13,
+            },
+        );
+        r.seek(SeekFrom::Start(6)).unwrap();
+        let mut byte = [0];
+        r.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'p']);
+        assert_eq!(r.get_ref().inner.position(), 13);
+        let mut rest = Vec::new();
+        r.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"ayload");
+        assert_eq!(r.get_ref().inner.position(), 13);
     }
 
     #[test]

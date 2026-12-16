@@ -554,6 +554,7 @@ fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) ->
                 // the chunks behind it go with the task.
                 drop(chunk);
                 if let Err(e) = written {
+                    drop(file);
                     return Ended::Failed(lost(e.into()));
                 }
                 on_bytes(len);
