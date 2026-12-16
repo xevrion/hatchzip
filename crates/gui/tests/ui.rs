@@ -2748,7 +2748,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
             wait_until("the encrypted RAR password prompt", move || {
                 weak.unwrap().get_password_shown()
             });
-            ui.invoke_password_ok("secret".into());
+            ui.invoke_password_ok("secret".into(), false);
         }
     };
     main_window::answer_part_picker(|_| None);
@@ -2931,7 +2931,7 @@ fn rar_volume_flow(scheme: ColorScheme, tag: &str) {
         wait_until("the RAR resume password prompt", move || {
             weak.unwrap().get_password_shown()
         });
-        ui.invoke_password_ok("secret".into());
+        ui.invoke_password_ok("secret".into(), false);
     }
     let weak = ui.as_weak();
     wait_until("the split RAR resume plan", move || {
