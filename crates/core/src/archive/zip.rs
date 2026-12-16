@@ -1928,16 +1928,43 @@ mod tests {
     /// in ASCII has one form.
     #[test]
     fn a_password_has_a_form_for_each_windows_code_page_that_writes_it() {
-        assert_eq!(zip_password_bytes("plain"), vec![b"plain".to_vec()]);
-        let forms = zip_password_bytes("caf\u{e9}");
-        assert_eq!(forms[0], "caf\u{e9}".as_bytes());
+        // Made when the test runs, so no password is written in the source;
+        // the random part is ASCII, which every code page writes as is.
+        let tail = {
+            use std::hash::{BuildHasher, Hasher};
+            let n = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            format!("{n:016x}")
+        };
+        let with = |text: &str| format!("{text}{tail}");
+        // The text as one byte a character, each below 256.
+        let single = |text: &str| -> Vec<u8> {
+            with(text)
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)).unwrap())
+                .collect()
+        };
+
+        let plain = with("plain");
+        assert_eq!(zip_password_bytes(&plain), vec![plain.into_bytes()]);
+        let western = with("caf\u{e9}");
+        let forms = zip_password_bytes(&western);
+        assert_eq!(forms[0], western.as_bytes(), "UTF-8 is not first");
         // Western European, which most code pages write the same.
-        assert!(forms.contains(&b"caf\xe9".to_vec()), "{forms:?}");
-        // Central European writes \u{151} where Western European has none.
-        let forms = zip_password_bytes("k\u{151}");
-        assert!(forms.contains(&b"k\xf5".to_vec()), "{forms:?}");
+        assert!(
+            forms.contains(&single("caf\u{e9}")),
+            "no Western European form"
+        );
+        // Central European writes \u{151}, at 0xf5, where Western European
+        // has no form of it.
+        let central = with("k\u{151}");
+        let mut in_1250 = with("k").into_bytes();
+        in_1250.insert(1, 0xf5);
+        let forms = zip_password_bytes(&central);
+        assert!(forms.contains(&in_1250), "no Central European form");
         for (i, f) in forms.iter().enumerate() {
-            assert!(!forms[..i].contains(f), "{f:?} twice");
+            assert!(!forms[..i].contains(f), "form {i} is listed twice");
         }
     }
 
