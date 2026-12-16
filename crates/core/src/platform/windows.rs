@@ -2,6 +2,32 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path};
 
+/// Ask NTFS to allocate through the next verified point. Growing the file
+/// by writes alone can reserve space far past that point. Never shorten
+/// the file, and leave the ordinary write checks in force if this fails.
+pub(crate) fn reserve_segment(file: &File, end: u64) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ALLOCATION_INFO, FileAllocationInfo, SetFileInformationByHandle,
+    };
+    if end > i64::MAX as u64 || !file.metadata().is_ok_and(|m| m.len() <= end) {
+        return;
+    }
+    let info = FILE_ALLOCATION_INFO {
+        AllocationSize: end as i64,
+    };
+    // SAFETY: the writable handle and the sized allocation structure are
+    // both live throughout the synchronous call.
+    unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileAllocationInfo,
+            std::ptr::from_ref(&info).cast(),
+            size_of::<FILE_ALLOCATION_INFO>() as u32,
+        );
+    }
+}
+
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_DELETE: u32 = 0x4;
 const ERROR_SHARING_VIOLATION: i32 = 32;

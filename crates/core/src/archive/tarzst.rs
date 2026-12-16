@@ -809,6 +809,7 @@ impl Feed for ZstdFeed {
             // Frame starts are whole bytes.
             bit: f.start * 8,
             crc: 0,
+            zstd: None,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::Zstd,
                 member_start: false,

@@ -204,6 +204,115 @@ fn crash_inside_the_entry(
     }
 }
 
+fn zstd_files() -> Files {
+    let mut bytes = noise(12 * 1024 * 1024, 9);
+    // Force compressed blocks with matches, not just a frame of raw data.
+    for chunk in bytes.chunks_exact_mut(1024) {
+        chunk[920..].fill(0);
+    }
+    [(HUGE.to_owned(), bytes)].into_iter().collect()
+}
+
+#[test]
+fn zstd_resumes_at_every_step_of_a_point_in_one_frame() {
+    let files = zstd_files();
+    for point in [
+        "stream-before-sync",
+        "stream-after-sync",
+        "stream-before-journal",
+        "stream-after-journal",
+        "stream-before-punch",
+        "stream-after-punch",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = build_zip(tmp.path(), &files, CompressionMethod::Zstd);
+        let original = fs::read(&archive).unwrap();
+        let end = data_end(&archive);
+        let out = tmp.path().join("out");
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[("HATCHZIP_CRASH_AT", point), ("HATCHZIP_CRASH_AFTER", "1")]),
+        );
+        assert!(!crashed.status.success(), "{point}");
+        let cut = check_stopped(&archive, &original, end, point).unwrap();
+        let saved = journal(&archive);
+        assert_eq!(saved["version"], 19);
+        assert!(
+            saved["resume"]["zstd"]["seed"]
+                .as_array()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(cut < end);
+        let now = fs::read(&archive).unwrap();
+        assert!(now[..cut as usize] != original[..cut as usize]);
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        assert_tree(&out, &files);
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn zstd_refuses_a_changed_point_before_punching_again() {
+    let files = zstd_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &files, CompressionMethod::Zstd);
+    let out = tmp.path().join("out");
+    let path = &side_files(&archive)[0];
+    for _ in 0..2 {
+        let crashed = extract(
+            &archive,
+            &out,
+            &stream_env(&[("HATCHZIP_CRASH_AT", "stream-after-punch")]),
+        );
+        assert!(!crashed.status.success());
+        let original = journal(&archive);
+        let before = fs::read(&archive).unwrap();
+        for field in [
+            "/version",
+            "/resume/bit",
+            "/resume/zstd/seal/0",
+            "/resume/zstd/seed/0/0",
+        ] {
+            let mut changed = original.clone();
+            let value = changed.pointer_mut(field).unwrap();
+            *value = (value.as_u64().unwrap() ^ 1).into();
+            fs::write(path, serde_json::to_vec(&changed).unwrap()).unwrap();
+            let stopped = extract(&archive, &out, &stream_env(&[]));
+            assert!(!stopped.status.success() && !aborted(&stopped), "{field}");
+            assert!(fs::read(&archive).unwrap() == before);
+        }
+        fs::write(path, serde_json::to_vec(&original).unwrap()).unwrap();
+    }
+    assert_ok(&extract(
+        &archive,
+        &out,
+        &stream_env(&[("HATCHZIP_NO_PUNCH", "1")]),
+    ));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+#[test]
+fn zstd_only_counts_verified_savings_on_a_punching_volume() {
+    let files = zstd_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &files, CompressionMethod::Zstd);
+    let original = fs::read(&archive).unwrap();
+    let whole = needed(&archive, &stream_env(&[("HATCHZIP_NO_PUNCH", "1")]));
+    let partial = needed(&archive, &stream_env(&[]));
+    assert!(partial < whole && whole >= files[HUGE].len() as f64);
+    let out = tmp.path().join("out");
+    let stopped = extract(&archive, &out, &stream_env(&[("HATCHZIP_FREE", "1000000")]));
+    assert!(!stopped.status.success());
+    assert!(fs::read(&archive).unwrap() == original);
+    let mut broken = original.clone();
+    broken[data_end(&archive) as usize - 128] ^= 1;
+    fs::write(&archive, &broken).unwrap();
+    assert!(needed(&archive, &stream_env(&[])) >= files[HUGE].len() as f64);
+    assert!(fs::read(&archive).unwrap() == broken);
+}
+
 #[test]
 fn a_stored_zip_entry_frees_space_as_it_goes_and_survives_crashes() {
     let files = files();

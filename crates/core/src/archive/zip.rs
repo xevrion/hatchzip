@@ -469,6 +469,7 @@ impl Format for Zip {
         let codec = match e.compression() {
             CompressionMethod::Stored => Codec::Stored,
             CompressionMethod::Deflated => Codec::Deflate,
+            CompressionMethod::Zstd => Codec::ZipZstd,
             _ => return Ok(None),
         };
         // Safety: as for workers. The local header is read to find where the

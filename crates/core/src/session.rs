@@ -2078,7 +2078,9 @@ pub fn plan(
     // Files are counted as the output's disk allocates them.
     let alloc = fsutil::Alloc::of(out);
     // The run's own files, there from start to end and deleted then.
-    let side = job.side_files(out, !resuming, alloc);
+    let mut side = job.side_files(out, !resuming, alloc);
+    // Keeping a fresh archive never needs the extra restart record.
+    let normal_side = side;
     // Keeping the archive frees nothing, as if the output were on another
     // disk: the replay counts every file and gives nothing back.
     let (normal_needs, normal_end) = job.space_needed(!resuming, false, alloc);
@@ -2091,9 +2093,16 @@ pub fn plan(
         job.selected_volumes_space(out, !resuming)
     } else {
         let reclaims = job.storage.on_filesystem_of(out);
-        (job.space_needed(!resuming, reclaims, alloc), reclaims)
+        let mut need = job.space_needed(!resuming, reclaims, alloc);
+        let fits = free >= need.0.saturating_add(side).saturating_add(keep_free);
+        if reclaims && !keep_archive && job.try_zip_zstd(fits) {
+            // The proof also enlarges the journal and its temporary copy.
+            side = job.side_files(out, !resuming, alloc);
+            need = job.space_needed(!resuming, true, alloc);
+        }
+        (need, reclaims)
     };
-    let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
+    let (normal_needs, in_place_needs) = (normal_needs + normal_side, in_place_needs + side);
     let (needed, end) = if keep_archive {
         (normal_needs, normal_end)
     } else {

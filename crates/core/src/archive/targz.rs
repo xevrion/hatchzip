@@ -332,6 +332,7 @@ impl Feed for Gzip {
             written,
             bit: point.bit,
             crc: 0,
+            zstd: None,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::Gzip,
                 member_start: point.member_start,

@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 pub(crate) type FileId = [u64; 2];
 
+#[cfg(not(windows))]
+pub(crate) fn reserve_segment(_file: &fs::File, _end: u64) {}
+
 /// Only whole allocation units of an output file may become holes. On
 /// NTFS a sparse range also has to cover whole 64 KiB units.
 pub(crate) fn output_unit(dir: &Path, _file: &fs::File) -> Option<usize> {

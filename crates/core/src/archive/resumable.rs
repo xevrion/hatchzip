@@ -20,6 +20,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use libz_rs_sys as z;
 
 use super::storage::Reader;
+use super::zip_zstd::{Plan, Verified};
 use super::{Codec, DamagedData, Fault, Stream};
 
 /// How much output from just before a resume point a decoder needs to start
@@ -48,9 +49,39 @@ pub struct Decoder {
 enum Inner {
     Stored(Stored),
     Deflate(Inflate),
+    Zstd(Box<Verified>),
 }
 
 impl Decoder {
+    pub(crate) fn zstd(
+        reader: Reader,
+        stream: &Stream,
+        size: u64,
+        at: &crate::journal::Resume,
+        plan: &Plan,
+        file: &mut std::fs::File,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<Self> {
+        let verified = Verified::open(reader, stream, size, at, plan, file, stop)?;
+        Ok(Self {
+            inner: Inner::Zstd(Box::new(verified)),
+        })
+    }
+
+    pub(crate) fn zstd_plan(&self) -> Option<Box<Plan>> {
+        match &self.inner {
+            Inner::Zstd(z) => Some(Box::new(z.plan().clone())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn next_output(&self) -> Option<u64> {
+        match &self.inner {
+            Inner::Zstd(z) => z.next_output(),
+            _ => None,
+        }
+    }
+
     /// Starts decoding `stream` at `bit`, counted in bits from the start of
     /// the archive: the start of the data, or a point an earlier run
     /// recorded. `window` is the output just before that point, up to
@@ -61,6 +92,7 @@ impl Decoder {
             bail!("the journal's resume point lies outside the file's data");
         }
         let inner = match stream.codec {
+            Codec::ZipZstd => bail!("missing verified Zstandard plan"),
             Codec::Stored => {
                 if !bit.is_multiple_of(8) {
                     bail!("the journal's resume point lies inside a byte of stored data");
@@ -79,6 +111,7 @@ impl Decoder {
     /// Decodes into `buf`. Returns 0 only at the end of the data.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         match &mut self.inner {
+            Inner::Zstd(z) => z.read(buf),
             Inner::Stored(s) => s.read(buf),
             Inner::Deflate(d) => d.read(buf),
         }
@@ -88,6 +121,7 @@ impl Decoder {
     /// if it can be stopped right after the output handed out so far.
     pub fn restart_point(&self) -> Option<u64> {
         match &self.inner {
+            Inner::Zstd(z) => z.point(),
             Inner::Stored(s) => Some(s.pos * 8),
             Inner::Deflate(d) => d.restart_point(),
         }

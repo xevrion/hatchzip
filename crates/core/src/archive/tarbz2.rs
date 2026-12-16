@@ -381,6 +381,7 @@ impl Feed for Bzip2 {
             written,
             bit: p.bit,
             crc: 0,
+            zstd: None,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::Bzip2,
                 member_start: p.stream_start,

@@ -41,6 +41,7 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+pub(crate) mod zip_zstd;
 
 pub use sevenz_walk::{ReadChanged, WrongLength};
 pub(crate) use zip::read_back as read_back_zip;
@@ -857,6 +858,8 @@ pub enum Unmapped {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Stored,
+    /// ZIP method 93, only with a verified restart plan.
+    ZipZstd,
     /// Raw deflate, as ZIP stores it.
     Deflate,
 }
