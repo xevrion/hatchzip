@@ -933,3 +933,67 @@ msgstr "Arsip ini berupa satu berkas berukuran {}. Ruangnya di arsip baru dibeba
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Satu berkas di arsip ini berukuran {}. Ruangnya di arsip baru dibebaskan setelah seluruh berkas itu selesai diekstrak sehingga diperlukan ruang untuk seluruh berkas tersebut. Kosongkan {} lagi atau ekstrak ke drive lain."
+
+msgid "Remember this password"
+msgstr "Ingat kata sandi ini"
+
+msgid "Passwords"
+msgstr "Kata sandi"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "Jika arsip memerlukan kata sandi, kata sandi tersimpan dicoba terlebih dahulu. Setiap kata sandi diuji pada sebuah berkas terenkripsi sebelum ada yang diekstrak atau dihapus. Kata sandi tersebut disimpan di penyimpanan kata sandi sistem, tidak pernah di berkas pengaturan."
+
+msgid "Try saved passwords"
+msgstr "Coba kata sandi tersimpan"
+
+msgid "Saved passwords"
+msgstr "Kata sandi tersimpan"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "Ada {} kata sandi tersimpan."
+
+msgid "Add"
+msgstr "Tambahkan"
+
+msgid "Remove"
+msgstr "Hapus"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Kata sandi tersimpan tidak pernah ditampilkan. Untuk menghapus salah satunya, ketik kata sandi tersebut, lalu pilih Hapus."
+
+msgid "Remove all saved passwords"
+msgstr "Hapus semua kata sandi tersimpan"
+
+msgid "The password was saved."
+msgstr "Kata sandi telah disimpan."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Kata sandi itu sudah tersimpan sebelumnya dan kini dicoba paling awal."
+
+msgid "The password was removed."
+msgstr "Kata sandi telah dihapus."
+
+msgid "That password is not among the saved ones."
+msgstr "Kata sandi itu tidak ada dalam daftar kata sandi tersimpan."
+
+msgid "Every saved password was removed."
+msgstr "Semua kata sandi tersimpan telah dihapus."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Paket ini tidak dapat mengakses penyimpanan kata sandi sistem sehingga kata sandi tersimpan tidak tersedia. Instal HatchZip dari halaman rilis atau berikan paket ini akses ke Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "Penyimpanan kata sandi sistem terkunci atau aksesnya ditolak. Buka kuncinya, lalu coba lagi."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "Daftar kata sandi tersimpan tidak dapat dibaca. Hapus semua kata sandi tersimpan untuk memulai daftar baru."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "Daftar sudah penuh. Hapus satu kata sandi sebelum menambahkan yang lain."
+
+msgid "That password is too long to save."
+msgstr "Kata sandi itu terlalu panjang untuk disimpan."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "Penyimpanan kata sandi sistem tidak dapat dibuka. Di Linux, kata sandi tersimpan memerlukan Secret Service seperti GNOME Keyring atau KWallet."
