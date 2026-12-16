@@ -345,9 +345,6 @@ msgstr "Verificando todas as entradas. Nenhum arquivo é gravado."
 msgid "Pausing after the current batch…"
 msgstr "Pausando após o lote atual…"
 
-msgid "Verifying archive before extracting…"
-msgstr "Verificando o arquivo antes de extrair…"
-
 msgid "Progress is saved. The extraction can be resumed now or later."
 msgstr "O progresso foi salvo. A extração pode ser retomada agora ou depois."
 
@@ -934,3 +931,30 @@ msgstr "Um arquivo deste arquivo ocupa {0}. O espaço dele no arquivo só é lib
 
 msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
 msgstr "O progresso da extração foi descartado. O arquivo não foi modificado, porque ainda não se tinha extraído nada dele."
+
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "Os dados danificados estão na parte {}, que não foi removida."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Para desistir de vez, Restaurar arquivo transforma o que sobrou de volta em um arquivo normal na maioria dos casos, e os arquivos já extraídos continuam no lugar. Quando não for possível, no meio de um tar compactado, de um bloco sólido 7z ou de um arquivo grande, o app avisa antes de mudar qualquer coisa, e a extração precisa ser concluída."
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Os dados do arquivo só são apagados depois que o que foi extraído dele é salvo no disco e lido de volta."
+
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Passo 1 de 2: verificando o arquivo. Nada foi alterado ainda."
+
+msgid "How it works"
+msgstr "Como funciona"
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Passo 2 de 2: extraindo. O arquivo passou na verificação."
+
+msgid "Don't show this again"
+msgstr "Não mostrar novamente"
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Se o computador travar ou perder energia, abra o arquivo de novo e escolha Retomar extração ou Concluir. Ela continua de onde parou."
+
+msgid "If something goes wrong"
+msgstr "Se algo der errado"
