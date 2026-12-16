@@ -74,6 +74,7 @@ val RUST_CRATES = listOf(
     Notice("rayon", "MIT OR Apache-2.0"),
     Notice("rayon-core", "MIT OR Apache-2.0"),
     Notice("rustix", "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"),
+    Notice("ruzstd", "MIT"),
     Notice("scopeguard", "MIT OR Apache-2.0"),
     Notice("serde", "MIT OR Apache-2.0"),
     Notice("serde_core", "MIT OR Apache-2.0"),

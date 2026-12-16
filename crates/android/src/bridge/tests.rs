@@ -328,6 +328,7 @@ fn typed_core_errors_carry_a_detail_code() {
         solid_block_bound: false,
         archive_kept_whole: false,
         file_bound: None,
+        in_place_estimated: false,
     })
     .unwrap_err();
     assert_eq!(
@@ -460,10 +461,11 @@ fn extracts_in_place_on_primary_storage() {
     s.bridge.release(opened.handle);
 }
 
-/// A `.tar.zst` in one zstd frame can't give back any of its space as it is
-/// extracted, so the run keeps it, as the CLI refuses it without
-/// `--keep-archive`. The plan says that is why, so the Check screen can,
-/// and the archive comes out of the run as it went in.
+/// A `.tar.zst` in one zstd frame with no checksum (`encode_all` writes
+/// none) can't give back any of its space as it is extracted, so the run
+/// keeps it, as the CLI refuses it without `--keep-archive`. The plan says
+/// that is why, so the Check screen can, and the archive comes out of the
+/// run as it went in.
 #[test]
 fn an_archive_refused_in_place_is_kept_and_the_plan_says_why() {
     let dir = tempfile::tempdir().unwrap();

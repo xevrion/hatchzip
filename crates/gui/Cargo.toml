@@ -10,7 +10,8 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
-hatchzip-core.workspace = true
+# The saved password list, in the system's password store.
+hatchzip-core = { workspace = true, features = ["keychain"] }
 hatchzip-shell = { path = "../shell" }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }

@@ -966,3 +966,67 @@ msgstr "此版本发布满 60 天后，在开始屏幕上显示一行，每 14 �
 
 msgid "Remind me when this version is old"
 msgstr "此版本过旧时提醒我"
+
+msgid "Remember this password"
+msgstr "记住此密码"
+
+msgid "Passwords"
+msgstr "密码"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "压缩包需要密码时，会先尝试已保存的密码。在解压或删除任何内容之前，每个密码都会先在一个加密文件上验证。密码保存在系统的密码存储中，绝不会写入设置文件。"
+
+msgid "Try saved passwords"
+msgstr "尝试已保存的密码"
+
+msgid "Saved passwords"
+msgstr "已保存的密码"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "已保存 {} 个密码。"
+
+msgid "Add"
+msgstr "添加"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "已保存的密码永远不会显示。要移除某个密码，请输入它并选择“移除”。"
+
+msgid "Remove all saved passwords"
+msgstr "移除所有已保存的密码"
+
+msgid "The password was saved."
+msgstr "密码已保存。"
+
+msgid "That password was saved already. It is now tried first."
+msgstr "该密码已保存过，现在会最先尝试。"
+
+msgid "The password was removed."
+msgstr "密码已移除。"
+
+msgid "That password is not among the saved ones."
+msgstr "已保存的密码中没有该密码。"
+
+msgid "Every saved password was removed."
+msgstr "已移除所有已保存的密码。"
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "此软件包无法访问系统的密码存储，因此无法使用已保存的密码。请从发布页面安装 HatchZip，或授予该软件包访问 Secret Service 的权限。"
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "系统的密码存储已锁定，或访问被拒绝。请解锁后重试。"
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "无法读取已保存的密码列表。请移除所有已保存的密码以开始新的列表。"
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "列表已满。请先移除一个密码再添加。"
+
+msgid "That password is too long to save."
+msgstr "该密码太长，无法保存。"
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "无法打开系统的密码存储。在 Linux 上，已保存的密码需要 GNOME Keyring 或 KWallet 等 Secret Service。"

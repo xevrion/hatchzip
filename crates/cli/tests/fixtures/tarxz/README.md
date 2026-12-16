@@ -14,7 +14,8 @@ stdin to these commands (`--stdout` is added to each):
 |---|---|---|
 | `default.tar.xz` | `-T2 -6` | 25 MiB input, two blocks with xz's default block size. |
 | `multi.tar.xz` | `-T2 -6 --block-size=1MiB` | Five blocks with frequent resume points. |
-| `single.tar.xz` | `-T1 -6` | One block, refused in place and extractable when kept. |
+| `single.tar.xz` | `-T1 -6` | One block, freed from inside its block between LZMA2 chunks. |
+| `single-sha256.tar.xz` | `-T1 -6 --check=sha256` | The same tar in one block checked with SHA-256, whose running state is not carried across a point, so it is still refused in place and extracts when kept. Made with XZ Utils 5.8.4 from `single.tar.xz`'s tar. |
 | `bcj.tar.xz` | `-T2 --block-size=1MiB --x86 --lzma2=preset=6` | Five x86 BCJ and LZMA2 blocks. |
 | `delta.tar.xz` | `-T2 --block-size=1MiB --delta=dist=4 --lzma2=preset=6` | Five Delta and LZMA2 blocks. |
 

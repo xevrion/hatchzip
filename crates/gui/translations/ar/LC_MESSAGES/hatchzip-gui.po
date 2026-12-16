@@ -1091,3 +1091,72 @@ msgstr "سطر واحد في شاشة البدء بعد أن يمضي على ه�
 
 msgid "Remind me when this version is old"
 msgstr "تذكيري عندما يصبح هذا الإصدار قديمًا"
+
+msgid "Remember this password"
+msgstr "تذكّر كلمة المرور هذه"
+
+msgid "Passwords"
+msgstr "كلمات المرور"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "عندما يحتاج أرشيف إلى كلمة مرور، تُجرَّب كلمات المرور المحفوظة أولًا. يُتحقَّق من كل واحدة منها على ملف مشفّر قبل استخراج أي شيء أو حذفه. تُحفظ في مخزن كلمات المرور في النظام، ولا تُحفظ أبدًا في ملف الإعدادات."
+
+msgid "Try saved passwords"
+msgstr "تجربة كلمات المرور المحفوظة"
+
+msgid "Saved passwords"
+msgstr "كلمات المرور المحفوظة"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "لا توجد كلمات مرور محفوظة."
+msgstr[1] "كلمة مرور واحدة محفوظة."
+msgstr[2] "كلمتا مرور محفوظتان."
+msgstr[3] "{} كلمات مرور محفوظة."
+msgstr[4] "{} كلمة مرور محفوظة."
+msgstr[5] "{} كلمة مرور محفوظة."
+
+msgid "Add"
+msgstr "إضافة"
+
+msgid "Remove"
+msgstr "إزالة"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "لا تُعرض كلمات المرور المحفوظة أبدًا. لإزالة إحداها، اكتبها واختر إزالة."
+
+msgid "Remove all saved passwords"
+msgstr "إزالة كل كلمات المرور المحفوظة"
+
+msgid "The password was saved."
+msgstr "حُفظت كلمة المرور."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "كلمة المرور هذه محفوظة من قبل. ستُجرَّب الآن أولًا."
+
+msgid "The password was removed."
+msgstr "أُزيلت كلمة المرور."
+
+msgid "That password is not among the saved ones."
+msgstr "كلمة المرور هذه ليست بين كلمات المرور المحفوظة."
+
+msgid "Every saved password was removed."
+msgstr "أُزيلت كل كلمات المرور المحفوظة."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "لا تستطيع هذه الحزمة الوصول إلى مخزن كلمات المرور في النظام، لذا كلمات المرور المحفوظة غير متاحة. ثبّت HatchZip من صفحة الإصدارات، أو امنح الحزمة إذن الوصول إلى Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "مخزن كلمات المرور في النظام مقفل، أو رُفض الوصول إليه. افتحه وحاول مرة أخرى."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "تتعذّر قراءة قائمة كلمات المرور المحفوظة. أزِل كل كلمات المرور المحفوظة لبدء قائمة جديدة."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "القائمة ممتلئة. أزِل كلمة مرور قبل إضافة أخرى."
+
+msgid "That password is too long to save."
+msgstr "كلمة المرور هذه أطول من أن تُحفظ."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "تعذّر فتح مخزن كلمات المرور في النظام. على Linux، تحتاج كلمات المرور المحفوظة إلى Secret Service مثل GNOME Keyring أو KWallet."

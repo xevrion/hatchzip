@@ -28,6 +28,8 @@ pub mod renames;
 pub mod replace;
 pub mod restore;
 pub mod salvage;
+#[cfg(feature = "keychain")]
+pub mod saved;
 pub mod session;
 mod sfv;
 pub mod sha256;

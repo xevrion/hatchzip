@@ -150,12 +150,20 @@ mod tests {
     }
 
     #[test]
-    fn the_real_changelog_reads_as_plain_text() {
-        // Between a version bump and its section being written, this
-        // version has none, and the app shows no window for it.
+    fn the_newest_release_reads_as_plain_text() {
+        // The newest released section, whatever the version: between a
+        // version bump and its section being written, the running version
+        // has none, and the app then shows no window for it.
         let text = include_str!("../../../CHANGELOG.md");
-        let found = highlights(text, "0.2.0", 8);
-        assert_eq!(found.len(), 8, "0.2.0 has more than eight changes");
+        let version = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("## ["))
+            .filter_map(|l| l.split_once(']'))
+            .map(|(v, _)| v)
+            .find(|v| *v != "Unreleased")
+            .expect("CHANGELOG.md has a released section");
+        let found = highlights(text, version, 8);
+        assert!(!found.is_empty(), "the {version} section has no bullets");
         for line in found {
             assert!(!line.contains("**") && !line.contains('`'), "{line}");
         }

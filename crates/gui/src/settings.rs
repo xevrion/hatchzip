@@ -168,6 +168,10 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub old_version_shown: Option<u64>,
+    /// Try the saved passwords, kept in the system's password store and
+    /// never here, before asking for one. Off until the person turns it on.
+    #[serde(deserialize_with = "or_default")]
+    pub saved_passwords: bool,
 }
 
 /// A value this version can't read, such as a choice added by a newer one,
@@ -213,6 +217,7 @@ impl Default for Settings {
             old_version_reminder: true,
             last_version: None,
             old_version_shown: None,
+            saved_passwords: false,
         }
     }
 }
@@ -430,6 +435,7 @@ mod tests {
             old_version_reminder: false,
             last_version: Some("0.2.0".into()),
             old_version_shown: Some(1_800_000_000),
+            saved_passwords: true,
         };
         s.save_to(&Settings::default(), &path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

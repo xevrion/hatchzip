@@ -991,3 +991,68 @@ msgstr "यह संस्करण 60 दिन पुराना होन�
 
 msgid "Remind me when this version is old"
 msgstr "यह संस्करण पुराना होने पर याद दिलाएँ"
+
+msgid "Remember this password"
+msgstr "यह पासवर्ड याद रखें"
+
+msgid "Passwords"
+msgstr "पासवर्ड"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "जब किसी आर्काइव को पासवर्ड चाहिए, तो पहले सहेजे गए पासवर्ड आज़माए जाते हैं। कुछ भी एक्सट्रैक्ट करने या हटाने से पहले हर पासवर्ड को एक एन्क्रिप्टेड फ़ाइल पर जाँचा जाता है। ये सिस्टम के पासवर्ड स्टोर में रखे जाते हैं, सेटिंग्स फ़ाइल में कभी नहीं।"
+
+msgid "Try saved passwords"
+msgstr "सहेजे गए पासवर्ड आज़माएँ"
+
+msgid "Saved passwords"
+msgstr "सहेजे गए पासवर्ड"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "{} पासवर्ड सहेजा गया है।"
+msgstr[1] "{} पासवर्ड सहेजे गए हैं।"
+
+msgid "Add"
+msgstr "जोड़ें"
+
+msgid "Remove"
+msgstr "हटाएँ"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "सहेजे गए पासवर्ड कभी नहीं दिखाए जाते। किसी को हटाने के लिए उसे टाइप करें और हटाएँ चुनें।"
+
+msgid "Remove all saved passwords"
+msgstr "सभी सहेजे गए पासवर्ड हटाएँ"
+
+msgid "The password was saved."
+msgstr "पासवर्ड सहेज लिया गया।"
+
+msgid "That password was saved already. It is now tried first."
+msgstr "यह पासवर्ड पहले से सहेजा हुआ था। अब इसे सबसे पहले आज़माया जाएगा।"
+
+msgid "The password was removed."
+msgstr "पासवर्ड हटा दिया गया।"
+
+msgid "That password is not among the saved ones."
+msgstr "यह पासवर्ड सहेजे गए पासवर्ड में नहीं है।"
+
+msgid "Every saved password was removed."
+msgstr "सभी सहेजे गए पासवर्ड हटा दिए गए।"
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "यह पैकेज सिस्टम के पासवर्ड स्टोर तक नहीं पहुँच सकता, इसलिए सहेजे गए पासवर्ड उपलब्ध नहीं हैं। HatchZip को रिलीज़ पेज से इंस्टॉल करें, या पैकेज को Secret Service की पहुँच दें।"
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "सिस्टम का पासवर्ड स्टोर लॉक है, या पहुँच से इनकार किया गया। इसे अनलॉक करें और फिर से कोशिश करें।"
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "सहेजे गए पासवर्ड की सूची पढ़ी नहीं जा सकती। नई सूची शुरू करने के लिए सभी सहेजे गए पासवर्ड हटाएँ।"
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "सूची भर गई है। नया जोड़ने से पहले कोई पासवर्ड हटाएँ।"
+
+msgid "That password is too long to save."
+msgstr "यह पासवर्ड सहेजने के लिए बहुत लंबा है।"
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "सिस्टम का पासवर्ड स्टोर खोला नहीं जा सका। Linux पर, सहेजे गए पासवर्ड के लिए GNOME Keyring या KWallet जैसी Secret Service चाहिए।"

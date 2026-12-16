@@ -22,6 +22,21 @@ fn the_workspace_builds_the_patched_lzma_rust2() {
         "cfg(lzma_snapshot) is off: crates/core/build.rs did not see the patched lzma-rust2"
     );
 }
+/// The same for the patched ruzstd (vendor/ruzstd): without it a one-frame
+/// .tar.zst would be refused in place and `zstd_snapshot_tests` left out.
+#[cfg(test)]
+#[test]
+fn the_workspace_builds_the_patched_ruzstd() {
+    assert!(
+        std::hint::black_box(cfg!(zstd_snapshot)),
+        "cfg(zstd_snapshot) is off: crates/core/build.rs did not see the patched ruzstd"
+    );
+}
+/// How long a zstd frame's saved XXH64 state is, for the journal's tests.
+#[cfg(test)]
+pub(crate) fn tarzst_xxh64_len() -> usize {
+    tarzst::xxh64_saved_len()
+}
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
@@ -41,6 +56,8 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+#[cfg(all(test, zstd_snapshot))]
+mod zstd_snapshot_tests;
 
 pub use sevenz_walk::{ReadChanged, WrongLength};
 pub(crate) use zip::read_back as read_back_zip;
@@ -80,6 +97,16 @@ pub trait SolidStream: Send + Sync {
     fn verified(&self) -> bool {
         true
     }
+    /// [`Self::walk`] for a run that frees the archive as it goes. A
+    /// stream may decode differently there: a one-frame zstd stream decodes
+    /// with a decoder whose state can be saved inside the frame.
+    fn walk_freeing(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>> {
+        self.walk(from)
+    }
+    /// [`Self::verified`] for [`Self::walk_freeing`]'s walk.
+    fn verified_freeing(&self) -> bool {
+        self.verified()
+    }
     /// The first archive byte a walk's points may free, if not the unit's
     /// start: what lies before it is freed only when the unit commits.
     fn punch_floor(&self) -> Option<u64> {
@@ -99,6 +126,32 @@ pub trait SolidWalker {
     /// The archive byte a resume point here would restart in. Cheap: for
     /// measuring only.
     fn point_byte(&self) -> Option<u64>;
+    /// Called at a `Point` event before [`Self::point`], when the engine
+    /// would journal it; says whether it may. A walk whose point needs a
+    /// decoder state saved (inside an xz block) hands the state to `keep`,
+    /// which writes and flushes it to the snapshot file the journal does
+    /// not name yet and returns which file and what it read back from it.
+    /// The walk then checks that a decoder restored from what was read back
+    /// decodes on as its own does, and the point it returns names that
+    /// file. Such a point is not taken when `keep` is `None` (nothing is
+    /// freed, so a crash can start over from what the archive still holds)
+    /// or when the check fails. Every other point needs nothing saved and
+    /// may always be taken.
+    fn keep_state(&mut self, _keep: Keep<'_>) -> Result<bool> {
+        Ok(true)
+    }
+}
+
+/// What writes a decoder state for [`SolidWalker::keep_state`], if a state
+/// may be kept at all.
+pub type Keep<'a> = Option<&'a mut dyn FnMut(&[u8]) -> Result<Kept>>;
+
+/// What [`SolidWalker::keep_state`]'s `keep` wrote: the snapshot file (0 or
+/// 1, an index into `journal::Paths::state`) and its bytes as read back
+/// from the disk after the flush.
+pub struct Kept {
+    pub slot: u8,
+    pub read_back: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

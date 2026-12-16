@@ -264,12 +264,13 @@ fn bundled_hindi_and_english_fallback() {
     assert_eq!(window.get_task().heading, "जाँच पूरी हुई");
     assert_eq!(window.get_task().message, "जाँच सफल: 1 प्रविष्टि सत्यापित हुई।");
     window.hide().unwrap();
-    // A single-block xz archive requires keeping it. The plan's hint must
+    // A single-block xz archive checked with SHA-256 requires keeping it:
+    // its points cannot be taken inside the block. The plan's hint must
     // name the same Hindi checkbox shown by the main window.
     let single = dir.path().join("single.tar.xz");
     std::fs::copy(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../cli/tests/fixtures/tarxz/single.tar.xz"),
+            .join("../cli/tests/fixtures/tarxz/single-sha256.tar.xz"),
         &single,
     )
     .unwrap();

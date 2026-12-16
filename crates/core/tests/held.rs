@@ -1918,6 +1918,115 @@ fn assert_left_emptied_then_finished(root: &Path, l: &Layout, files: &Files) {
     assert_finished(l, "finish", true);
 }
 
+/// One xz block holding the whole tar, as `xz -T1` writes it.
+fn one_block_tar_xz(files: &Files) -> Vec<u8> {
+    let mut w =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(0)).unwrap();
+    w.write_all(&tar_bytes(files)).unwrap();
+    w.finish().unwrap()
+}
+
+/// A held one-block .tar.xz is freed from inside its block, and a run that
+/// crashed after a point inside it is taken up by the next run handed the
+/// same file: the journal it loaded must compare equal to the one on the
+/// disk, which does not record where the snapshot file is.
+#[test]
+fn a_crashed_held_one_block_tar_xz_resumes_from_inside_its_block() {
+    let files = files();
+    let bytes = one_block_tar_xz(&files);
+    for point in ["stream-after-journal", "stream-after-punch"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.tar.xz");
+        l.put_archive(&bytes);
+        let env = [
+            ("HATCHZIP_CRASH_AFTER", "1"),
+            ("HELD_IN_PLACE", "1"),
+            ("HATCHZIP_STREAM_STEP", "65536"),
+        ];
+        let said_all = crash_until_done(tmp.path(), &l, &env, point);
+        assert!(said_all.len() > 1, "{point}: the run never crashed");
+        assert!(
+            said_all.iter().any(|s| s.contains("resumed")),
+            "{point}: no run was resumed"
+        );
+        assert_tree(&l.out, &files);
+        let finished = said_all
+            .last()
+            .unwrap()
+            .contains("finished after the last commit");
+        assert_finished(&l, point, !finished);
+    }
+}
+
+/// Left to the app, a point inside the block is journaled as version 18,
+/// which 0.2.0 (which reads 16) refuses, and the run resumes from it.
+#[test]
+fn a_held_one_block_tar_xz_left_to_its_app_journals_version_18_and_resumes() {
+    let files = files();
+    let tmp = tempfile::tempdir().unwrap();
+    let l = Layout::new(tmp.path(), "a.tar.xz");
+    l.put_archive(&one_block_tar_xz(&files));
+    let env = [
+        ("HELD_IN_PLACE", "1"),
+        ("HELD_LEAVE", "1"),
+        ("HATCHZIP_STREAM_STEP", "65536"),
+    ];
+    let mut crash = env.to_vec();
+    crash.extend([
+        ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ]);
+    let crashed = first_run(tmp.path(), &l, &crash);
+    assert!(!crashed.status.success(), "{}", said(&crashed));
+    let j = journal_json(&l);
+    assert_eq!(j["version"], 18, "{j}");
+    assert!(j["resume"]["stream"]["inside"].is_object(), "{j}");
+    assert_ok(&spawn(tmp.path(), &l, &env));
+    assert_left_emptied_then_finished(tmp.path(), &l, &files);
+}
+
+/// One zstd frame holding the whole tar, as the `zstd` CLI writes it, with
+/// a small window so points inside it come often.
+fn one_frame_tar_zst(files: &Files) -> Vec<u8> {
+    let mut e = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+    e.window_log(17).unwrap();
+    e.include_checksum(true).unwrap();
+    e.write_all(&tar_bytes(files)).unwrap();
+    e.finish().unwrap()
+}
+
+/// A held one-frame .tar.zst is freed from inside its frame, and a run that
+/// crashed after a point inside it is taken up by the next run handed the
+/// same file: the journal it loaded, the frame's XXH64 state among it, must
+/// compare equal to the one on the disk.
+#[test]
+fn a_crashed_held_one_frame_tar_zst_resumes_from_inside_its_frame() {
+    let files = files();
+    let bytes = one_frame_tar_zst(&files);
+    for point in ["stream-after-journal", "stream-after-punch"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path(), "a.tar.zst");
+        l.put_archive(&bytes);
+        let env = [
+            ("HATCHZIP_CRASH_AFTER", "1"),
+            ("HELD_IN_PLACE", "1"),
+            ("HATCHZIP_STREAM_STEP", "65536"),
+        ];
+        let said_all = crash_until_done(tmp.path(), &l, &env, point);
+        assert!(said_all.len() > 1, "{point}: the run never crashed");
+        assert!(
+            said_all.iter().any(|s| s.contains("resumed")),
+            "{point}: no run was resumed"
+        );
+        assert_tree(&l.out, &files);
+        let finished = said_all
+            .last()
+            .unwrap()
+            .contains("finished after the last commit");
+        assert_finished(&l, point, !finished);
+    }
+}
+
 /// A held run that leaves the archive to the app stops at emptied, the
 /// archive emptied through the file it holds.
 #[test]

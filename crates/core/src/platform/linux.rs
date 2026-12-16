@@ -285,6 +285,16 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
+/// The largest LZMA2 dictionary a resume point inside an xz block saves.
+/// The state is about that large, and checking it holds up to four copies
+/// in memory for a moment. A 32-bit build gets 16 MiB.
+#[cfg(target_os = "linux")]
+pub const SNAPSHOT_DICT_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    64 << 20
+} else {
+    16 << 20
+};
+
 /// Linux flushes a batch with one `syncfs`, and Android each file as it is
 /// finished: nothing is left for the commit to flush file by file.
 pub const DEFER_FILE_SYNC: bool = false;
@@ -1569,6 +1579,35 @@ mod pipe {
         }
         std::env::var(name).ok()
     }
+}
+
+/// The Secret Service (GNOME Keyring, KWallet, KeePassXC) over the session
+/// bus, where the saved password list is kept.
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        zbus_secret_service_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+/// The sandbox the program runs in, when it has one that may keep it from
+/// the Secret Service: a Flatpak without `--talk-name=org.freedesktop.secrets`,
+/// or a snap without the `password-manager-service` plug connected.
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    if Path::new("/.flatpak-info").exists() {
+        Some("Flatpak")
+    } else if std::env::var_os("SNAP").is_some() {
+        Some("snap")
+    } else {
+        None
+    }
+}
+
+/// The store takes no settings for its items here.
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[]
 }
 
 #[cfg(test)]
