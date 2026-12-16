@@ -466,3 +466,62 @@ fn refuses_tables_no_block_could_leave() {
         assert!(why.contains("Huffman"), "{why}");
     }
 }
+
+/// Counters a snapshot from a damaged or planted file names are held to
+/// what its blocks could have made, so a restored decoder never overflows
+/// one: the fuzz finding had an input counter 256 short of `u64::MAX`,
+/// which the next block header pushed past it.
+#[test]
+fn refuses_counters_a_decoder_would_overflow() {
+    let (snap, rest) = one_point();
+    let header = usize::from(snap[4]);
+    let counters = 5 + header;
+    let refused = |at: usize, value: u64| {
+        let mut bad = snap.clone();
+        bad[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        FrameDecoder::restore(&bad, 1 << 27)
+            .err()
+            .map(|e| e.to_string())
+    };
+    // Blocks, input read and output, each near the top of its range.
+    for (at, value) in [
+        (counters, u64::MAX),
+        (counters, 1 << 41),
+        (counters + 8, u64::MAX - 0xff),
+        (counters + 8, 1 << 50),
+        (counters + 16, u64::MAX),
+    ] {
+        let why = refused(at, value).unwrap_or_else(|| panic!("{at}: {value} restored"));
+        assert!(why.contains("counters"), "{why}");
+    }
+    // A repeat offset past the frame's window.
+    let mut bad = snap.clone();
+    bad[counters + 24..counters + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+    let why = FrameDecoder::restore(&bad, 1 << 27)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("past its window"), "{why}");
+    // The snapshot itself still restores and decodes on.
+    let mut d = FrameDecoder::restore(&snap, 1 << 27).unwrap();
+    decode_rest(&mut d, &mut &rest[..]);
+}
+
+/// The fuzz target's finding, run as the target runs it: the snapshot is
+/// refused, or the decoder restored from it fails, and nothing panics.
+#[test]
+fn the_overflowing_fuzz_input_is_refused() {
+    let data = include_bytes!("../../../../fuzz/corpus/zstd_restore/overflowing-input-counter");
+    let len = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+    let (snapshot, mut stream) = data[4..].split_at(len);
+    if let Ok(mut d) = FrameDecoder::restore(snapshot, 1 << 20) {
+        while !d.is_finished()
+            && d.decode_blocks(&mut stream, BlockDecodingStrategy::UptoBlocks(1))
+                .is_ok()
+        {
+            let mut sink = Vec::new();
+            read_out(&mut d, &mut sink);
+        }
+    }
+    assert!(FrameDecoder::restore(snapshot, 1 << 20).is_err());
+}
