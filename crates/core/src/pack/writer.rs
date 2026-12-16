@@ -877,7 +877,8 @@ mod tests {
                         "{name} opens without a password"
                     );
                     assert!(zip.by_name_decrypt(&name, b"wrong").is_err(), "{name}");
-                    zip.by_name_decrypt(&name, p.as_bytes()).unwrap()
+                    let bytes = Password::new(p).unwrap();
+                    zip.by_name_decrypt(&name, bytes.as_bytes()).unwrap()
                 }
                 None => zip.by_name(&name).unwrap(),
             };

@@ -664,7 +664,7 @@ hatchzip pack old-site --keep-source --password-file ~/.config/pass    # first l
 hatchzip pack old-site --remove-sources --encrypt                      # pack in place, encrypted
 ```
 
-What it protects: the content of every file. As in any encrypted ZIP, the names of files and folders, link targets, sizes and times stay readable. Each file has its own random salt and its own key, derived from the password with PBKDF2-HMAC-SHA1, and an HMAC that a reader checks before it trusts the data. A password outside ASCII is encrypted as its UTF-8 bytes.
+What it protects: the content of every file. As in any encrypted ZIP, the names of files and folders, link targets, sizes and times stay readable. Each file has its own random salt and its own key, derived from the password with PBKDF2-HMAC-SHA1, and an HMAC that a reader checks before it trusts the data. A password outside ASCII is encrypted as 7-Zip on the same system reads it: on Windows in the system's ANSI code page when every character has a form there, which is what 7-Zip 26 on Windows uses for every ZIP password, and as UTF-8 elsewhere, as 7-Zip on macOS and Linux reads it. Such a password may not open the archive in 7-Zip on another system; HatchZip tries both. A password in ASCII opens it everywhere.
 
 What opens it, as tested: `hatchzip extract`, 7-Zip 26.06 (`7zz x -p`, a password with an accented letter included) and bsdtar 3.7.4 (libarchive, `bsdtar -xf old-site.zip --passphrase ...`) give back the files byte for byte, and refuse a wrong password. On macOS 27, `unzip` (Info-ZIP 6.0) skips every file ("need PK compat. v5.1") and `ditto -x -k` stops with "Unknown compression type"; Archive Utility was not tried. WinZip and WinRAR were not tried.
 

@@ -48,22 +48,41 @@ pub const HEAD: u64 = (SALT + CHECK) as u64;
 /// What encryption adds to an entry's data.
 pub const OVERHEAD: u64 = (SALT + CHECK + CODE) as u64;
 
-/// A password a pack encrypts with, as UTF-8 bytes, which is what 7-Zip
-/// and WinZip use for AES entries. Wiped from memory when dropped.
+/// A password a pack encrypts with. Wiped from memory when dropped.
+///
+/// The format leaves the bytes of a password outside ASCII to the tools,
+/// so they are the ones 7-Zip reads it as on this system: on Windows the
+/// ANSI code page (7-Zip 26 turns every ZIP password into it, its UTF-8
+/// branch compiled out), when every character has a form there, and UTF-8
+/// everywhere else, as 7-Zip on macOS and Linux reads it. HatchZip's own
+/// extraction tries both.
 #[derive(Clone)]
-pub struct Password(Zeroizing<Vec<u8>>);
+pub struct Password {
+    text: Zeroizing<String>,
+    bytes: Zeroizing<Vec<u8>>,
+}
 
 impl Password {
     pub fn new(text: &str) -> Result<Self> {
         if text.is_empty() {
             bail!("the password is empty");
         }
-        Ok(Self(Zeroizing::new(text.as_bytes().to_vec())))
+        let bytes = crate::platform::ansi_bytes(text).unwrap_or_else(|| text.as_bytes().to_vec());
+        Ok(Self {
+            text: Zeroizing::new(text.to_owned()),
+            bytes: Zeroizing::new(bytes),
+        })
     }
 
     /// The password as it was given.
     pub(super) fn text(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("made from a str")
+        &self.text
+    }
+
+    /// The bytes the entries are encrypted with, for a reader that takes
+    /// bytes rather than text.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
@@ -82,7 +101,7 @@ struct Keys {
 
 fn derive(password: &Password, salt: &[u8]) -> Keys {
     let mut out = Zeroizing::new([0u8; 2 * KEY + CHECK]);
-    pbkdf2::pbkdf2_hmac::<Sha1>(&password.0, salt, ROUNDS, &mut out[..]);
+    pbkdf2::pbkdf2_hmac::<Sha1>(password.as_bytes(), salt, ROUNDS, &mut out[..]);
     Keys {
         ctr: Ctr {
             cipher: Aes256::new_from_slice(&out[..KEY]).expect("a 32-byte key"),
