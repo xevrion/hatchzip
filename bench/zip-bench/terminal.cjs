@@ -18,6 +18,8 @@ const options = {
   timeout: 30000,
   env: {
     ...process.env,
+    HOME: root,
+    XDG_STATE_HOME: root,
     APPDATA: root,
     LOCALAPPDATA: root,
     HATCHZIP_STATE_DIR: path.join(root, "state"),

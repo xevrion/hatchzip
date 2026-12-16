@@ -27,7 +27,7 @@ foreach ($cmd in 'check','extract') {
         $si.ArgumentList.Add($cmd)
         $si.ArgumentList.Add('trial.zip')
         if ($cmd -eq 'extract') {
-            foreach ($arg in '--yes','--verify-first','-o',("out-" + [guid]::NewGuid())) {
+            foreach ($arg in '--yes','--verify-first','--output',("out-" + [guid]::NewGuid())) {
                 $si.ArgumentList.Add($arg)
             }
         }

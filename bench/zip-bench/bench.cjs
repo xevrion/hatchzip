@@ -1,4 +1,4 @@
-// Node 22+. Usage: node bench.cjs 9 ./before ./after
+// Node 22.15+. Usage: node bench.cjs 9 ./before ./after
 // Each command gets a disposable ZIP. Only pass paths to trusted CLI builds.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -41,6 +41,8 @@ async function trial(binary, command, sample, corrupted = false) {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      HOME: root,
+      XDG_STATE_HOME: root,
       APPDATA: root,
       LOCALAPPDATA: root,
       HATCHZIP_STATE_DIR: path.join(root, "state"),

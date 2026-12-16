@@ -1,6 +1,6 @@
 # ZIP command benchmark
 
-Use Node 22+ with its built-in Zstandard and CRC support. No npm dependencies. In a scratch directory on the target volume, pass an odd trial count and paths to trusted HatchZip CLI binaries built with matching release settings.
+Use Node 22.15+ with its built-in Zstandard and CRC support. No npm dependencies. In a scratch directory on the target volume, pass an odd trial count and paths to trusted HatchZip CLI binaries built with matching release settings.
 
 ```sh
 node /path/to/bench/zip-bench/bench.cjs 9 ./before ./after > trials.jsonl
