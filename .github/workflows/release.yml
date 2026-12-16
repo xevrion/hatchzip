@@ -866,12 +866,109 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  publish:
-    needs: [linux, linux-arm, windows, macos, linux-packages, sbom]
-    if: startsWith(github.ref, 'refs/tags/')
+  # The release key signs every download and writes the update feed the
+  # desktop app's update helper reads (updater/README.md). Two jobs, so the
+  # key is never in a job that compiles anything: building runs every
+  # dependency's build script, and a key that leaked can't be taken back
+  # from the updaters already installed.
+  #
+  # This one builds the signing program without any secret, and checks
+  # that the key setup is whole: the variable UPDATE_SIGNING (true once the
+  # key exists) and a key in updater/hatchzip-update.pub go together. A
+  # release with only one would ship updaters that refuse every feed, or a
+  # feed no updater checks. Runs on dry runs too, so the build is tested.
+  update-signer:
     runs-on: ubuntu-24.04
-    # Building the feed signer takes a few minutes of that.
-    timeout-minutes: 25
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: check the key setup
+        env:
+          SIGNING: ${{ vars.UPDATE_SIGNING }}
+        run: |
+          has_key=false
+          grep -q '^RW' updater/hatchzip-update.pub && has_key=true
+          echo "UPDATE_SIGNING=${SIGNING:-unset}, key in hatchzip-update.pub: $has_key"
+          if [ "$SIGNING" = true ] && [ "$has_key" = false ]; then
+            echo "::error::UPDATE_SIGNING is true but updater/hatchzip-update.pub has no key"
+            exit 1
+          fi
+          if [ "$SIGNING" != true ] && [ "$has_key" = true ] && [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            echo "::error::updater/hatchzip-update.pub has a key but UPDATE_SIGNING is not true, so this release would have no update feed"
+            exit 1
+          fi
+      - name: build
+        run: cargo build --release --locked --manifest-path updater/Cargo.toml --example release-feed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-signer
+          path: updater/target/release/examples/release-feed
+          if-no-files-found: error
+          retention-days: 1
+
+  # Signs, in the `update-signing` environment, the only place the secret
+  # HATCHZIP_UPDATE_KEY exists; the environment admits only version tags.
+  # Nothing is built here: it runs the program the job above built.
+  update-signing:
+    needs: [linux, linux-arm, windows, macos, linux-packages, sbom, update-signer]
+    if: startsWith(github.ref, 'refs/tags/') && vars.UPDATE_SIGNING == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: update-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: '{linux-*,windows-*,macos,linux-packages*,sbom}'
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-signer
+          path: signer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: notes
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - name: sign the downloads and write the update feed
+        env:
+          HATCHZIP_UPDATE_KEY: ${{ secrets.HATCHZIP_UPDATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "$HATCHZIP_UPDATE_KEY" ]; then
+            echo "::error::UPDATE_SIGNING is true but the update-signing environment has no HATCHZIP_UPDATE_KEY"
+            exit 1
+          fi
+          awk -v head="## [${TAG#v}]" '
+            index($0, "## [") == 1 { if (on) exit; on = (index($0, head) == 1); next }
+            on
+          ' notes/CHANGELOG.md > "$RUNNER_TEMP/feed-notes.md"
+          chmod +x signer/release-feed
+          signer/release-feed --tag "$TAG" --notes "$RUNNER_TEMP/feed-notes.md" --dist dist
+          mkdir signatures
+          cp dist/*.minisig signatures/
+          # A release candidate gets signatures but no feed.
+          if [ -f dist/hatchzip-update.json ]; then cp dist/hatchzip-update.json signatures/; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-signatures
+          path: signatures/
+          if-no-files-found: error
+
+  # Runs when update-signing was skipped (no release key yet), not when any
+  # job before it failed.
+  publish:
+    needs: [linux, linux-arm, windows, macos, linux-packages, sbom, update-signer, update-signing]
+    if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
       # Signed build provenance: anyone can check that a download was built
@@ -881,47 +978,15 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      # Every download, but not the signing-* artifacts the Windows job
-      # hands to SignPath, which hold unsigned copies. A new job's artifact
-      # has to be added here.
+      # Every download, with its minisign signature and the update feed
+      # when the release key made them, but not the signing-* artifacts the
+      # Windows job hands to SignPath, which hold unsigned copies. A new
+      # job's artifact has to be added here.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-          pattern: '{linux-*,windows-*,macos,linux-packages*,sbom}'
+          pattern: '{linux-*,windows-*,macos,linux-packages*,sbom,update-signatures}'
           merge-multiple: true
-      # Checked out into its own folder so the checkout can't clean dist/.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          path: src
-      # A minisign signature next to every download, and the update feed the
-      # desktop app's update helper reads (updater/README.md), signed with
-      # the release key in the secret HATCHZIP_UPDATE_KEY. Skipped while
-      # neither the secret nor the key in updater/hatchzip-update.pub
-      # exists; either one without the other fails the release, since the
-      # updaters it ships would refuse every feed, or a feed would be
-      # signed that no updater checks.
-      - name: sign the downloads and write the update feed
-        env:
-          HATCHZIP_UPDATE_KEY: ${{ secrets.HATCHZIP_UPDATE_KEY }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          has_public=false
-          grep -q '^RW' src/updater/hatchzip-update.pub && has_public=true
-          if [ -z "$HATCHZIP_UPDATE_KEY" ] && [ "$has_public" = false ]; then
-            echo "no release key yet: downloads not minisigned, no update feed"
-            exit 0
-          fi
-          if [ -z "$HATCHZIP_UPDATE_KEY" ]; then
-            echo "::error::updater/hatchzip-update.pub has a key but the secret HATCHZIP_UPDATE_KEY is not set"
-            exit 1
-          fi
-          awk -v head="## [${TAG#v}]" '
-            index($0, "## [") == 1 { if (on) exit; on = (index($0, head) == 1); next }
-            on
-          ' src/CHANGELOG.md > "$RUNNER_TEMP/feed-notes.md"
-          cargo run --release --locked --manifest-path src/updater/Cargo.toml --example release-feed -- \
-            --tag "$TAG" --notes "$RUNNER_TEMP/feed-notes.md" --dist dist
       - id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -945,15 +1010,39 @@ jobs:
           # offline: gh attestation verify <file> --bundle <it> --repo xevrion/hatchzip
           cp "$BUNDLE" "dist/hatchzip-$TAG.intoto.jsonl"
           ls -l dist
+          # A release candidate is a prerelease, which GitHub never calls
+          # the latest, so the update helper keeps reading the last
+          # release's feed while it is out.
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # A re-run: what is already published stays, so a signature or a
+            # feed rebuilt here would describe files that were not uploaded.
+            # Each signature goes up only with its file, and the feed only
+            # if no desktop download was kept.
             have=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            published() { grep -qxF "$1" <<< "$have"; }
+            kept_desktop=false
             for f in dist/*; do
-              if grep -qxF "$(basename "$f")" <<< "$have"; then
-                echo "kept: $(basename "$f") is already published"
+              name=$(basename "$f")
+              case "$name" in *.minisig|hatchzip-update.json) continue ;; esac
+              if published "$name"; then
+                echo "kept: $name is already published"
+                case "$name" in HatchZip-*) kept_desktop=true ;; esac
               else
                 gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
+                if [ -f "$f.minisig" ] && ! published "$name.minisig"; then
+                  gh release upload "$TAG" "$f.minisig" --repo "$GITHUB_REPOSITORY"
+                fi
               fi
             done
+            if [ -f dist/hatchzip-update.json ] && ! published hatchzip-update.json; then
+              if [ "$kept_desktop" = true ]; then
+                echo "::warning::not uploading hatchzip-update.json: desktop downloads were kept from an earlier run, and the feed describes this run's builds"
+              else
+                gh release upload "$TAG" dist/hatchzip-update.json --repo "$GITHUB_REPOSITORY"
+              fi
+            fi
           else
             # The version's section of CHANGELOG.md, from its `## [x.y.z]`
             # heading to the next one, with the support line first. A tag
@@ -966,15 +1055,20 @@ jobs:
             ' notes/CHANGELOG.md > "$notes.body"
             if grep -q '[^[:space:]]' "$notes.body"; then
               { echo "$SUPPORT"; cat "$notes.body"; } > "$notes"
-              gh release create "$TAG" dist/* --notes-file "$notes" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
+              gh release create "$TAG" dist/* "${prerelease[@]}" --notes-file "$notes" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
             else
-              gh release create "$TAG" dist/* --generate-notes --notes "$SUPPORT" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
+              gh release create "$TAG" dist/* "${prerelease[@]}" --generate-notes --notes "$SUPPORT" --title "HatchZip $TAG" --repo "$GITHUB_REPOSITORY"
             fi
           fi
       # The AUR, winget, Homebrew, Scoop, Chocolatey and Snap manifests for
       # this release, rewritten from the .sha256 files above and uploaded as
       # an artifact to review. Nothing is pushed or submitted: that stays
-      # manual, see "Package managers" in packaging/README.md.
+      # manual, see "Package managers" in packaging/README.md. Checked out
+      # into its own folder so the checkout can't clean dist/.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
       - name: package manager manifests
         env:
           TAG: ${{ github.ref_name }}

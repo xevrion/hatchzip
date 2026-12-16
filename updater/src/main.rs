@@ -100,14 +100,21 @@ fn parse_check(args: &[String]) -> Result<CheckArgs, String> {
     })
 }
 
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn check(args: &[String]) -> Result<Value, String> {
     let args = parse_check(args)?;
-    let Some(key) = hatchzip_updater::public_key() else {
+    let Some(keys) = hatchzip_updater::Keys::built_in() else {
         return Ok(json!({"status": "disabled"}));
     };
     let client = Client::github();
-    let verified = client.fetch_feed(&key).map_err(|e| e.to_string())?;
-    let decision = feed::decide(verified, &args.current, args.seen).map_err(|e| e.to_string())?;
+    let verified = client.fetch_feed(&keys).map_err(|e| e.to_string())?;
+    let decision =
+        feed::decide(verified, &args.current, args.seen, now()).map_err(|e| e.to_string())?;
     Ok(match decision {
         Decision::Current { published } => json!({"status": "current", "published": published}),
         Decision::Update(release) => {

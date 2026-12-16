@@ -17,7 +17,12 @@ with its own `Cargo.lock` and [deny.toml](deny.toml), so the repository's
 - Installing an update (later pull requests): one HTTPS GET of the release
   download that replaces this install, such as `HatchZip-x64-setup.exe`.
 
-No query string, cookie, account or identifier is sent. The user agent is
+No query string, cookie, account or identifier is sent. A proxy set in
+`HTTPS_PROXY`, `ALL_PROXY` or `HTTP_PROXY` (and `NO_PROXY`) is used on
+purpose, so the check works where a proxy is the only way out; the proxy
+then sees which GitHub address is fetched, and the TLS certificate is still
+checked against GitHub's. The system-wide proxy setting of Windows or
+macOS is not read. The feed request gives up after a minute. The user agent is
 `hatchzip-updater`, without a version or system. Certificates are checked by
 the system's own verifier (rustls-platform-verifier), TLS is rustls with
 aws-lc, and plain HTTP is refused, redirects included.
@@ -51,11 +56,16 @@ See `src/main.rs`.
 ## The release key
 
 The release workflow signs every download (`<file>.minisig` next to it) and
-writes the feed when the repository secret `HATCHZIP_UPDATE_KEY` is set. It
-skips both, with a note in the log, when the secret is not set and
-`hatchzip-update.pub` has no key; a release where only one of the two is
-set fails, so an updater can never ship with a key that signs nothing, or a
-feed go out that the shipped updater refuses.
+writes the feed when the repository variable `UPDATE_SIGNING` is `true`.
+Two jobs do it: `update-signer` builds the signing program
+(`examples/release-feed.rs`) with no secret in reach, and `update-signing`
+only runs that program, in the GitHub environment `update-signing`, which
+alone holds the secret `HATCHZIP_UPDATE_KEY` and admits only version tags.
+A dependency's build script never runs where the key is. A release fails
+when `UPDATE_SIGNING` and the key in `hatchzip-update.pub` don't agree, so
+an updater never ships with a key that signs nothing, and no feed goes out
+that the shipped updater refuses. Release candidates are published as
+prereleases and get signatures but no feed.
 
 Making the key, once:
 
@@ -68,16 +78,37 @@ Making the key, once:
    This writes the secret key to `~/hatchzip-update.key` (readable only by
    you, not encrypted, since the workflow signs without anyone typing a
    password) and its public half into `updater/hatchzip-update.pub`.
-2. Add the secret: GitHub, the repository, **Settings**, **Secrets and
-   variables**, **Actions**, **New repository secret**, name
-   `HATCHZIP_UPDATE_KEY`, value the whole content of `~/hatchzip-update.key`
-   (`pbcopy < ~/hatchzip-update.key` puts it on the clipboard). Or
-   `gh secret set HATCHZIP_UPDATE_KEY < ~/hatchzip-update.key`.
-3. Commit `updater/hatchzip-update.pub` in a pull request.
-4. Keep an offline copy of `~/hatchzip-update.key` (a password manager or
-   an encrypted drive), then delete it from the machine. Without it, a
-   lost secret means a new key, and every installed updater refuses
-   releases signed with the new one until people update by hand.
+2. Make the environment: GitHub, the repository, **Settings**,
+   **Environments**, **New environment**, name `update-signing`. Under
+   **Deployment branches and tags**, choose **Selected branches and tags**
+   and add the tag rule `v*`. Required reviewers are optional: with them,
+   each release waits for someone to approve the signing job.
+3. Add the secret to that environment, not to the repository:
+
+   ```sh
+   gh secret set HATCHZIP_UPDATE_KEY --env update-signing < ~/hatchzip-update.key
+   gh variable set UPDATE_SIGNING --body true
+   ```
+
+4. Commit `updater/hatchzip-update.pub` in a pull request. Merge it before
+   the next tag: from then on, a tag fails unless both are set.
+5. Keep an offline copy of `~/hatchzip-update.key` (a password manager or
+   an encrypted drive), then delete it from the machine.
+
+Changing the key later (it leaked, or is lost): the updater trusts every
+key in `hatchzip-update.pub`, so
+
+1. run `keygen` again with a new file name; it adds the new public key
+   after the old one;
+2. release once with both keys in the file, still signing with the old
+   key, so installed updaters learn the new one;
+3. put the new secret in the environment, and remove the old public key
+   from `hatchzip-update.pub` in the release after.
+
+A key that leaked can sign feeds that every updater built before step 2
+accepts, until people update past it. If the old key is lost instead,
+updaters built before step 2 can't be moved over; their users have to
+download a new version by hand.
 
 The key signs releases only; it is not the Windows or macOS code signing
 certificate, and the two are checked separately.

@@ -8,8 +8,8 @@
 //! Every download in `dist` gets a `<name>.minisig` next to it, and the
 //! desktop downloads (`HatchZip-*`) go into `dist/hatchzip-update.json`,
 //! except for a release candidate, which gets no feed.
-//! The key must be the one in `updater/hatchzip-update.pub`, the key the
-//! updater is built with, and the written feed is checked with that key
+//! The key must be one in `updater/hatchzip-update.pub`, the keys the
+//! updater is built with, and the written feed is checked with those keys
 //! before this returns, so a release can't publish a feed its own updater
 //! refuses.
 
@@ -54,17 +54,17 @@ fn run() -> Result<(), String> {
             format!("HATCHZIP_UPDATE_KEY is not an unencrypted minisign secret key: {e}")
         })?;
     let pk = PublicKey::from_secret_key(&sk).map_err(|e| e.to_string())?;
-    let built_in = hatchzip_updater::public_key().ok_or(
+    let built_in = hatchzip_updater::Keys::built_in().ok_or(
         "HATCHZIP_UPDATE_KEY is set, but updater/hatchzip-update.pub has no key: add its public half",
     )?;
-    let built_in_b64 = include_str!("../hatchzip-update.pub")
+    let ours = pk.to_base64();
+    let known = hatchzip_updater::PUBLIC_KEY_FILE
         .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("untrusted comment:"))
-        .unwrap_or_default();
-    if pk.to_base64() != built_in_b64 {
+        .any(|l| l == ours);
+    if !known {
         return Err(
-            "HATCHZIP_UPDATE_KEY is not the key in updater/hatchzip-update.pub, so the updater would refuse this release"
+            "HATCHZIP_UPDATE_KEY is not a key in updater/hatchzip-update.pub, so the updater would refuse this release"
                 .into(),
         );
     }
@@ -117,10 +117,9 @@ fn run() -> Result<(), String> {
     if assets.is_empty() {
         return Err(format!("no HatchZip-* downloads in {}", dist.display()));
     }
-    // GitHub calls whatever was published last the latest release, a
-    // release candidate included, and the updater fetches the latest's
-    // feed. With no feed in a candidate's release, nobody on a release is
-    // offered it; they keep the previous feed's answer until the next one.
+    // A release candidate is published as a prerelease, which GitHub never
+    // calls the latest, so the updater never fetches its feed; it gets none,
+    // in case it ever does become the latest.
     if parsed.is_pre_release() {
         println!("{version} is a release candidate: downloads signed, no update feed");
         return Ok(());
@@ -172,11 +171,11 @@ fn sign(pk: &PublicKey, sk: &SecretKey, data: &[u8], trusted: &str) -> Result<St
         .map_err(|e| e.to_string())
 }
 
-fn check_asset(path: &Path, asset: &Asset, key: &minisign_verify::PublicKey) -> Result<(), String> {
+fn check_asset(path: &Path, asset: &Asset, keys: &hatchzip_updater::Keys) -> Result<(), String> {
     let data = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let signature =
         minisign_verify::Signature::decode(&asset.signature).map_err(|e| e.to_string())?;
-    let mut verifier = key.verify_stream(&signature).map_err(|e| e.to_string())?;
+    let mut verifier = keys.stream(&signature).map_err(|e| e.to_string())?;
     verifier.update(&data);
     verifier
         .finalize()

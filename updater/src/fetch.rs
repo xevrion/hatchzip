@@ -6,14 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use minisign_verify::{PublicKey, Signature};
+use minisign_verify::Signature;
 use sha2::{Digest, Sha256};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use crate::Error;
 use crate::feed::{self, Asset, MAX_FEED_BYTES, Verified};
 use crate::version::Version;
+use crate::{Error, Keys};
 
 pub struct Client {
     agent: Agent,
@@ -64,8 +64,9 @@ impl Client {
         }
     }
 
-    /// The feed of whichever release GitHub calls the latest. Prereleases
-    /// never are, so nobody is offered one.
+    /// The feed of whichever release GitHub calls the latest. The release
+    /// workflow publishes release candidates as prereleases, which GitHub
+    /// never calls the latest, and gives them no feed.
     pub fn feed_url(&self) -> String {
         format!(
             "{}/releases/latest/download/{}",
@@ -82,11 +83,16 @@ impl Client {
         format!("{}/releases/tag/v{version}", self.base)
     }
 
-    pub fn fetch_feed(&self, key: &PublicKey) -> Result<Verified, Error> {
+    pub fn fetch_feed(&self, keys: &Keys) -> Result<Verified, Error> {
         let url = self.feed_url();
         let mut response = self
             .agent
             .get(&url)
+            .config()
+            // The feed is small: a minute covers the slowest line, and a
+            // check never hangs in the background longer than that.
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
             .call()
             .map_err(|e| Error::Network(format!("could not fetch {url}: {e}")))?;
         let bytes = response
@@ -95,7 +101,7 @@ impl Client {
             .limit(MAX_FEED_BYTES)
             .read_to_vec()
             .map_err(|e| Error::Network(format!("could not read {url}: {e}")))?;
-        feed::open(&bytes, key)
+        feed::open(&bytes, keys)
     }
 
     /// Downloads `asset` of `release` to `to`, checking as it goes that it
@@ -106,12 +112,12 @@ impl Client {
         &self,
         release: &Verified,
         asset: &Asset,
-        key: &PublicKey,
+        keys: &Keys,
         to: &Path,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<(), Error> {
         let partial = to.with_extension("partial");
-        let result = self.download_to(release, asset, key, &partial, &mut progress);
+        let result = self.download_to(release, asset, keys, &partial, &mut progress);
         match result {
             Ok(()) => fs::rename(&partial, to).map_err(|e| {
                 let _ = fs::remove_file(&partial);
@@ -131,7 +137,7 @@ impl Client {
         &self,
         release: &Verified,
         asset: &Asset,
-        key: &PublicKey,
+        keys: &Keys,
         path: &Path,
         progress: &mut impl FnMut(u64, u64),
     ) -> Result<(), Error> {
@@ -141,7 +147,7 @@ impl Client {
                 asset.name
             ))
         })?;
-        let mut verifier = key.verify_stream(&signature).map_err(|e| {
+        let mut verifier = keys.stream(&signature).map_err(|e| {
             Error::Signature(format!(
                 "{} is not signed by HatchZip's key: {e}",
                 asset.name

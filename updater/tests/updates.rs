@@ -7,10 +7,10 @@ use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-use hatchzip_updater::Error;
 use hatchzip_updater::feed::{self, Asset, Decision, Envelope, Feed};
 use hatchzip_updater::fetch::Client;
 use hatchzip_updater::version::Version;
+use hatchzip_updater::{Error, Keys};
 use minisign::{KeyPair, PublicKey as SigningPublicKey, SecretKey};
 use sha2::{Digest, Sha256};
 
@@ -30,6 +30,10 @@ impl Key {
 
     fn verifier(&self) -> minisign_verify::PublicKey {
         minisign_verify::PublicKey::from_base64(&self.pk.to_base64()).unwrap()
+    }
+
+    fn keys(&self) -> Keys {
+        Keys::new(vec![self.verifier()])
     }
 
     fn sign(&self, data: &[u8]) -> String {
@@ -113,6 +117,9 @@ fn serve(files: HashMap<String, Vec<u8>>) -> (String, Requests) {
     (base, requests)
 }
 
+/// The tests' "now": a day after the feeds they sign were published.
+const NOW: u64 = 1_766_086_400;
+
 const FEED_PATH: &str = "/releases/latest/download/hatchzip-update.json";
 
 fn current(v: &str) -> Version {
@@ -136,9 +143,9 @@ fn offers_a_newer_signed_release_and_downloads_it() {
         ),
     ]));
     let client = Client::local(&base);
-    let verified = client.fetch_feed(&key.verifier()).unwrap();
+    let verified = client.fetch_feed(&key.keys()).unwrap();
     let Decision::Update(release) =
-        feed::decide(verified, &current("0.2.0"), Some(1_765_000_000)).unwrap()
+        feed::decide(verified, &current("0.2.0"), Some(1_765_000_000), NOW).unwrap()
     else {
         panic!("0.2.1 is newer than 0.2.0");
     };
@@ -153,7 +160,7 @@ fn offers_a_newer_signed_release_and_downloads_it() {
     let asset = release.asset("HatchZip-x64-setup.exe").unwrap().clone();
     let mut last = (0, 0);
     client
-        .download(&release, &asset, &key.verifier(), &to, |done, total| {
+        .download(&release, &asset, &key.keys(), &to, |done, total| {
             last = (done, total)
         })
         .unwrap();
@@ -184,8 +191,8 @@ fn the_same_or_an_older_version_is_never_offered() {
         ("0.2.1", "0.3.0-rc.1"),
     ] {
         let f = feed(feed_version, 1_766_000_000, vec![]);
-        let verified = feed::open(&envelope(&key, &f), &key.verifier()).unwrap();
-        let decision = feed::decide(verified, &current(running), None).unwrap();
+        let verified = feed::open(&envelope(&key, &f), &key.keys()).unwrap();
+        let decision = feed::decide(verified, &current(running), None, NOW).unwrap();
         assert!(
             matches!(
                 decision,
@@ -198,8 +205,8 @@ fn the_same_or_an_older_version_is_never_offered() {
     }
     for (running, feed_version) in [("0.3.0-rc.1", "0.3.0-rc.2"), ("0.3.0-rc.2", "0.3.0")] {
         let f = feed(feed_version, 1, vec![]);
-        let verified = feed::open(&envelope(&key, &f), &key.verifier()).unwrap();
-        let decision = feed::decide(verified, &current(running), None).unwrap();
+        let verified = feed::open(&envelope(&key, &f), &key.keys()).unwrap();
+        let decision = feed::decide(verified, &current(running), None, NOW).unwrap();
         assert!(
             matches!(decision, Decision::Update(_)),
             "{running} not offered {feed_version}"
@@ -211,11 +218,17 @@ fn the_same_or_an_older_version_is_never_offered() {
 fn a_feed_older_than_one_seen_is_refused() {
     let key = Key::new();
     let f = feed("0.2.1", 1_766_000_000, vec![]);
-    let verified = feed::open(&envelope(&key, &f), &key.verifier()).unwrap();
-    let err = feed::decide(verified.clone(), &current("0.2.0"), Some(1_766_000_001)).unwrap_err();
+    let verified = feed::open(&envelope(&key, &f), &key.keys()).unwrap();
+    let err = feed::decide(
+        verified.clone(),
+        &current("0.2.0"),
+        Some(1_766_000_001),
+        NOW,
+    )
+    .unwrap_err();
     assert!(matches!(err, Error::Stale { .. }), "{err}");
     // The same feed again is fine: the app checks every day.
-    assert!(feed::decide(verified, &current("0.2.0"), Some(1_766_000_000)).is_ok());
+    assert!(feed::decide(verified, &current("0.2.0"), Some(1_766_000_000), NOW).is_ok());
 }
 
 #[test]
@@ -223,7 +236,7 @@ fn a_feed_signed_by_another_key_is_refused() {
     let ours = Key::new();
     let theirs = Key::new();
     let f = feed("9.9.9", 1_766_000_000, vec![]);
-    let err = feed::open(&envelope(&theirs, &f), &ours.verifier()).unwrap_err();
+    let err = feed::open(&envelope(&theirs, &f), &ours.keys()).unwrap_err();
     assert!(matches!(err, Error::Signature(_)), "{err}");
 }
 
@@ -233,15 +246,15 @@ fn a_changed_feed_is_refused() {
     let f = feed("0.2.1", 1_766_000_000, vec![]);
     let mut env: Envelope = serde_json::from_slice(&envelope(&key, &f)).unwrap();
     env.feed = env.feed.replace("0.2.1", "0.2.9");
-    let err = feed::open(&serde_json::to_vec(&env).unwrap(), &key.verifier()).unwrap_err();
+    let err = feed::open(&serde_json::to_vec(&env).unwrap(), &key.keys()).unwrap_err();
     assert!(matches!(err, Error::Signature(_)), "{err}");
 
     // A signature line swapped for garbage, and no envelope at all.
     let mut env: Envelope = serde_json::from_slice(&envelope(&key, &f)).unwrap();
     env.signature = "untrusted comment: x\nnot a signature\n".into();
-    assert!(feed::open(&serde_json::to_vec(&env).unwrap(), &key.verifier()).is_err());
+    assert!(feed::open(&serde_json::to_vec(&env).unwrap(), &key.keys()).is_err());
     let plain = serde_json::to_vec(&f).unwrap();
-    assert!(feed::open(&plain, &key.verifier()).is_err());
+    assert!(feed::open(&plain, &key.keys()).is_err());
 }
 
 #[test]
@@ -263,7 +276,7 @@ fn signed_but_unsafe_feeds_are_refused() {
     huge.size = u64::MAX;
     cases.push(feed("0.2.1", 1, vec![huge]));
     for f in cases {
-        let err = feed::open(&envelope(&key, &f), &key.verifier()).unwrap_err();
+        let err = feed::open(&envelope(&key, &f), &key.keys()).unwrap_err();
         assert!(matches!(err, Error::Malformed(_)), "{f:?}: {err}");
     }
 }
@@ -301,10 +314,10 @@ fn a_download_that_does_not_match_is_removed() {
         let f = feed("0.2.1", 1, vec![a.clone()]);
         let (base, _) = serve(HashMap::from([(path.clone(), served)]));
         let client = Client::local(&base);
-        let release = feed::open(&envelope(&key, &f), &key.verifier()).unwrap();
+        let release = feed::open(&envelope(&key, &f), &key.keys()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join(name);
-        let result = client.download(&release, &a, &key.verifier(), &to, |_, _| {});
+        let result = client.download(&release, &a, &key.keys(), &to, |_, _| {});
         assert!(result.is_err(), "{what} was accepted");
         assert_eq!(
             std::fs::read_dir(dir.path()).unwrap().count(),
@@ -318,15 +331,52 @@ fn a_download_that_does_not_match_is_removed() {
 fn a_missing_or_oversized_feed_is_an_error() {
     let key = Key::new();
     let (base, _) = serve(HashMap::new());
-    let err = Client::local(&base)
-        .fetch_feed(&key.verifier())
-        .unwrap_err();
+    let err = Client::local(&base).fetch_feed(&key.keys()).unwrap_err();
     assert!(matches!(err, Error::Network(_)), "{err}");
 
     let huge = vec![b' '; (feed::MAX_FEED_BYTES + 1) as usize];
     let (base, _) = serve(HashMap::from([(FEED_PATH.to_owned(), huge)]));
-    let err = Client::local(&base)
-        .fetch_feed(&key.verifier())
-        .unwrap_err();
+    let err = Client::local(&base).fetch_feed(&key.keys()).unwrap_err();
     assert!(matches!(err, Error::Network(_)), "{err}");
+}
+
+#[test]
+fn a_second_built_in_key_is_accepted_for_a_change_of_key() {
+    let old = Key::new();
+    let new = Key::new();
+    let both = Keys::new(vec![old.verifier(), new.verifier()]);
+    let data = b"setup".to_vec();
+    let f = feed(
+        "0.2.1",
+        1,
+        vec![asset(&new, "HatchZip-x64-setup.exe", &data)],
+    );
+    let release = feed::open(&envelope(&new, &f), &both).unwrap();
+    let (base, _) = serve(HashMap::from([(
+        "/releases/download/v0.2.1/HatchZip-x64-setup.exe".to_owned(),
+        data,
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let asset = release.feed.assets[0].clone();
+    Client::local(&base)
+        .download(
+            &release,
+            &asset,
+            &both,
+            &dir.path().join("x.exe"),
+            |_, _| {},
+        )
+        .unwrap();
+    // And only the old key: the new one's feed is refused.
+    assert!(feed::open(&envelope(&new, &f), &old.keys()).is_err());
+}
+
+#[test]
+fn a_feed_from_the_future_is_refused() {
+    // Accepting it would make every real feed after it look replayed.
+    let key = Key::new();
+    let f = feed("0.2.1", NOW + 3 * 24 * 3600, vec![]);
+    let verified = feed::open(&envelope(&key, &f), &key.keys()).unwrap();
+    let err = feed::decide(verified, &current("0.2.0"), None, NOW).unwrap_err();
+    assert!(matches!(err, Error::Malformed(_)), "{err}");
 }

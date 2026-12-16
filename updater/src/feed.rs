@@ -10,11 +10,11 @@
 //! download with its size, SHA-256 and its own minisign signature, so a
 //! download is checked against the same key without fetching anything else.
 
-use minisign_verify::{PublicKey, Signature};
+use minisign_verify::Signature;
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
 use crate::version::Version;
+use crate::{Error, Keys};
 
 /// Written into every feed and checked, so a file signed with the same key
 /// for something else is not taken for a HatchZip release.
@@ -26,6 +26,9 @@ pub const MAX_FEED_BYTES: u64 = 1 << 20;
 /// The largest download the feed may describe. The biggest today, the
 /// dmg, is about 30 MB.
 pub const MAX_ASSET_BYTES: u64 = 1 << 30;
+
+/// How far ahead of this computer's clock a feed's `published` may be.
+pub const MAX_CLOCK_SKEW: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Envelope {
@@ -71,12 +74,12 @@ impl Verified {
 
 /// Checks the signature first and reads the description only after, so
 /// nothing an unsigned file says is ever acted on.
-pub fn open(bytes: &[u8], key: &PublicKey) -> Result<Verified, Error> {
+pub fn open(bytes: &[u8], keys: &Keys) -> Result<Verified, Error> {
     let envelope: Envelope = serde_json::from_slice(bytes)
         .map_err(|e| Error::Malformed(format!("the update file is not valid: {e}")))?;
     let signature = Signature::decode(&envelope.signature)
         .map_err(|e| Error::Signature(format!("the update file's signature is not valid: {e}")))?;
-    key.verify(envelope.feed.as_bytes(), &signature, false)
+    keys.verify(envelope.feed.as_bytes(), &signature)
         .map_err(|e| Error::Signature(format!("the update file is not signed by HatchZip: {e}")))?;
     let feed: Feed = serde_json::from_str(&envelope.feed).map_err(|e| {
         Error::Malformed(format!("the signed update description is not valid: {e}"))
@@ -158,7 +161,22 @@ pub enum Decision {
 /// again. A version not newer than the running one is never offered, so
 /// nothing can be downgraded, and a release candidate is offered only to
 /// someone already running one.
-pub fn decide(feed: Verified, current: &Version, seen: Option<u64>) -> Result<Decision, Error> {
+///
+/// `now` is the clock, in Unix seconds. A feed published more than a day
+/// after it is refused: kept as `seen`, it would make every real feed look
+/// replayed until that time came.
+pub fn decide(
+    feed: Verified,
+    current: &Version,
+    seen: Option<u64>,
+    now: u64,
+) -> Result<Decision, Error> {
+    if feed.feed.published > now.saturating_add(MAX_CLOCK_SKEW) {
+        return Err(Error::Malformed(format!(
+            "the update file says it was published at {}, later than this computer's clock allows",
+            feed.feed.published
+        )));
+    }
     if let Some(seen) = seen
         && feed.feed.published < seen
     {

@@ -22,7 +22,15 @@ impl Version {
         {
             return None;
         }
-        let without_build = text.split_once('+').map_or(text, |(v, _)| v);
+        let (without_build, build) = match text.split_once('+') {
+            Some((v, b)) => (v, Some(b)),
+            None => (text, None),
+        };
+        // Dot-separated identifiers, none empty, as semver has them.
+        let identifiers = |s: &str| s.split('.').all(|i| !i.is_empty() && !i.contains('+'));
+        if build.is_some_and(|b| !identifiers(b)) {
+            return None;
+        }
         let (core, pre) = match without_build.split_once('-') {
             Some((core, pre)) => (core, Some(pre)),
             None => (without_build, None),
@@ -38,7 +46,7 @@ impl Version {
             part.parse::<u64>().ok()
         };
         let core = [number()?, number()?, number()?];
-        if parts.next().is_some() || pre.is_some_and(str::is_empty) {
+        if parts.next().is_some() || pre.is_some_and(|p| !identifiers(p)) {
             return None;
         }
         Some(Self {
@@ -141,6 +149,10 @@ mod tests {
             "0.2.0/../x",
             "0.2.0?x",
             "0.2.0 ",
+            "1.2.3-rc..1",
+            "1.2.3-rc.",
+            "1.2.3+a+b",
+            "1.2.3+",
         ] {
             assert!(Version::parse(bad).is_none(), "{bad:?}");
         }
