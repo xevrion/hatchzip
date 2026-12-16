@@ -9849,6 +9849,9 @@ mod tests {
                     mtime: Some(i64::MIN),
                     data_start: u64::MAX,
                 },
+                // Only an xz point is inside a block, and it holds no
+                // window: a gzip point's 32 KiB is the largest a point gets.
+                inside: None,
             })),
         };
         let written = serde_json::to_vec(&Some(point)).unwrap().len() as u64;
