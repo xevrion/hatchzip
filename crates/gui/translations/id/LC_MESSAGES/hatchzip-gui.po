@@ -1,0 +1,935 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: id\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Name"
+msgstr "Nama"
+
+msgid "Size"
+msgstr "Ukuran"
+
+msgid "File"
+msgstr "Berkas"
+
+msgid "Open…"
+msgstr "Buka…"
+
+msgid "Quit"
+msgstr "Keluar"
+
+msgid "Settings"
+msgstr "Pengaturan"
+
+msgid "Verify archive before extracting"
+msgstr "Verifikasi arsip sebelum mengekstrak"
+
+msgid "Remove the archive during extraction"
+msgstr "Hapus arsip selama ekstraksi"
+
+msgid "Close the progress window when extraction completes"
+msgstr "Tutup jendela progres setelah ekstraksi selesai"
+
+msgid "Language"
+msgstr "Bahasa"
+
+msgid "Use the system language"
+msgstr "Gunakan bahasa sistem"
+
+msgid "Help"
+msgstr "Bantuan"
+
+msgid "Check for updates"
+msgstr "Periksa pembaruan"
+
+msgid "About HatchZip"
+msgstr "Tentang HatchZip"
+
+msgid "Version {}"
+msgstr "Versi {}"
+
+msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
+msgstr "Mengekstrak arsip besar langsung di tempat. Arsip dihapus sedikit demi sedikit selama ekstraksi sehingga hanya diperlukan ruang untuk berkas hasil ekstraksi."
+
+msgid "Licensed under MIT or Apache-2.0"
+msgstr "Berlisensi MIT atau Apache-2.0"
+
+msgid "Drop the archive to open it"
+msgstr "Lepaskan arsip untuk membukanya"
+
+msgid "Drop an archive here"
+msgstr "Lepaskan arsip di sini"
+
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "HatchZip menghapus arsip sambil mengekstraknya sehingga Anda hanya memerlukan ruang untuk berkas hasil ekstraksi."
+
+msgid "Open archive…"
+msgstr "Buka arsip…"
+
+msgid "Open another archive…"
+msgstr "Buka arsip lain…"
+
+msgid "All entries have been extracted."
+msgstr "Semua entri telah diekstrak."
+
+msgid "This archive is empty."
+msgstr "Arsip ini kosong."
+
+msgid "Filter by name"
+msgstr "Saring menurut nama"
+
+msgid "No entries match the filter."
+msgstr "Tidak ada entri yang cocok dengan saringan."
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "Nama berkas mungkin terbaca berbeda dalam pengodean lain. Pilih salah satu untuk membuka arsip dengan pengodean tersebut."
+
+msgid "File name encoding"
+msgstr "Pengodean nama berkas"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "Arsip ini sudah diekstrak sebagian sehingga nama-namanya tetap memakai pengodean yang digunakan saat ekstraksi dimulai."
+
+msgid "Western, DOS (CP437)"
+msgstr "Barat, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "Jepang (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "Tionghoa Sederhana (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "Tionghoa Tradisional (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "Korea (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "Sirilik, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "Sirilik, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "Unicode (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "Nama berkas tidak dapat dibaca dalam pengodean itu sehingga tetap ditampilkan seperti sebelumnya."
+
+msgid "Extract to"
+msgstr "Ekstrak ke"
+
+msgid "Browse…"
+msgstr "Telusuri…"
+
+msgid "Reserved space"
+msgstr "Ruang cadangan"
+
+msgid "GB. Enter a number, such as 2 or 0.5."
+msgstr "GB. Masukkan angka, misalnya 2 atau 0,5."
+
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "Arsip dihapus seiring berkas diekstrak. Ekstraksi yang terputus dapat dilanjutkan, dan arsip sering kali dapat dipulihkan."
+
+msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
+msgstr "Arsip dibiarkan tanpa perubahan sehingga diperlukan ruang untuk semua berkas hasil ekstraksi. Ekstraksi yang terputus dapat dilanjutkan."
+
+msgid "Test"
+msgstr "Uji"
+
+msgid "Restore archive"
+msgstr "Pulihkan arsip"
+
+msgid "Extract"
+msgstr "Ekstrak"
+
+msgid "Resume extraction"
+msgstr "Lanjutkan ekstraksi"
+
+msgid "Finish"
+msgstr "Selesaikan"
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Atau seret arsip ke jendela ini. Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, dan arsip yang terbagi menjadi beberapa bagian."
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Atau seret arsip ke jendela ini. Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, dan arsip yang terbagi menjadi beberapa bagian."
+
+msgid "Opening {}…"
+msgstr "Membuka {}…"
+
+msgid "Unable to open {}"
+msgstr "Tidak dapat membuka {}"
+
+msgid "This archive is partially extracted to {}."
+msgstr "Arsip ini sudah diekstrak sebagian ke {}."
+
+msgid " The archive is kept."
+msgstr " Arsip dipertahankan."
+
+msgid "All entries have been extracted to {}. Select Finish to remove the remaining temporary files."
+msgstr "Semua entri telah diekstrak ke {}. Pilih Selesaikan untuk menghapus berkas sementara yang tersisa."
+
+msgid "Show in the Explorer context menu"
+msgstr "Tampilkan di menu konteks Explorer"
+
+msgid "Show in the file manager's context menu"
+msgstr "Tampilkan di menu konteks pengelola berkas"
+
+msgid "Show in the Finder context menu"
+msgstr "Tampilkan di menu konteks Finder"
+
+msgid "Open archive"
+msgstr "Buka arsip"
+
+msgid "Archives"
+msgstr "Arsip"
+
+msgid "All files"
+msgstr "Semua berkas"
+
+msgid "Select destination folder"
+msgstr "Pilih folder tujuan"
+
+msgid "Context menu entries added."
+msgstr "Item menu konteks telah ditambahkan."
+
+msgid "Context menu entries removed."
+msgstr "Item menu konteks telah dihapus."
+
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "Pindahkan HatchZip ke folder Aplikasi dan buka dari sana, lalu aktifkan lagi opsi ini."
+
+msgid "No entries remaining"
+msgstr "Tidak ada entri yang tersisa"
+
+msgid "Reading archive… {}%"
+msgstr "Membaca arsip… {}%"
+
+msgid "{} archive"
+msgstr "Arsip {}"
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} entri"
+
+msgid "{} in {} remaining"
+msgstr "{} tersisa dalam {}"
+
+msgid "{} uncompressed"
+msgstr "{} tanpa kompresi"
+
+msgid "Disk space"
+msgstr "Ruang disk"
+
+msgid "Calculating…"
+msgstr "Menghitung…"
+
+msgid "Back"
+msgstr "Kembali"
+
+msgid "Cancel"
+msgstr "Batal"
+
+msgid "Close"
+msgstr "Tutup"
+
+msgid "Pausing…"
+msgstr "Menjeda…"
+
+msgid "Pause"
+msgstr "Jeda"
+
+msgid "Resume"
+msgstr "Lanjutkan"
+
+msgid "Check again"
+msgstr "Periksa lagi"
+
+msgid "Retry"
+msgstr "Coba lagi"
+
+msgid "Open folder"
+msgstr "Buka folder"
+
+msgid "Password required"
+msgstr "Kata sandi diperlukan"
+
+msgid "Password"
+msgstr "Kata sandi"
+
+msgid "Incorrect password."
+msgstr "Kata sandi salah."
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Replace or skip files"
+msgstr "Ganti atau lewati berkas"
+
+msgid "Keep both"
+msgstr "Simpan keduanya"
+
+msgid "Skip"
+msgstr "Lewati"
+
+msgid "Replace"
+msgstr "Ganti"
+
+msgid "Enter the password for {}."
+msgstr "Masukkan kata sandi untuk {}."
+
+msgid "Available"
+msgstr "Tersedia"
+
+msgid "Required, archive removed"
+msgstr "Diperlukan, arsip dihapus"
+
+msgid "Required, archive kept"
+msgstr "Diperlukan, arsip dipertahankan"
+
+msgid "Reserved"
+msgstr "Cadangan"
+
+msgid "Available after extraction"
+msgstr "Tersedia setelah ekstraksi"
+
+msgid "Not enough"
+msgstr "Tidak cukup"
+
+msgid "Restore complete"
+msgstr "Pemulihan selesai"
+
+msgid "Restore failed"
+msgstr "Pemulihan gagal"
+
+msgid "Restoring {}"
+msgstr "Memulihkan {}"
+
+msgid "Test complete"
+msgstr "Pengujian selesai"
+
+msgid "Test failed"
+msgstr "Pengujian gagal"
+
+msgid "Testing {}"
+msgstr "Menguji {}"
+
+msgid "Extraction complete"
+msgstr "Ekstraksi selesai"
+
+msgid "Extraction paused"
+msgstr "Ekstraksi dijeda"
+
+msgid "Extraction failed"
+msgstr "Ekstraksi gagal"
+
+msgid "Insufficient disk space"
+msgstr "Ruang disk tidak cukup"
+
+msgid "Extracting {}"
+msgstr "Mengekstrak {}"
+
+msgid "Checking disk space…"
+msgstr "Memeriksa ruang disk…"
+
+msgid "Converting it back to a standard archive. Extracted files are kept."
+msgstr "Mengembalikannya menjadi arsip standar. Berkas yang sudah diekstrak dipertahankan."
+
+msgid "Verifying every entry. No files are written."
+msgstr "Memverifikasi setiap entri. Tidak ada berkas yang ditulis."
+
+msgid "Pausing after the current batch…"
+msgstr "Menjeda setelah batch saat ini selesai…"
+
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "Langkah 1 dari 2: memeriksa arsip. Belum ada yang diubah."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "Langkah 2 dari 2: mengekstrak. Arsip lolos pemeriksaan."
+
+msgid "If something goes wrong"
+msgstr "Jika terjadi masalah"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "Data arsip baru dihapus setelah hasil ekstraksinya tersimpan di disk dan dibaca ulang."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "Jika komputer macet atau kehilangan daya, buka lagi arsipnya, lalu pilih Lanjutkan ekstraksi atau Selesaikan. Ekstraksi berlanjut dari titik berhentinya."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "Untuk berhenti sepenuhnya, Pulihkan arsip mengembalikan sisanya menjadi arsip biasa dalam sebagian besar kasus, dan berkas yang sudah diekstrak tetap ada. Jika hal itu tidak dapat dilakukan, yaitu saat proses berada di tengah tar terkompresi, blok solid 7z, atau berkas besar, Pulihkan arsip memberi tahu sebelum mengubah apa pun, dan ekstraksi harus diselesaikan."
+
+msgid "How it works"
+msgstr "Cara kerjanya"
+
+msgid "Don't show this again"
+msgstr "Jangan tampilkan lagi"
+
+msgid "Progress is saved. The extraction can be resumed now or later."
+msgstr "Progres tersimpan. Ekstraksi dapat dilanjutkan sekarang atau nanti."
+
+msgid "All entries were extracted. The archive was kept."
+msgstr "Semua entri telah diekstrak. Arsip dipertahankan."
+
+msgid "All entries were extracted. The archive was removed."
+msgstr "Semua entri telah diekstrak. Arsip telah dihapus."
+
+msgid "Test passed: 1 entry verified."
+msgid_plural "Test passed: {} entries verified."
+msgstr[0] "Pengujian berhasil: {} entri terverifikasi."
+
+msgid "'{}' already exists in {}."
+msgstr "'{}' sudah ada di {}."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "Ganti akan menghapus berkas yang sudah ada saat ekstraksi selesai. Lewati akan mempertahankan berkas itu, dan salinan dari arsip tidak disimpan. Simpan keduanya akan mempertahankan berkas itu dan menambahkan salinan dari arsip dengan nomor di belakang namanya."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "Ganti akan menghapus berkas yang sudah ada saat ekstraksi selesai. Lewati akan mempertahankan berkas itu. Simpan keduanya akan mempertahankan berkas itu dan menambahkan salinan dari arsip dengan nomor di belakang namanya."
+
+msgid "Do the same for the next file"
+msgid_plural "Do the same for the next {} files"
+msgstr[0] "Lakukan hal yang sama untuk {} berkas berikutnya"
+
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "Ada berkas yang muncul di tujuan setelah HatchZip memeriksanya. Tidak ada yang diubah. Coba lagi."
+
+msgid "Destination: {}"
+msgstr "Tujuan: {}"
+
+msgid "{} of {}"
+msgstr "{} dari {}"
+
+msgid "Archive remaining: {}"
+msgstr "Sisa arsip: {}"
+
+msgid "Waiting for disk"
+msgstr "Menunggu disk"
+
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "Menunggu ruang kosong: kosongkan {} lagi untuk melanjutkan. Progres tersimpan."
+
+msgid "{}/s, {} remaining"
+msgstr "{}/s, sisa {}"
+
+msgid "less than 5 seconds"
+msgstr "kurang dari 5 detik"
+
+msgid "{} second"
+msgid_plural "{} seconds"
+msgstr[0] "{} detik"
+
+msgid "{} minute"
+msgid_plural "{} minutes"
+msgstr[0] "{} menit"
+
+msgid "{} hour"
+msgid_plural "{} hours"
+msgstr[0] "{} jam"
+
+msgid "the 1 entry"
+msgid_plural "the {} entries"
+msgstr[0] "{} entri"
+
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "Progres ekstraksi dibuang. Arsip tidak diubah karena belum ada yang diekstrak darinya."
+
+msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
+msgstr "Progres ekstraksi dibuang. Arsip tidak diubah. Berkas yang sudah diekstrak tetap ada di {}."
+
+msgid "Archive restored. It contains {} not yet extracted. Extracted files remain in {}."
+msgstr "Arsip telah dipulihkan. Arsip ini berisi {} yang belum diekstrak. Berkas yang sudah diekstrak tetap ada di {}."
+
+msgid "1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
+msgstr[0] "{0} berkas lama yang tergantikan tetap ada di {1} karena berkas hasil ekstraksi di jalurnya sudah tidak ada di dalam arsip."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "{0} berkas lama yang tergantikan tetap ada di {1} karena berkas di jalurnya dibiarkan apa adanya."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "{0} berkas lama yang tergantikan tetap ada di {1} karena berkas di jalurnya dibiarkan apa adanya atau sudah tidak ada di dalam arsip."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "{0} berkas yang berubah setelah ekstraksi dibiarkan apa adanya: {1}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "{0} berkas tidak dapat dicocokkan dengan arsip sehingga dibiarkan apa adanya: {1}."
+
+msgid "link"
+msgstr "tautan"
+
+msgid "Progress is saved; the extraction can be resumed."
+msgstr "Progres tersimpan; ekstraksi dapat dilanjutkan."
+
+msgid "Folder"
+msgstr "Folder"
+
+msgid "Link"
+msgstr "Tautan"
+
+msgid "{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive."
+msgstr "{}. Nonaktifkan \"Hapus arsip selama ekstraksi\" untuk mengekstraknya dan mempertahankan arsip."
+
+msgid "Sufficient disk space"
+msgstr "Ruang disk cukup"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "Ruang disk tidak cukup. Diperlukan {} lagi."
+
+msgid "Removing the archive during extraction requires only {}."
+msgstr "Jika arsip dihapus selama ekstraksi, hanya diperlukan {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Ruang juga cukup untuk mempertahankan arsip."
+
+msgid "Most of the required space is one solid block, which can only be released after it is fully extracted."
+msgstr "Sebagian besar ruang yang diperlukan berupa satu blok solid, yang baru dapat dibebaskan setelah blok itu selesai diekstrak seluruhnya."
+
+msgid "The destination is on another drive, so removing the archive does not free space there."
+msgstr "Tujuan berada di drive lain sehingga menghapus arsip tidak mengosongkan ruang di sana."
+
+msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
+msgstr "Drive ini tidak dapat membebaskan ruang di dalam berkas sehingga arsip terkompresi tetap utuh sampai ekstraksi selesai."
+
+msgid "Extract with {} reserved"
+msgstr "Ekstrak dengan cadangan {}"
+
+msgid "Extract without a reserve"
+msgstr "Ekstrak tanpa cadangan"
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run with {} reserved, with {} left once it finishes."
+msgstr "Hanya ruang cadangan yang menjadi penghalang: diperlukan {} dan tersedia {} sehingga ekstraksi dapat berjalan dengan cadangan {} dan menyisakan {} setelah selesai."
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run without one, with {} left once it finishes."
+msgstr "Hanya ruang cadangan yang menjadi penghalang: diperlukan {} dan tersedia {} sehingga ekstraksi dapat berjalan tanpa cadangan dan menyisakan {} setelah selesai."
+
+msgid "Available: {}. Required: {}, plus {} reserved."
+msgstr "Tersedia: {}. Diperlukan: {}, ditambah cadangan {}."
+
+msgid "Settings…"
+msgstr "Pengaturan…"
+
+msgid "General"
+msgstr "Umum"
+
+msgid "Extraction"
+msgstr "Ekstraksi"
+
+msgid "Integration"
+msgstr "Integrasi"
+
+msgid "Advanced"
+msgstr "Lanjutan"
+
+msgid "Appearance"
+msgstr "Tampilan"
+
+msgid "Follows the light or dark setting of the operating system."
+msgstr "Mengikuti mode terang atau gelap sistem operasi."
+
+msgid "System"
+msgstr "Sistem"
+
+msgid "Light"
+msgstr "Terang"
+
+msgid "Dark"
+msgstr "Gelap"
+
+msgid "After extracting"
+msgstr "Setelah mengekstrak"
+
+msgid "The destination folder opens in the file manager when an extraction completes."
+msgstr "Folder tujuan dibuka di pengelola berkas setelah ekstraksi selesai."
+
+msgid "The result is shown in the window and nothing else is opened."
+msgstr "Hasilnya ditampilkan di jendela, dan tidak ada hal lain yang dibuka."
+
+msgid "Do nothing"
+msgstr "Tidak melakukan apa pun"
+
+msgid "Open the folder"
+msgstr "Buka folder"
+
+msgid "Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open."
+msgstr "Berlaku untuk jendela yang dibuka dari menu klik kanan. Jendela tetap terbuka setelah pengujian, jeda, atau kegagalan."
+
+msgid "Every entry is read and checked before anything is extracted or removed, which takes longer."
+msgstr "Setiap entri dibaca dan diperiksa sebelum ada yang diekstrak atau dihapus sehingga prosesnya lebih lama."
+
+msgid "Free space left untouched on the destination drive, so the system and other programs keep room to work."
+msgstr "Ruang kosong yang dibiarkan tidak terpakai di drive tujuan agar sistem dan program lain tetap memiliki ruang untuk bekerja."
+
+msgid "Default destination"
+msgstr "Tujuan bawaan"
+
+msgid "Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive."
+msgstr "Setiap arsip diekstrak ke folder bernama sama dengan arsip itu di dalam folder yang dipilih. \"Extract here\" di menu klik kanan tetap mengekstrak di sebelah arsip."
+
+msgid "Each archive is extracted into a folder named after it, next to the archive."
+msgstr "Setiap arsip diekstrak ke folder bernama sama dengan arsip itu, di sebelah arsip."
+
+msgid "Next to the archive"
+msgstr "Di sebelah arsip"
+
+msgid "Always in a folder"
+msgstr "Selalu di folder tertentu"
+
+msgid "No folder chosen"
+msgstr "Belum ada folder yang dipilih"
+
+msgid "When a file already exists"
+msgstr "Jika berkas sudah ada"
+
+msgid "Existing files are replaced. The old copies are kept until the extraction completes, then deleted."
+msgstr "Berkas yang sudah ada diganti. Salinan lamanya disimpan sampai ekstraksi selesai, lalu dihapus."
+
+msgid "Existing files are kept, and the archive's copies of them are not."
+msgstr "Berkas yang sudah ada dipertahankan, sedangkan salinannya dari arsip tidak disimpan."
+
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "Berkas yang sudah ada dipertahankan, dan salinan dari arsip ditambahkan di sebelahnya dengan nomor di belakang namanya."
+
+msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
+msgstr "Setiap berkas yang sudah ada di tujuan ditampilkan dengan pilihan untuk mengganti, melewati, atau menyimpan keduanya."
+
+msgid "Ask"
+msgstr "Tanyakan"
+
+msgid "Adds HatchZip's extract and test entries to the right-click menu of archives."
+msgstr "Menambahkan item HatchZip untuk mengekstrak dan menguji ke menu klik kanan arsip."
+
+msgid "Settings file"
+msgstr "Berkas pengaturan"
+
+msgid "Settings are saved here as soon as they change."
+msgstr "Pengaturan disimpan di sini segera setelah diubah."
+
+msgid "Show in Explorer"
+msgstr "Tampilkan di Explorer"
+
+msgid "Show in Finder"
+msgstr "Tampilkan di Finder"
+
+msgid "Show in the file manager"
+msgstr "Tampilkan di pengelola berkas"
+
+msgid "Every setting returns to its default, including the language and the appearance."
+msgstr "Semua pengaturan kembali ke nilai bawaannya, termasuk bahasa dan tampilan."
+
+msgid "Reset all settings…"
+msgstr "Setel ulang semua pengaturan…"
+
+msgid "Reset all settings?"
+msgstr "Setel ulang semua pengaturan?"
+
+msgid "The language, the appearance and every extraction setting return to their defaults. The right-click menu is not changed."
+msgstr "Bahasa, tampilan, dan semua pengaturan ekstraksi kembali ke nilai bawaannya. Menu klik kanan tidak diubah."
+
+msgid "Reset"
+msgstr "Setel ulang"
+
+msgid "Select the default destination folder"
+msgstr "Pilih folder tujuan bawaan"
+
+msgid "Archive {} of {}"
+msgstr "Arsip {} dari {}"
+
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "{} arsip selesai diproses."
+
+msgid "Archive {} of {}. 1 more archive has not started."
+msgid_plural "Archive {} of {}. {} more archives have not started."
+msgstr[0] "Arsip {0} dari {1}. {2} arsip lagi belum dimulai."
+
+msgid "Not started: {}."
+msgstr "Belum dimulai: {}."
+
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "{0} dari {1} arsip selesai diproses."
+
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{} tidak dapat diserahkan ke jendela HatchZip yang sudah terbuka sehingga mungkin tidak ditambahkan ke sana. Jika tidak ditambahkan, pilih lagi item menu yang sama setelah jendela itu selesai."
+
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "Belum selesai: {}. Memilih lagi item menu yang sama untuk salah satunya akan melanjutkannya atau menampilkan alasan berhentinya."
+
+msgid "Required: {}. Available: {}."
+msgstr "Diperlukan: {}. Tersedia: {}."
+
+msgid "Test cancelled. The archive was not modified."
+msgstr "Pengujian dibatalkan. Arsip tidak diubah."
+
+msgid "Extraction cancelled. The archive was not modified."
+msgstr "Ekstraksi dibatalkan. Arsip tidak diubah."
+
+msgid "{} {}"
+msgstr "{} {}"
+
+msgid "{} {}."
+msgstr "{} {}."
+
+msgid "Extract selected…"
+msgstr "Ekstrak pilihan…"
+
+msgid "{} item selected. Extracting the selection keeps the archive unchanged."
+msgid_plural "{} items selected. Extracting the selection keeps the archive unchanged."
+msgstr[0] "{} item dipilih. Mengekstrak pilihan tidak mengubah arsip."
+
+msgid "The selected entries were extracted. The archive was kept."
+msgstr "Entri yang dipilih telah diekstrak. Arsip dipertahankan."
+
+msgid "Extract all"
+msgstr "Ekstrak semua"
+
+msgid "Extract {} archive inside"
+msgid_plural "Extract {} archives inside"
+msgstr[0] "Ekstrak {} arsip di dalamnya"
+
+msgid "Extract and remove {} archive inside"
+msgid_plural "Extract and remove {} archives inside"
+msgstr[0] "Ekstrak dan hapus {} arsip di dalamnya"
+
+msgid "Only the files this run wrote were checked for archives."
+msgstr "Hanya berkas yang ditulis oleh proses ini yang diperiksa untuk mencari arsip."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "Paling banyak {} dapat diseret keluar sekaligus. Gunakan Ekstrak pilihan… untuk lebih dari itu."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "Salinan sementara ditempatkan di drive tempat {} berada. Ekstrak pilihan… menulis langsung ke tujuan tanpa salinan sementara."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "Folder tujuan bawaan {} tidak tersedia. Hubungkan drive-nya atau pilih folder lain."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "Folder tujuan bawaan {} tidak tersedia. Hubungkan drive-nya atau pilih folder lain di Pengaturan."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "Entri yang diseret keluar dari arsip masih diekstrak. Coba lagi setelah selesai."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions."
+msgstr "macOS menambahkannya dalam keadaan nonaktif. Aktifkan sekali saja: klik kanan arsip di Finder, pilih Tindakan Cepat, lalu Sesuaikan…, dan centang tindakan HatchZip."
+
+msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
+msgstr "Untuk melihatnya, centang sekali di Tindakan Cepat, Sesuaikan… di Finder."
+
+msgid "Select part {}"
+msgstr "Pilih bagian {}"
+
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "Bagian {} masih belum ada. Buka ulang arsip untuk mencoba lagi."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "Berkas {} bukan bagian {}. Buka ulang arsip dan pilih bagian tersebut."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "Arsip tidak dapat dibaca utuh tanpa bagian {}. Jika bagian itu ada, buka ulang arsip dan pilih bagian tersebut."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "Ekstraksi selesai, kecuali entri yang rusak."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "{} entri di arsip rusak dan tidak diekstrak secara utuh."
+
+msgid "This list is saved in {}."
+msgstr "Daftar ini disimpan di {}."
+
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "Data yang rusak ada di bagian {}, yang tidak dihapus."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "Sebuah entri di arsip rusak: datanya tidak dapat didekode. HatchZip dapat melewati entri yang rusak. Bagian yang berhasil didekode dari setiap entri disimpan sebagai berkas dengan tambahan .damaged pada namanya, dan entri lain diekstrak seperti biasa. Arsip dipertahankan sehingga tidak ada yang hilang."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "Sebuah entri di arsip rusak: datanya tidak dapat didekode. HatchZip dapat melewati entri yang rusak. Bagian yang berhasil didekode dari setiap entri disimpan sebagai berkas dengan tambahan .damaged pada namanya, dan entri lain diekstrak seperti biasa. Setelah itu, datanya dihapus dari arsip bersama data lainnya sehingga tidak ada program lain yang dapat mencoba membacanya lagi. Dalam blok solid, berkas yang terletak setelah data yang tidak dapat didekode akan hilang tanpa ada yang disimpan."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: tidak ada yang dapat didekode sehingga tidak ada yang disimpan."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: hilang tanpa ada yang disimpan karena terletak setelah entri rusak di blok solid yang sama."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: {} disimpan sebagai {}, tetapi datanya tidak cocok dengan checksum-nya sehingga sebagian isinya salah."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{}: {} dari {} disimpan sebagai {}, sampai titik datanya tidak dapat didekode lagi."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: {} disimpan sebagai {}, tetapi datanya tidak dapat didekode dengan sempurna sampai akhir."
+
+msgid "Remove their data and continue"
+msgstr "Hapus datanya dan lanjutkan"
+
+msgid "Continue past damaged entries"
+msgstr "Lanjutkan melewati entri rusak"
+
+msgid "Pack a folder…"
+msgstr "Kemas folder…"
+
+msgid "Required, files kept"
+msgstr "Diperlukan, berkas dipertahankan"
+
+msgid "Required, files removed"
+msgstr "Diperlukan, berkas dihapus"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "Jika berkas dihapus sambil dikemas, hanya diperlukan {}."
+
+msgid "Save as"
+msgstr "Simpan sebagai"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "Hapus berkas dari folder sambil dikemas"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "Setiap berkas baru dihapus setelah masuk ke arsip, benar-benar ditulis ke disk, dan dibandingkan dengan aslinya. Berkas tidak dipindahkan ke tempat sampah: ZIP menjadi satu-satunya salinan."
+
+msgid "The folder is left exactly as it is."
+msgstr "Folder dibiarkan persis apa adanya."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "Pengemasan folder ini ke {} terputus. Berkas yang sudah dikemas ada di arsip dan tidak lagi ada di folder."
+
+msgid "Packing complete"
+msgstr "Pengemasan selesai"
+
+msgid "Packing paused"
+msgstr "Pengemasan dijeda"
+
+msgid "Packing failed"
+msgstr "Pengemasan gagal"
+
+msgid "Packing stopped"
+msgstr "Pengemasan dihentikan"
+
+msgid "Putting the files back"
+msgstr "Mengembalikan berkas"
+
+msgid "Packing {}"
+msgstr "Mengemas {}"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "Progres tersimpan: berkas yang sudah dikemas ada di arsip. Pengemasan dapat dilanjutkan sekarang atau nanti."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "Tidak ada yang disimpan, dan folder tidak diubah."
+
+msgid "{} was created. The folder was not changed."
+msgstr "{} telah dibuat. Folder tidak diubah."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{} telah dibuat. Berkas telah dihapus dari folder."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "Berkas telah dikembalikan ke {}. Arsip telah dihapus."
+
+msgid "Pack and remove files…"
+msgstr "Kemas dan hapus berkas…"
+
+msgid "Pack"
+msgstr "Kemas"
+
+msgid "Put the files back"
+msgstr "Kembalikan berkas"
+
+msgid "Continue packing"
+msgstr "Lanjutkan pengemasan"
+
+msgid "This is not a backup"
+msgstr "Ini bukan salinan cadangan"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "Setiap berkas dihapus permanen dari {} saat dikemas, tidak dipindahkan ke tempat sampah. {} menjadi satu-satunya salinan."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "Pengemasan dapat dijeda dan dilanjutkan nanti, dan berkas dapat dikembalikan dari arsip."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "Untuk melanjutkan, ketik nama folder: {}"
+
+msgid "Folder name"
+msgstr "Nama folder"
+
+msgid "Remove and pack"
+msgstr "Hapus dan kemas"
+
+msgid "Select a folder to pack"
+msgstr "Pilih folder yang akan dikemas"
+
+msgid "Save the archive as"
+msgstr "Simpan arsip sebagai"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "{} dalam {} berkas"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "{} berkas masih ada di folder."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "{} berkas berubah setelah dikemas sehingga salinannya dari arsip diletakkan di sebelahnya dengan nama bernomor."
+
+msgid "Finish putting the files back"
+msgstr "Selesaikan pengembalian berkas"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "Pengembalian berkas ke folder ini dari {} terputus. Berkas yang sudah dikembalikan kini ada lagi di folder."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "Folder berubah setelah rencananya ditampilkan sehingga tidak ada yang dikemas. Periksa lagi rencananya sebelum mengemas."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "Arsip hasil pengemasan itu sudah tidak ada sehingga tidak ada yang dikembalikan."
+
+msgid "HatchZip saved you {}."
+msgstr "HatchZip menghemat {} untuk Anda."
+
+msgid "Support HatchZip"
+msgstr "Dukung HatchZip"
+
+msgid "Hide"
+msgstr "Sembunyikan"
+
+msgid "Ask for support after a large extraction"
+msgstr "Minta dukungan setelah ekstraksi besar"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "Satu baris di bawah hasil ketika ekstraksi membebaskan 5 GB atau lebih, paling banyak sekali dalam 30 hari. Halaman sponsor hanya dibuka jika baris itu diklik."
+
+msgid "Open from archive…"
+msgstr "Buka dari arsip…"
+
+msgid "Preparing a temporary copy…"
+msgstr "Menyiapkan salinan sementara…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "Tidak dapat membuka salinan sementara. Arsip tidak diubah."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Arsip ini berupa satu berkas berukuran {} yang terbagi menjadi {} bagian. Bagian-bagiannya baru dapat dihapus setelah seluruh berkas itu selesai diekstrak sehingga diperlukan ruang untuk seluruh berkas tersebut. Kosongkan {} lagi atau ekstrak ke drive lain."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "Satu berkas berukuran {} di arsip ini terbagi menjadi {} bagian. Bagian-bagiannya baru dapat dihapus setelah seluruh berkas itu selesai diekstrak sehingga diperlukan ruang untuk seluruh berkas tersebut. Kosongkan {} lagi atau ekstrak ke drive lain."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Arsip ini berupa satu berkas berukuran {}. Ruangnya di arsip baru dibebaskan setelah seluruh berkas itu selesai diekstrak sehingga diperlukan ruang untuk seluruh berkas tersebut. Kosongkan {} lagi atau ekstrak ke drive lain."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "Satu berkas di arsip ini berukuran {}. Ruangnya di arsip baru dibebaskan setelah seluruh berkas itu selesai diekstrak sehingga diperlukan ruang untuk seluruh berkas tersebut. Kosongkan {} lagi atau ekstrak ke drive lain."
