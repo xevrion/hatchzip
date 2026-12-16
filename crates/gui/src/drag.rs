@@ -248,6 +248,7 @@ fn extract_temporary(
         folders: work.join("folders"),
         stub: None,
         identity: None,
+        state: [work.join("state-0"), work.join("state-1")],
     };
     let reads = Arc::new(Reads::default());
     // Read-only: no lock, so the window's own handle on it stays valid,
@@ -734,6 +735,7 @@ mod tests {
             folders: work.join("folders"),
             stub: None,
             identity: None,
+            state: [work.join("state-0"), work.join("state-1")],
         };
         let state = session::open(
             &paths.archive,

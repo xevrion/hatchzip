@@ -285,6 +285,16 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
+/// The largest LZMA2 dictionary a resume point inside an xz block saves.
+/// The state is about that large, and checking it holds up to four copies
+/// in memory for a moment. A 32-bit build gets 16 MiB.
+#[cfg(target_os = "linux")]
+pub const SNAPSHOT_DICT_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    64 << 20
+} else {
+    16 << 20
+};
+
 /// Linux flushes a batch with one `syncfs`, and Android each file as it is
 /// finished: nothing is left for the commit to flush file by file.
 pub const DEFER_FILE_SYNC: bool = false;

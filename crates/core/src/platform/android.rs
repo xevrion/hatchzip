@@ -185,6 +185,11 @@ pub const SYNC_EACH_FILE: bool = true;
 /// an 8 MiB dictionary each), the one being handed out included.
 pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
 
+/// The largest LZMA2 dictionary a resume point inside an xz block saves:
+/// checking a saved state holds up to four copies of it in memory for a
+/// moment, about 64 MiB at this size, where a desktop allows 64 MiB each.
+pub const SNAPSHOT_DICT_MAX: u32 = 16 << 20;
+
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }

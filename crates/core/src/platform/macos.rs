@@ -287,6 +287,15 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
+/// The largest LZMA2 dictionary a resume point inside an xz block saves.
+/// The state is about that large, and checking it holds up to four copies
+/// in memory for a moment. A 32-bit build gets 16 MiB.
+pub const SNAPSHOT_DICT_MAX: u32 = if cfg!(target_pointer_width = "64") {
+    64 << 20
+} else {
+    16 << 20
+};
+
 /// A batch's finished files are staged together at its commit or resume
 /// point, several at a time ([`super::flush_files`]), not one at a time on
 /// the thread that wrote them. A compressed tar is decoded on one thread,

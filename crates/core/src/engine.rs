@@ -2489,6 +2489,11 @@ impl Job {
             // disk next to the whole archive.
             _ => out_left,
         };
+        // The snapshot files lie next to the journal, on the archive's disk,
+        // from the first point until the commit deletes them: on the
+        // output's disk too when that is the same one. Not in `net`, which
+        // is what is left once the unit commits.
+        let rise = rise + if reclaims { p.side as i128 } else { 0 };
         (rise.max(net), net)
     }
 
@@ -2826,11 +2831,16 @@ pub(crate) const PIPE_PART_SUFFIX: &str = ".hatchzip-pipe";
 /// and to a split ZIP's `.zip` for its stub; see [`crate::journal::Paths`].
 /// `.hatchzip-pack` is kept for the journal of a pack that removes its
 /// sources, so no archive can bring one along before that exists.
-pub(crate) const PROGRESS_SUFFIXES: [&str; 4] = [
+pub(crate) const PROGRESS_SUFFIXES: [&str; 8] = [
     ".hatchzip",
     ".hatchzip-tail",
     ".hatchzip-folders",
     ".hatchzip-pack",
+    ".hatchzip-state-0",
+    ".hatchzip-state-1",
+    // Where a snapshot file is written before it is renamed into place.
+    ".hatchzip-state-0.tmp",
+    ".hatchzip-state-1.tmp",
 ];
 
 pub(crate) fn part_path(dest: &Path) -> PathBuf {
@@ -5227,8 +5237,37 @@ impl Run<'_> {
                     if since_point < step || self.job.only.is_some() {
                         continue;
                     }
+                    // A point inside an xz block needs its decoder state on
+                    // the disk first, in the snapshot file the journal does
+                    // not name, so the point in force keeps its own.
+                    let in_force = self
+                        .journal
+                        .resume
+                        .as_ref()
+                        .and_then(|r| r.stream.as_deref())
+                        .and_then(|s| s.inside.as_ref())
+                        .map(|p| p.slot);
+                    // Only while the archive is freed: a run that frees
+                    // nothing restarts from what the archive still holds,
+                    // with no state file the space plan did not count. Nor
+                    // with volumes picked by hand, whose journal version
+                    // records where they are and has no room for the
+                    // point's.
+                    let paths = &self.paths;
+                    let mut write = |state: &[u8]| keep_state(paths, in_force, state);
+                    let keep: archive::Keep<'_> = (punching.is_some()
+                        && !self.journal.selected_volumes())
+                    .then_some(&mut write);
+                    if !walk.keep_state(keep)? {
+                        continue;
+                    }
                     let mut point = walk.point()?;
                     point.unit = unit;
+                    let new_slot = point
+                        .stream
+                        .as_deref()
+                        .and_then(|s| s.inside.as_ref())
+                        .map(|p| p.slot);
                     written.extend(open.as_ref().and_then(|f| f.unread(true)));
                     // The point claims what the writers have: the file they
                     // have open, up to here, written and flushed, and every
@@ -5266,6 +5305,12 @@ impl Run<'_> {
                         Err(e) if is_interrupt(&e) => return Ok(None),
                         Err(e) => return Err(e),
                     };
+                    // The journal names the new snapshot now; the one it
+                    // named before is no longer needed. Left behind, it is
+                    // only space, and the commit deletes it anyway.
+                    if let Some(slot) = new_slot {
+                        let _ = fs::remove_file(&self.paths.state[usize::from(1 - slot)]);
+                    }
                     // The point claims all of it, and the archive bytes
                     // behind it are gone.
                     written.clear();
@@ -5274,11 +5319,17 @@ impl Run<'_> {
                     }
                     since_point = 0;
                     checked = 0;
+                    // The next point inside an xz block writes one more
+                    // snapshot file before the one in force goes: half of
+                    // the two the space plan counts.
+                    let next_state = new_slot.map_or(0, |_| profile.side / 2);
                     self.ensure_room(
                         out,
                         "the archive",
                         left,
-                        self.job.punch_kept(i, punching),
+                        self.job
+                            .punch_kept(i, punching)
+                            .map(|k| k.saturating_add(next_state)),
                         0,
                     )?;
                 }
@@ -6387,6 +6438,46 @@ impl Written {
             ),
         }
     }
+}
+
+/// Writes a decoder state to the snapshot file the journal does not name
+/// (`in_force` is the one it does), flushes it, and reads it back for the
+/// walk to check: see `SolidWalker::keep_state`.
+fn keep_state(paths: &Paths, in_force: Option<u8>, state: &[u8]) -> Result<archive::Kept> {
+    let slot = match in_force {
+        Some(0) => 1,
+        _ => 0,
+    };
+    let path = &paths.state[usize::from(slot)];
+    // Written beside and renamed over, as the journal is: whatever is at the
+    // name, a link planted there included, is replaced, never written
+    // through, and the file and its name are flushed.
+    fsutil::write_atomic(path, state).map_err(|e| {
+        let e = e.context(format!(
+            "saving the decoder state for a resume point to {}",
+            path.display()
+        ));
+        if is_disk_full(&e) {
+            e.context(
+                "there is not enough room left next to the archive for the decoder state; \
+                 free some space and run the same command again",
+            )
+        } else {
+            e
+        }
+    })?;
+    crash_point("stream-after-state");
+    let mut read_back =
+        fs::read(path).with_context(|| format!("reading back {}", path.display()))?;
+    // Tests: a disk that gives back other bytes than it was given, which
+    // the check must catch.
+    if cfg!(debug_assertions)
+        && std::env::var_os("HATCHZIP_SPOIL_STATE").is_some()
+        && let Some(b) = read_back.last_mut()
+    {
+        *b ^= 1;
+    }
+    Ok(archive::Kept { slot, read_back })
 }
 
 /// Reads back every file of `written`, on as many threads as wrote them
@@ -8814,6 +8905,7 @@ mod tests {
             links: 0,
             lead: 0,
             gap: 0,
+            side: 0,
         };
         // The unit's one file takes its record on top of what the profile
         // measured.
@@ -9757,6 +9849,9 @@ mod tests {
                     mtime: Some(i64::MIN),
                     data_start: u64::MAX,
                 },
+                // Only an xz point is inside a block, and it holds no
+                // window: a gzip point's 32 KiB is the largest a point gets.
+                inside: None,
             })),
         };
         let written = serde_json::to_vec(&Some(point)).unwrap().len() as u64;

@@ -560,10 +560,21 @@ pub fn assert_unchanged(before: &[(PathBuf, Vec<u8>)]) {
     }
 }
 
+/// The two snapshot files a point inside an xz block keeps its decoder
+/// state in.
+pub fn state_files(archive: &Path) -> [PathBuf; 2] {
+    let s = archive.as_os_str().to_string_lossy();
+    [
+        PathBuf::from(format!("{s}.hatchzip-state-0")),
+        PathBuf::from(format!("{s}.hatchzip-state-1")),
+    ]
+}
+
 pub fn assert_no_side_files(archive: &Path) {
     for p in side_files(archive)
         .into_iter()
         .chain([folders_file(archive)])
+        .chain(state_files(archive))
     {
         assert!(!p.exists(), "{} should be cleaned up", p.display());
     }

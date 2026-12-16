@@ -392,6 +392,7 @@ impl Feed for Bzip2 {
                 block: 0,
                 tar_pos,
                 at,
+                inside: None,
             })),
         })
     }

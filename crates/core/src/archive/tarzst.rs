@@ -820,6 +820,7 @@ impl Feed for ZstdFeed {
                 combined_crc: None,
                 tar_pos,
                 at,
+                inside: None,
             })),
         })
     }

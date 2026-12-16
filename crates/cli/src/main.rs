@@ -578,10 +578,16 @@ fn distinct(archives: &[PathBuf]) -> Result<Vec<PathBuf>> {
     };
     let owner = |a: &Path| {
         let name = a.to_str()?;
-        [".hatchzip", ".hatchzip-tail", ".hatchzip-folders"]
-            .iter()
-            .find_map(|s| name.strip_suffix(s))
-            .map(PathBuf::from)
+        [
+            ".hatchzip",
+            ".hatchzip-tail",
+            ".hatchzip-folders",
+            ".hatchzip-state-0",
+            ".hatchzip-state-1",
+        ]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .map(PathBuf::from)
     };
     let mut given = std::collections::HashSet::new();
     for a in archives.iter().filter(|a| owner(a.as_path()).is_none()) {
