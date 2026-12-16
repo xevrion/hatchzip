@@ -311,6 +311,7 @@ mod real {
                     out: self.out,
                     check,
                     dict: self.dict,
+                    xxh64: Vec::new(),
                     slot: kept.slot,
                     len,
                     sha256,

@@ -4,10 +4,19 @@
 // `links` metadata. A build against the crates.io copy, as `cargo install`
 // does, sees nothing, leaves the snapshot code out and refuses a one-block
 // .tar.xz in place, as before.
+//
+// `cfg(zstd_snapshot)`: the same for ruzstd (vendor/ruzstd), which can save
+// a zstd frame decoder between two blocks. Without it a one-frame .tar.zst
+// is refused in place, as before.
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(lzma_snapshot)");
+    println!("cargo::rustc-check-cfg=cfg(zstd_snapshot)");
     println!("cargo::rerun-if-env-changed=DEP_LZMA_RUST2_SNAPSHOT_API");
+    println!("cargo::rerun-if-env-changed=DEP_RUZSTD_SNAPSHOT_API");
     if std::env::var_os("DEP_LZMA_RUST2_SNAPSHOT_API").is_some() {
         println!("cargo::rustc-cfg=lzma_snapshot");
+    }
+    if std::env::var_os("DEP_RUZSTD_SNAPSHOT_API").is_some() {
+        println!("cargo::rustc-cfg=zstd_snapshot");
     }
 }

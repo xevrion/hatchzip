@@ -425,6 +425,20 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    // A point inside the block decodes only with the patched lzma-rust2. A
+    // build without it (crates.io's, as `cargo install` makes) says so
+    // rather than reporting damage.
+    if !cfg!(lzma_snapshot)
+        && from
+            .and_then(|r| r.stream.as_ref())
+            .is_some_and(|s| s.inside.is_some())
+    {
+        return Err(anyhow::Error::new(Unsupported(anyhow!(
+            "the journal's resume point is inside an xz block, which this build cannot resume \
+             from; complete the extraction with the build that started it"
+        ))))
+        .with_context(|| format!("checking {name} (nothing was changed)"));
+    }
     storage.expect_reads(
         storage
             .original_len()
@@ -1420,6 +1434,7 @@ impl Walker {
                             // gave before the point is where the tar is.
                             || s.tar_pos != point.out
                             || point.dict > inside::MAX_DICT
+                            || !point.xxh64.is_empty()
                             || (b.validated
                                 && (b.data_off + b.comp_len != end
                                     || b.check_off != check_off
@@ -2016,6 +2031,32 @@ mod tests {
         assert_eq!(
             inside::side(inside::MAX_DICT, &big),
             2 * (1000 + (64 << 10))
+        );
+    }
+
+    /// A build without the patched lzma-rust2, handed a journal whose point
+    /// is inside the block, says the build that started the run finishes
+    /// it, and does not report the archive as damaged.
+    #[cfg(not(lzma_snapshot))]
+    #[test]
+    fn a_build_without_the_fork_refuses_a_point_inside_the_block_as_unsupported() {
+        let point: Resume = serde_json::from_str(
+            r#"{"unit":0,"written":0,"bit":800,"crc":0,"stream":{"kind":"xz","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":7000,"at":"boundary","inside":{"out":7000,"check":1,"dict":65536,"slot":0,"len":3,"sha256":"00","next_len":0,"next_sha256":"00"}}}"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t1.xz");
+        std::fs::write(&path, fixture("t1")).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let e = open(&storage, Some(&point)).err().unwrap();
+        assert!(
+            e.chain().any(|c| c.is::<super::super::Unsupported>()),
+            "{e:#}"
+        );
+        assert!(!e.chain().any(|c| c.is::<super::super::Damaged>()), "{e:#}");
+        assert!(
+            format!("{e:#}").contains("complete the extraction with the build that started it"),
+            "{e:#}"
         );
     }
 }

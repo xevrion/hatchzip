@@ -20,4 +20,5 @@ vendor/unrar-ng-sys/** -text
 # Vendored crates, kept byte for byte as published so the patch on top is
 # all that differs. No line-ending normalisation.
 vendor/lzma-rust2/** -text
+vendor/ruzstd/** -text
 vendor/tar/** -text
