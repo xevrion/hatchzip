@@ -107,7 +107,9 @@ impl Client {
     /// Downloads `asset` of `release` to `to`, checking as it goes that it
     /// is no larger than the feed says, and at the end its size, SHA-256
     /// and signature. The file exists at `to` only if every check passed;
-    /// a partial or wrong download is removed.
+    /// a partial or wrong download is removed. `to` should be in a folder
+    /// made for this download (`install::work_dir`), so no name in it can
+    /// be guessed and prepared beforehand.
     pub fn download(
         &self,
         release: &Verified,
@@ -164,7 +166,12 @@ impl Client {
             .into_with_config()
             .limit(asset.size)
             .reader();
-        let mut file = File::create(path)
+        // A new file only: never one that is already there, or a link
+        // someone put in its place.
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(path)
             .map_err(|e| Error::Io(format!("could not create {}: {e}", path.display())))?;
         let mut sha = Sha256::new();
         let mut done = 0u64;
@@ -207,6 +214,10 @@ impl Client {
             .map_err(|e| Error::Io(format!("could not save {}: {e}", path.display())))?;
         Ok(())
     }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -11,6 +11,8 @@
 
 pub mod feed;
 pub mod fetch;
+pub mod install;
+pub mod platform;
 pub mod version;
 
 use std::fmt;
