@@ -670,6 +670,22 @@ What it cannot guarantee:
 
 [How it works](docs/how-it-works.md#removing-sources) has the journal, the order of every step and what the tests kill.
 
+### Pack with a password
+
+`--encrypt` protects every file with a password, with either mode. Each file becomes a WinZip AES-256 entry (AE-2), the encryption 7-Zip and WinZip write for ZIP. The password is taken the way `extract` takes one: asked twice with hidden input on a terminal, or given with `--password-file`, `--password-stdin` or `--password`, any of which implies `--encrypt`. `HATCHZIP_PASSWORD` is read only with `--encrypt`, so a variable set for extraction never encrypts a pack by itself.
+
+```sh
+hatchzip pack old-site --keep-source --encrypt                         # asks for the password twice
+hatchzip pack old-site --keep-source --password-file ~/.config/pass    # first line of a file
+hatchzip pack old-site --remove-sources --encrypt                      # pack in place, encrypted
+```
+
+What it protects: the content of every file. As in any encrypted ZIP, the names of files and folders, link targets, sizes and times stay readable. Each file has its own random salt and its own key, derived from the password with PBKDF2-HMAC-SHA1, and an HMAC that a reader checks before it trusts the data. A password outside ASCII is encrypted as 7-Zip on the same system reads it: on Windows in the system's ANSI code page when every character has a form there, which is what 7-Zip 26 on Windows uses for every ZIP password, and as UTF-8 elsewhere, as 7-Zip on macOS and Linux reads it. Such a password may not open the archive in 7-Zip on another system; HatchZip tries both. A password in ASCII opens it everywhere.
+
+What opens it, as tested: `hatchzip extract`, 7-Zip 26.06 (`7zz x -p`, a password with an accented letter included) and bsdtar 3.7.4 (libarchive, `bsdtar -xf old-site.zip --passphrase ...`) give back the files byte for byte, and refuse a wrong password. On macOS 27, `unzip` (Info-ZIP 6.0) skips every file ("need PK compat. v5.1") and `ditto -x -k` stops with "Unknown compression type"; Archive Utility was not tried. WinZip and WinRAR were not tried.
+
+With `--remove-sources`, every entry of a batch is decrypted with the password, its authentication code checked and its bytes compared with the file before the file is removed. The password is never written anywhere but into the archive's entries, as the format puts it there: the journal only says the pack encrypts. So a resume, and `--restore`, ask for the password again, check it by decrypting the smallest file already packed, and refuse a password that does not decrypt it with status 5, before anything is cut, packed or removed. A pack that began without a password is not resumed with one. `--finish` needs no password, as it reads no file's data. In the desktop app, **Protect with a password** on the pack screen asks for the password and its confirmation, with **Show password**; continuing an encrypted pack or putting its files back asks for it again.
+
 ### Machine-readable output (JSON)
 
 The `list` and `check` commands support `--json` for scripts and other tools:
@@ -800,7 +816,7 @@ Before the first extraction that removes its archive, the command line prints tw
 | 2 | Invalid command line |
 | 3 | Not enough free space. This run changed nothing; a resumed extraction keeps its saved progress. The exception is `pack --remove-sources` when the disk fills during the run: the batches before that are packed and their files removed from the folder. That progress is saved, and the same command goes on once space is free. `extract -` keeps the files it wrote before the one that did not fit. |
 | 4 | The archive is damaged, found by `check`, `test` or the checks before an extraction starts. Nothing was deleted. `extract -` also exits 4 when the stream ends early or does not decode, keeping the files before that point. |
-| 5 | The archive is password protected and no correct password was given. |
+| 5 | The archive is password protected and no correct password was given. For `pack`, going on with or restoring a pack that encrypts, without the password it began with. |
 | 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. With `--salvage`: entries were skipped, listed the same way, or the archive ends before its index. |
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
 

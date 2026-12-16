@@ -195,7 +195,9 @@ Examples:
   hatchzip pack old-site --keep-source --level 9 -o site.zip
                                        Pack it into site.zip, compressing as much as possible
   hatchzip pack old-site --remove-sources --check
-                                       Show what packing in place would do and need";
+                                       Show what packing in place would do and need
+  hatchzip pack old-site --keep-source --encrypt
+                                       Pack it with every file protected by a password";
 
 const COMPLETIONS_EXAMPLES: &str = "\
 Examples:
@@ -652,6 +654,18 @@ pub enum Command {
             is packed; a change that alters the file's size or times is noticed and the file \
             kept, a change that alters neither is not. A flush is as good as the drive's own \
             promise that the data is on it.\n\n\
+            --encrypt protects every file with a password, as WinZip AES-256 (AE-2) entries, \
+            the encryption 7-Zip and WinZip write for ZIP, which HatchZip and 7-Zip open. \
+            File and folder names, link targets, sizes and times stay readable, as in any \
+            encrypted ZIP. The password is \
+            asked twice on a terminal, or taken from --password, --password-file, \
+            --password-stdin or the HATCHZIP_PASSWORD environment variable, as extract takes \
+            one; giving it any of the first three ways implies --encrypt. With \
+            --remove-sources each entry is decrypted with the password and compared with its \
+            file before the file is removed. The password is never stored: the journal only \
+            says the pack encrypts, so resuming the pack or putting the files back with \
+            --restore asks for it again, and a password that does not decrypt a file already \
+            packed is refused before anything is changed.\n\n\
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
@@ -724,6 +738,36 @@ pub enum Command {
             conflicts_with_all = ["keep_source", "remove_sources", "check", "store", "level", "output", "restore"]
         )]
         finish: bool,
+        /// Protect every file with a password (WinZip AES-256). Asked
+        /// twice on a terminal unless given another way
+        #[arg(long, conflicts_with_all = ["restore", "finish"])]
+        encrypt: bool,
+        /// Password to encrypt with; implies --encrypt. If omitted,
+        /// HatchZip prompts for it with hidden input, which is preferred:
+        /// this value is visible to other programs. The HATCHZIP_PASSWORD
+        /// environment variable is read when no password option is given
+        #[arg(
+            short,
+            long,
+            value_name = "PASSWORD",
+            conflicts_with_all = ["password_file", "password_stdin", "finish"]
+        )]
+        password: Option<String>,
+        /// Read the password from the first line of this file; implies
+        /// --encrypt. On Linux and macOS a file that every user can read is
+        /// refused (chmod 600 it)
+        #[arg(
+            long,
+            value_name = "PATH",
+            value_hint = ValueHint::FilePath,
+            conflicts_with_all = ["password_stdin", "finish"]
+        )]
+        password_file: Option<PathBuf>,
+        /// Read the password from the first line of standard input; implies
+        /// --encrypt. HatchZip then never prompts for one, so a wrong
+        /// password ends the run with status 5; --remove-sources needs --yes
+        #[arg(long, conflicts_with = "finish")]
+        password_stdin: bool,
     },
     /// Manage the saved passwords that --saved-passwords tries
     #[command(

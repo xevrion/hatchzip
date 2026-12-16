@@ -963,6 +963,21 @@ msgstr "Este archivo es un único fichero de {0}. Su espacio en el archivo solo 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Un fichero de este archivo ocupa {0}. Su espacio en el archivo solo se libera cuando ha salido entero, así que necesita espacio para todo él. Libera {1} más o extráelo en otra unidad."
 
+msgid "Protect with a password"
+msgstr "Proteger con contraseña"
+
+msgid "Confirm password"
+msgstr "Confirmar contraseña"
+
+msgid "Show password"
+msgstr "Mostrar contraseña"
+
+msgid "The passwords do not match."
+msgstr "Las contraseñas no coinciden."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Cada fichero se cifra con AES-256, que abren 7-Zip y WinZip. Los nombres de ficheros y carpetas siguen siendo legibles. La contraseña no se guarda en ningún sitio y, sin ella, los ficheros no se pueden abrir."
+
 msgid "Remember this password"
 msgstr "Recordar esta contraseña"
 

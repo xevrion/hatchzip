@@ -987,6 +987,21 @@ msgstr "Этот архив состоит из одного файла разм
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Один файл в этом архиве занимает {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."
 
+msgid "Protect with a password"
+msgstr "Защитить паролем"
+
+msgid "Confirm password"
+msgstr "Подтвердите пароль"
+
+msgid "Show password"
+msgstr "Показать пароль"
+
+msgid "The passwords do not match."
+msgstr "Пароли не совпадают."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Каждый файл шифруется AES-256, такие архивы открывают 7-Zip и WinZip. Имена файлов и папок остаются читаемыми. Пароль нигде не сохраняется, и без него файлы открыть нельзя."
+
 msgid "Remember this password"
 msgstr "Запомнить этот пароль"
 

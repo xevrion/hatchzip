@@ -440,6 +440,9 @@ export component MainWindow inherits Window {
     // Off keeps the folder: the archive is written next to it and nothing
     // in the folder changes.
     in-out property <bool> pack-remove;
+    in-out property <bool> pack-protect;
+    in-out property <string> pack-password;
+    in-out property <string> pack-password-again;
     in property <bool> pack-confirm-shown;
     // Set by the opened screen; see where the notice is placed.
     property <length> footer-top;
@@ -1259,6 +1262,9 @@ export component MainWindow inherits Window {
         PackScreen {
             pack: root.pack;
             remove <=> root.pack-remove;
+            protect <=> root.pack-protect;
+            password <=> root.pack-password;
+            password-again <=> root.pack-password-again;
             change-output => {
                 root.pack-change-output();
             }

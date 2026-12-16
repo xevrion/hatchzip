@@ -175,6 +175,68 @@ fn resolve(secret: &mut Secret) -> Result<()> {
     Ok(())
 }
 
+/// --password, --password-file or --password-stdin was given.
+fn given(secret: &Secret) -> bool {
+    secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin
+}
+
+/// The password a new pack encrypts with: as given, from HATCHZIP_PASSWORD,
+/// or typed twice at the prompt. Never echoed and never stored.
+fn new_pack_password(mut secret: Secret) -> Result<pack::Password> {
+    resolve(&mut secret)?;
+    if let Some(p) = secret.password.take() {
+        return pack::Password::new(&p);
+    }
+    if !can_prompt(&secret) {
+        bail!(
+            "--encrypt asks for the password on a terminal. Pass --password-file or \
+             --password-stdin, or set HATCHZIP_PASSWORD. Nothing was written"
+        );
+    }
+    let first = prompt_password_as("Password: ")
+        .context("no password was typed, so nothing was written")?;
+    let again = prompt_password_as("Password again: ")
+        .context("no password was typed, so nothing was written")?;
+    if first != again {
+        bail!("the two passwords typed differ. Nothing was written");
+    }
+    pack::Password::new(&first)
+}
+
+/// The password of a pack that encrypts, for going on with it or putting
+/// its files back: as given, from HATCHZIP_PASSWORD, or typed at the
+/// prompt, up to three times while `check` says it is wrong. Nothing is
+/// changed before `check` passes.
+fn known_pack_password(
+    mut secret: Secret,
+    check: impl Fn(&pack::Password) -> Result<()>,
+) -> Result<pack::Password> {
+    resolve(&mut secret)?;
+    if let Some(p) = secret.password.take() {
+        let p = pack::Password::new(&p)?;
+        check(&p)?;
+        return Ok(p);
+    }
+    if !can_prompt(&secret) {
+        return Err(PasswordNeeded.into());
+    }
+    eprintln!("This pack encrypts its files. Enter the password it began with.");
+    for tries in 1..=3 {
+        let Some(typed) = prompt_password() else {
+            return Err(PasswordNeeded.into());
+        };
+        let p = pack::Password::new(&typed)?;
+        match check(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.is::<WrongPassword>() && tries < 3 => {
+                eprintln!("{ERROR}Incorrect password.{ERROR:#}");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(WrongPassword.into())
+}
+
 /// Whether a password can be asked for: on a terminal, never after
 /// --password-stdin. Debug builds let the tests answer on standard input.
 fn can_prompt(secret: &Secret) -> bool {
@@ -186,14 +248,20 @@ fn answer_anyway() -> bool {
 }
 
 fn prompt_password() -> Option<String> {
+    prompt_password_as("Password: ")
+}
+
+fn prompt_password_as(prompt: &str) -> Option<String> {
     if answer_anyway() && !io::stdin().is_terminal() {
-        eprint!("Password: ");
+        eprint!("{prompt}");
         let mut line = String::new();
         io::stdin().lock().read_line(&mut line).ok()?;
         let line = line.trim_end_matches(['\r', '\n']);
         return (!line.is_empty()).then(|| line.to_string());
     }
-    rpassword::prompt_password("Password: ").ok()
+    rpassword::prompt_password(prompt)
+        .ok()
+        .filter(|p| !p.is_empty())
 }
 
 /// Opens the archive, asking for a password when it is encrypted and none
@@ -519,9 +587,31 @@ fn run(mut command: Command) -> Result<u8> {
             restore,
             into,
             finish,
+            encrypt,
+            password,
+            password_file,
+            password_stdin,
         } => {
+            let mut secret = Secret {
+                password,
+                password_file,
+                password_stdin,
+                typed: Default::default(),
+                // Pack does not take --saved-passwords: its password is
+                // typed or given each time.
+                saved_passwords: false,
+                saved: Default::default(),
+                name_encoding: None,
+            };
+            // A password given any way means to encrypt with it; one taken
+            // from HATCHZIP_PASSWORD only when asked to, as that may be set
+            // for extraction.
+            let encrypt = encrypt || given(&secret);
+            if given(&secret) {
+                resolve(&mut secret)?;
+            }
             if restore {
-                return pack_restore(&folder, into.as_deref(), keep_free);
+                return pack_restore(&folder, into.as_deref(), keep_free, secret);
             }
             if finish {
                 return pack_finish(&folder, into.as_deref());
@@ -544,14 +634,15 @@ fn run(mut command: Command) -> Result<u8> {
             if remove_sources {
                 let opts = pack::remove::Options {
                     method,
+                    encrypt,
                     keep_free,
                     keep_hard_links,
                     drop_metadata,
                     allow_sparse,
                 };
-                pack_remove(&folder, output, &opts, check, yes)
+                pack_remove(&folder, output, &opts, check, yes, secret)
             } else {
-                pack_folder(&folder, output, method, check)
+                pack_folder(&folder, output, method, check, encrypt, secret)
             }
         }
         Command::Passwords(action) => passwords(action),
@@ -1663,9 +1754,11 @@ fn pack_folder(
     output: Option<PathBuf>,
     method: pack::Method,
     check: bool,
+    encrypt: bool,
+    secret: Secret,
 ) -> Result<u8> {
     let archive = output.unwrap_or_else(|| default_pack_output(folder));
-    let plan = pack::plan(folder, &archive, method)?;
+    let plan = pack::plan(folder, &archive, method, encrypt)?;
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
         shown_path(&plan.source),
@@ -1683,6 +1776,9 @@ fn pack_folder(
         pack::Method::Deflate(level) => {
             say!("  method                       deflate, level {level}")
         }
+    }
+    if plan.encrypted {
+        say!("  encryption                   AES-256, every file");
     }
     say!("  available                    {}", human(plan.available));
     say!(
@@ -1720,6 +1816,11 @@ fn pack_folder(
              archive is removed and the folder is unchanged."
         );
     }
+    let password = if plan.encrypted {
+        Some(new_pack_password(secret)?)
+    } else {
+        None
+    };
 
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::Relaxed) {
@@ -1730,7 +1831,7 @@ fn pack_folder(
     .context("installing Ctrl+C handler")?;
     let bar = progress_bar(plan.bytes, "Packing");
     let b = bar.clone();
-    let result = pack::pack(&plan, method, &STOP, &mut |n| b.inc(n));
+    let result = pack::pack(&plan, method, password.as_ref(), &STOP, &mut |n| b.inc(n));
     bar.finish_and_clear();
     let size = match result {
         Ok(size) => size,
@@ -1858,6 +1959,7 @@ fn pack_remove(
     opts: &pack::remove::Options,
     check: bool,
     yes: bool,
+    secret: Secret,
 ) -> Result<u8> {
     let archive = output.unwrap_or_else(|| default_pack_output(folder));
     let plan = pack::remove::plan(folder, &archive, opts)?;
@@ -1884,6 +1986,9 @@ fn pack_remove(
         pack::Method::Deflate(level) => {
             say!("  method                       deflate, level {level}")
         }
+    }
+    if plan.encrypted {
+        say!("  encryption                   AES-256, every file");
     }
     say!("  available                    {}", human(plan.available));
     say!(
@@ -1951,6 +2056,21 @@ fn pack_remove(
     if !yes && !plan.resuming() {
         confirm_pack(&plan)?;
     }
+    // A resume goes on with the password the pack began with, checked
+    // against what it already packed; a new pack asks for one twice.
+    let password = if !plan.resuming() {
+        plan.encrypted
+            .then(|| new_pack_password(secret))
+            .transpose()?
+    } else if plan.needs_password() {
+        Some(known_pack_password(secret, |p| plan.check_password(p))?)
+    } else if let Some(p) = secret.password.as_deref() {
+        // Refused by the run, before anything is changed, for a pack that
+        // began without one.
+        Some(pack::Password::new(p)?)
+    } else {
+        None
+    };
 
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::Relaxed) {
@@ -1966,6 +2086,7 @@ fn pack_remove(
     let (b1, b2) = (bar.clone(), bar.clone());
     let result = pack::remove::run(
         plan,
+        password,
         &STOP,
         &mut pack::remove::Progress {
             read: &mut |n| b1.inc(n),
@@ -2051,7 +2172,15 @@ fn pack_finish(archive: &Path, into: Option<&Path>) -> Result<u8> {
 }
 
 /// `pack --restore`: complete the archive as it is and extract it back.
-fn pack_restore(archive: &Path, into: Option<&Path>, keep_free: u64) -> Result<u8> {
+fn pack_restore(archive: &Path, into: Option<&Path>, keep_free: u64, secret: Secret) -> Result<u8> {
+    // Checked before anything is changed, as the restore checks it again.
+    let password = if pack::remove::protected(archive) {
+        Some(known_pack_password(secret, |p| {
+            pack::remove::check_restore_password(archive, p)
+        })?)
+    } else {
+        None
+    };
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::Relaxed) {
             std::process::exit(EXIT_PAUSED.into());
@@ -2075,13 +2204,20 @@ fn pack_restore(archive: &Path, into: Option<&Path>, keep_free: u64) -> Result<u
         bar.enable_steady_tick(Duration::from_millis(200));
         bar
     };
-    let result = pack::remove::restore(archive, into, keep_free, &STOP, &mut || {
-        let b = bar.clone();
-        Progress {
-            on_bytes: Box::new(move |n| b.inc(n)),
-            on_commit: Box::new(|_| {}),
-        }
-    });
+    let result = pack::remove::restore(
+        archive,
+        into,
+        password.as_ref(),
+        keep_free,
+        &STOP,
+        &mut || {
+            let b = bar.clone();
+            Progress {
+                on_bytes: Box::new(move |n| b.inc(n)),
+                on_commit: Box::new(|_| {}),
+            }
+        },
+    );
     bar.finish_and_clear();
     let restored = match result {
         Ok(pack::remove::RestoreOutcome::Finished(restored)) => restored,

@@ -939,6 +939,21 @@ msgstr "此压缩包是一个 {0} 的文件。只有整个文件解压完成后�
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "此压缩包中有一个文件大小为 {0}。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 {1}，或解压到其他磁盘。"
 
+msgid "Protect with a password"
+msgstr "使用密码保护"
+
+msgid "Confirm password"
+msgstr "确认密码"
+
+msgid "Show password"
+msgstr "显示密码"
+
+msgid "The passwords do not match."
+msgstr "两次输入的密码不一致。"
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "每个文件都使用 AES-256 加密，7-Zip 和 WinZip 可以打开。文件和文件夹的名称仍然可见。密码不会保存在任何地方，没有密码就无法打开这些文件。"
+
 msgid "Remember this password"
 msgstr "记住此密码"
 

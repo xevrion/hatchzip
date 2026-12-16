@@ -200,6 +200,7 @@ fn the_keyboard_packs_a_folder() {
     let plan_stops = [
         "Browse…",
         "Remove files from the folder as they are packed",
+        "Protect with a password",
         "Back",
         "Pack",
     ];
@@ -226,6 +227,52 @@ fn the_keyboard_packs_a_folder() {
         open_plan(&ui, &drops, &folder);
     }
 
+    // Space on the password box shows the two fields and Show password.
+    // Pack is not a stop until both hold the same password, and is again
+    // once the box is cleared.
+    tab_to(&ui, "Protect with a password");
+    press(&ui, Key::Space);
+    assert!(ui.get_pack_protect());
+    drawn(&ui);
+    let protected = [
+        "Browse…",
+        "Remove files from the folder as they are packed",
+        "Protect with a password",
+        "Password",
+        "Confirm password",
+        "Show password",
+        "Back",
+    ];
+    // Each cycle starts after the focused stop, so from the last one.
+    tab_to(&ui, "Back");
+    assert_eq!(tab_cycle(&ui, false), protected, "no password yet");
+    tab_to(&ui, "Password");
+    type_text(&ui, "secret");
+    tab_to(&ui, "Confirm password");
+    type_text(&ui, "secreT");
+    tab_to(&ui, "Back");
+    assert_eq!(tab_cycle(&ui, false), protected, "the two differ");
+    tab_to(&ui, "Confirm password");
+    type_text(&ui, "secret");
+    assert_eq!(ui.get_pack_password(), ui.get_pack_password_again());
+    let mut ready = protected.to_vec();
+    ready.push("Pack");
+    tab_to(&ui, "Pack");
+    assert_eq!(tab_cycle(&ui, false), ready, "the two match");
+    tab_to(&ui, "Protect with a password");
+    press(&ui, Key::Space);
+    assert!(!ui.get_pack_protect());
+    drawn(&ui);
+    tab_to(&ui, "Pack");
+    assert_eq!(tab_cycle(&ui, false), plan_stops);
+    press(&ui, Key::Escape);
+    open_plan(&ui, &drops, &folder);
+    assert!(
+        !ui.get_pack_protect(),
+        "a new plan starts without a password"
+    );
+    assert_eq!(ui.get_pack_password(), "");
+
     // With a reserve no disk has, the plan doesn't fit: Pack is not a stop,
     // and Return anywhere it can't go back starts nothing.
     press(&ui, Key::Escape);
@@ -234,7 +281,7 @@ fn the_keyboard_packs_a_folder() {
     assert!(!ui.get_pack().keep_plan.fits);
     assert_eq!(
         tab_cycle(&ui, false),
-        &plan_stops[..3],
+        &plan_stops[..plan_stops.len() - 1],
         "a pack that can't start is not a stop"
     );
     tab_to(&ui, "Browse…");

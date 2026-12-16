@@ -498,12 +498,47 @@ impl Format for Zip {
 /// The bytes a ZIP password may have been encrypted with, UTF-8 first. The
 /// format never said which encoding to use: 7-Zip decrypts with the ANSI
 /// code page on Windows, so `密码` is GBK on Chinese Windows, while others
-/// use UTF-8.
-fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
+/// use UTF-8. This system's ANSI code page comes second, then the other
+/// Windows ANSI code pages, for an archive made on a Windows computer with
+/// another one: a pack begun there and resumed here, or 7-Zip's work.
+/// Those come last, so they are only reached when neither of the first two
+/// opens the entry, and none of them is tried for a password in ASCII,
+/// which every one of them writes the same.
+pub(crate) fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
     let mut out = vec![password.as_bytes().to_vec()];
     out.extend(crate::platform::ansi_bytes(password));
+    if password.is_ascii() {
+        return out;
+    }
+    for page in WINDOWS_ANSI_PAGES {
+        let (bytes, _, unmappable) = page.encode(password);
+        if !unmappable && !out.iter().any(|o| *o == *bytes) {
+            out.push(bytes.into_owned());
+        }
+    }
     out
 }
+
+/// The ANSI code pages Windows has, by the encoders `encoding_rs` has for
+/// them: Western, Central and Eastern European, Greek, Turkish, Hebrew,
+/// Arabic, Baltic, Vietnamese, Thai, Japanese, Simplified and Traditional
+/// Chinese, and Korean.
+const WINDOWS_ANSI_PAGES: [&encoding_rs::Encoding; 14] = [
+    encoding_rs::WINDOWS_1252,
+    encoding_rs::WINDOWS_1250,
+    encoding_rs::WINDOWS_1251,
+    encoding_rs::WINDOWS_1253,
+    encoding_rs::WINDOWS_1254,
+    encoding_rs::WINDOWS_1255,
+    encoding_rs::WINDOWS_1256,
+    encoding_rs::WINDOWS_1257,
+    encoding_rs::WINDOWS_1258,
+    encoding_rs::WINDOWS_874,
+    encoding_rs::SHIFT_JIS,
+    encoding_rs::GBK,
+    encoding_rs::BIG5,
+    encoding_rs::EUC_KR,
+];
 
 struct ZipWorker<'a> {
     source: &'a Zip,
@@ -1941,6 +1976,51 @@ mod tests {
         let job = open().unwrap();
         job.check_password().unwrap();
         job.verify(&|_| {}).unwrap();
+    }
+
+    /// UTF-8 first, then this system's ANSI code page, then every other
+    /// Windows one that can write the password, each form once; a password
+    /// in ASCII has one form.
+    #[test]
+    fn a_password_has_a_form_for_each_windows_code_page_that_writes_it() {
+        // Made when the test runs, so no password is written in the source;
+        // the random part is ASCII, which every code page writes as is.
+        let tail = {
+            use std::hash::{BuildHasher, Hasher};
+            let n = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            format!("{n:016x}")
+        };
+        let with = |text: &str| format!("{text}{tail}");
+        // The text as one byte a character, each below 256.
+        let single = |text: &str| -> Vec<u8> {
+            with(text)
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)).unwrap())
+                .collect()
+        };
+
+        let plain = with("plain");
+        assert_eq!(zip_password_bytes(&plain), vec![plain.into_bytes()]);
+        let western = with("caf\u{e9}");
+        let forms = zip_password_bytes(&western);
+        assert_eq!(forms[0], western.as_bytes(), "UTF-8 is not first");
+        // Western European, which most code pages write the same.
+        assert!(
+            forms.contains(&single("caf\u{e9}")),
+            "no Western European form"
+        );
+        // Central European writes \u{151}, at 0xf5, where Western European
+        // has no form of it.
+        let central = with("k\u{151}");
+        let mut in_1250 = with("k").into_bytes();
+        in_1250.insert(1, 0xf5);
+        let forms = zip_password_bytes(&central);
+        assert!(forms.contains(&in_1250), "no Central European form");
+        for (i, f) in forms.iter().enumerate() {
+            assert!(!forms[..i].contains(f), "form {i} is listed twice");
+        }
     }
 
     #[test]

@@ -21,6 +21,12 @@
 //! on. [`restore`] instead finishes the archive as it is and extracts it
 //! back into the folder.
 //!
+//! With a password, step 3 decrypts each entry with it and checks its
+//! authentication code before comparing, and a resume asks for the
+//! password again and checks it against an entry already committed before
+//! it touches anything (see [`Plan::check_password`]). The journal holds
+//! nothing of the password.
+//!
 //! The archive is written under its name plus [`WORK_SUFFIX`] and gets its
 //! name once it is complete. That is not the temporary name of a pack that
 //! keeps its sources, which the next such run removes as a leftover.
@@ -34,11 +40,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::aes::{self, CheckFailed, Decrypt};
 pub use super::journal::FolderId;
 use super::journal::{self, Folder, Journal, Kept};
 use super::writer::{self, Changed, Known, Meta, Record, SourceRead, Writer};
-use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Stopped, Walk};
+use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Password, Stopped, Walk};
 use crate::archive::Kind as ArchiveKind;
+use crate::archive::{PasswordNeeded, WrongPassword};
 use crate::engine::{crash_point, human};
 use crate::platform::Identity;
 use crate::{chosen, fsutil, platform};
@@ -59,6 +67,9 @@ const DEFLATED: u16 = 8;
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub method: Method,
+    /// Encrypt every file, with the password [`run`] takes. A resume goes
+    /// on as the pack began instead.
+    pub encrypt: bool,
     /// Free space the run never eats into.
     pub keep_free: u64,
     /// Pack files that have other hard links, and leave them in the folder.
@@ -138,6 +149,9 @@ pub struct Plan {
     pub journal: PathBuf,
     /// The method in force: the journal's, for a pack that is resumed.
     pub method: Method,
+    /// Every file is encrypted: as the journal says, for a pack that is
+    /// resumed. [`run`] then needs the password.
+    pub encrypted: bool,
     pub keep_free: u64,
     /// The files and links still to pack, in the order they are packed.
     todo: Vec<Entry>,
@@ -191,21 +205,140 @@ impl Plan {
     pub fn resuming(&self) -> bool {
         self.resume.is_some()
     }
+
+    /// [`run`] needs the password: the pack encrypts, and there is more to
+    /// pack or to compare than the archive's name.
+    pub fn needs_password(&self) -> bool {
+        self.encrypted && !self.resume.as_ref().is_some_and(|j| j.done)
+    }
+
+    /// Checks `password` is the one an interrupted pack began with, by
+    /// decrypting the smallest file it already committed and checking that
+    /// entry's authentication code. Reads the archive and changes nothing.
+    /// A pack with nothing encrypted committed yet takes any password: what
+    /// a crashed batch wrote past the committed length is cut off, and
+    /// nothing was encrypted with the old one that stays.
+    pub fn check_password(&self, password: &Password) -> Result<()> {
+        self.pin_password(password).map(drop)
+    }
+
+    /// [`Plan::check_password`], returning the password in the form the
+    /// archive was encrypted with, which the rest of the run keeps to, so
+    /// one archive never mixes two.
+    fn pin_password(&self, password: &Password) -> Result<Password> {
+        if !self.encrypted {
+            bail!(
+                "this pack began without a password, and the files already packed are not \
+                 encrypted. Run it again without one, or `hatchzip pack --restore {}` to put the \
+                 files back. Nothing was modified",
+                platform::shown_path(&self.archive)
+            );
+        }
+        let Some(journal) = &self.resume else {
+            return Ok(password.clone());
+        };
+        let file = if journal.done {
+            &self.archive
+        } else {
+            &self.work
+        };
+        check_password_in(file, &journal.entries, password)
+    }
 }
+
+/// [`Plan::check_password`] against the archive at `path`, whose entries up
+/// to the committed length the journal lists as `entries`. Every form of
+/// the password is tried (see [`Password::forms`]): a pack begun on a
+/// Windows computer and resumed elsewhere was encrypted with that system's
+/// ANSI code page. Returns the password in the form that decrypted.
+fn check_password_in(
+    path: &Path,
+    entries: &[journal::Entry],
+    password: &Password,
+) -> Result<Password> {
+    // The smallest first, as it decrypts soonest. A few more are tried when
+    // it does not decrypt: a damaged entry says nothing of the password.
+    let mut candidates: Vec<&journal::Entry> = entries.iter().filter(|e| e.encrypted).collect();
+    if candidates.is_empty() {
+        return Ok(password.clone());
+    }
+    let forms = password.forms();
+    candidates.sort_by_key(|e| e.compressed);
+    let archive = platform::open_read_no_follow(path)
+        .with_context(|| format!("opening {}", platform::shown_path(path)))?;
+    let mut wrong = false;
+    let mut damaged = None;
+    'entries: for e in candidates.into_iter().take(PASSWORD_CANDIDATES) {
+        let data_at = match read_header(&archive, e) {
+            Ok(at) => at,
+            Err(err) => {
+                damaged.get_or_insert((e, err));
+                continue;
+            }
+        };
+        for form in &forms {
+            let tried = password.in_form(form);
+            match decode_and_compare(&archive, e, data_at, None, Some(&tried)) {
+                Ok(_) => return Ok(tried),
+                // The check value, or the authentication code past a check
+                // value that matched by chance (one in 65,536): another form.
+                Err(err) if err.is::<WrongPassword>() || err.is::<AuthFailed>() => wrong = true,
+                Err(err) => {
+                    damaged.get_or_insert((e, err));
+                    continue 'entries;
+                }
+            }
+        }
+    }
+    if wrong {
+        return Err(WrongPassword.into());
+    }
+    let (e, err) = damaged.expect("a candidate was tried");
+    Err(err.context(format!(
+        "'{}' does not read back from {} (at byte {}), so the password could not be checked. \
+         Nothing was modified",
+        e.name,
+        platform::shown_path(path),
+        e.offset
+    )))
+}
+
+/// How many committed entries [`check_password_in`] tries at most.
+const PASSWORD_CANDIDATES: usize = 3;
+
+/// An encrypted entry's authentication code does not match its data:
+/// another password than the one it was encrypted with, or damage.
+#[derive(Debug)]
+struct AuthFailed;
+
+impl std::fmt::Display for AuthFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("its authentication code does not match")
+    }
+}
+
+impl std::error::Error for AuthFailed {}
 
 fn knob(name: &str) -> Option<String> {
     super::knob(name)
 }
 
 /// The most an entry can take in the archive, header included.
-fn worst(e: &Entry, method: Method) -> u64 {
+fn worst(e: &Entry, method: Method, encrypted: bool) -> u64 {
     let data = match &e.kind {
         Kind::Dir => 0,
         Kind::Link(target) => target.len() as u64,
-        Kind::File(size) => match method {
-            Method::Store => *size,
-            Method::Deflate(level) => writer::deflate_bound(*size, level),
-        },
+        Kind::File(size) => {
+            let data = match method {
+                Method::Store => *size,
+                Method::Deflate(level) => writer::deflate_bound(*size, level),
+            };
+            if encrypted {
+                data + aes::OVERHEAD + aes::EXTRA
+            } else {
+                data
+            }
+        }
     };
     writer::LOCAL_FIXED + e.name.len() as u64 + writer::EXTRA_MAX + data
 }
@@ -298,6 +431,7 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
         work: places.work,
         journal: places.journal,
         method: journal.method(),
+        encrypted: journal.encrypted,
         keep_free: opts.keep_free,
         todo: Vec::new(),
         folders: journal.folders.clone(),
@@ -370,6 +504,17 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                 bail!(
                     "a restore of this pack was started, which puts the files back. Run \
                      `hatchzip pack --restore {}` again to complete it. Nothing was modified",
+                    platform::shown_path(&archive)
+                );
+            }
+            // Asked to encrypt a pack that began in the clear: going on would
+            // finish it unencrypted, files the person meant to protect.
+            if opts.encrypt && !journal.encrypted {
+                bail!(
+                    "this pack began without a password, and the files already packed are not \
+                     encrypted. Run it again without --encrypt or a password to finish it as it \
+                     began, or `hatchzip pack --restore {}` to put the files back and pack them \
+                     again with one. Nothing was modified",
                     platform::shown_path(&archive)
                 );
             }
@@ -453,6 +598,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     }
 
     let method = resume.as_ref().map_or(opts.method, Journal::method);
+    let encrypted = resume.as_ref().map_or(opts.encrypt, |j| j.encrypted);
     let committed: HashSet<String> = resume
         .iter()
         .flat_map(|j| &j.entries)
@@ -563,6 +709,9 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     let (mut index, mut journal_room) = (writer::END_RECORDS, 4096);
     for name in names {
         index += writer::CENTRAL_FIXED + name + writer::EXTRA_MAX;
+        if encrypted {
+            index += aes::EXTRA;
+        }
         journal_room += 2 * name + 320;
     }
     for f in &folders {
@@ -572,8 +721,16 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     }
     // Twice: the journal is replaced by writing the new one next to it.
     let reserve = index + 2 * journal_room;
-    let largest = todo.iter().map(|e| worst(e, method)).max().unwrap_or(0);
-    let whole = todo.iter().map(|e| worst(e, method)).sum::<u64>() + index;
+    let largest = todo
+        .iter()
+        .map(|e| worst(e, method, encrypted))
+        .max()
+        .unwrap_or(0);
+    let whole = todo
+        .iter()
+        .map(|e| worst(e, method, encrypted))
+        .sum::<u64>()
+        + index;
 
     let limit = match kind.as_deref() {
         Some("fat") => Some(u32::MAX as u64),
@@ -656,6 +813,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         work: places.work,
         journal: places.journal,
         method,
+        encrypted,
         keep_free: opts.keep_free,
         files,
         links,
@@ -738,6 +896,7 @@ fn packed(e: &Entry, r: &Record, id: Identity) -> journal::Entry {
         mode: e.mode,
         mtime: journal::secs(e.mtime),
         zip64: r.zip64_sizes,
+        encrypted: r.aes,
         source: id,
     }
 }
@@ -755,6 +914,7 @@ fn record(e: &journal::Entry) -> Record {
         size: e.size,
         offset: e.offset,
         zip64_sizes: e.zip64,
+        aes: e.encrypted,
     })
 }
 
@@ -1038,32 +1198,43 @@ fn read_header(mut archive: &File, e: &journal::Entry) -> Result<u64> {
     archive.read_exact(&mut rest)?;
     let (name, mut extra) = rest.split_at(name_len);
     let (mut compressed, mut size) = (u64::from(u32_at(18)), u64::from(u32_at(22)));
-    if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
+    let zip64 = compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX);
+    let (mut sized, mut aes_method) = (!zip64, None);
+    while extra.len() >= 4 {
+        let tag = u16::from_le_bytes([extra[0], extra[1]]);
+        let len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+        let Some(field) = extra.get(4..4 + len) else {
+            break;
+        };
         // The ZIP64 field: both sizes, the uncompressed one before the
         // other.
-        let mut found = false;
-        while extra.len() >= 4 {
-            let tag = u16::from_le_bytes([extra[0], extra[1]]);
-            let len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
-            let Some(field) = extra.get(4..4 + len) else {
-                break;
-            };
-            if tag == 0x0001 && len >= 16 {
-                size = u64::from_le_bytes(field[..8].try_into().expect("8 bytes"));
-                compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
-                found = true;
-                break;
-            }
-            extra = &extra[4 + len..];
+        if zip64 && tag == 0x0001 && len >= 16 {
+            size = u64::from_le_bytes(field[..8].try_into().expect("8 bytes"));
+            compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
+            sized = true;
         }
-        if !found {
-            bail!("its header in the archive holds no sizes");
+        // The AES field: AE-2, AES-256, then the real method.
+        if tag == aes::TAG && len == 7 && field[..5] == [2, 0, b'A', b'E', 3] {
+            aes_method = Some(u16::from_le_bytes([field[5], field[6]]));
         }
+        extra = &extra[4 + len..];
+    }
+    if !sized {
+        bail!("its header in the archive holds no sizes");
     }
     if name != e.name.as_bytes() {
         return Err(wrong("name"));
     }
-    if u16_at(8) != e.method || !matches!(e.method, STORED | DEFLATED) {
+    let encrypted = u16_at(6) & 1 != 0;
+    let method = match (encrypted, aes_method) {
+        (true, Some(m)) if u16_at(8) == aes::METHOD => Some(m),
+        (false, None) => Some(u16_at(8)),
+        _ => None,
+    };
+    if encrypted != e.encrypted {
+        return Err(wrong("encryption"));
+    }
+    if method != Some(e.method) || !matches!(e.method, STORED | DEFLATED) {
         return Err(wrong("method"));
     }
     if u32_at(14) != e.crc {
@@ -1075,9 +1246,34 @@ fn read_header(mut archive: &File, e: &journal::Entry) -> Result<u64> {
     Ok(e.offset + writer::LOCAL_FIXED + (name_len + extra_len) as u64)
 }
 
+/// An entry's stored or compressed bytes, decrypted if they are encrypted.
+enum Raw<'a> {
+    Plain(io::Take<&'a File>),
+    Aes(Box<Decrypt<io::Take<&'a File>>>),
+}
+
+impl Raw<'_> {
+    /// How many of the bytes it was given are still unread.
+    fn left(&self) -> u64 {
+        match self {
+            Self::Plain(r) => r.limit(),
+            Self::Aes(r) => r.inner().limit(),
+        }
+    }
+}
+
+impl Read for Raw<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(r) => r.read(buf),
+            Self::Aes(r) => r.read(buf),
+        }
+    }
+}
+
 enum Decoder<'a> {
-    Stored(io::Take<&'a File>),
-    Deflate(flate2::read::DeflateDecoder<io::Take<&'a File>>),
+    Stored(Raw<'a>),
+    Deflate(flate2::read::DeflateDecoder<Raw<'a>>),
 }
 
 impl Read for Decoder<'_> {
@@ -1105,17 +1301,35 @@ fn fill(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 
 /// Decodes an entry's data from the archive to its end and checks its
 /// length and CRC-32 against the journal's, which is an error when they
-/// differ: the archive does not hold what was written. Meanwhile compares
-/// the bytes with `source`, read from where it is to its end, and returns
-/// why they differ if they do.
+/// differ: the archive does not hold what was written. An encrypted entry
+/// is decrypted with `password` and its authentication code checked
+/// instead of a CRC; one whose check value is not the password's is
+/// [`WrongPassword`]. Meanwhile compares the bytes with `source`, read from
+/// where it is to its end, and returns why they differ if they do.
 fn decode_and_compare(
     mut archive: &File,
     e: &journal::Entry,
     data_at: u64,
     mut source: Option<&mut File>,
+    password: Option<&Password>,
 ) -> Result<Option<String>> {
     archive.seek(SeekFrom::Start(data_at))?;
-    let raw = archive.take(e.compressed);
+    let (raw, data_len) = if e.encrypted {
+        let Some(password) = password else {
+            return Err(PasswordNeeded.into());
+        };
+        let Some(data_len) = e.compressed.checked_sub(aes::OVERHEAD) else {
+            bail!("it is too short to be encrypted");
+        };
+        let mut head = [0u8; aes::HEAD as usize];
+        archive.read_exact(&mut head)?;
+        match Decrypt::new(archive.take(data_len), password, &head) {
+            Ok(d) => (Raw::Aes(Box::new(d)), data_len),
+            Err(CheckFailed) => return Err(WrongPassword.into()),
+        }
+    } else {
+        (Raw::Plain(archive.take(e.compressed)), e.compressed)
+    };
     let mut decoder = match e.method {
         STORED => Decoder::Stored(raw),
         _ => Decoder::Deflate(flate2::read::DeflateDecoder::new(raw)),
@@ -1146,18 +1360,35 @@ fn decode_and_compare(
         }
     }
     let consumed = match &decoder {
-        Decoder::Stored(r) => e.compressed - r.limit(),
+        Decoder::Stored(r) => data_len - r.left(),
         Decoder::Deflate(r) => r.total_in(),
     };
-    if total != e.size || consumed != e.compressed {
+    if total != e.size || consumed != data_len {
         bail!(
-            "it decodes to {total} bytes from {consumed}, not {} from {}",
+            "it decodes to {total} bytes from {consumed}, not {} from {data_len}",
             e.size,
-            e.compressed
         );
     }
-    if crc.finalize() != e.crc {
-        bail!("its checksum does not match");
+    let raw = match decoder {
+        Decoder::Stored(r) => r,
+        Decoder::Deflate(r) => r.into_inner(),
+    };
+    match raw {
+        Raw::Aes(d) => {
+            // Every encrypted byte went through the HMAC: the decoder took
+            // all of them, as `consumed` says.
+            let mut code = [0u8; (aes::OVERHEAD - aes::HEAD) as usize];
+            archive.seek(SeekFrom::Start(data_at + aes::HEAD + data_len))?;
+            archive.read_exact(&mut code)?;
+            if !d.authentic(&code) {
+                return Err(AuthFailed.into());
+            }
+        }
+        Raw::Plain(_) => {
+            if crc.finalize() != e.crc {
+                bail!("its checksum does not match");
+            }
+        }
     }
     // The source must end where the entry does.
     if differs.is_none()
@@ -1188,6 +1419,7 @@ fn compare(
     e: &journal::Entry,
     path: &Path,
     was: Option<&Identity>,
+    password: Option<&Password>,
 ) -> Result<Compared> {
     let unreadable = |why: anyhow::Error| {
         anyhow!(
@@ -1236,14 +1468,15 @@ fn compare(
         Ok(f) => Some(f),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(err) => {
-            decode_and_compare(archive, e, data_at, None).map_err(unreadable)?;
+            decode_and_compare(archive, e, data_at, None, password).map_err(unreadable)?;
             return Ok(Compared::Differs(format!(
                 "it could not be opened again: {err}"
             )));
         }
     };
     let before = source.as_ref().map(platform::file_identity).transpose();
-    let differs = decode_and_compare(archive, e, data_at, source.as_mut()).map_err(unreadable)?;
+    let differs =
+        decode_and_compare(archive, e, data_at, source.as_mut(), password).map_err(unreadable)?;
     let Some(source) = source else {
         return Ok(Compared::Gone);
     };
@@ -1348,6 +1581,9 @@ struct Run<'a> {
     journal: Journal,
     writer: Writer,
     method: Method,
+    /// What encrypted entries are encrypted with, checked against the
+    /// archive before this run began.
+    password: Option<Password>,
     keep_free: u64,
     reserve: u64,
     stop: &'a AtomicBool,
@@ -1428,7 +1664,7 @@ impl Run<'_> {
                 kept.push(keep("its folder is now a link".into(), false));
                 continue;
             }
-            match compare(archive, e, &path, None).with_context(|| {
+            match compare(archive, e, &path, None, self.password.as_ref()).with_context(|| {
                 format!(
                     "{} does not hold what its journal says. Nothing more was removed",
                     platform::shown_path(&places.work)
@@ -1481,7 +1717,7 @@ impl Run<'_> {
                 .saturating_sub(self.reserve);
             let (mut end, mut sum) = (next, 0u64);
             while end < todo.len() && end - next < max_files.max(1) {
-                let most = worst(&todo[end], self.method);
+                let most = worst(&todo[end], self.method, self.password.is_some());
                 if sum.saturating_add(most) > budget || (end > next && sum + most > BATCH_MAX_BYTES)
                 {
                     break;
@@ -1490,7 +1726,7 @@ impl Run<'_> {
                 end += 1;
             }
             if end == next {
-                let most = worst(&todo[next], self.method);
+                let most = worst(&todo[next], self.method, self.password.is_some());
                 let short = most
                     .saturating_add(self.reserve)
                     .saturating_add(self.keep_free)
@@ -1640,7 +1876,8 @@ impl Run<'_> {
 
         for p in &mut pending {
             let path = source.join(name_path(&p.entry.name));
-            match compare(archive, &p.entry, &path, Some(&p.id)).with_context(|| {
+            let password = self.password.as_ref();
+            match compare(archive, &p.entry, &path, Some(&p.id), password).with_context(|| {
                 "the archive did not read back as it was written, so the batch was dropped and \
                  nothing of it was removed"
             })? {
@@ -2008,9 +2245,26 @@ fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
 }
 
 /// Packs what the plan lists and removes each source once it is safely in
-/// the archive. Interrupted at any point, the same command goes on from
-/// the journal.
-pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Outcome> {
+/// the archive, every file encrypted with `password` for a pack that
+/// encrypts. Interrupted at any point, the same command goes on from the
+/// journal, with the same password: one that is missing is
+/// [`PasswordNeeded`], and one that does not decrypt what is committed is
+/// [`WrongPassword`], both before anything is changed.
+pub fn run(
+    plan: Plan,
+    password: Option<Password>,
+    stop: &AtomicBool,
+    progress: &mut Progress,
+) -> Result<Outcome> {
+    // A finished pack has only its name and cleanup left: a password given
+    // to it is not needed, so not checked. One given to a pack in the clear
+    // is refused, as nothing would be encrypted with it.
+    let password = match password {
+        Some(p) if plan.needs_password() || !plan.encrypted => Some(plan.pin_password(&p)?),
+        Some(p) => Some(p),
+        None if plan.needs_password() => return Err(PasswordNeeded.into()),
+        None => None,
+    };
     let places = Places {
         source: plan.source,
         archive: plan.archive,
@@ -2052,6 +2306,7 @@ pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Out
                 &places.archive,
                 plan.method,
                 plan.zip64,
+                plan.encrypted,
                 plan.folders.clone(),
                 plan.own,
             );
@@ -2085,13 +2340,15 @@ pub fn run(plan: Plan, stop: &AtomicBool, progress: &mut Progress) -> Result<Out
     };
     let resumed = !journal.entries.is_empty();
     let records = journal.entries.iter().map(record).collect();
-    let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
+    let mut writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
         .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
+    writer.protect(password.clone());
     let mut run = Run {
         places: &places,
         method: journal.method(),
         journal,
         writer,
+        password,
         keep_free: plan.keep_free,
         reserve: plan.reserve,
         stop,
@@ -2210,10 +2467,12 @@ fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
 /// reads the index back and journals `done`. With `settle`, every
 /// committed file still in the folder is compared with the archive before
 /// that and removed if it is the same, as a resume does.
+#[allow(clippy::too_many_arguments)]
 fn finish_as_it_is(
     places: &Places,
     journal: Journal,
     settle: bool,
+    password: Option<&Password>,
     keep_free: u64,
     stop: &AtomicBool,
     point: &str,
@@ -2227,6 +2486,7 @@ fn finish_as_it_is(
         method: journal.method(),
         journal,
         writer,
+        password: password.cloned(),
         keep_free,
         reserve: 0,
         stop,
@@ -2266,6 +2526,56 @@ pub fn packs_from(archive: &Path, source: &Path) -> bool {
     present(&places.journal).unwrap_or(false)
         && Journal::load(&places.journal)
             .is_ok_and(|j| fsutil::same_path(&j.source, &canonical) && j.source_id == id)
+}
+
+/// Refuses a restore of a pack that encrypts without its password, or with
+/// one that does not decrypt what it packed. Changes nothing.
+/// Returns the password in the form the archive was encrypted with, which
+/// the restore keeps to.
+fn restore_password(
+    places: &Places,
+    journal: &Journal,
+    password: Option<&Password>,
+) -> Result<Option<Password>> {
+    if !journal.encrypted || journal.extracted {
+        return Ok(password.cloned());
+    }
+    let Some(password) = password else {
+        return Err(PasswordNeeded.into());
+    };
+    // Once its extraction began, the archive is shorter and its own journal
+    // knows what is left; the extraction checks the password then.
+    let unfinished = !journal.done;
+    let named = present(&places.archive)? && !present(&suffixed(&places.archive, ".hatchzip"))?;
+    if !unfinished && !named {
+        return Ok(Some(password.clone()));
+    }
+    let file = if unfinished {
+        &places.work
+    } else {
+        &places.archive
+    };
+    check_password_in(file, &journal.entries, password).map(Some)
+}
+
+/// Checks `password` decrypts what the pack into `archive` packed, as
+/// [`restore`] does before it changes anything, so a front end can ask
+/// again before it starts.
+pub fn check_restore_password(archive: &Path, password: &Password) -> Result<()> {
+    let places = named(archive)?;
+    let Some((journal, _)) = load_journal(&places)? else {
+        return Ok(());
+    };
+    restore_password(&places, &journal, Some(password)).map(drop)
+}
+
+/// Whether the pack into `archive` encrypts its files, so that going on
+/// with it or putting its files back with [`restore`] needs the password.
+pub fn protected(archive: &Path) -> bool {
+    named(archive)
+        .ok()
+        .and_then(|places| Journal::load(&places.journal).ok())
+        .is_some_and(|j| j.encrypted && !j.extracted)
 }
 
 /// Whether a restore of the pack into `archive` was started and has not
@@ -2338,7 +2648,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
         });
     }
     if !journal.done {
-        journal = finish_as_it_is(&places, journal, false, 0, stop, "pack-finish")?;
+        journal = finish_as_it_is(&places, journal, false, None, 0, stop, "pack-finish")?;
     }
     let size = journal
         .final_len
@@ -2364,9 +2674,15 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
 /// nothing about who put it there. Such a restore compares nothing with the
 /// folder and removes nothing from it before the extraction, which itself
 /// deletes and replaces nothing it finds (see `session::reconcile`).
+///
+/// A pack that encrypts needs its `password` until the files are back:
+/// without it this is [`PasswordNeeded`], and with one that does not
+/// decrypt the archive [`WrongPassword`], both before anything is changed.
+/// [`protected`] says beforehand whether one is needed.
 pub fn restore(
     archive: &Path,
     into: Option<&Path>,
+    password: Option<&Password>,
     keep_free: u64,
     stop: &AtomicBool,
     progress: &mut dyn FnMut() -> crate::engine::Progress,
@@ -2413,6 +2729,8 @@ pub fn restore(
         }
     }
     places.source = journal.source.clone();
+    let password = restore_password(&places, &journal, password)?;
+    let password = password.as_ref();
     // The files go back into the folder they were in. Whatever is at its
     // path must be that folder, reached the way it was: through a link the
     // files would land wherever it points, and the modes and times of the
@@ -2430,7 +2748,9 @@ pub fn restore(
     let mut warning = None;
     if !journal.extracted {
         let back;
-        (journal, back) = put_back(journal, &places, recorded, keep_free, stop, progress)?;
+        (journal, back) = put_back(
+            journal, &places, recorded, password, keep_free, stop, progress,
+        )?;
         match back {
             Back::Extracted { kept, said } => (both, warning) = (kept, said),
             Back::Empty => {
@@ -2510,10 +2830,12 @@ enum Back {
 /// Marks the pack as being restored, finishes its archive as it is and
 /// extracts it back into the folder: everything [`restore`] does before
 /// the folders' modes and times.
+#[allow(clippy::too_many_arguments)]
 fn put_back(
     mut journal: Journal,
     places: &Places,
     recorded: bool,
+    password: Option<&Password>,
     keep_free: u64,
     stop: &AtomicBool,
     progress: &mut dyn FnMut() -> crate::engine::Progress,
@@ -2543,7 +2865,15 @@ fn put_back(
         // collide and are kept. Without one, nothing in the folder is
         // looked at until the extraction, which removes nothing either
         // unless the archive holds it byte for byte.
-        journal = finish_as_it_is(places, journal, recorded, keep_free, stop, "pack-restore")?;
+        journal = finish_as_it_is(
+            places,
+            journal,
+            recorded,
+            password,
+            keep_free,
+            stop,
+            "pack-restore",
+        )?;
     }
     if !recorded {
         // From here on this computer vouches for the pack: the person
@@ -2564,6 +2894,10 @@ fn put_back(
     crash_point("pack-restore-named");
 
     let (primary, paths) = session::locate(&places.archive)?;
+    // The extraction takes a password as text, as it was typed, and tries
+    // every form the check before this one tried, so it finds the form the
+    // archive was encrypted with.
+    let password_text = password.map(Password::text);
     let mut both = 0;
     let mut warning = None;
     if !present(&primary)? && !paths.exists() {
@@ -2610,7 +2944,7 @@ fn put_back(
         loop {
             let out = Output::Named(places.source.clone());
             let paths = crate::journal::Paths::for_archive(&primary);
-            let opened = session::open_shared(&primary, &paths, out, &reads)?;
+            let opened = session::open_shared(&primary, &paths, out, password_text, &reads)?;
             let (job, mut j, fresh) = match opened {
                 State::Orphan(mut j) => {
                     both = j.replace.as_ref().map_or(0, |r| r.both.len() as u64);
@@ -2721,6 +3055,7 @@ mod tests {
             &archive,
             crate::pack::Method::Store,
             true,
+            false,
             Vec::new(),
             None,
         );
