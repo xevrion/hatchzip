@@ -806,6 +806,42 @@ fn links_next_to_folders_still_extract() {
     assert_consumed(&archive);
 }
 
+#[test]
+fn a_crash_after_staging_a_text_link_resumes_extraction() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write(
+        tmp.path(),
+        "links.tar",
+        tar_bytes(&[
+            Tar::File("target.txt", b"target content\n"),
+            Tar::Symlink("soft", "target.txt"),
+        ]),
+    );
+    let out = tmp.path().join("out");
+    let link = out.join("soft");
+    let part = out.join("soft.hatchzip-part");
+    let crash = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "text-link-staged")]);
+    if fs::symlink_metadata(&link).is_ok_and(|m| m.is_symlink()) {
+        // Native symlinks have no staging step.
+        assert_ok(&crash);
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("target.txt"));
+    } else {
+        assert!(aborted(&crash), "{crash:?}");
+        assert_eq!(journal(&archive)["links"].as_array().unwrap().len(), 1);
+        assert!(!link.exists());
+        assert_eq!(fs::read(&part).unwrap(), b"target.txt");
+
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(fs::read(&link).unwrap(), b"target.txt");
+    }
+    assert_eq!(
+        fs::read(out.join("target.txt")).unwrap(),
+        b"target content\n"
+    );
+    assert!(!part.exists());
+    assert_consumed(&archive);
+}
+
 /// A failure to flush a link leaves enough progress to finish on resume.
 #[test]
 fn a_link_flush_failure_keeps_the_extraction_journal() {
@@ -931,7 +967,6 @@ fn zip_duplicate_names_in_a_self_extractor_are_refused() {
 }
 
 /// The journal a run left next to `archive`.
-#[cfg(unix)]
 fn journal(archive: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
 }

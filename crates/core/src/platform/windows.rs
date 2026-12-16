@@ -1639,6 +1639,7 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         fs::remove_file(&part)?;
     }
     stage_text_link(&part, text.as_bytes())?;
+    crate::engine::crash_point("text-link-staged");
     fs::rename(&part, link)
 }
 
@@ -2490,6 +2491,36 @@ mod tests {
             expect_conflict();
             assert!(super::same_file(&part, &other));
         }
+    }
+
+    #[test]
+    fn a_symlink_is_not_taken_as_a_staged_text_link() {
+        use std::os::windows::fs::symlink_file;
+        use std::path::Path;
+        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        let part = crate::engine::part_path(&link);
+        let other = Path::new("other");
+        // Following the part would find exactly the bytes a retry expects.
+        fs::write(dir.path().join(other), b"target").unwrap();
+        if let Err(e) = symlink_file(other, &part) {
+            // Windows CI can create symlinks. A local account may not.
+            assert!(
+                e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32)
+                    && std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_none(),
+                "{e}"
+            );
+            let _ = writeln!(std::io::stderr(), "SKIPPED staged symlink test: {e}");
+            return;
+        }
+
+        let err = super::create_symlink_new(&link, Path::new("target")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!link.exists());
+        assert_eq!(fs::read_link(&part).unwrap(), other);
+        assert_eq!(fs::read(&part).unwrap(), b"target");
     }
 
     #[test]
