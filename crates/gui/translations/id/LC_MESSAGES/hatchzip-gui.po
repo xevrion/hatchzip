@@ -934,6 +934,21 @@ msgstr "Arsip ini berupa satu berkas berukuran {}. Ruangnya di arsip baru dibeba
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Satu berkas di arsip ini berukuran {}. Ruangnya di arsip baru dibebaskan setelah seluruh berkas itu selesai diekstrak sehingga diperlukan ruang untuk seluruh berkas tersebut. Kosongkan {} lagi atau ekstrak ke drive lain."
 
+msgid "Protect with a password"
+msgstr "Lindungi dengan kata sandi"
+
+msgid "Confirm password"
+msgstr "Konfirmasi kata sandi"
+
+msgid "Show password"
+msgstr "Tampilkan kata sandi"
+
+msgid "The passwords do not match."
+msgstr "Kata sandi tidak cocok."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Setiap berkas dienkripsi dengan AES-256, yang dapat dibuka dengan 7-Zip dan WinZip. Nama berkas dan folder tetap dapat dibaca. Kata sandi tidak disimpan di mana pun, dan tanpa kata sandi itu berkas tidak dapat dibuka."
+
 msgid "Remember this password"
 msgstr "Ingat kata sandi ini"
 
