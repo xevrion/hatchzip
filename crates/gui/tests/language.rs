@@ -90,6 +90,7 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
             "العربية",
             "Español",
             "हिन्दी",
+            "Português (Brasil)",
             "Русский",
             "Svenska",
             "Türkçe",
