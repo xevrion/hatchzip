@@ -157,6 +157,34 @@ fn assert_files(out: &Path, files: &Files, damaged: &[(&str, Option<&[u8]>)], al
     assert_eq!(tree(out), expected, "what is in the output folder");
 }
 
+#[test]
+fn large_deflated_worker_resumes_with_and_without_skip_damaged() {
+    let mut files = Files::new();
+    files.insert(DEFLATED.into(), noise(1_200_000, 4));
+    let zip = zip_bytes(&files);
+    assert!(data_of(&zip, DEFLATED).1 >= 512 * 1024);
+    for flags in [&[][..], &["--skip-damaged"][..]] {
+        for crash in [false, true] {
+            let tmp = scratch();
+            let archive = tmp.path().join("game.zip");
+            let out = tmp.path().join("out");
+            fs::write(&archive, &zip).unwrap();
+            if crash {
+                let run = extract_with(
+                    &archive,
+                    &out,
+                    flags,
+                    &[("HATCHZIP_CRASH_AT", "after-extract")],
+                );
+                assert!(aborted(&run), "{}", text(&run));
+            }
+            assert_ok(&extract_with(&archive, &out, flags, &[]));
+            assert_saved(&out, &files, &[]);
+            assert_consumed(&archive);
+        }
+    }
+}
+
 fn zip_files() -> Files {
     zip_files_of(200_000, 400_000)
 }
@@ -2032,7 +2060,9 @@ fn an_unreadable_local_header_is_refused_before_anything_is_touched() {
 #[test]
 fn an_entry_that_decodes_when_read_again_is_not_damaged() {
     let tmp = scratch();
-    let files = zip_files();
+    // The large deflated entry precedes the stored one. Its last buffer
+    // fill must not take the stored entry's one-off misread.
+    let files = zip_files_of(200_000, 1_200_000);
     let zip = zip_bytes(&files);
     let archive = tmp.path().join("game.zip");
     fs::write(&archive, &zip).unwrap();
