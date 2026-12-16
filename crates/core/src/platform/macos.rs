@@ -744,6 +744,26 @@ impl RarName {
     }
 }
 
+/// The login keychain, where the saved password list is kept.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        apple_native_keyring_store::keychain::Store::new()?;
+    Ok(store)
+}
+
+/// A Mac app is never cut off from its keychain.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    None
+}
+
+/// The store takes no settings for its items here.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[]
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::File;

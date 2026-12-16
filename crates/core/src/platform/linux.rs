@@ -1581,6 +1581,35 @@ mod pipe {
     }
 }
 
+/// The Secret Service (GNOME Keyring, KWallet, KeePassXC) over the session
+/// bus, where the saved password list is kept.
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        zbus_secret_service_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+/// The sandbox the program runs in, when it has one that may keep it from
+/// the Secret Service: a Flatpak without `--talk-name=org.freedesktop.secrets`,
+/// or a snap without the `password-manager-service` plug connected.
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    if Path::new("/.flatpak-info").exists() {
+        Some("Flatpak")
+    } else if std::env::var_os("SNAP").is_some() {
+        Some("snap")
+    } else {
+        None
+    }
+}
+
+/// The store takes no settings for its items here.
+#[cfg(all(feature = "keychain", target_os = "linux"))]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[]
+}
+
 #[cfg(test)]
 mod tests {
     /// On 32-bit Android (armeabi-v7a) the C library's `off_t` is 32 bits,
