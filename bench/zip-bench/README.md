@@ -1,9 +1,9 @@
 # ZIP command benchmark
 
-Use Node 24 or newer with its built-in Zstandard and CRC support. No npm dependencies. In a scratch directory on the target volume, pass an odd trial count and paths to trusted HatchZip CLI binaries built with matching release settings.
+Use Node 22+ with its built-in Zstandard and CRC support. No npm dependencies. In a scratch directory on the target volume, pass an odd trial count and paths to trusted HatchZip CLI binaries built with matching release settings.
 
 ```sh
-node /path/to/scripts/zip-bench/bench.cjs 9 ./before ./after > trials.jsonl
+node /path/to/bench/zip-bench/bench.cjs 9 ./before ./after > trials.jsonl
 ```
 
 The only inputs are executable paths and the count. Each command receives a generated ZIP in a fresh scratch tree. In-place extraction deletes that ZIP. Successful runs clean their scratch directory. On failure the script prints the path to the remaining test files.
@@ -19,7 +19,7 @@ The script warms each build once and rotates which build goes first. Each line g
 For Windows process I/O, run the optional script in a separate PowerShell 7 session from the same scratch directory.
 
 ```powershell
-& C:\path\to\scripts\zip-bench\io.ps1 -Programs @('.\before.exe','.\after.exe')
+& C:\path\to\bench\zip-bench\io.ps1 -Programs @('.\before.exe','.\after.exe')
 ```
 
 The I/O sample runs a 32 MiB Zstandard fixture. Counters cover the whole process, including cached operations. Compare operation counts and bytes separately.
@@ -27,5 +27,5 @@ The I/O sample runs a 32 MiB Zstandard fixture. Counters cover the whole process
 For a short interactive check with stderr attached to a real terminal, run the following command. It reports 21 alternating trials per build on a generated 64 KiB ZIP after one warm-up per build. Redirect only stdout when saving JSON.
 
 ```sh
-node /path/to/scripts/zip-bench/terminal.cjs ./before ./after
+node /path/to/bench/zip-bench/terminal.cjs ./before ./after
 ```

@@ -2,6 +2,11 @@
 
 Wall time and peak disk use of HatchZip against the tools macOS ships or Homebrew installs, extracting the same archives on one Mac. The point of HatchZip is the disk: how much free space an extraction needs while it runs. Time is reported next to it so the cost is visible.
 
+For a quick comparison of two HatchZip builds, including on Windows, use
+the [ZIP command benchmark](../bench/zip-bench/README.md). It generates
+small ZIPs locally and times `check` and `extract` with a warm cache.
+The measurements below use the separate macOS procedure.
+
 ## Reproduce
 
 The scripts are in [`bench/`](../bench/bench.py). They need Python 3 (standard library only), `hdiutil`, and the tools being compared: `zip`, `unzip`, `bsdtar`, `gzip` (all part of macOS), and `7zz`, `xz`, `zstd`, `pzstd` (`brew install sevenzip xz zstd`). All data is generated locally; nothing is downloaded.

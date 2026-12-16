@@ -1,4 +1,4 @@
-// Node 24 or newer. Usage: node bench.cjs 9 ./before ./after
+// Node 22+. Usage: node bench.cjs 9 ./before ./after
 // Each command gets a disposable ZIP. Only pass paths to trusted CLI builds.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
