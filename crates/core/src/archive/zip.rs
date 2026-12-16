@@ -1963,11 +1963,14 @@ mod tests {
     /// Through the engine's own password check, with the real code page.
     #[test]
     fn checking_the_password_settles_the_encoding() {
-        let password = "caf\u{e9}";
+        let password = &run_time("caf\u{e9}");
+        // UTF-8 and the Western European form, each a password some tool
+        // encrypts with; the list has the other code pages after them.
         let candidates = zip_password_bytes(password);
-        // On a UTF-8 code page there is only one encoding.
-        let [_, ansi] = &candidates[..] else { return };
-        let zip = zipcrypto_zip_where(ansi, |z| candidates.iter().all(|c| opens(z, c)));
+        let ansi: Vec<u8> = password.chars().map(|c| c as u8).collect();
+        assert!(candidates.contains(&ansi), "no Western European form");
+        let pair = [candidates[0].clone(), ansi.clone()];
+        let zip = zipcrypto_zip_where(&ansi, |z| pair.iter().all(|c| opens(z, c)));
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("locked.zip");
         std::fs::write(&path, zip).unwrap();
@@ -2021,6 +2024,37 @@ mod tests {
         for (i, f) in forms.iter().enumerate() {
             assert!(!forms[..i].contains(f), "form {i} is listed twice");
         }
+    }
+
+    /// A wrong password whose form in some code page passes ZipCrypto's
+    /// one-byte check, as one in 256 does, decrypts to noise that fails its
+    /// checksum. The password check says "wrong password" for that, not
+    /// damage.
+    #[test]
+    fn a_wrong_password_that_passes_the_check_byte_is_still_wrong() {
+        let wrong = &run_time("k\u{151}d");
+        let right = run_time("right");
+        let forms = zip_password_bytes(wrong);
+        // UTF-8, then a code page form: Central European at least.
+        assert!(forms.len() >= 2, "only {} forms", forms.len());
+        let extra = forms[forms.len() - 1].clone();
+        let zip = zipcrypto_zip_where(right.as_bytes(), |z| opens(z, &extra));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("locked.zip");
+        std::fs::write(&path, zip).unwrap();
+        let job = crate::engine::Job::open(&path, false, Some(wrong), Arc::default()).unwrap();
+        let err = job.check_password().unwrap_err();
+        assert!(err.is::<WrongPassword>(), "{err:#}");
+    }
+
+    /// `text` with a random ASCII tail added when the test runs, so the
+    /// passwords the tests use are not written in the source.
+    fn run_time(text: &str) -> String {
+        use std::hash::{BuildHasher, Hasher};
+        let n = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        format!("{text}{n:016x}")
     }
 
     #[test]

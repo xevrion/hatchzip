@@ -268,7 +268,7 @@ fn check_password_in(
         .with_context(|| format!("opening {}", platform::shown_path(path)))?;
     let mut wrong = false;
     let mut damaged = None;
-    'entries: for e in candidates.into_iter().take(PASSWORD_CANDIDATES) {
+    for e in candidates.into_iter().take(PASSWORD_CANDIDATES) {
         let data_at = match read_header(&archive, e) {
             Ok(at) => at,
             Err(err) => {
@@ -276,18 +276,27 @@ fn check_password_in(
                 continue;
             }
         };
+        // Data that does not decode is no verdict on the form that read it:
+        // a wrong form whose check value matched by chance decrypts to noise,
+        // which fails to inflate before its authentication code is reached.
+        // So every form is tried, and the entry says "wrong password" only
+        // when each one failed the check value or the code.
+        let mut undecoded = None;
         for form in &forms {
             let tried = password.in_form(form);
             match decode_and_compare(&archive, e, data_at, None, Some(&tried)) {
                 Ok(_) => return Ok(tried),
-                // The check value, or the authentication code past a check
-                // value that matched by chance (one in 65,536): another form.
-                Err(err) if err.is::<WrongPassword>() || err.is::<AuthFailed>() => wrong = true,
+                Err(err) if err.is::<WrongPassword>() || err.is::<AuthFailed>() => {}
                 Err(err) => {
-                    damaged.get_or_insert((e, err));
-                    continue 'entries;
+                    undecoded.get_or_insert(err);
                 }
             }
+        }
+        match undecoded {
+            Some(err) => {
+                damaged.get_or_insert((e, err));
+            }
+            None => wrong = true,
         }
     }
     if wrong {
