@@ -882,6 +882,12 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    # The signer's SHA-256, passed to the signing job through the job
+    # outputs rather than the artifact store: other jobs of this run execute
+    # dependencies' build scripts and could replace the artifact, but not
+    # this value.
+    outputs:
+      sha256: ${{ steps.hash.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -903,6 +909,8 @@ jobs:
           fi
       - name: build
         run: cargo build --release --locked --manifest-path updater/Cargo.toml --example release-feed
+      - id: hash
+        run: echo "sha256=$(sha256sum updater/target/release/examples/release-feed | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: update-signer
@@ -941,7 +949,10 @@ jobs:
         env:
           HATCHZIP_UPDATE_KEY: ${{ secrets.HATCHZIP_UPDATE_KEY }}
           TAG: ${{ github.ref_name }}
+          SIGNER_SHA256: ${{ needs.update-signer.outputs.sha256 }}
         run: |
+          # Only the program update-signer built runs with the key.
+          echo "$SIGNER_SHA256  signer/release-feed" | sha256sum -c -
           if [ -z "$HATCHZIP_UPDATE_KEY" ]; then
             echo "::error::UPDATE_SIGNING is true but the update-signing environment has no HATCHZIP_UPDATE_KEY"
             exit 1
@@ -1029,6 +1040,9 @@ jobs:
               if published "$name"; then
                 echo "kept: $name is already published"
                 case "$name" in HatchZip-*) kept_desktop=true ;; esac
+                if [ -f "$f.minisig" ] && ! published "$name.minisig"; then
+                  echo "::warning::$name was kept from an earlier run without a signature; this run's signature is for a different build, so it stays unsigned"
+                fi
               else
                 gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
                 if [ -f "$f.minisig" ] && ! published "$name.minisig"; then
