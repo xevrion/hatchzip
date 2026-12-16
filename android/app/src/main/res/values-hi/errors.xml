@@ -10,12 +10,14 @@
     <string name="error_password_needed">यह आर्काइव पासवर्ड से सुरक्षित है।</string>
     <string name="error_wrong_password">पासवर्ड गलत है।</string>
     <string name="error_missing_part">%1$s नहीं मिला। आर्काइव के सभी वॉल्यूम एक फ़ोल्डर में रखें और फिर से कोशिश करें।</string>
+    <string name="error_missing_rar_volume">यह आर्काइव %1$s में आगे चलता है। .rar के बजाय %1$s चुनें, ताकि HatchZip सभी वॉल्यूम उनके फ़ोल्डर से खोल सके।</string>
     <string name="error_damaged">यह फ़ाइल खराब है, या यह आर्काइव नहीं है।</string>
     <string name="error_refused_name">इस आर्काइव का एक नाम यहाँ इस्तेमाल नहीं किया जा सकता।</string>
+    <string name="error_case_clash">इस आर्काइव में दो नाम केवल अक्षरों के बड़े-छोटे होने में अलग हैं, और Android उन्हें अलग नहीं रख सकता। उनमें से एक का नाम बदलकर फिर से कोशिश करें, या आर्काइव को किसी दूसरे ऐप से एक्सट्रैक्ट करें।</string>
     <string name="error_unsupported">यह आर्काइव ऐसी चीज़ इस्तेमाल करता है जिसे HatchZip एक्सट्रैक्ट नहीं कर सकता।</string>
     <string name="error_all_extracted">सब कुछ पहले ही एक्सट्रैक्ट हो चुका है। पूरा करने के लिए जारी रखें पर टैप करें।</string>
     <string name="open_failed">आर्काइव खोला नहीं जा सका।</string>
-    <string name="open_not_archive">HatchZip %1$s नहीं खोल सकता। यह zip, 7z और tar आर्काइव एक्सट्रैक्ट करता है, जिनमें .tar.gz, .tar.bz2, .tar.xz और .tar.zst शामिल हैं।</string>
+    <string name="open_not_archive">HatchZip %1$s नहीं खोल सकता। यह zip, 7z, rar और tar आर्काइव एक्सट्रैक्ट करता है, जिनमें .tar.gz, .tar.bz2, .tar.xz और .tar.zst शामिल हैं।</string>
     <string name="share_file_path">उस ऐप ने एक फ़ाइल पाथ दिया, जिसे HatchZip स्टोरेज अनुमति के बिना नहीं खोल सकता। इसकी जगह आर्काइव चुनें इस्तेमाल करें।</string>
     <string name="share_unreadable">उस ऐप ने जो दिया, उसे HatchZip नहीं खोल सकता।</string>
     <string name="open_read_only">यह ऐप उस फ़ाइल को नहीं बदल सकता। पहले आर्काइव को इस फ़ोन पर कॉपी करें।</string>

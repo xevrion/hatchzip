@@ -2,14 +2,35 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+mod ar;
 pub(crate) mod bound_volume;
+pub(crate) mod iso;
 pub mod lzma2;
+#[cfg(all(test, lzma_snapshot))]
+mod lzma2_snapshot_tests;
+
+/// The workspace builds the patched lzma-rust2 (vendor/lzma-rust2), so the
+/// snapshot code and its tests are compiled in. Without this, a build script
+/// that stopped seeing the patched copy would quietly drop the tests above
+/// and leave one-block .tar.xz refused in place.
+#[cfg(test)]
+#[test]
+fn the_workspace_builds_the_patched_lzma_rust2() {
+    // Through `black_box`, since the value is fixed when the test is built.
+    assert!(
+        std::hint::black_box(cfg!(lzma_snapshot)),
+        "cfg(lzma_snapshot) is off: crates/core/build.rs did not see the patched lzma-rust2"
+    );
+}
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
 mod raw;
 pub mod resumable;
+mod rpm;
 mod sevenz;
+mod sevenz_bcj2;
+mod sevenz_filter;
 mod sevenz_walk;
 pub mod storage;
 pub(crate) mod tar;
@@ -17,6 +38,7 @@ mod tarbz2;
 pub mod targz;
 pub mod tarxz;
 pub mod tarzst;
+mod udf;
 mod xz;
 mod zip;
 
@@ -57,6 +79,11 @@ pub trait SolidStream: Send + Sync {
     /// freed.
     fn verified(&self) -> bool {
         true
+    }
+    /// The first archive byte a walk's points may free, if not the unit's
+    /// start: what lies before it is freed only when the unit commits.
+    fn punch_floor(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -136,6 +163,11 @@ impl std::error::Error for WrongPassword {}
 #[derive(Debug)]
 pub struct MissingVolume {
     pub expected: PathBuf,
+    /// The archive was handed over open as one file, and its headers say
+    /// the set goes on in `expected`: it is the first volume of a set, not
+    /// a set with a gap. A front end that opens sets through their folder
+    /// can say to pick a later volume.
+    pub goes_on: bool,
     /// What to say in place of the general advice, where the check that
     /// found the gap knows more about it.
     why: Option<String>,
@@ -145,6 +177,7 @@ impl MissingVolume {
     pub(crate) fn new(expected: PathBuf) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: None,
         }
     }
@@ -152,6 +185,7 @@ impl MissingVolume {
     pub(crate) fn because(expected: PathBuf, why: String) -> Self {
         Self {
             expected,
+            goes_on: false,
             why: Some(why),
         }
     }
@@ -359,6 +393,88 @@ impl std::fmt::Display for DamagedData {
 
 impl std::error::Error for DamagedData {}
 
+/// The parts of a split set that hold the bytes of a unit found damaged:
+/// its compressed data, and the headers in front of it. Where they lie in
+/// one part, the damage is in that part. Where they reach across several,
+/// nothing tells which of them holds it: a checksum covers the whole entry,
+/// and a decoder that fails says nothing of where in its input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DamagedParts {
+    /// The parts' file names, first to last.
+    pub names: Vec<String>,
+    /// The first of them, counted from 1.
+    pub first: usize,
+    /// How many parts the set has.
+    pub of: usize,
+}
+
+impl DamagedParts {
+    /// Whether the damage lies in one part.
+    pub fn pinned(&self) -> bool {
+        self.names.len() == 1
+    }
+
+    /// The last of them, counted from 1.
+    pub fn last(&self) -> usize {
+        self.first + self.names.len().saturating_sub(1)
+    }
+
+    /// Whether the data reaches across every part of a set of more than
+    /// two, as a compressed tar's or a solid RAR's does: naming them says
+    /// no more than "the set".
+    pub fn whole_set(&self) -> bool {
+        self.of > 2 && self.names.len() == self.of
+    }
+}
+
+impl std::fmt::Display for DamagedParts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.whole_set() {
+            return write!(
+                f,
+                "the damaged data could be in any of the set's {} parts, which it reaches across",
+                self.of
+            );
+        }
+        match self.names.as_slice() {
+            [one] => write!(
+                f,
+                "the damaged data is in part {} of {}, {one}",
+                self.first, self.of
+            ),
+            [first, .., last] => write!(
+                f,
+                "the damaged data is in parts {} to {} of {}, {first} to {last}, which it \
+                 reaches across; which of them holds the damage cannot be told",
+                self.first,
+                self.last(),
+                self.of
+            ),
+            [] => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for DamagedParts {}
+
+/// Entries that failed to verify, found before anything was touched, with
+/// the parts of a split set that hold the damaged ones: each only once,
+/// first part first. Empty for an archive in one file. It prints as the
+/// list of what failed.
+#[derive(Debug)]
+pub struct DamageFound {
+    pub message: String,
+    pub parts: Vec<DamagedParts>,
+}
+
+impl std::fmt::Display for DamageFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DamageFound {}
+
 /// How an entry's data turned out to be damaged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -503,6 +619,11 @@ pub const SPLIT_ZIP: &str = zip::SPLIT;
 /// them before anything is touched.
 pub const RAR_SUPPORTED: bool = cfg!(feature = "rar");
 
+/// Whether UnRAR can read an archive handed over open, through its
+/// descriptor. Only the Unix build can; elsewhere such a RAR is refused
+/// before anything is touched.
+pub const RAR_HELD: bool = platform::RAR_HELD;
+
 /// Why a build without UnRAR refuses a RAR archive.
 pub fn no_rar() -> anyhow::Error {
     anyhow::anyhow!(
@@ -622,6 +743,15 @@ pub trait Format: Send + Sync {
         PasswordCheck::Sample
     }
 
+    /// For [`PasswordCheck::Sample`]: whether decoding the start of `unit`
+    /// with a wrong password fails, because the decrypted bytes go through
+    /// a decompressor that refuses garbage. Data that is only decrypted
+    /// decodes with any password until its checksum, so the engine reads
+    /// its first file to the end instead.
+    fn sample_proves(&self, _unit: &Unit) -> bool {
+        true
+    }
+
     /// Finds out which of the encodings a password may have is right, for
     /// the workers made afterwards, from `unit`, writing nothing. A unit of
     /// more than `limit` bytes is not decoded for that.
@@ -657,6 +787,10 @@ pub enum Restarts {
         /// The most output between two neighbouring places decoding can
         /// start at, the block's start and end included.
         widest: u64,
+        /// Whether `widest` is an upper bound, not a measure: a BCJ2 block's
+        /// points are found in MAIN, and how much output lies between them
+        /// takes decoding to know.
+        estimated: bool,
     },
     /// The walk was ended before the block's end ([`lzma2::Budget::until`]),
     /// so only the block's beginning is known. No spacing is given: the
@@ -677,9 +811,11 @@ pub enum Restarts {
 pub enum Unmapped {
     /// LZMA, the method before LZMA2, has no chunks: it restarts nowhere.
     Lzma,
-    /// A filter (BCJ, ARM64, Delta) sits in front of the LZMA2 data.
+    /// A filter sits in front of the LZMA2 data that a restart cannot
+    /// carry: RISC-V, a BCJ filter given a start offset, or more than one.
     Filter,
-    /// BCJ2 reads four packed streams at once.
+    /// BCJ2 in a chain other than 7-Zip's: BCJ2 fed by LZMA2 (MAIN), two
+    /// LZMA coders and a stored stream, which is searched as MAIN.
     Bcj2,
     Encrypted,
     /// Any other method, such as PPMd or Bzip2.
@@ -755,11 +891,12 @@ pub fn open(
     if storage.selected_volumes() && parts_in_one_folder_only(&name) {
         return Err(parts_in_one_folder(storage.primary(), &name));
     }
-    // UnRAR opens archives only by name, which an archive handed over open
-    // may not have, or may now be another file's.
-    if name == RAR && storage.is_held() {
+    // UnRAR opens an archive handed over open through its descriptors
+    // (vendor/unrar-ng-sys/HATCHZIP.md), which only the Unix build takes.
+    if name == RAR && storage.is_held() && !platform::RAR_HELD {
         bail!(
-            "{} is a RAR archive, which HatchZip can only open by its path. Nothing was modified",
+            "{} is a RAR archive, which HatchZip can only open by its path here. Nothing was \
+             modified",
             storage.primary().display()
         );
     }
@@ -768,6 +905,9 @@ pub fn open(
         zip::SPLIT => zip::open_split(storage, tail, password, names),
         "7z" => sevenz::open(storage, tail, password, point),
         "tar" => tar::open(storage, tail),
+        ar::NAME => ar::open(storage, tail),
+        iso::NAME => iso::open(storage, tail),
+        rpm::NAME => rpm::open(storage, tail),
         #[cfg(feature = "rar")]
         RAR => rar::open(storage, tail.is_some(), password),
         #[cfg(not(feature = "rar"))]
@@ -941,6 +1081,9 @@ pub fn rebuild_index(
     let (append, patches) = match format {
         "zip" => (zip::rebuild_index(&tail, keep)?, Vec::new()),
         "tar" => (tar::closing(hard_links)?, Vec::new()),
+        ar::NAME => (Vec::new(), Vec::new()),
+        iso::NAME => iso::rebuild(storage, keep)?,
+        rpm::NAME => (Vec::new(), Vec::new()),
         "7z" => {
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;
             (header, vec![(0, start)])
@@ -997,6 +1140,12 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     if is_tar(head) {
         return Ok("tar");
     }
+    if starts(ar::MAGIC) {
+        return Ok(ar::NAME);
+    }
+    if rpm::is_rpm(head) {
+        return Ok(rpm::NAME);
+    }
     if starts(b"\x1F\x8B") {
         if named_with(&name, &[".tar.gz", ".tgz", ".taz"]) {
             return Ok(targz::NAME);
@@ -1044,6 +1193,9 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     }
     if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
         return Ok("zip");
+    }
+    if !ends_as_a_zip(storage) && iso::is_iso(&mut |o, b| read_at_offset(storage, o, b))? {
+        return Ok(iso::NAME);
     }
     // Before the name: a .tar.lz4 is LZ4 whatever its name says. A tar ends
     // with zeros, never a koly block.
@@ -1182,8 +1334,6 @@ fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Optio
             "is a disk image (.dmg)",
             "7-Zip can extract it, and on macOS hdiutil attach opens it",
         ))
-    } else if is_iso9660(&mut at)? {
-        Some(("is a disk image (.iso)", "7-Zip can extract it"))
     } else {
         None
     };
@@ -1218,24 +1368,6 @@ fn by_head(head: &[u8]) -> Option<(&'static str, &'static str)> {
         return Some((
             "is a xar archive (.xar or .pkg)",
             "xar -x extracts it, and on macOS pkgutil --expand opens a .pkg",
-        ));
-    }
-    // A .deb is an ar archive whose first member is debian-binary. Any
-    // other ar archive, a static library say, only gets the generic words.
-    if starts(b"!<arch>\n") {
-        if head.get(8..21) == Some(b"debian-binary") {
-            return Some((
-                "is a Debian package (.deb)",
-                "dpkg-deb -x extracts it, or ar x and then tar on the data.tar inside",
-            ));
-        }
-        return Some(("is an ar archive", "ar x extracts it"));
-    }
-    // The lead's major version, 3 or 4, follows the magic.
-    if starts(b"\xED\xAB\xEE\xDB") && matches!(head.get(4), Some(3 | 4)) {
-        return Some((
-            "is an RPM package (.rpm)",
-            "rpm2cpio piped into cpio -id extracts it, and so does 7-Zip",
         ));
     }
     // The ASCII cpio headers are all digits up to the name.
@@ -1319,17 +1451,14 @@ fn is_udif(len: u64, at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Res
         && koly[8..] == 512u32.to_be_bytes())
 }
 
-/// Whether an ISO 9660 volume descriptor sits at sector 16 of 2048 bytes.
-/// Some images put another kind of descriptor first, so the next two
-/// sectors count too.
-fn is_iso9660(at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
-    for offset in [0x8001, 0x8801, 0x9001] {
-        let mut id = [0u8; 5];
-        if at(offset, &mut id)? && id == *b"CD001" {
-            return Ok(true);
-        }
+/// Reads `buf.len()` bytes at `offset`; false when the file is shorter.
+fn read_at_offset(storage: &Storage, offset: u64, buf: &mut [u8]) -> Result<bool> {
+    if storage.original_len() < offset + buf.len() as u64 {
+        return Ok(false);
     }
-    Ok(false)
+    let mut r = storage.reader(None);
+    r.seek(SeekFrom::Start(offset))?;
+    Ok(read_up_to(&mut r, buf)? == buf.len())
 }
 
 /// Whether the file ends with a ZIP end record whose comment runs exactly
@@ -1408,6 +1537,18 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     if head.len() >= 263 && &head[257..262] == b"ustar" {
         return Some("tar");
     }
+    if starts(ar::MAGIC) {
+        return Some(ar::NAME);
+    }
+    if rpm::is_rpm(head) {
+        return Some(rpm::NAME);
+    }
+    let storage = Storage::open(path, false).ok()?;
+    if !ends_as_a_zip(&storage)
+        && iso::is_iso(&mut |o, b| read_at_offset(&storage, o, b)).unwrap_or(false)
+    {
+        return Some(iso::NAME);
+    }
     // The same decision `sniff` makes, except that a stream that can't be
     // read is no archive to offer.
     if starts(b"\xFD7zXZ\x00") {
@@ -1470,6 +1611,8 @@ pub fn extracts_one_file(format: &str) -> bool {
 pub fn parts_in_one_folder_only(format: &str) -> bool {
     [
         "tar",
+        ar::NAME,
+        iso::NAME,
         targz::NAME,
         tarbz2::NAME,
         tarxz::NAME,
@@ -1561,6 +1704,12 @@ pub fn named_format(path: &Path) -> Option<&'static str> {
         tarbz2::NAME
     } else if name.ends_with(".rar") {
         RAR
+    } else if name.ends_with(".deb") {
+        ar::NAME
+    } else if name.ends_with(".iso") {
+        iso::NAME
+    } else if name.ends_with(".rpm") {
+        rpm::NAME
     } else {
         return None;
     };

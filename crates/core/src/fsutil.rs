@@ -72,6 +72,50 @@ pub fn allocation_unit(path: &Path) -> u64 {
     plausible_unit(reported, platform::MAX_ALLOCATION_UNIT)
 }
 
+/// A file larger than this may take [`Alloc::large`] more than its blocks.
+/// Measured on APFS: 72 of 72 files of 256 MiB written twelve at a time
+/// kept extra blocks, and none of 36 files of 160 MiB written six at a time.
+pub const LARGE_FILE: u64 = 128 << 20;
+
+/// How the disk holding the output allocates files, for the space plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alloc {
+    /// What every file is rounded up to ([`allocation_unit`]).
+    pub block: u64,
+    /// What a file larger than [`LARGE_FILE`] may keep allocated past its
+    /// blocks until the run ends ([`platform::large_file_slack`]).
+    pub large: u64,
+}
+
+impl Alloc {
+    /// How the disk holding `path` allocates files.
+    pub fn of(path: &Path) -> Self {
+        let dir = existing_ancestor(path);
+        Self {
+            block: allocation_unit(path),
+            large: platform::large_file_slack(&dir),
+        }
+    }
+
+    /// What a file of `size` bytes is planned to take, besides its record.
+    pub fn file(&self, size: u64) -> u64 {
+        let blocks = size
+            .checked_next_multiple_of(self.block)
+            .unwrap_or(u64::MAX);
+        match size > LARGE_FILE {
+            true => blocks.saturating_add(self.large),
+            false => blocks,
+        }
+    }
+}
+
+/// Blocks of `block` bytes and nothing more, as on a disk not measured.
+impl From<u64> for Alloc {
+    fn from(block: u64) -> Self {
+        Self { block, large: 0 }
+    }
+}
+
 /// What the space plan takes for an allocation unit the system reported.
 /// Never below 4 KiB, what the plan assumed before it asked: a smaller unit
 /// is rare, and a file system that can't say, or says zero, is better
@@ -200,6 +244,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .write_all(bytes)
         .and_then(|()| f.sync_all())
         .with_context(|| format!("writing {}", platform::shown_path(&tmp)));
+    if written.is_ok() {
+        log_step("full-flush", &tmp);
+    }
     // Closed before the removal or the rename, which Windows refuses on an
     // open file.
     drop(f);
@@ -219,7 +266,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             Err(_) => e,
         });
     }
-    sync_dir(path.parent().unwrap_or(Path::new(".")))
+    log_step("rename", path);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    sync_dir(dir)?;
+    log_step("full-flush", dir);
+    Ok(())
 }
 
 /// [`write_atomic`] failed before the new file took the old one's place:
@@ -278,7 +329,29 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
 /// durable only once `platform::sync_batch(out)` has returned as well.
 pub fn stage_dir(dir: &Path, out: &Path) -> Result<()> {
     platform::stage_dir(dir, out)
-        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))
+        .with_context(|| format!("syncing directory {}", platform::shown_path(dir)))?;
+    log_step("fsync", dir);
+    Ok(())
+}
+
+/// In a debug build with `HATCHZIP_STEP_LOG` naming a file, appends
+/// `<step> <path>` to it: each flush, read back, journal rename and cut of
+/// a commit, so the test suite can check their order. Nothing otherwise.
+pub(crate) fn log_step(step: &str, path: &Path) {
+    use std::sync::{Mutex, OnceLock};
+    static LOG: OnceLock<Option<Mutex<fs::File>>> = OnceLock::new();
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let log = LOG.get_or_init(|| {
+        let path = std::env::var_os("HATCHZIP_STEP_LOG")?;
+        let file = fs::OpenOptions::new().create(true).append(true).open(path);
+        file.ok().map(Mutex::new)
+    });
+    if let Some(log) = log {
+        let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = writeln!(log, "{step} {}", path.display());
+    }
 }
 
 /// Whether punching holes in files in `dir` really gives space back. The

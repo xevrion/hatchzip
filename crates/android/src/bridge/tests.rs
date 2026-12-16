@@ -151,7 +151,9 @@ fn a_paused_run_is_listed_and_restore_forgets_it() {
     assert_eq!(listed[0].document_uri, URI);
     assert_eq!(listed[0].display_name, "big.zip");
     assert_eq!(listed[0].output_dir, out);
-    assert_eq!(listed[0].bytes_total, original.len() as u64);
+    // The card says what the Progress screen said when it paused.
+    assert_eq!(listed[0].bytes_done, end.bytes_done);
+    assert_eq!(listed[0].bytes_total, end.bytes_total);
     assert!(listed[0].bytes_done <= listed[0].bytes_total);
 
     // The run keeps the folder it began in, whatever the app asks.
@@ -303,6 +305,10 @@ fn typed_core_errors_carry_a_detail_code() {
     );
     let e = anyhow::Error::new(NameRefused(anyhow::anyhow!("a:b"), None));
     assert_eq!(BridgeError::from_core(&e).detail, Some(Detail::RefusedName));
+    let e = anyhow::Error::new(hatchzip_core::engine::CaseClash::new(
+        "'Readme.txt' and 'README.txt' differ only in case",
+    ));
+    assert_eq!(BridgeError::from_core(&e).detail, Some(Detail::CaseClash));
     assert_eq!(
         BridgeError::from_core(&anyhow::anyhow!("other")).detail,
         None
@@ -574,7 +580,13 @@ fn a_paused_in_place_run_resumes_from_the_same_document() {
     let (opened, run) = start_and_pause(&s, "resumed.zip", &out, true);
     let listed = s.bridge.list_runs();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].bytes_total, original);
+    // Out is counted in output bytes, freed in archive bytes, as the
+    // Progress screen counts them.
+    let paused = s.bridge.progress(&run);
+    assert_eq!(listed[0].bytes_done, paused.bytes_done);
+    assert_eq!(listed[0].bytes_total, paused.bytes_total);
+    assert_eq!(listed[0].bytes_freed, paused.bytes_freed);
+    assert!(listed[0].bytes_freed <= original);
     // As after the app was killed: the document is opened again.
     s.bridge.release(opened.handle);
     let again = s
@@ -601,6 +613,32 @@ fn a_paused_in_place_run_resumes_from_the_same_document() {
     assert_eq!(fs::metadata(&s.archive).unwrap().len(), 0);
     s.bridge.finish(&run).unwrap();
     assert!(s.bridge.list_runs().is_empty());
+}
+
+/// A kept run frees nothing, so the journal alone would say nothing is out.
+/// The card shows what the Progress screen showed when it paused.
+#[test]
+fn a_paused_kept_run_is_listed_with_what_is_out() {
+    let (s, _) = setup(3000);
+    let out = s.parent.join("kept");
+    let (_opened, run) = start_and_pause(&s, "kept.zip", &out, false);
+    let paused = s.bridge.progress(&run);
+    assert_eq!(paused.bytes_freed, 0);
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].bytes_done, paused.bytes_done);
+    assert_eq!(listed[0].bytes_total, paused.bytes_total);
+    assert_eq!(listed[0].bytes_freed, 0);
+
+    // However far it got: where the journal of a kept run says 0, the card
+    // still reads what the run had out.
+    let slot = s.bridge.slot(&run).unwrap();
+    let half = paused.bytes_total / 2;
+    slot.done.store(half, Ordering::Relaxed);
+    slot.save_out();
+    let listed = s.bridge.list_runs();
+    assert_eq!(listed[0].bytes_done, half);
+    assert_eq!(listed[0].bytes_freed, 0);
 }
 
 #[test]
@@ -1647,17 +1685,28 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
         assert_eq!(end.parts_emptied.len(), 1, "{end:?}");
         assert_eq!(end.parts_emptied[0].uri, part_uri("game.zip"));
         bridge.release(opened.handle);
-        run
+        (run, end)
     };
+    let (run, paused) = run;
     // The app deleted the emptied part, then was killed.
     fs::remove_file(folder.join("game.zip")).unwrap();
 
     let mut bridge = Bridge::new(state);
     bridge.in_place = true;
+    let total_len: u64 = segments.iter().map(|s| s.len() as u64).sum();
     let listed = bridge.list_runs();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].tree_uri.as_deref(), Some(TREE));
     assert_eq!(listed[0].part_names, names);
+    // Paused cleanly: the card shows what the run had out, in output
+    // bytes, and the archive bytes it freed on their own.
+    assert_eq!(listed[0].bytes_total, paused.bytes_total);
+    assert_eq!(listed[0].bytes_done, paused.bytes_done);
+    assert!(
+        listed[0].bytes_freed > 0 && listed[0].bytes_freed <= total_len,
+        "{:?}",
+        listed[0]
+    );
     let (_, later) = parts(&folder, &listed[0].part_names);
     assert!(later[1].file.is_none());
 

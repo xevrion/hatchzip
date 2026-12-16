@@ -124,10 +124,10 @@ The release workflow (`.github/workflows/release.yml`, job `publish`) runs
 included, as the `package-manifests` artifact of the run. It pushes and
 uploads nothing to the store. The script replaces every mention of the
 previous version in `snapcraft.yaml`, which here is `version` and
-`source-tag`. The same by hand, for example for v0.2.0:
+`source-tag`. The same by hand, for example for v0.2.1:
 
 ```sh
-python3 packaging/update-manifests.py v0.2.0
+python3 packaging/update-manifests.py v0.2.1
 git diff packaging/snap
 sh packaging/check-versions.sh   # the snap line reads ok once it matches Cargo.toml
 ```

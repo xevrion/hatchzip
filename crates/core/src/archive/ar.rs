@@ -1,0 +1,377 @@
+//! An ar archive (a `.deb`, a static library) is an 8-byte signature and a
+//! run of members, each a 60-byte header and its data, padded to an even
+//! length. Nothing is shared between members, so every member is a unit, and
+//! there is no index: the headers are read in one pass. On resume the same
+//! pass stops at the truncation point, where the zeros read like the end.
+//!
+//! Names come three ways. A short name sits in the header, ended by `/` in
+//! the GNU form or by spaces. GNU keeps longer names in a `//` member and the
+//! header says `/123`, their offset in it. BSD writes `#1/12` and puts the
+//! 12-byte name at the start of the data. The `/` and `__.SYMDEF` members are
+//! a linker's symbol table and extract to nothing, like `//`.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use super::storage::{Reader, Storage, Tail};
+use super::{Codec, Damaged, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
+use crate::fsutil;
+
+pub const NAME: &str = "ar";
+pub const MAGIC: &[u8] = b"!<arch>\n";
+const HEADER: u64 = 60;
+/// More than any toolchain writes; a damaged size can't take all memory.
+const MOST_LONG_NAMES: u64 = 64 << 20;
+
+struct Member {
+    data_start: u64,
+    size: u64,
+}
+
+struct Ar {
+    storage: Arc<Storage>,
+    members: Vec<Member>,
+}
+
+/// The fields of one member header that matter here.
+struct Header {
+    name: [u8; 16],
+    mtime: Option<i64>,
+    mode: Option<u32>,
+    size: u64,
+}
+
+pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
+    let resuming = tail.as_ref().map(|t| t.start);
+    let len = storage.original_len();
+    let mut reader = storage.reader(tail);
+    let mut magic = [0u8; 8];
+    reader
+        .read_exact(&mut magic)
+        .context("reading the ar signature")?;
+    if magic != MAGIC {
+        bail!(damaged("it does not start with the ar signature"));
+    }
+    let mut units = Vec::new();
+    let mut members = Vec::new();
+    let mut long_names: Vec<u8> = Vec::new();
+    let mut end = MAGIC.len() as u64;
+    loop {
+        if resuming.is_some_and(|r| end >= r) {
+            break;
+        }
+        let Some(header) = read_header(&mut reader, end, len)? else {
+            break;
+        };
+        let start = end;
+        let mut data_start = start + HEADER;
+        let mut size = header.size;
+        end = data_start
+            .checked_add(size)
+            .and_then(|e| e.checked_add(size % 2))
+            .ok_or_else(|| anyhow!(damaged("a member size is invalid")))?;
+        if data_start + size > len {
+            return Err(super::Damaged(anyhow::Error::new(super::CutShort(format!(
+                "this ar archive ends inside a member's data, so it is incomplete. {}; \
+                 download or create it again",
+                untouched(resuming.is_some())
+            ))))
+            .into());
+        }
+        // Some writers leave out the pad byte after an odd last member.
+        end = end.min(len.max(data_start + size));
+        let raw = trimmed(&header.name);
+        let name = match raw {
+            b"/" | b"/SYM64/" | b"__.SYMDEF" | b"__.SYMDEF SORTED" => None,
+            b"//" => {
+                if size > MOST_LONG_NAMES {
+                    bail!(damaged("its long-name table is larger than any archive's"));
+                }
+                long_names.clear();
+                (&mut reader)
+                    .take(size)
+                    .read_to_end(&mut long_names)
+                    .context("reading the ar long-name table")?;
+                None
+            }
+            _ if raw.starts_with(b"#1/") => {
+                let n: u64 = number(&raw[3..], 10)
+                    .filter(|&n| n <= size)
+                    .ok_or_else(|| anyhow!(damaged("a BSD long name is invalid")))?;
+                let mut name = vec![0u8; n as usize];
+                reader
+                    .read_exact(&mut name)
+                    .context("reading an ar member's name")?;
+                while name.last() == Some(&0) {
+                    name.pop();
+                }
+                data_start += n;
+                size -= n;
+                Some(name)
+            }
+            _ if raw.len() > 1 && raw[0] == b'/' => {
+                let at = number(&raw[1..], 10)
+                    .map(|n| n as usize)
+                    .filter(|&n| n < long_names.len())
+                    .ok_or_else(|| anyhow!(damaged("a long name points outside its table")))?;
+                let rest = &long_names[at..];
+                let stop = rest
+                    .windows(2)
+                    .position(|w| w == b"/\n")
+                    .or_else(|| rest.iter().position(|&b| b == b'\n'))
+                    .unwrap_or(rest.len());
+                Some(rest[..stop].to_vec())
+            }
+            _ => Some(raw.strip_suffix(b"/").unwrap_or(raw).to_vec()),
+        };
+        if let Some(name) = name {
+            let name = String::from_utf8_lossy(&name).into_owned();
+            let path = safe_path(&name).ok_or_else(|| {
+                anyhow!(
+                    "'{name}' would be written outside the destination folder; extraction refused"
+                )
+            })?;
+            units.push(Unit {
+                start,
+                key: members.len(),
+                items: vec![Item {
+                    path,
+                    size,
+                    kind: Kind::File,
+                    mode: header.mode,
+                    mtime: header.mtime.and_then(fsutil::from_epoch_secs),
+                }],
+                encrypted: false,
+            });
+            members.push(Member { data_start, size });
+        }
+        reader
+            .seek(SeekFrom::Start(end))
+            .context("reading the ar headers")?;
+    }
+    Ok(Opened {
+        name: NAME,
+        format: Box::new(Ar {
+            storage: storage.clone(),
+            members,
+        }),
+        units,
+        tail_start: resuming.unwrap_or(end),
+    })
+}
+
+/// The header at `at`, or `None` at the end: the end of the file, or only
+/// zeros and newlines from here on, which a resumed run's truncation and
+/// some writers' padding leave.
+fn read_header(reader: &mut Reader, at: u64, len: u64) -> Result<Option<Header>> {
+    if at >= len {
+        return Ok(None);
+    }
+    let mut h = [0u8; HEADER as usize];
+    let n = super::read_up_to(reader, &mut h).context("reading the ar headers")?;
+    if h[..n].iter().all(|&b| b == 0 || b == b'\n') {
+        reader
+            .seek(SeekFrom::Start(at))
+            .context("reading the ar headers")?;
+        if only_padding(reader.by_ref().take(len - at)).context("reading the ar headers")? {
+            return Ok(None);
+        }
+        bail!(damaged(
+            "something other than a member follows an empty header"
+        ));
+    }
+    if n < HEADER as usize {
+        return Err(Damaged(anyhow::Error::new(super::CutShort(
+            "this ar archive ends inside a member's header, so it is incomplete; download or \
+             create it again"
+                .into(),
+        )))
+        .into());
+    }
+    if &h[58..60] != b"`\n" {
+        bail!(damaged("a member header is malformed"));
+    }
+    let size = number(trimmed(&h[48..58]), 10)
+        .ok_or_else(|| anyhow!(damaged("a member size is invalid")))?;
+    let mut name = [0u8; 16];
+    name.copy_from_slice(&h[..16]);
+    Ok(Some(Header {
+        name,
+        mtime: number(trimmed(&h[16..28]), 10).and_then(|n| i64::try_from(n).ok()),
+        mode: number(trimmed(&h[40..48]), 8).and_then(|n| u32::try_from(n).ok()),
+        size,
+    }))
+}
+
+fn only_padding(mut r: impl Read) -> std::io::Result<bool> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match r.read(&mut buf)? {
+            0 => return Ok(true),
+            n if buf[..n].iter().any(|&b| b != 0 && b != b'\n') => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+fn trimmed(field: &[u8]) -> &[u8] {
+    let end = field.iter().rposition(|&b| b != b' ').map_or(0, |i| i + 1);
+    &field[..end]
+}
+
+fn number(digits: &[u8], radix: u32) -> Option<u64> {
+    if digits.is_empty() {
+        return None;
+    }
+    u64::from_str_radix(std::str::from_utf8(digits).ok()?, radix).ok()
+}
+
+fn untouched(resuming: bool) -> &'static str {
+    if resuming {
+        "This run cut nothing more from it"
+    } else {
+        "The archive was not changed"
+    }
+}
+
+fn damaged(why: &str) -> Damaged {
+    Damaged(anyhow!(
+        "this ar archive can't be read: {why}. Nothing was modified; download or create it again"
+    ))
+}
+
+impl Format for Ar {
+    fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
+        Ok(Box::new(ArWorker {
+            fmt: self,
+            reader: self.storage.reader(None),
+        }))
+    }
+
+    fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
+        let m = &self.members[unit.key];
+        Ok(Some(Stream {
+            data_start: m.data_start,
+            packed: m.size,
+            codec: Codec::Stored,
+            crc: None,
+        }))
+    }
+}
+
+struct ArWorker<'a> {
+    fmt: &'a Ar,
+    reader: Reader,
+}
+
+impl Worker for ArWorker<'_> {
+    fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()> {
+        let m = &self.fmt.members[unit.key];
+        self.reader.seek(SeekFrom::Start(m.data_start))?;
+        sink.item(&unit.items[0], &mut (&mut self.reader).take(m.size))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(name: &str, size: usize) -> Vec<u8> {
+        let h = format!(
+            "{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n",
+            1_700_000_000, 0, 0, 100644
+        );
+        assert_eq!(h.len(), 60);
+        h.into_bytes()
+    }
+
+    fn member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+        out.extend(header(name, data.len()));
+        out.extend(data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+
+    fn opened(bytes: &[u8]) -> Result<(tempfile::TempDir, Opened)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.deb");
+        std::fs::write(&path, bytes)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let o = open(&storage, None)?;
+        Ok((dir, o))
+    }
+
+    #[test]
+    fn reads_short_gnu_and_bsd_names_and_skips_tables() -> Result<()> {
+        let long = "a-name-longer-than-sixteen.txt";
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "/", b"symbols");
+        member(&mut b, "//", format!("{long}/\n").as_bytes());
+        member(&mut b, "debian-binary", b"2.0\n");
+        member(&mut b, "x.o/", b"odd");
+        member(&mut b, "/0", b"gnu long");
+        let mut bsd = b"bsd-long-member-name.bin".to_vec();
+        bsd.extend(b"data");
+        member(&mut b, "#1/24", &bsd);
+        let (_dir, o) = opened(&b)?;
+        let names: Vec<_> = o.units.iter().map(|u| u.items[0].path.clone()).collect();
+        assert_eq!(
+            names,
+            ["debian-binary", "x.o", long, "bsd-long-member-name.bin"]
+                .map(std::path::PathBuf::from)
+        );
+        let sizes: Vec<_> = o.units.iter().map(|u| u.items[0].size).collect();
+        assert_eq!(sizes, [4, 3, 8, 4]);
+        assert_eq!(o.tail_start, b.len() as u64);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cut_member_is_damage_that_reads_cut_short() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "data.tar.xz", &[7u8; 100]);
+        b.truncate(b.len() - 40);
+        let err = opened(&b).err().expect("refused");
+        assert!(super::super::reads_cut_short(&err), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_odd_last_member_may_lack_its_pad_byte() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "a.txt", b"abcd");
+        b.extend(header("b.txt", 3));
+        b.extend(b"xyz");
+        let (_dir, opened) = opened(&b)?;
+        let names: Vec<_> = opened
+            .units
+            .iter()
+            .map(|u| u.items[0].path.clone())
+            .collect();
+        assert_eq!(
+            names,
+            [std::path::Path::new("a.txt"), std::path::Path::new("b.txt")]
+        );
+        assert_eq!(opened.tail_start, b.len() as u64);
+        Ok(())
+    }
+
+    #[test]
+    fn junk_after_the_members_is_refused() {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "a", b"ok");
+        b.extend([0u8; 60]);
+        b.extend(b"junk");
+        assert!(opened(&b).is_err());
+    }
+
+    #[test]
+    fn a_name_outside_the_folder_is_refused() {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "../evil/", b"x");
+        assert!(opened(&b).is_err());
+    }
+}

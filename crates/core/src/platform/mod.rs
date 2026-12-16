@@ -8,6 +8,51 @@ use std::path::{Path, PathBuf};
 
 pub(crate) type FileId = [u64; 2];
 
+/// Only whole allocation units of an output file may become holes. On
+/// NTFS a sparse range also has to cover whole 64 KiB units.
+pub(crate) fn output_unit(dir: &Path, _file: &fs::File) -> Option<usize> {
+    let unit = allocation_unit(dir).ok()?;
+    if !unit.is_power_of_two() {
+        return None;
+    }
+    #[cfg(windows)]
+    let unit = unit.max(windows::PUNCH_UNIT);
+    // F_PUNCHHOLE rounds inwards using fstatfs on this file, even if
+    // statvfs reported a smaller allocation unit for the directory.
+    #[cfg(target_os = "macos")]
+    let unit = {
+        let block = macos::block_size(_file).ok()?;
+        if !block.is_power_of_two() {
+            return None;
+        }
+        unit.max(block)
+    };
+    usize::try_from(unit).ok()
+}
+
+/// On APFS an append can allocate the tail of a hole at the old EOF.
+pub(crate) const REPUNCH_AFTER_APPEND: bool = cfg!(target_os = "macos");
+
+/// [`punch_hole`] for a range on whole units from [`output_unit`] for
+/// `file`. On macOS that skips the `fstatfs` the rounding needs.
+pub(crate) fn punch_unit(file: &fs::File, offset: u64, len: u64) -> std::io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    return macos::punch_blocks(file, offset, len);
+    #[cfg(not(target_os = "macos"))]
+    punch_hole(file, offset, len)
+}
+
+/// Where the hole `file` ends in at `end` begins, on the systems where
+/// [`REPUNCH_AFTER_APPEND`] holds. Only a range the filesystem itself
+/// reports as unallocated, so it reads as zeros. An error means the file's
+/// position may have moved.
+pub(crate) fn hole_before(_file: &fs::File, _end: u64) -> std::io::Result<Option<u64>> {
+    #[cfg(target_os = "macos")]
+    return macos::hole_before(_file, _end);
+    #[cfg(not(target_os = "macos"))]
+    Ok(None)
+}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]
@@ -32,6 +77,9 @@ pub use macos::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+
+#[cfg(unix)]
+pub(crate) use unix::create_symlink_new as create_salvaged_symlink;
 
 #[cfg(not(windows))]
 pub use fs4::available_space;
@@ -577,10 +625,13 @@ pub fn flush_files(files: &[PathBuf], out: &Path) -> Result<(), (usize, std::io:
             let Some(path) = files.get(i) else {
                 return;
             };
-            if let Err(e) = flush_open(path).and_then(|f| stage_file(&f, out)) {
-                let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
-                if failed.as_ref().is_none_or(|(first, _)| i < *first) {
-                    *failed = Some((i, e));
+            match flush_open(path).and_then(|f| stage_file(&f, out)) {
+                Ok(()) => crate::fsutil::log_step("fsync", path),
+                Err(e) => {
+                    let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+                    if failed.as_ref().is_none_or(|(first, _)| i < *first) {
+                        *failed = Some((i, e));
+                    }
                 }
             }
         }

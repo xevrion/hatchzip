@@ -18,8 +18,10 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use sevenz_rust2::encoder_options::Lzma2Options;
-use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+use sevenz_rust2::encoder_options::{DeltaOptions, Lzma2Options};
+use sevenz_rust2::{
+    ArchiveEntry, ArchiveWriter, EncoderConfiguration, EncoderMethod, SourceReader,
+};
 use tempfile::TempDir;
 
 const STEP: &str = "1048576";
@@ -83,13 +85,27 @@ const LINK: u32 = 0o120_777;
 /// One solid block per prefix, in this order, with the Unix modes `modes`
 /// gives some files: [`LINK`] makes one a symlink.
 fn build_blocks(dir: &Path, files: &Files, blocks: &[&str], modes: &[(&str, u32)]) -> PathBuf {
+    build_filtered(dir, files, blocks, modes, None)
+}
+
+/// [`build_blocks`], with `filter` in front of LZMA2 in every block.
+fn build_filtered(
+    dir: &Path,
+    files: &Files,
+    blocks: &[&str],
+    modes: &[(&str, u32)],
+    filter: Option<EncoderConfiguration>,
+) -> PathBuf {
     let path = dir.join("game.7z");
     let mut w = ArchiveWriter::create(&path).unwrap();
     // Two threads, not one: lzma-rust2 0.26's single-threaded writer given a
     // chunk size writes data that neither it nor 7-Zip decodes ("Data
     // Error" from `7zz t`). Its multi-threaded writer cuts the input the
-    // same way and gets it right.
-    w.set_content_methods(vec![Lzma2Options::from_level_mt(1, 2, CHUNK).into()]);
+    // same way and gets it right. The first method writes the archive, so a
+    // filter, which the input goes through first, comes after it.
+    let mut methods = vec![Lzma2Options::from_level_mt(1, 2, CHUNK).into()];
+    methods.extend(filter);
+    w.set_content_methods(methods);
     w.push_archive_entry::<&[u8]>(ArchiveEntry::new_directory(EMPTY_DIR), None)
         .unwrap();
     for prefix in blocks {
@@ -233,6 +249,154 @@ fn a_streamed_block_survives_a_crash_at_every_step_of_a_resume_point() {
             assert_tree(&out, &files);
             assert_consumed(&archive);
         }
+    }
+}
+
+/// A block with a filter in front of LZMA2, as 7-Zip writes executables
+/// (BCJ, ARM64) and tables of numbers (Delta), is streamed too: its points
+/// carry the filter's state, and a run resumed from one gives the same
+/// bytes as one that never stopped.
+#[test]
+fn a_block_with_a_filter_survives_crashes_at_its_points() {
+    let files = files();
+    for name in ["bcj", "arm64", "delta"] {
+        let filter = || -> EncoderConfiguration {
+            match name {
+                "bcj" => EncoderMethod::BCJ_X86_FILTER.into(),
+                "arm64" => EncoderMethod::BCJ_ARM64_FILTER.into(),
+                _ => DeltaOptions::from_distance(4).into(),
+            }
+        };
+        for after in ["0", "3", "6"] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build_filtered(
+                tmp.path(),
+                &files,
+                &["a/", "game/", "z/"],
+                &[],
+                Some(filter()),
+            );
+            let original = fs::read(&archive).unwrap();
+            let out = tmp.path().join("out");
+            let what = format!("{name} after {after}");
+            let check = check_json(&archive, &stream_env(&[]));
+            let blocks = check["solid_blocks"].as_array().unwrap();
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b["restart_points"].as_u64() > Some(0)),
+                "{what}: {check}"
+            );
+            // Then once more from the point it left, a point later.
+            for (point, punched, after) in [
+                ("stream-after-punch", true, after),
+                ("stream-after-journal", false, "1"),
+            ] {
+                let crashed = extract(
+                    &archive,
+                    &out,
+                    &stream_env(&[
+                        ("HATCHZIP_CRASH_AT", point),
+                        ("HATCHZIP_CRASH_AFTER", after),
+                    ]),
+                );
+                assert!(
+                    !crashed.status.success(),
+                    "{what}: {point} should have crashed"
+                );
+                check_crashed(&archive, &original, punched, &what);
+                let window = &journal(&archive)["resume"]["stream"]["window"];
+                assert!(
+                    window.as_str().is_some_and(|w| !w.is_empty()),
+                    "{what}: no filter state in the point: {window}"
+                );
+            }
+            assert_ok(&extract(&archive, &out, &stream_env(&[])));
+            assert_tree(&out, &files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
+/// A BCJ2 block, which 7-Zip's Ultra level gives executables, is streamed
+/// too: MAIN is freed behind each restart point, while CALL, JUMP and RC
+/// stay until the block commits and are read again on a resume. The block
+/// is made by 7-Zip (`bcj2-stream.7z` in the core's 7z fixtures; its writer
+/// here has no BCJ2), and what it holds is what sevenz-rust2's own decode
+/// gives.
+#[test]
+fn a_bcj2_block_survives_crashes_at_its_points() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/archive/fixtures/7z/bcj2-stream.7z");
+    let mut files = Files::new();
+    sevenz_rust2::ArchiveReader::open(&fixture, sevenz_rust2::Password::empty())
+        .unwrap()
+        .for_each_entries(|entry, data| {
+            if !entry.is_directory() {
+                let mut bytes = Vec::new();
+                data.read_to_end(&mut bytes)?;
+                files.insert(entry.name().to_string(), bytes);
+            }
+            Ok(true)
+        })
+        .unwrap();
+    assert!(files["game/tool.exe"].len() > 3_000_000);
+
+    for after in ["0", "1"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("bcj2.7z");
+        fs::copy(&fixture, &archive).unwrap();
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let what = format!("bcj2 after {after}");
+        let check = check_json(&archive, &stream_env(&[]));
+        let blocks = check["solid_blocks"].as_array().unwrap();
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b["restart_points"].as_u64() > Some(0)),
+            "{what}: {check}"
+        );
+        // Its spacing is MAIN's, bounded from the header, and says so.
+        assert_eq!(blocks[0]["max_restart_spacing_estimated"], true, "{what}");
+        // MAIN has two points. After the first, the resumed run is killed
+        // once more, journaled but not yet punched, at the second.
+        let crashes: &[(&str, &str, bool)] = match after {
+            "0" => &[
+                ("stream-after-punch", "0", true),
+                ("stream-after-journal", "0", false),
+            ],
+            _ => &[("stream-after-punch", "1", true)],
+        };
+        for &(point, after, punched) in crashes {
+            let crashed = extract(
+                &archive,
+                &out,
+                &stream_env(&[
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", after),
+                ]),
+            );
+            let what = format!("{what}, {point}");
+            assert!(!crashed.status.success(), "{what} should have crashed");
+            check_crashed(&archive, &original, punched, &what);
+            // The point holds the BCJ2 decoder's state, tagged 0xB2.
+            let window = &journal(&archive)["resume"]["stream"]["window"];
+            assert!(
+                window.as_str().is_some_and(|w| w.starts_with("b2")),
+                "{what}: {window}"
+            );
+        }
+
+        assert_ok(&extract(&archive, &out, &stream_env(&[])));
+        for (name, data) in &files {
+            let got = fs::read(out.join(name)).unwrap_or_else(|e| panic!("{what}: {name}: {e}"));
+            assert!(
+                got == *data,
+                "{what}: {name} differs from sevenz-rust2's decode"
+            );
+        }
+        assert_consumed(&archive);
     }
 }
 
@@ -931,6 +1095,41 @@ fn a_bad_link_target_is_found_before_anything_is_freed() {
             );
         }
     }
+}
+
+/// The same in a BCJ2 block, which 7-Zip made (`bcj2-badlink.7z`): the
+/// link's target is read through BCJ2 by the check before anything of MAIN
+/// is freed, and a target no system takes stops the run with the block
+/// whole.
+#[test]
+fn a_bad_link_target_in_a_bcj2_block_is_found_before_anything_is_freed() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("bcj2.7z");
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/src/archive/fixtures/7z/bcj2-badlink.7z"),
+        &archive,
+    )
+    .unwrap();
+    // Large enough, with the step knob, to be streamed: it has points.
+    let check = check_json(&archive, &stream_env(&[]));
+    assert!(
+        check["solid_blocks"][0]["restart_points"].as_u64() > Some(0),
+        "{check}"
+    );
+    let before = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &stream_env(&[]));
+    assert!(!run.status.success());
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("not valid UTF-8"), "{said}");
+    let j = journal(&archive);
+    assert!(j["resume"].is_null(), "a point was taken: {j}");
+    let len = j["committed_len"].as_u64().unwrap() as usize;
+    assert!(
+        fs::read(&archive).unwrap()[..] == before[..len],
+        "the block changed"
+    );
 }
 
 /// `check` on a half extracted archive maps the block from where the run

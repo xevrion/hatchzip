@@ -715,7 +715,10 @@ fn needed(archive: &Path, env: &[(&str, &str)]) -> (f64, String) {
 
 #[test]
 fn the_space_check_for_a_tar_xz_counts_freeing_only_where_it_works() {
-    let files = files();
+    let mut files = files();
+    // Leave enough reclaimable data for the saving to exceed the room
+    // reserved by the runtime guard, even with large punch margins.
+    files.insert("photo.raw".into(), noise(8 * 1024 * 1024, 73));
     let tmp = TempDir::new().unwrap();
     let archive = build(tmp.path(), &files);
     let total: u64 = files.values().map(|d| d.len() as u64).sum();

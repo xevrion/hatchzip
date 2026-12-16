@@ -125,6 +125,11 @@ pub struct DamagedJson {
     /// byte of the entry on was decoded again: what came before was
     /// extracted from archive data that was already released.
     pub reread_from_byte: u64,
+    /// For a split set, the file names of the parts the entry's data lay
+    /// in: one when the damage is pinned to that part, several when the
+    /// data reached across them and which holds the damage cannot be told.
+    /// Empty for an archive in one file.
+    pub parts: Vec<String>,
 }
 
 impl From<&DamagedEntry> for DamagedJson {
@@ -137,6 +142,7 @@ impl From<&DamagedEntry> for DamagedJson {
                 .then(|| member_path(&hatchzip_core::engine::damaged_path(&d.path))),
             reason: d.why,
             reread_from_byte: d.reread_from,
+            parts: d.parts.clone(),
         }
     }
 }
@@ -162,6 +168,9 @@ pub struct CheckSolidBlock {
     /// `null` unless there are restart points and the search reached the
     /// block's end: the widest gap may lie in a part that was not searched.
     pub max_restart_spacing_bytes: Option<u64>,
+    /// Whether that spacing is an upper bound from the archive's header
+    /// rather than a measure: a BCJ2 block's. `null` with the spacing.
+    pub max_restart_spacing_estimated: Option<bool>,
     pub no_restart_points_reason: Option<NoRestartPoints>,
 }
 
@@ -204,9 +213,15 @@ impl From<&BlockRestarts> for CheckSolidBlock {
     fn from(block: &BlockRestarts) -> Self {
         let (points, searched, spacing) = match block.restarts {
             Restarts::Mapped { points: 0, .. } => (Some(0), Some(block.unpacked), None),
-            Restarts::Mapped { points, widest } => {
-                (Some(points), Some(block.unpacked), Some(widest))
-            }
+            Restarts::Mapped {
+                points,
+                widest,
+                estimated,
+            } => (
+                Some(points),
+                Some(block.unpacked),
+                Some((widest, estimated)),
+            ),
             Restarts::Partial { points, output } => (Some(points), Some(output), None),
             Restarts::Unmapped(_) => (None, None, None),
         };
@@ -218,7 +233,8 @@ impl From<&BlockRestarts> for CheckSolidBlock {
             restart_points_complete: points
                 .map(|_| matches!(block.restarts, Restarts::Mapped { .. })),
             searched_uncompressed_size_bytes: searched,
-            max_restart_spacing_bytes: spacing,
+            max_restart_spacing_bytes: spacing.map(|(widest, _)| widest),
+            max_restart_spacing_estimated: spacing.map(|(_, estimated)| estimated),
             no_restart_points_reason: NoRestartPoints::of(&block.restarts),
         }
     }
@@ -227,6 +243,8 @@ impl From<&BlockRestarts> for CheckSolidBlock {
 #[derive(Serialize)]
 pub struct CheckSpacePlan {
     pub needed_bytes: u64,
+    pub in_place_needed_bytes: Option<u64>,
+    pub archive_kept_needed_bytes: Option<u64>,
     pub available_bytes: u64,
     pub reserved_bytes: u64,
     pub fits_in_place: Option<bool>,
@@ -349,6 +367,7 @@ mod tests {
             saved: 600,
             why: Damage::Decode,
             reread_from: 512,
+            parts: Vec::new(),
         };
         assert_eq!(
             to_json(&DamagedJson::from(&entry)),
@@ -359,6 +378,7 @@ mod tests {
                 "saved_path": "dir/big.bin.damaged",
                 "reason": "decode",
                 "reread_from_byte": 512,
+                "parts": [],
             })
         );
 
@@ -370,6 +390,12 @@ mod tests {
         assert_eq!(nothing["reason"], "after_damage");
         // The journal leaves a zero out; the JSON always has the field.
         assert_eq!(nothing["reread_from_byte"], 0);
+
+        entry.parts = vec!["a.7z.006".into(), "a.7z.007".into()];
+        assert_eq!(
+            to_json(&DamagedJson::from(&entry))["parts"],
+            json!(["a.7z.006", "a.7z.007"])
+        );
 
         entry.why = Damage::Checksum;
         assert_eq!(to_json(&DamagedJson::from(&entry))["reason"], "checksum");
@@ -389,7 +415,8 @@ mod tests {
         assert_eq!(
             block(Restarts::Mapped {
                 points: 3,
-                widest: 400
+                widest: 400,
+                estimated: false,
             }),
             json!({
                 "packed_size_bytes": 300,
@@ -399,6 +426,7 @@ mod tests {
                 "restart_points_complete": true,
                 "searched_uncompressed_size_bytes": 1000,
                 "max_restart_spacing_bytes": 400,
+                "max_restart_spacing_estimated": false,
                 "no_restart_points_reason": null,
             })
         );
@@ -406,7 +434,9 @@ mod tests {
         let none = block(Restarts::Mapped {
             points: 0,
             widest: 1000,
+            estimated: false,
         });
+        assert_eq!(none["max_restart_spacing_estimated"], Value::Null);
         assert_eq!(none["restart_points"], 0);
         assert_eq!(none["restart_points_complete"], true);
         assert_eq!(none["searched_uncompressed_size_bytes"], 1000);
@@ -486,6 +516,7 @@ mod tests {
             saved: 1,
             why: Damage::Decode,
             reread_from: 0,
+            parts: Vec::new(),
         });
         assert_eq!(damaged.path, "b\u{FFFD}");
         assert_eq!(damaged.saved_path.as_deref(), Some("b\u{FFFD}.damaged"));
@@ -532,6 +563,8 @@ mod tests {
         let entry = ListEntry::from_item(&item("a", Kind::File), false);
         let plan = CheckSpacePlan {
             needed_bytes: 0,
+            in_place_needed_bytes: None,
+            archive_kept_needed_bytes: None,
             available_bytes: 0,
             reserved_bytes: 0,
             fits_in_place: None,
@@ -557,6 +590,7 @@ mod tests {
             saved: 0,
             why: Damage::Checksum,
             reread_from: 0,
+            parts: Vec::new(),
         });
         let sentence = readme
             .lines()

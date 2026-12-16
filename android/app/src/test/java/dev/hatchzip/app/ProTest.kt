@@ -25,8 +25,14 @@ class ProTest {
     /** Nothing that isn't built yet is listed on the Pro screen. */
     @Test
     fun unbuiltFeaturesAreNotSold() {
-        assertFalse(ProFeature.Batch in Pro.unlocks)
         assertFalse(ProFeature.Pack in Pro.unlocks)
+    }
+
+    /** Starting a queue of several archives is Pro; one archive at a time is not gated at all. */
+    @Test
+    fun aQueueNeedsPro() {
+        assertFalse(Pro.allows(ProFeature.Batch, owned = false))
+        assertTrue(Pro.allows(ProFeature.Batch, owned = true))
     }
 
     @Test

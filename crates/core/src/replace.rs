@@ -304,7 +304,7 @@ fn move_beside(from: &Path, to: &Path) -> Result<PathBuf> {
 /// [`move_beside`] to no name `avoid` holds.
 fn move_beside_avoiding(from: &Path, to: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
     for _ in 0..16 {
-        let beside = free_name_avoiding(to, &avoid);
+        let beside = free_name_avoiding(to, &avoid)?;
         match platform::rename_no_replace(from, &beside) {
             Ok(()) => return Ok(beside),
             // Taken since it was looked for.
@@ -623,7 +623,7 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if both && fs::symlink_metadata(&entry).is_ok() {
-            let beside = free_name(&entry);
+            let beside = free_name(&entry)?;
             platform::rename_flushed(&entry, &beside, true).with_context(|| {
                 format!(
                     "moving {} to {}",
@@ -721,21 +721,81 @@ impl Names {
 /// number goes before the whole extension of a compressed tar or a numbered
 /// part, `backup (2).tar.gz` and `game (2).7z.001`, since `backup.tar (2).gz`
 /// would be read as a plain gzip file.
-fn free_name(path: &Path) -> PathBuf {
+fn free_name(path: &Path) -> Result<PathBuf> {
     free_name_avoiding(path, |_| false)
 }
 
+fn trim_to_units(s: &str, max: usize) -> &str {
+    let mut used = 0;
+    let mut end = 0;
+    let mut buf = [0u8; 4];
+    for (i, ch) in s.char_indices() {
+        let len = platform::name_len(OsStr::new(ch.encode_utf8(&mut buf)));
+        if used + len > max {
+            break;
+        }
+        used += len;
+        end = i + ch.len_utf8();
+    }
+    &s[..end]
+}
+
 /// [`free_name`], also passing over the names `avoid` holds.
-fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> PathBuf {
+fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
+    let base_len = platform::path_len(path)
+        .saturating_sub(platform::name_len(path.file_name().unwrap_or_default()));
+    let max_name = 255usize.min(platform::MAX_PATH_LEN.saturating_sub(base_len));
+    free_name_with_limit(path, max_name, avoid)
+}
+
+fn free_name_with_limit(
+    path: &Path,
+    max_name: usize,
+    avoid: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
     let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
+    let stem_units = platform::name_len(stem);
+    let ext_units = platform::name_len(&ext);
     let mut n = 2u64;
     loop {
-        let mut name = stem.to_os_string();
-        name.push(format!(" ({n})"));
-        name.push(&ext);
+        let suffix = format!(" ({n})");
+        let suffix_units = suffix.len();
+        let mut name = OsString::new();
+        if stem_units + suffix_units + ext_units <= max_name {
+            name.push(stem);
+            name.push(&suffix);
+            name.push(&ext);
+        } else if let (Some(stem_s), Some(ext_s)) = (stem.to_str(), ext.to_str()) {
+            if ext_units + suffix_units < max_name {
+                name.push(trim_to_units(stem_s, max_name - ext_units - suffix_units));
+                name.push(&suffix);
+                name.push(ext_s);
+            } else if suffix_units < max_name {
+                let joined = format!("{stem_s}{ext_s}");
+                name.push(trim_to_units(&joined, max_name - suffix_units));
+                name.push(&suffix);
+            } else {
+                name.push(stem);
+                name.push(&suffix);
+                name.push(&ext);
+            }
+        } else {
+            name.push(stem);
+            name.push(&suffix);
+            name.push(&ext);
+        }
         let candidate = path.with_file_name(name);
-        if fs::symlink_metadata(&candidate).is_err() && !avoid(&candidate) {
-            return candidate;
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !avoid(&candidate) {
+                    return Ok(candidate);
+                }
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("checking {}", platform::shown_path(&candidate)));
+            }
         }
         n += 1;
     }
@@ -887,25 +947,25 @@ mod tests {
     fn free_name_skips_taken_names() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.pdf");
-        assert_eq!(free_name(&path), dir.path().join("report (2).pdf"));
+        assert_eq!(free_name(&path).unwrap(), dir.path().join("report (2).pdf"));
         fs::write(dir.path().join("report (2).pdf"), b"").unwrap();
         fs::create_dir(dir.path().join("report (3).pdf")).unwrap();
-        assert_eq!(free_name(&path), dir.path().join("report (4).pdf"));
+        assert_eq!(free_name(&path).unwrap(), dir.path().join("report (4).pdf"));
     }
 
     #[test]
     fn free_name_without_an_extension_and_for_dotfiles() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            free_name(&dir.path().join("notes")),
+            free_name(&dir.path().join("notes")).unwrap(),
             dir.path().join("notes (2)")
         );
         assert_eq!(
-            free_name(&dir.path().join(".bashrc")),
+            free_name(&dir.path().join(".bashrc")).unwrap(),
             dir.path().join(".bashrc (2)")
         );
         assert_eq!(
-            free_name(&dir.path().join("sub").join("a.b.c")),
+            free_name(&dir.path().join("sub").join("a.b.c")).unwrap(),
             dir.path().join("sub").join("a.b (2).c")
         );
     }
@@ -933,14 +993,14 @@ mod tests {
             ("noext", "noext (2)"),
         ] {
             assert_eq!(
-                free_name(&dir.path().join(name)),
+                free_name(&dir.path().join(name)).unwrap(),
                 dir.path().join(free),
                 "{name}"
             );
         }
         fs::write(dir.path().join("backup (2).tar.gz"), b"").unwrap();
         assert_eq!(
-            free_name(&dir.path().join("backup.tar.gz")),
+            free_name(&dir.path().join("backup.tar.gz")).unwrap(),
             dir.path().join("backup (3).tar.gz")
         );
     }
@@ -1183,5 +1243,62 @@ mod tests {
         assert_eq!(put_back(&out, Some(&|_: &Path| true)).unwrap(), 0);
         assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"mine");
         assert!(fs::symlink_metadata(folder(&out)).is_err());
+    }
+
+    #[test]
+    fn free_name_and_settle_stay_within_name_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("out");
+        let aside = folder(&out);
+        fs::create_dir_all(&aside).unwrap();
+
+        let name = format!("{}.txt", "a".repeat(251));
+        fs::write(out.join(&name), b"from-archive").unwrap();
+        fs::write(aside.join(&name), b"original").unwrap();
+
+        let cand = free_name(&out.join(&name)).unwrap();
+        assert!(platform::name_len(cand.file_name().unwrap()) <= 255);
+
+        let moved = settle(
+            &out,
+            &Replace {
+                moved: true,
+                keep: vec![],
+                both: vec![PathBuf::from(&name)],
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(fs::read(out.join(&name)).unwrap(), b"original");
+        assert_eq!(
+            fs::read(out.join(&moved[0].beside)).unwrap(),
+            b"from-archive"
+        );
+        assert!(platform::name_len(moved[0].beside.file_name().unwrap()) <= 255);
+
+        let long_ext = format!("a.{}", "b".repeat(253));
+        assert!(
+            platform::name_len(
+                free_name(&out.join(&long_ext))
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+            ) <= 255
+        );
+    }
+
+    #[test]
+    fn free_name_checks_existence_when_room_is_smaller_than_suffix_and_returns_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        fs::write(&path, b"orig").unwrap();
+        fs::write(dir.path().join("a (2)"), b"existing").unwrap();
+
+        let cand = free_name_with_limit(&path, 2, |_| false).unwrap();
+        assert_eq!(cand, dir.path().join("a (3)"));
+
+        // A non-NotFound lookup error (embedded NUL -> InvalidInput) must fail instead of spinning.
+        assert!(free_name(&dir.path().join("bad\0name")).is_err());
     }
 }

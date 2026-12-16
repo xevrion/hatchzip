@@ -147,9 +147,13 @@ sealed interface ErrorDetail {
     data object WrongPassword : ErrorDetail
     /** [name]: the file name of the part that is not there. */
     data class MissingPart(val name: String) : ErrorDetail
+    /** [name]: the volume a single picked file says its set goes on in; a later volume opens the set. */
+    data class NextVolume(val name: String) : ErrorDetail
     /** Damaged, or not an archive at all. */
     data object Damaged : ErrorDetail
     data object RefusedName : ErrorDetail
+    /** Two names differ only in case and this phone can't keep both. */
+    data object CaseClash : ErrorDetail
     data object Unsupported : ErrorDetail
     /** Restore refused: every entry is already out, and Continue finishes the run. */
     data object AllExtracted : ErrorDetail
@@ -263,6 +267,7 @@ data class UnfinishedRun(
     /** The persisted SAF grant the run continues through. */
     val documentUri: String,
     val outputDir: String,
+    /** What is out, in output bytes of the archive's whole content, as the Progress screen counted it. */
     val bytesDone: Long,
     val bytesTotal: Long,
     /**
@@ -280,6 +285,8 @@ data class UnfinishedRun(
     val partNames: List<String> = emptyList(),
     /** The grant on the output folder the person chose; null for the default one. */
     val outputTreeUri: String? = null,
+    /** Archive bytes the run has given back; 0 for a kept archive. */
+    val bytesFreed: Long = 0,
 ) {
     /** The persisted grant this run holds: the folder's for a split set. */
     val grantUri: String get() = treeUri ?: documentUri

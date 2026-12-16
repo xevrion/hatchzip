@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::Reads;
-use hatchzip_core::archive::{DamagedData, Kind, PasswordNeeded, WrongPassword};
+use hatchzip_core::archive::{DamagedData, DamagedParts, Kind, PasswordNeeded, WrongPassword};
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::session::{self, Output, SpacePlan, State};
@@ -263,6 +263,10 @@ pub struct Failure {
     /// The run stopped at an entry whose data does not decode, and going
     /// past it is something the window can offer.
     pub damaged: bool,
+    /// The part of a split set that holds the damaged data, by file name,
+    /// where it lies in one part. The window has its own translated
+    /// sentence for it.
+    pub damaged_part: Option<String>,
 }
 
 /// Runs a request to the end, a pause or an error. Errors are reported as an
@@ -388,18 +392,24 @@ pub fn run(
             // window replaces this with its own translated sentence.
             String::new()
         } else {
-            sentence(&format!("{e:#}"))
+            // The window says where the damage is in a sentence of its own.
+            sentence(&hatchzip_core::engine::damage_message(&e).0)
         };
         // Only offered for a run that was not allowed to go past damage and
         // left a journal to go on from.
         let damaged =
             resumable && !request.skips_damaged() && e.chain().any(|c| c.is::<DamagedData>());
+        let damaged_part = e
+            .downcast_ref::<DamagedParts>()
+            .filter(|p| p.pinned())
+            .map(|p| p.names[0].clone());
         send(Update::Failed(Failure {
             message,
             resumable,
             cancelled,
             appeared: false,
             damaged,
+            damaged_part,
         }));
     }
 }
@@ -597,6 +607,10 @@ fn extract(
                 .map(|r| r.keep.iter().chain(r.both.iter()).cloned().collect())
                 .unwrap_or_default();
             let keep = session::keeps_archive(&journal, keep_archive)?;
+            // Planned with room in the journal for damaged entries.
+            if skip_damaged {
+                job.plan_skipping_damaged();
+            }
             let plan = session::plan(&job, &journal.output, true, keep_free, keep)?;
             if !plan.fits && short {
                 // Something else took the space that was freed.
@@ -646,6 +660,7 @@ fn extract(
                                 cancelled: true,
                                 appeared: false,
                                 damaged: false,
+                                damaged_part: None,
                             }));
                             return Ok(Ran::Ended);
                         };
@@ -699,6 +714,7 @@ fn extract(
                     cancelled: false,
                     appeared: true,
                     damaged: false,
+                    damaged_part: None,
                 }));
                 return Ok(Ran::Ended);
             }

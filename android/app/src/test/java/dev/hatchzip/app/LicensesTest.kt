@@ -21,6 +21,8 @@ class LicensesTest {
     private fun shippedCrates(): Set<Notice> {
         val process = ProcessBuilder(
             "cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-linux-android",
+            // The app's build turns RAR on (build.gradle.kts).
+            "--features", "hatchzip-android/rar",
         ).directory(repo).redirectError(ProcessBuilder.Redirect.INHERIT).start()
         val json = process.inputStream.bufferedReader().readText()
         assertTrue("cargo metadata did not finish", process.waitFor(5, TimeUnit.MINUTES))

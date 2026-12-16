@@ -59,6 +59,7 @@ use crate::archive::{
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
 };
 use crate::download_mark::{self, Mark};
+use crate::fsutil::Alloc;
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::one_line;
 use crate::renames::Renames;
@@ -71,6 +72,9 @@ use crate::{folders, fsutil, platform, replace};
 const BATCH_MAX_UNITS: usize = 512;
 const BATCH_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const BUF_SIZE: usize = 1024 * 1024;
+/// Free space the runtime guard keeps while a compressed stream is between
+/// resume points. This is not part of the space used by output.
+const STREAM_HEADROOM: u64 = 2 * BUF_SIZE as u64;
 /// How much of an entry a sink gathers before it writes it. A decoder
 /// returns what one buffer of its input decodes to, and the zip crate hands
 /// it 8 KiB at a time: 250 MiB that deflate could not shrink came out of it
@@ -118,17 +122,150 @@ pub(crate) fn max_tail() -> u64 {
 /// such files stopped after 4,490 on a disk with exactly the planned space.
 pub const ENTRY_RECORD: u64 = 1024;
 
-/// What a unit's files and links take on a disk that allocates `block`
-/// bytes at a time: each one's data rounded up to whole blocks, so a file of
-/// one byte takes a block and one of exactly two blocks takes two, plus its
-/// record. Folders are counted once for the whole run, by [`new_folders`].
-fn on_disk(u: &Unit, block: u64) -> u64 {
+/// What the run's own files beside the archive take while it runs, on a
+/// disk that allocates as `alloc`, each in whole blocks with its record: the
+/// saved tail, the list of folders and the journal, which a fresh run
+/// writes, and the temporary copy each journal save writes before it takes
+/// the journal's place. `journal` is the most the journal will hold
+/// ([`Job::journal_bound`]). A resumed run already has the others, so only
+/// the copy is new. On an APFS image extracted to exactly the plan, the
+/// journal and the tail took a 4 KiB block each, and the plan, which counted
+/// the tail's 246 bytes and no journal, was 8.1 KB short.
+pub(crate) fn side_files(
+    units: &[Unit],
+    tail: u64,
+    journal: u64,
+    fresh: bool,
+    alloc: Alloc,
+) -> u64 {
+    let file = |bytes: u64| match bytes {
+        0 => 0,
+        n => alloc.file(n).saturating_add(ENTRY_RECORD),
+    };
+    let journal = file(journal);
+    if !fresh {
+        return journal;
+    }
+    let folders: u64 = units
+        .iter()
+        .flat_map(|u| &u.items)
+        .filter(|i| i.kind == Kind::Dir)
+        // `{"path":…,"mode":…,"mtime":[…,…]},` with every number at its
+        // longest is the path and 71 bytes.
+        .map(|i| json_len(&i.path).saturating_add(80))
+        .fold(0, u64::saturating_add);
+    file(tail.max(1))
+        .saturating_add(file(folders))
+        .saturating_add(journal.saturating_mul(2))
+}
+
+/// How long `value` is written as JSON, as the journal writes it. A path
+/// JSON can't hold as text is counted as long as escaping could make it.
+pub(crate) fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(value: &T) -> u64 {
+    serde_json::to_vec(value).map_or_else(
+        |_| {
+            (value.as_ref().len() as u64)
+                .saturating_mul(6)
+                .saturating_add(2)
+        },
+        |b| b.len() as u64,
+    )
+}
+
+/// The most a gzip resume point adds to a journal: its window of the last
+/// 32 KiB of output, written as hex, and the rest of the point, the path of
+/// the file it lies in aside. Points of the other formats carry a few
+/// bytes of state at most.
+const POINT_BOUND: u64 = 2 * 32 * 1024 + 1024;
+
+/// What the journal of a run over `units` holds at most, besides what
+/// depends on the output folder ([`journal_bound_in`]) and on the archive's
+/// volumes: its fixed fields, every link with its path and target, a resume
+/// point when `streams`, inside the longest path (at least `longest`, an
+/// entry's name before it was renamed), and the entries saved as damaged
+/// when `damaged`: one for each file, up to the run's limit, each listing
+/// the archive's volumes, `parts` bytes of names.
+pub(crate) fn journal_bound_of(
+    units: &[Unit],
+    streams: bool,
+    damaged: bool,
+    parts: u64,
+    longest: u64,
+) -> u64 {
+    let items = || units.iter().flat_map(|u| &u.items);
+    let mut bytes: u64 = 4096;
+    for i in items() {
+        let link = match &i.kind {
+            // The target is the link's data, `size` bytes, any of which
+            // JSON may have to escape.
+            Kind::Symlink => i.size.saturating_mul(6),
+            Kind::HardLink(to) => json_len(to),
+            _ => continue,
+        };
+        bytes = bytes
+            .saturating_add(json_len(&i.path))
+            .saturating_add(link)
+            .saturating_add(64);
+    }
+    let longest = items()
+        .map(|i| json_len(&i.path))
+        .max()
+        .unwrap_or(0)
+        .max(longest);
+    if streams {
+        bytes = bytes.saturating_add(POINT_BOUND).saturating_add(longest);
+    }
+    if damaged {
+        let files = items().filter(|i| i.kind == Kind::File).count();
+        let each = longest.saturating_add(160).saturating_add(parts);
+        bytes = bytes.saturating_add((files.min(MAX_DAMAGED) as u64).saturating_mul(each));
+    }
+    bytes
+}
+
+/// What the journal holds that depends on the output folder `out`: its
+/// path, the folders the run creates there (the highest new folder of each
+/// branch), the entries already there that a run replacing files sets aside
+/// and lists, and `case_folders`, the folders where names differ in case.
+pub(crate) fn journal_bound_in(units: &[Unit], out: &Path, case_folders: u64) -> u64 {
+    let mut bytes = json_len(out)
+        .saturating_add(64)
+        .saturating_add(case_folders);
+    if fs::symlink_metadata(out).is_err() {
+        // Everything is new: the output folder is the one folder made.
+        return bytes.saturating_add(16);
+    }
+    let mut folders: BTreeSet<&Path> = BTreeSet::new();
+    for i in units.iter().flat_map(|u| &u.items) {
+        if fs::symlink_metadata(out.join(&i.path)).is_ok() && i.kind != Kind::Dir {
+            bytes = bytes.saturating_add(json_len(&i.path)).saturating_add(8);
+        }
+        let own = (i.kind == Kind::Dir).then_some(i.path.as_path());
+        folders.extend(own.into_iter().chain(i.path.ancestors().skip(1)));
+    }
+    for f in folders.into_iter().filter(|f| !f.as_os_str().is_empty()) {
+        let parent_there = f
+            .parent()
+            .is_none_or(|p| p.as_os_str().is_empty() || fs::symlink_metadata(out.join(p)).is_ok());
+        if parent_there && fs::symlink_metadata(out.join(f)).is_err() {
+            bytes = bytes.saturating_add(json_len(f)).saturating_add(8);
+        }
+    }
+    bytes
+}
+
+/// What a unit's files and links take on a disk that allocates as `alloc`
+/// says: each one's data rounded up to whole blocks, so a file of one byte
+/// takes a block and one of exactly two blocks takes two, plus what a large
+/// file may keep past its data ([`Alloc::file`]), plus its record. Folders
+/// are counted once for the whole run, by [`new_folders`].
+fn on_disk(u: &Unit, alloc: Alloc) -> u64 {
     u.items
         .iter()
         .filter(|i| i.kind != Kind::Dir)
         .fold(0u64, |sum, i| {
-            let size = i.size.checked_next_multiple_of(block).unwrap_or(u64::MAX);
-            sum.saturating_add(size).saturating_add(ENTRY_RECORD)
+            sum.saturating_add(alloc.file(i.size))
+                .saturating_add(ENTRY_RECORD)
         })
 }
 
@@ -172,6 +309,14 @@ pub struct Job {
     /// Whether the archive's filesystem can free bytes inside a file, and
     /// what punching costs around a range there. Probed once, on first use.
     punch: OnceLock<Option<Punch>>,
+    /// [`Job::journal_bound`], worked out once.
+    journal_bound: OnceLock<u64>,
+    /// How long a resumed run's journal is as it was loaded: its lists of
+    /// files set aside and folders made are fixed by then.
+    journal_len: Option<u64>,
+    /// The run will be allowed to go past damaged entries
+    /// ([`Job::plan_skipping_damaged`]), so the plan counts them.
+    skip_planned: bool,
     /// For an archive handed over open, the folder to try punching in: see
     /// [`Self::punch_beside`].
     punch_probe: Option<PathBuf>,
@@ -314,6 +459,9 @@ struct Only {
     /// The unit as the archive has it, for each unit that also holds entries
     /// left out: a solid block decodes only whole, in order.
     whole: HashMap<u64, Unit>,
+    /// Where every unit began before the selection dropped those it has
+    /// nothing in: see [`Job::damaged_parts`].
+    starts: Vec<u64>,
 }
 
 /// Whether `path` is one of `only` or lies inside a folder among them.
@@ -351,6 +499,31 @@ pub fn selection_path(given: &Path) -> Result<PathBuf> {
 /// real tree has a handful.
 const MAX_CASE_FOLDERS: usize = 1000;
 
+/// Names of an archive differ only in case, and the output folder is not
+/// known to keep such names apart, so the extraction is refused before
+/// anything is changed. Front ends look for it to say what to do in their
+/// own language: rename one of the names, or extract elsewhere.
+#[derive(Debug)]
+pub struct CaseClash {
+    message: String,
+}
+
+impl CaseClash {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for CaseClash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CaseClash {}
+
 /// The entries of a fresh archive whose paths differ only in case.
 #[derive(Default)]
 pub(crate) struct CaseClashes {
@@ -366,6 +539,15 @@ pub(crate) struct CaseClashes {
 }
 
 impl CaseClashes {
+    /// How long the folders where names meet are written in a journal, as
+    /// its `case_folders`, each with room for a separator.
+    pub(crate) fn folders_json_len(&self) -> u64 {
+        let folders = self.met_in.keys().chain(&self.recorded);
+        folders
+            .map(|f| json_len(f).saturating_add(4))
+            .fold(0, u64::saturating_add)
+    }
+
     /// `names` is every file, link and folder, sorted: the path with case
     /// folded, the path, and whether it is a file or link.
     fn of(names: &[(String, &Path, bool)]) -> Self {
@@ -404,28 +586,30 @@ impl CaseClashes {
     pub(crate) fn check(&self, out: &Path) -> Result<()> {
         check_case_record(out, &self.recorded, self.recorded_beyond_ascii)?;
         if let Some((a, b)) = self.beyond_ascii.as_ref().filter(|_| normalizes_names()) {
-            bail!(
+            return Err(CaseClash::new(format!(
                 "'{}' and '{}' {}, and with characters outside ASCII this \
                  system may treat them as one file on any volume; extraction refused. Extract \
                  this archive with another program",
                 one_line(a),
                 one_line(b),
                 how_they_differ(a, b)
-            );
+            ))
+            .into());
         }
         let met_in = &self.met_in;
         if met_in.len() > MAX_CASE_FOLDERS {
-            bail!(
+            return Err(CaseClash::new(format!(
                 "this archive has names that differ only in case in {} folders, more than \
                  HatchZip can keep track of; extraction refused. Extract this archive with \
                  another program",
                 met_in.len()
-            );
+            ))
+            .into());
         }
         let folders = met_in.keys().map(PathBuf::as_path);
         if let Some((met, nearest)) = first_not_apart(out, folders, keeps_case_apart) {
             let (a, b) = &met_in[met];
-            bail!(
+            return Err(CaseClash::new(format!(
                 "'{}' and '{}' {}, and {} is not known to keep such names \
                  apart; extraction refused. Extract to a folder on a case-sensitive filesystem, \
                  or with another program",
@@ -433,7 +617,8 @@ impl CaseClashes {
                 one_line(b),
                 how_they_differ(a, b),
                 one_line(&nearest)
-            );
+            ))
+            .into());
         }
         Ok(())
     }
@@ -768,8 +953,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
 
 /// The replay behind [`Job::space_needed`], one unit at a time, as the run
 /// extracts them when space is short ([`batch_room`]), over `units` highest
-/// offset first, in an archive that ends at `top` with a saved tail of `tail`
-/// bytes. `streamed` gives `(rise, net)` for a unit that frees its own bytes
+/// offset first, in an archive that ends at `top`. `streamed` gives `(rise, net)` for a unit that frees its own bytes
 /// while it is extracted, from its index and span; every other unit holds
 /// all of its files until it commits. Files are counted as the output's
 /// disk allocates them, in `block`s ([`on_disk`]), and every folder a unit
@@ -777,16 +961,15 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
 pub(crate) fn replay(
     units: &[Unit],
     top: u64,
-    tail: u64,
     fresh: bool,
     reclaims: bool,
-    block: u64,
+    alloc: Alloc,
     streamed: impl Fn(usize, i128) -> Option<(i128, i128)>,
 ) -> (u64, i128) {
-    let tail = tail as i128;
-    let block_i = i128::from(block);
-    // A fresh run also creates the output folder.
-    let mut extra: i128 = if fresh { tail + block_i } else { 0 };
+    let block_i = i128::from(alloc.block);
+    // A fresh run also creates the output folder. The run's own files are
+    // the same size throughout, so the plan adds them ([`side_files`]).
+    let mut extra: i128 = if fresh { block_i } else { 0 };
     let mut peak = extra;
     let folders = new_folders(units);
     for (i, u) in units.iter().enumerate() {
@@ -800,7 +983,7 @@ pub(crate) fn replay(
             extra += net;
             continue;
         }
-        let on_disk = on_disk(u, block) as i128;
+        let on_disk = on_disk(u, alloc) as i128;
         peak = peak.max(extra + on_disk);
         extra += on_disk;
         if reclaims {
@@ -808,10 +991,9 @@ pub(crate) fn replay(
         }
     }
     if reclaims {
-        // Whatever precedes the first unit is deleted at the very end,
-        // along with the saved tail.
+        // Whatever precedes the first unit is deleted at the very end.
         let stub = units.last().map_or(top, |u| u.start);
-        extra -= stub as i128 + tail;
+        extra -= stub as i128;
     }
     (peak.max(0) as u64, extra)
 }
@@ -1160,6 +1342,7 @@ impl Job {
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
         job.skipped = journal.skip_damaged;
+        job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -1229,6 +1412,9 @@ impl Job {
             tail_start: opened.tail_start,
             top,
             punch: OnceLock::new(),
+            journal_bound: OnceLock::new(),
+            journal_len: None,
+            skip_planned: false,
             punch_probe: None,
             resume: None,
             started: false,
@@ -1339,6 +1525,15 @@ impl Job {
         Ok(())
     }
 
+    /// Says, before the plan is made, that this run will be allowed to save
+    /// damaged entries and go on ([`crate::session::skip_damaged`]), so that
+    /// the plan counts the journal with room for them. A front end that
+    /// allows it only after planning plans a journal without that room,
+    /// and the run keeps to the plan.
+    pub fn plan_skipping_damaged(&mut self) {
+        self.skip_planned = true;
+    }
+
     /// Lets this run save damaged entries and go on. Only
     /// [`crate::session::skip_damaged`] calls it, once the journal says so.
     pub(crate) fn allow_skip(&mut self) {
@@ -1425,6 +1620,10 @@ impl Job {
                 saved,
                 why,
                 reread_from,
+                parts: self
+                    .damaged_parts_of(&item.path)
+                    .map(|p| p.names)
+                    .unwrap_or_default(),
             });
     }
 
@@ -1511,6 +1710,7 @@ impl Job {
     /// Drops every unit with nothing in `paths`, and every item outside it
     /// from the units left, keeping the whole of a unit that loses some.
     fn restrict(&mut self, paths: Vec<PathBuf>) {
+        let starts = self.units.iter().map(|u| u.start).collect();
         let mut whole = HashMap::new();
         self.units.retain_mut(|u| {
             let picked = u.items.iter().filter(|i| picks(&paths, &i.path)).count();
@@ -1523,7 +1723,11 @@ impl Job {
             }
             true
         });
-        self.only = Some(Only { paths, whole });
+        self.only = Some(Only {
+            paths,
+            whole,
+            starts,
+        });
     }
 
     /// The entries this job is limited to, if it is: what the journal
@@ -1617,6 +1821,78 @@ impl Job {
     }
 
     /// The archive is one compressed stream, extracted front to back.
+    /// The most the journal of a run into `out` will hold, in bytes: see
+    /// [`journal_bound_of`] and [`journal_bound_in`], with the selection,
+    /// the entries renamed, and every volume of the archive.
+    pub(crate) fn journal_bound(&self, out: &Path) -> u64 {
+        *self.journal_bound.get_or_init(|| {
+            let skip = self.skip || self.skip_planned;
+            // Each damaged entry also lists the volumes its data lay in.
+            let parts: u64 = self
+                .storage
+                .parts()
+                .iter()
+                .map(|p| {
+                    p.path
+                        .file_name()
+                        .map_or(0, |n| json_len(Path::new(n)))
+                        .saturating_add(4)
+                })
+                .sum();
+            // A renamed entry's point names it as the archive does.
+            let originals = self.renamed.pairs();
+            let longest = originals
+                .iter()
+                .map(|(p, _)| json_len(p))
+                .max()
+                .unwrap_or(0);
+            // Room for a resume point whatever the units: whether a 7z
+            // block streams depends on how far the search for its restart
+            // points got, and the plan must not.
+            let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            if let Some(len) = self.journal_len {
+                // A resumed run's journal holds the lists of files set aside
+                // and folders made already, and the files it extracted are
+                // at their paths now: only links, damaged entries and a
+                // point can be added to it.
+                return len.saturating_add(growth);
+            }
+            let mut bytes = growth;
+            let case = self.case_clashes.folders_json_len();
+            bytes = bytes.saturating_add(journal_bound_in(&self.units, out, case));
+            for part in self.storage.parts() {
+                bytes = bytes
+                    .saturating_add(json_len(&part.path))
+                    .saturating_add(32);
+            }
+            for path in self.selection().unwrap_or(&[]) {
+                bytes = bytes.saturating_add(json_len(path)).saturating_add(8);
+            }
+            bytes = bytes.saturating_add(self.renamed.json_len());
+            bytes
+        })
+    }
+
+    /// What the run's own files take on the output's disk ([`side_files`]),
+    /// with the record of an archive handed over open and its temporary
+    /// copy, and the stub journal of a split ZIP.
+    pub fn side_files(&self, out: &Path, fresh: bool, alloc: Alloc) -> u64 {
+        let tail = self.storage.original_len().saturating_sub(self.tail_start);
+        let mut bytes = side_files(&self.units, tail, self.journal_bound(out), fresh, alloc);
+        let small = alloc.file(4096).saturating_add(ENTRY_RECORD);
+        if self.storage.is_held() {
+            let parts = self.storage.parts().len() as u64;
+            let held = alloc
+                .file(parts.saturating_mul(512).saturating_add(4096))
+                .saturating_add(ENTRY_RECORD);
+            bytes = bytes.saturating_add(held.saturating_mul(if fresh { 2 } else { 1 }));
+        }
+        if fresh && self.format_name == crate::archive::SPLIT_ZIP {
+            bytes = bytes.saturating_add(small.saturating_mul(2));
+        }
+        bytes
+    }
+
     pub fn is_stream(&self) -> bool {
         self.format.solid().is_some()
     }
@@ -1631,24 +1907,35 @@ impl Job {
     /// Proves the password before anything is deleted: decrypts the smallest
     /// encrypted unit, which checks its CRC, up to a limit so a huge solid
     /// block doesn't stall. ZipCrypto accepts about one wrong password in 256
-    /// at first sight; reading the data catches those.
+    /// at first sight; decompressing the data catches those. Data that is
+    /// only decrypted, as a stored ZIP entry or a 7z block of AES and Copy,
+    /// decodes with any password, so there the first file is read to its
+    /// end, where its CRC tells.
     pub fn check_password(&self) -> Result<()> {
-        const ENOUGH: u64 = 64 * 1024 * 1024;
+        let enough = password_sample();
         let Some(unit) = self.smallest_encrypted() else {
             return Ok(());
         };
-        let left = match self.format.password_check() {
+        let (left, first_file) = match self.format.password_check() {
             PasswordCheck::Headers => return self.format.prove_password(),
-            PasswordCheck::Sample => ENOUGH,
+            PasswordCheck::Sample if self.format.sample_proves(unit) => (enough, false),
+            // Decrypted bytes alone prove nothing: a wrong password would
+            // pass, and the run would fail at the first checksum with the
+            // archive untouched but the password taken for right.
+            PasswordCheck::Sample => (u64::MAX, true),
             // A wrong password only shows in the checksum at the end, so a
             // sample would let it through and the run would fail later, after
             // the archive is partly gone.
-            PasswordCheck::WholeUnit => u64::MAX,
+            PasswordCheck::WholeUnit => (u64::MAX, false),
         };
-        self.format.settle_password(unit, ENOUGH);
+        // As far as the check itself decodes: a ZIP password that passes in
+        // two encodings is settled by decoding, and on the paths that read
+        // to a file's end that is the whole file.
+        self.format.settle_password(unit, left);
         let mut worker = self.format.worker(1)?;
         let mut sink = ProbeSink {
             left,
+            first_file,
             buf: vec![0; BUF_SIZE],
         };
         match worker.extract(self.decodable(unit), &mut sink) {
@@ -1672,11 +1959,20 @@ impl Job {
     /// file to prove the password, as for RAR 4: that file and its size, so
     /// a front end can say the check may take a while.
     pub fn slow_password_check(&self) -> Option<(&Path, u64)> {
-        if !self.encrypted() || self.format.password_check() != PasswordCheck::WholeUnit {
+        if !self.encrypted() {
             return None;
         }
         let unit = self.smallest_encrypted()?;
-        Some((unit.items.first()?.path.as_path(), unit.size()))
+        // What the check decodes: with --only, the entries picked.
+        let probed = self.decodable(unit);
+        match self.format.password_check() {
+            PasswordCheck::WholeUnit => Some((probed.items.first()?.path.as_path(), probed.size())),
+            PasswordCheck::Sample if !self.format.sample_proves(unit) => {
+                let file = probed.items.iter().find(|i| i.size > 0)?;
+                Some((file.path.as_path(), file.size))
+            }
+            _ => None,
+        }
     }
 
     /// What names a ZIP does not mark as UTF-8 were read as, if it has any.
@@ -1788,6 +2084,74 @@ impl Job {
 
     pub fn item_count(&self) -> usize {
         self.units.iter().map(|u| u.items.len()).sum()
+    }
+
+    /// The parts of a split set that hold `unit`'s bytes, from its start to
+    /// the next unit's, or to where the data ends. `None` for an archive in
+    /// one file, and for an encrypted unit its format does not vouch for
+    /// ([`Format::damage_proof`]): a ZIP entry or 7z block, where a wrong
+    /// password fails the same way as damage and the part named could be
+    /// one that is fine. ZipCrypto's check byte lets a wrong password
+    /// through 1 time in 256, and 7z has no check. A RAR file whose
+    /// password its check value proved is vouched for.
+    pub fn damaged_parts(&self, unit: &Unit) -> Option<archive::DamagedParts> {
+        let parts = self.storage.parts();
+        let unproven = unit.encrypted && self.format.damage_proof(unit).is_none();
+        if parts.len() < 2 || unproven {
+            return None;
+        }
+        // A selection drops the units it has nothing in; the unit's bytes
+        // still end where the next unit of the archive begins.
+        let starts: Vec<u64> = match &self.only {
+            Some(only) => only.starts.clone(),
+            None => self.units.iter().map(|u| u.start).collect(),
+        };
+        let end = starts
+            .into_iter()
+            .filter(|&s| s > unit.start)
+            .min()
+            .unwrap_or(self.tail_start.min(self.top))
+            .max(unit.start + 1);
+        let holding: Vec<usize> = (0..parts.len())
+            .filter(|&i| {
+                let p = &parts[i];
+                p.len > 0 && p.start < end && unit.start < p.start + p.len
+            })
+            .collect();
+        let (&first, &last) = (holding.first()?, holding.last()?);
+        Some(archive::DamagedParts {
+            names: parts[first..=last]
+                .iter()
+                .map(|p| {
+                    p.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect(),
+            first: first + 1,
+            of: parts.len(),
+        })
+    }
+
+    /// [`damaged_parts`](Self::damaged_parts) of the unit holding the entry
+    /// at `path`.
+    fn damaged_parts_of(&self, path: &Path) -> Option<archive::DamagedParts> {
+        let unit = self
+            .units
+            .iter()
+            .find(|u| u.items.iter().any(|i| i.path == path))?;
+        self.damaged_parts(unit)
+    }
+
+    /// `e`, saying which parts hold `unit` when it says the unit's data is
+    /// damaged.
+    fn locate_damage(&self, unit: &Unit, e: anyhow::Error) -> anyhow::Error {
+        match self.damaged_parts(unit) {
+            Some(parts) if damage_like(&e) => e.context(parts),
+            _ => e,
+        }
     }
 
     pub fn remaining_size(&self) -> u64 {
@@ -1936,25 +2300,22 @@ impl Job {
     /// much it consumes once finished. `fresh` means the tail hasn't been
     /// saved yet; `reclaims` that freed archive space lands on the output's
     /// disk.
-    /// `block` is the unit the output's disk allocates files in
-    /// ([`fsutil::allocation_unit`]).
-    pub fn space_needed(&self, fresh: bool, reclaims: bool, block: u64) -> (u64, i128) {
+    /// `alloc` is how the output's disk allocates files ([`Alloc::of`]); a
+    /// bare block size counts nothing past the blocks.
+    pub fn space_needed(
+        &self,
+        fresh: bool,
+        reclaims: bool,
+        alloc: impl Into<Alloc>,
+    ) -> (u64, i128) {
+        let alloc = alloc.into();
         let streamed = |i: usize, span: i128| match self.streams_solid(i, reclaims) {
-            Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims, block)),
+            Some(solid) => Some(self.solid_cost(i, solid.profile(), span, reclaims, alloc)),
             None => self
                 .streams(i, reclaims)
-                .map(|s| self.stream_cost(i, &s, span, reclaims, block)),
+                .map(|s| self.stream_cost(i, &s, span, reclaims, alloc)),
         };
-        let tail = self.storage.original_len().saturating_sub(self.tail_start);
-        replay(
-            &self.units,
-            self.top,
-            tail,
-            fresh,
-            reclaims,
-            block,
-            streamed,
-        )
+        replay(&self.units, self.top, fresh, reclaims, alloc, streamed)
     }
 
     /// Replays whole units of a selected set against the destination drive.
@@ -1984,28 +2345,22 @@ impl Job {
         };
         let reclaimable = local_before(self.top);
         let mut previous = reclaimable;
-        let tail = if fresh {
-            i128::from(self.storage.original_len().saturating_sub(self.tail_start))
-        } else {
-            0
-        };
-        // As in `replay`: blocks for every file, and one per folder.
-        let block = fsutil::allocation_unit(out);
-        let block_i = i128::from(block);
-        let mut extra = tail + if fresh { block_i } else { 0 };
+        // As in `replay`: blocks for every file and one per folder.
+        let alloc = Alloc::of(out);
+        let block_i = i128::from(alloc.block);
+        let mut extra = if fresh { block_i } else { 0 };
         let mut peak = extra;
         let folders = new_folders(&self.units);
         for (unit, folders) in self.units.iter().zip(folders) {
             extra += i128::from(folders) * block_i;
-            extra += i128::from(on_disk(unit, block));
+            extra += i128::from(on_disk(unit, alloc));
             peak = peak.max(extra);
             let remaining = local_before(unit.start);
             extra -= i128::from(previous - remaining);
             previous = remaining;
         }
-        // The first volume's remaining headers only go at final cleanup,
-        // with the saved index.
-        extra -= i128::from(previous) + tail;
+        // The first volume's remaining headers only go at final cleanup.
+        extra -= i128::from(previous);
         ((peak.max(0) as u64, extra), reclaimable > 0)
     }
 
@@ -2029,13 +2384,13 @@ impl Job {
         s: &Stream,
         span: i128,
         reclaims: bool,
-        block: u64,
+        alloc: Alloc,
     ) -> (i128, i128) {
         let at = self.resumed(i);
         // What a crashed run already wrote is on disk, so the free space
         // measured now has paid for it.
-        let done = at.map_or(0, |r| r.written / block * block);
-        let out_left = on_disk(&self.units[i], block).saturating_sub(done) as i128;
+        let done = at.map_or(0, |r| r.written / alloc.block * alloc.block);
+        let out_left = on_disk(&self.units[i], alloc).saturating_sub(done) as i128;
         let read_to = at.map_or(s.data_start, |r| r.bit / 8);
         let data_left = (s.data_start + s.packed).saturating_sub(read_to) as i128;
         // At most this much was punched already. It is free now, so the
@@ -2058,7 +2413,14 @@ impl Job {
             }
             _ => out_left,
         };
-        (rise, net)
+        // Even when the estimate caps at the whole output size, a deflate
+        // block that cannot resume yet may still hit the free-space guard.
+        let headroom = if s.codec == Codec::Deflate {
+            STREAM_HEADROOM as i128
+        } else {
+            0
+        };
+        (rise + headroom, net)
     }
 
     /// What streaming a compressed tar, `units[i]`, costs in free space:
@@ -2077,7 +2439,7 @@ impl Job {
         p: &Profile,
         span: i128,
         reclaims: bool,
-        block: u64,
+        alloc: Alloc,
     ) -> (i128, i128) {
         // The profile measured every file in 4 KiB blocks. What the disk
         // takes beyond that, in larger blocks and a record per file, stays
@@ -2091,17 +2453,23 @@ impl Job {
             .fold(0u64, |sum, i| {
                 sum.saturating_add(i.size.checked_next_multiple_of(4096).unwrap_or(u64::MAX))
             });
-        let more = on_disk(unit, block).saturating_sub(in_4k);
+        let more = on_disk(unit, alloc).saturating_sub(in_4k);
         // A selection writes its own files, not every one the profile saw.
         let out_left = match self.only {
-            Some(_) => on_disk(unit, block),
+            Some(_) => on_disk(unit, alloc),
             None => (p.files + p.links).saturating_add(more),
         } as i128;
         // Assumed punched already, as for a single streamed file. The
-        // unit's own bytes start at its start, not at the archive's.
-        let freed =
-            self.resumed(i)
-                .map_or(0, |r| (r.bit / 8).saturating_sub(self.units[i].start)) as i128;
+        // unit's own bytes start at its start, not at the archive's, and
+        // its punches where the stream says they may.
+        let floor = self
+            .solid_of(i)
+            .and_then(|s| s.punch_floor())
+            .unwrap_or(self.units[i].start)
+            .max(self.units[i].start);
+        let freed = self
+            .resumed(i)
+            .map_or(0, |r| (r.bit / 8).saturating_sub(floor)) as i128;
         let net = if reclaims {
             out_left - (span - freed)
         } else {
@@ -2112,7 +2480,10 @@ impl Job {
         let rise = match self.punch_kept(i, self.punch_support()) {
             Some(kept) if reclaims => {
                 let ahead = (stream_step() + p.gap + BUF_SIZE as u64).saturating_add(kept);
+                // The cap bounds the output, not the free space that the
+                // guard will ask for after those bytes have been written.
                 (p.lead.max(0) + ahead.saturating_add(more) as i128).min(out_left)
+                    + STREAM_HEADROOM as i128
             }
             // Nothing is freed until the run commits, so every file is on
             // disk next to the whole archive.
@@ -2284,10 +2655,7 @@ impl Job {
     pub fn verify(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<()> {
         match self.verify_all(on_bytes, false)? {
             failures if failures.is_empty() => Ok(()),
-            failures => {
-                let all: Vec<String> = failures.into_iter().map(|(why, _)| why).collect();
-                Err(Self::damaged_units(&all))
-            }
+            failures => Err(Self::damaged_units(&failures)),
         }
     }
 
@@ -2300,11 +2668,10 @@ impl Job {
     /// decoder fails at, which then says how many entries follow it there.
     pub fn verify_skipping(&self, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Vec<String>> {
         let failures = self.verify_all(on_bytes, true)?;
-        let all: Vec<String> = failures.iter().map(|(why, _)| why.clone()).collect();
-        if failures.iter().all(|(_, damage)| *damage) {
-            Ok(all)
+        if failures.iter().all(|f| f.damage) {
+            Ok(failures.into_iter().map(|f| f.why).collect())
         } else {
-            Err(Self::damaged_units(&all))
+            Err(Self::damaged_units(&failures))
         }
     }
 
@@ -2314,7 +2681,7 @@ impl Job {
         &self,
         on_bytes: &(dyn Fn(u64) + Sync),
         skipping: bool,
-    ) -> Result<Vec<(String, bool)>> {
+    ) -> Result<Vec<Unverified>> {
         let sink = || VerifySink {
             on_bytes,
             stop: None,
@@ -2347,20 +2714,31 @@ impl Job {
                 || (self.format.worker(threads), sink()),
                 |(worker, sink), unit| match worker.as_mut() {
                     Ok(w) => self.verify_unit(&mut **w, unit, sink),
-                    Err(e) => vec![(format!("{e:#}"), false)],
+                    Err(e) => vec![Unverified {
+                        why: format!("{e:#}"),
+                        damage: false,
+                        parts: None,
+                    }],
                 },
             )
             .flatten()
             .collect())
     }
 
-    fn damaged_units(failures: &[String]) -> anyhow::Error {
-        let mut msg = format!("{} damaged:", failures.len());
+    fn damaged_units(failures: &[Unverified]) -> anyhow::Error {
+        let mut message = format!("{} damaged:", failures.len());
         for f in failures.iter().take(10) {
-            msg.push_str("\n  ");
-            msg.push_str(f);
+            message.push_str("\n  ");
+            message.push_str(&f.why);
         }
-        anyhow!(msg)
+        let mut parts: Vec<archive::DamagedParts> = Vec::new();
+        for p in failures.iter().filter_map(|f| f.parts.clone()) {
+            if !parts.contains(&p) {
+                parts.push(p);
+            }
+        }
+        parts.sort_by_key(|p| (p.first, p.last()));
+        archive::DamageFound { message, parts }.into()
     }
 
     /// What failed to verify in `unit`, each with whether it is damaged
@@ -2370,32 +2748,52 @@ impl Job {
         worker: &mut dyn Worker,
         unit: &Unit,
         sink: &mut VerifySink,
-    ) -> Vec<(String, bool)> {
+    ) -> Vec<Unverified> {
         let whole = self.decodable(unit);
         sink.begin(self.format.damage_proof(unit), worker.decodes_ahead(whole));
         let result = worker.extract(whole, sink);
         let handed = sink.handed;
-        let mut failed: Vec<(String, bool)> = sink
+        let mut failed: Vec<(String, bool, bool)> = sink
             .found
             .iter_mut()
             .flat_map(|found| found.drain(..))
-            .map(|(_, why)| (why, true))
+            .map(|(_, why)| (why, true, true))
             .collect();
         match result {
             Ok(()) => {}
             Err(e) if is_skipped(&e) => {
                 let after = whole.items.iter().skip(handed);
                 let lost = after.filter(|i| i.size > 0).count();
-                if let (Some((why, _)), 1..) = (failed.last_mut(), lost) {
+                if let (Some((why, _, _)), 1..) = (failed.last_mut(), lost) {
                     let entries = if lost == 1 { "entry" } else { "entries" };
                     why.push_str(&format!(
                         " (the {lost} {entries} after it in its block cannot be decoded either)"
                     ));
                 }
             }
-            Err(e) => failed.push((format!("{e:#}"), sink.proof.is_some() && is_damage(&e))),
+            Err(e) => failed.push((
+                format!("{e:#}"),
+                sink.proof.is_some() && is_damage(&e),
+                damage_like(&e),
+            )),
         }
+        // Only damage is said to lie somewhere; a read the system failed
+        // or a method refused is not about the archive's bytes.
+        let parts = failed
+            .iter()
+            .any(|f| f.2)
+            .then(|| self.damaged_parts(unit))
+            .flatten();
         failed
+            .into_iter()
+            .map(|(mut why, damage, located)| {
+                let parts = parts.clone().filter(|_| located);
+                if let Some(parts) = &parts {
+                    why.push_str(&format!("; {parts}"));
+                }
+                Unverified { why, damage, parts }
+            })
+            .collect()
     }
 }
 
@@ -2569,6 +2967,36 @@ pub(crate) fn leave_list(text: &str, out: &Path) -> Result<PathBuf> {
 /// the list being what matters: where it cannot be written, there is none.
 pub(crate) fn leave_damaged_list(journal: &Journal, out: &Path) -> Option<PathBuf> {
     write_damaged_list(journal, out).ok().flatten()
+}
+
+/// One failure [`Job::verify`] found: what to say about it, whether a run
+/// that goes past damage gets past it, and the parts of a split set its
+/// data lies in, when it is damage.
+struct Unverified {
+    why: String,
+    damage: bool,
+    parts: Option<archive::DamagedParts>,
+}
+
+/// Whether `e` says the archive's data is damaged, in any of the ways a
+/// unit or a solid block extracted as a stream finds it.
+fn damage_like(e: &anyhow::Error) -> bool {
+    is_damage(e)
+        || e.chain()
+            .any(|c| c.is::<archive::WrongChecksum>() || c.is::<archive::WrongLength>())
+}
+
+/// What `e` says, and, where it is damage in a split set, the parts that
+/// hold it, left out of the message so a front end can say it on its own.
+pub fn damage_message(e: &anyhow::Error) -> (String, Option<archive::DamagedParts>) {
+    let message = format!("{e:#}");
+    match e.downcast_ref::<archive::DamagedParts>() {
+        Some(parts) => (
+            message.replacen(&format!("{parts}: "), "", 1),
+            Some(parts.clone()),
+        ),
+        None => (message, None),
+    }
 }
 
 /// Whether `e` says an entry's data is damaged, and nothing else.
@@ -3167,6 +3595,7 @@ struct OpenFile {
     dest: PathBuf,
     part: PathBuf,
     file: File,
+    image: Option<crate::sparse::Image>,
     written: u64,
     /// Where the stretch not yet read back begins, and its checksum so far,
     /// when the run reads its files back.
@@ -3271,7 +3700,12 @@ impl Open<'_> {
     /// Starts the stretch the next resume point reads back.
     fn claimed(&mut self) {
         let (written, unread) = match self {
-            Open::Here(f) => (f.written, &mut f.unread),
+            Open::Here(f) => {
+                if let Some(image) = &mut f.image {
+                    image.claimed();
+                }
+                (f.written, &mut f.unread)
+            }
             Open::Pooled(f) => (f.written, &mut f.unread),
         };
         if unread.is_some() {
@@ -3566,8 +4000,10 @@ impl Run<'_> {
                 // with this unit still whole from its point on.
                 if !solid.verified() {
                     let checked = solid.walk(from).and_then(|w| self.verify_stream(w));
-                    let checked =
-                        checked.map_err(|e| self.not_written(self.unskipped(next, e), &what));
+                    let checked = checked.map_err(|e| {
+                        let e = self.job.locate_damage(&self.job.units[next], e);
+                        self.not_written(self.unskipped(next, e), &what)
+                    });
                     if !checked? {
                         return Ok(Outcome::Paused);
                     }
@@ -3590,8 +4026,10 @@ impl Run<'_> {
                     ),
                 };
                 self.progress.on_bytes = on_bytes;
-                let extracted =
-                    extracted.map_err(|e| self.not_written(self.unskipped(next, e), &what));
+                let extracted = extracted.map_err(|e| {
+                    let e = self.job.locate_damage(&self.job.units[next], e);
+                    self.not_written(self.unskipped(next, e), &what)
+                });
                 let Some(extracted) = extracted? else {
                     return Ok(Outcome::Paused);
                 };
@@ -3603,7 +4041,9 @@ impl Run<'_> {
             }
             if let Some(stream) = self.stream_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
-                let extracted = self.stream_unit(next, &stream, &out);
+                let extracted = self
+                    .stream_unit(next, &stream, &out)
+                    .map_err(|e| self.job.locate_damage(&self.job.units[next], e));
                 let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
                     return Ok(Outcome::Paused);
                 };
@@ -3626,6 +4066,10 @@ impl Run<'_> {
             // run's, so a batch there is never taken back: it stops as any
             // full disk does.
             let retry = end - next > 1 && !self.job.shared;
+            let lowest = batch.last().expect("batches are never empty").start;
+            self.job
+                .storage
+                .read_ahead(lowest, self.journal.committed_len);
             let extracted = match self.extract_batch(batch, &out) {
                 Err(e) if retry && is_disk_full(&e) && self.drop_batch(next, end, &out) => {
                     one_at_a_time = true;
@@ -3755,6 +4199,25 @@ impl Run<'_> {
         }
     }
 
+    /// The free space on the output's disk the run may fill: what is free,
+    /// less `--keep-free`, and less the room the next journal save's
+    /// temporary copy takes beside the journal, which the plan counted
+    /// ([`Job::side_files`]). A unit that took that room would leave the
+    /// batch unclaimed for want of a journal.
+    fn room(&self, out: &Path) -> Result<u64> {
+        Ok(fsutil::available_space(out)?
+            .saturating_sub(self.keep_free)
+            .saturating_sub(self.journal_room(out)))
+    }
+
+    /// See [`Run::room`].
+    fn journal_room(&self, out: &Path) -> u64 {
+        let alloc = Alloc::of(out);
+        alloc
+            .file(self.job.journal_bound(out).max(1))
+            .saturating_add(ENTRY_RECORD)
+    }
+
     /// Whether the files this run writes are read back before the archive
     /// bytes they came from are freed. A kept archive frees nothing, so it
     /// still holds whatever a file turns out not to.
@@ -3852,7 +4315,19 @@ impl Run<'_> {
                 .collect();
             all.into_iter().collect()
         });
-        sync_written(out, folders.iter().map(PathBuf::as_path))?;
+        // Where the journal's own full flush, after its new contents are
+        // written and before its rename, drains the drive for the output
+        // as well, the batch's would only come right before it: everything
+        // above was staged, and the read back between looks at what the
+        // system holds, which no flush changes. What the journal is about
+        // to claim is still on the medium before the claim is. See
+        // "Flushing a batch on macOS" in docs/how-it-works.md.
+        let journal_dir = self.paths.journal.parent().unwrap_or(Path::new("."));
+        if platform::full_flush_covers(journal_dir, out) {
+            fsutil::stage_dir(out, out)?;
+        } else {
+            sync_written(out, folders.iter().map(PathBuf::as_path))?;
+        }
         crash_point("after-extract");
 
         // Other programs on the computer, antivirus software above all, can
@@ -3981,6 +4456,7 @@ impl Run<'_> {
             .storage
             .set_len(new_len)
             .context("shrinking the archive")?;
+        fsutil::log_step("cut", Path::new(&new_len.to_string()));
         (self.progress.on_commit)(new_len);
         Ok(true)
     }
@@ -3997,8 +4473,8 @@ impl Run<'_> {
         if self.job.is_stream() || self.job.resumed(i).is_some() || always_stream() {
             return Ok(Some(solid));
         }
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-        let need = on_disk(&self.job.units[i], fsutil::allocation_unit(out));
+        let avail = self.room(out)?;
+        let need = on_disk(&self.job.units[i], Alloc::of(out));
         Ok((need > avail).then_some(solid))
     }
 
@@ -4071,8 +4547,8 @@ impl Run<'_> {
         if always_stream() {
             return Ok(Some(stream));
         }
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-        let need = on_disk(&self.job.units[i], fsutil::allocation_unit(out));
+        let avail = self.room(out)?;
+        let need = on_disk(&self.job.units[i], Alloc::of(out));
         Ok((need > avail).then_some(stream))
     }
 
@@ -4313,8 +4789,8 @@ impl Run<'_> {
                 // there is nowhere to resume from, so nothing can be freed,
                 // and the run has to stop before the disk fills.
                 None => {
-                    let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
-                    if avail < 2 * BUF_SIZE as u64 {
+                    let avail = self.room(out)?;
+                    if avail < STREAM_HEADROOM {
                         return Err(NoRoom {
                             message: format!(
                                 "not enough disk space to continue: the compressed data of this entry has \
@@ -4471,12 +4947,15 @@ impl Run<'_> {
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
-        let profile = match self.job.solid_of(i) {
-            Some(s) => s.profile().clone(),
+        let (profile, floor) = match self.job.solid_of(i) {
+            Some(s) => (
+                s.profile().clone(),
+                s.punch_floor().unwrap_or(unit).max(unit),
+            ),
             None => bail!("the archive is not a compressed stream"),
         };
         let mut left = match self.job.only {
-            Some(_) => on_disk(&self.job.units[i], fsutil::allocation_unit(out)),
+            Some(_) => on_disk(&self.job.units[i], Alloc::of(out)),
             None => profile.files,
         };
         // A file left out of the selection is read past, not written.
@@ -4484,8 +4963,9 @@ impl Run<'_> {
         // This run hasn't punched anything yet. Its first punch starts at the
         // unit's start (0 for a compressed tar, which is the whole archive),
         // in case the last run stopped between journaling a point and
-        // punching up to it.
-        let mut punched = unit;
+        // punching up to it; or further in, where the stream says what lies
+        // before is freed only when the unit commits.
+        let mut punched = floor;
         let mut since_point = 0u64;
         let mut checked = 0u64;
         let mut open: Option<Open> = None;
@@ -4623,11 +5103,21 @@ impl Run<'_> {
                                 Err(e) if is_interrupt(&e) => return Ok(None),
                                 Err(e) => return Err(e).with_context(what),
                             };
+                            // A single compressed file never goes to the writer
+                            // pool. Its part file is flushed at every point.
+                            let image = match part.parent() {
+                                Some(dir) if archive::extracts_one_file(self.job.format_name) => {
+                                    crate::sparse::Image::new(dir, &file, done)
+                                        .with_context(what)?
+                                }
+                                _ => None,
+                            };
                             open = Some(Open::Here(OpenFile {
                                 item,
                                 dest,
                                 part,
                                 file,
+                                image,
                                 written: done,
                                 unread: reads_back.then(|| (done, crc32fast::Hasher::new())),
                             }));
@@ -4643,7 +5133,11 @@ impl Run<'_> {
                     let n = bytes.len() as u64;
                     let (written, unread) = match f {
                         Open::Here(f) => {
-                            f.file.write_all(bytes).context(what)?;
+                            match &mut f.image {
+                                Some(image) => image.write(&mut f.file, f.written, bytes),
+                                None => f.file.write_all(bytes),
+                            }
+                            .context(what)?;
                             on_bytes(n);
                             (&mut f.written, &mut f.unread)
                         }
@@ -4670,10 +5164,8 @@ impl Run<'_> {
                         // Bytes still with the writers are not on disk yet,
                         // so the space they will take still shows as free.
                         let queued = pool.map_or(0, Pool::in_flight);
-                        let avail = fsutil::available_space(out)?
-                            .saturating_sub(self.keep_free)
-                            .saturating_sub(queued);
-                        if avail < 2 * BUF_SIZE as u64 {
+                        let avail = self.room(out)?.saturating_sub(queued);
+                        if avail < STREAM_HEADROOM {
                             return Err(NoRoom {
                                 message: format!(
                                     "not enough disk space to continue: the compressed data has no \
@@ -4764,7 +5256,7 @@ impl Run<'_> {
                         &mut dirs,
                         out,
                         punching,
-                        &mut punched,
+                        (&mut punched, floor),
                         &written,
                         end,
                     ) {
@@ -4821,7 +5313,7 @@ impl Run<'_> {
         dirs: &mut HashSet<PathBuf>,
         out: &Path,
         punching: Option<Punch>,
-        punched: &mut u64,
+        (punched, floor): (&mut u64, u64),
         written: &[Written],
         unit_end: u64,
     ) -> Result<Option<Punch>> {
@@ -4861,7 +5353,8 @@ impl Run<'_> {
         read_back(written, self.checking(out), false)?;
 
         let byte = point.bit / 8;
-        let start = point.unit;
+        // Where the unit's punches may start: its start, or further in.
+        let start = floor;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
         self.note_held()?;
@@ -4906,7 +5399,8 @@ impl Run<'_> {
     ) -> Result<()> {
         let avail = fsutil::available_space(out)?
             .saturating_add(credit)
-            .saturating_sub(self.keep_free);
+            .saturating_sub(self.keep_free)
+            .saturating_sub(self.journal_room(out));
         let left = left.next_multiple_of(fsutil::allocation_unit(out));
         // `kept` is what a punch may leave allocated, `None` when nothing
         // is punched.
@@ -4938,10 +5432,11 @@ impl Run<'_> {
     /// Pick units starting at `start` whose output fits in the space there is
     /// right now. Always takes at least one, or explains why it can't.
     fn next_batch(&self, start: usize, out: &Path, reclaims: bool) -> Result<usize> {
-        let avail = fsutil::available_space(out)?.saturating_sub(self.keep_free);
+        let avail = self.room(out)?;
         let units = &self.job.units;
-        let block = fsutil::allocation_unit(out);
-        let need = |u: &Unit| on_disk(u, block);
+        let alloc = Alloc::of(out);
+        let block = alloc.block;
+        let need = |u: &Unit| on_disk(u, alloc);
         let first = need(&units[start]);
         if first > avail {
             // The upfront check makes this rare: it takes something else on
@@ -5113,7 +5608,10 @@ impl Run<'_> {
                 .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
             // Lowest first, so the worker reads the archive front to back.
             for unit in batch.iter().rev() {
-                match self.extract_unit(&mut *worker, unit, &mut sink) {
+                match self
+                    .extract_unit(&mut *worker, unit, &mut sink)
+                    .map_err(|e| self.job.locate_damage(unit, e))
+                {
                     Ok(()) => {}
                     Err(e) if is_interrupt(&e) => return Ok(None),
                     Err(e) => return Err(e),
@@ -5150,7 +5648,8 @@ impl Run<'_> {
                     let w = worker
                         .as_mut()
                         .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
-                    self.extract_unit(&mut **w, unit, sink)?;
+                    self.extract_unit(&mut **w, unit, sink)
+                        .map_err(|e| self.job.locate_damage(unit, e))?;
                     Ok(Extracted {
                         links: std::mem::take(&mut sink.links),
                         written: sink
@@ -5816,6 +6315,7 @@ impl Written {
             restorable: checking.restorable,
         };
         on_disk.check()?;
+        crate::fsutil::log_step("read-back", &at);
         let mut file = match platform::read_back_open(&at) {
             Ok(file) => file,
             Err(e) if self.unreadable && e.kind() == io::ErrorKind::PermissionDenied => {
@@ -6373,6 +6873,7 @@ fn flush_folder_elsewhere(dir: &Path) -> Result<()> {
 /// all of them when the table can't be read, are compared by `stat`.
 fn sync_written<'a>(out: &Path, dirs: impl IntoIterator<Item = &'a Path>) -> Result<()> {
     platform::sync_batch(out).context("flushing extracted files to disk")?;
+    fsutil::log_step("full-flush", out);
     if platform::SYNC_EACH_FILE {
         return Ok(());
     }
@@ -6896,7 +7397,10 @@ impl DiskSink<'_> {
                         Ok(())
                     });
                 }
-                let target = PathBuf::from(String::from_utf8(target)?);
+                // Refused now, as the streaming path does: the link is made
+                // at the end, when the archive bytes it came from are gone.
+                let target = link_target(Some(target))
+                    .with_context(|| format!("'{}'", item.path.display()))?;
                 self.links.push(Link {
                     path: item.path.clone(),
                     target,
@@ -7123,7 +7627,17 @@ impl DiskSink<'_> {
 /// Reads at most `left` bytes, then stops the decoder with [`ProbeDone`].
 struct ProbeSink {
     left: u64,
+    /// Stop once the first file with data has been read to its end, which
+    /// is where its checksum is checked.
+    first_file: bool,
     buf: Vec<u8>,
+}
+
+/// How much of a unit [`Job::check_password`] decodes when decoding
+/// itself proves the password. Tests make it small with
+/// `HATCHZIP_PASSWORD_SAMPLE`.
+fn password_sample() -> u64 {
+    test_knob("HATCHZIP_PASSWORD_SAMPLE").map_or(64 * 1024 * 1024, u64::from)
 }
 
 #[derive(Debug)]
@@ -7138,10 +7652,15 @@ impl std::fmt::Display for ProbeDone {
 impl std::error::Error for ProbeDone {}
 
 impl Sink for ProbeSink {
-    fn item(&mut self, _item: &Item, data: &mut dyn Read) -> Result<()> {
+    fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
         loop {
             let n = data.read(&mut self.buf)?;
             if n == 0 {
+                // The read that ends a file is the one that fails when its
+                // checksum does not match, so getting here proves it.
+                if self.first_file && item.size > 0 {
+                    return Err(ProbeDone.into());
+                }
                 return Ok(());
             }
             self.left = self.left.saturating_sub(n as u64);
@@ -7858,6 +8377,7 @@ mod tests {
             saved,
             why: Damage::Decode,
             reread_from: 0,
+            parts: Vec::new(),
         };
         let done = |damaged: Vec<DamagedEntry>, warning: Option<&str>| Finished {
             warning: warning.map(String::from),
@@ -8023,6 +8543,21 @@ mod tests {
         assert!(clashes(&["Makefile", "makefile"]).beyond_ascii.is_none());
     }
 
+    /// A refusal for names that differ only in case is its own error, so a
+    /// front end can say what to do in its language instead of reading the
+    /// English. On a disk that keeps such names apart nothing is refused.
+    #[test]
+    fn a_case_only_refusal_is_a_typed_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let got = clashes(&["Makefile", "makefile"]).check(tmp.path());
+        if keeps_case_apart(tmp.path()) {
+            assert!(got.is_ok(), "{got:?}");
+        } else {
+            let e = got.unwrap_err();
+            assert!(e.downcast_ref::<CaseClash>().is_some(), "{e:#}");
+        }
+    }
+
     /// The folder asked is the one that exists nearest to where the names
     /// meet, not the output folder, which an earlier check would have passed.
     #[test]
@@ -8101,6 +8636,118 @@ mod tests {
         }
     }
 
+    /// A format whose one unit is a stream that may free its bytes from
+    /// `floor` on, as a BCJ2 block whose MAIN stream is not its first does.
+    struct Floored {
+        stream: FloorStream,
+    }
+
+    struct FloorStream {
+        profile: archive::targz::Profile,
+        floor: Option<u64>,
+    }
+
+    impl archive::SolidStream for FloorStream {
+        fn profile(&self) -> &archive::targz::Profile {
+            &self.profile
+        }
+
+        fn walk(&self, _from: Option<&Resume>) -> Result<Box<dyn archive::SolidWalker>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn punch_floor(&self) -> Option<u64> {
+            self.floor
+        }
+    }
+
+    impl Format for Floored {
+        fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
+            bail!("nothing is decoded in these tests")
+        }
+
+        fn solid_unit(&self, _unit: &Unit) -> Option<&dyn archive::SolidStream> {
+            Some(&self.stream)
+        }
+    }
+
+    /// A resumed stream's punches freed what lies between where they may
+    /// start and its point, not everything from the unit's start: with the
+    /// floor 30 bytes into the unit, 30 more bytes are still to be freed
+    /// when the unit commits, so the run ends 30 bytes better off than if
+    /// they had been freed already.
+    #[test]
+    fn a_resumed_stream_is_credited_from_its_punch_floor() {
+        let (dir, storage) = storage("punch-floor");
+        let net = |floor: Option<u64>| {
+            let format = Floored {
+                stream: FloorStream {
+                    profile: archive::targz::Profile {
+                        files: 4096,
+                        ..Default::default()
+                    },
+                    floor,
+                },
+            };
+            let opened = Opened {
+                name: "test",
+                format: Box::new(format),
+                units: vec![unit(0, "a", 4000)],
+                tail_start: 64,
+            };
+            let mut job = Job::build(storage.clone(), opened, 64).unwrap();
+            job.resume = Some(point(0, 40 * 8));
+            let profile = job.solid_of(0).unwrap().profile().clone();
+            job.solid_cost(0, &profile, 64, true, 4096.into()).1
+        };
+        assert_eq!(net(Some(30)) - net(None), -30);
+        // A floor before the unit's start is the unit's start.
+        assert_eq!(net(Some(0)), net(None));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compressed_stream_plans_keep_headroom_after_the_output_cap() {
+        let (dir, storage) = storage("stream-headroom");
+        let size = 8 * 1024 * 1024;
+        let opened = opened(vec![unit(0, "a", size)], 64);
+        let job = Job::build(storage, opened, 64).unwrap();
+        job.punch
+            .set(Some(Punch {
+                margin: 4096,
+                overlap: 4096,
+            }))
+            .unwrap();
+        let profile = Profile {
+            files: size,
+            lead: size as i128,
+            ..Default::default()
+        };
+        let output = on_disk(&job.units[0], 4096.into()) as i128;
+        let headroom = 2 * 1024 * 1024;
+        let solid = job.solid_cost(0, &profile, 64, true, 4096.into());
+        assert_eq!(solid, (output + headroom, output - 64));
+        assert_eq!(
+            job.solid_cost(0, &profile, 64, false, 4096.into()),
+            (output, output)
+        );
+
+        let mut entry = Stream {
+            data_start: 0,
+            packed: 64,
+            codec: Codec::Deflate,
+            crc: None,
+        };
+        let deflate = job.stream_cost(0, &entry, 64, true, 4096.into());
+        assert_eq!(deflate, (output + headroom, output - 64));
+        entry.codec = Codec::Stored;
+        assert_eq!(
+            job.stream_cost(0, &entry, 64, true, 4096.into()),
+            (output, output - 64)
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A unit's bytes end where the unit extracted before it begins, and the
     /// first one's at the top of the archive.
     #[test]
@@ -8172,12 +8819,21 @@ mod tests {
         // measured.
         let files = 100 + ENTRY_RECORD as i128;
         // Nothing freed yet, then 10 bytes into the unit at 20.
-        assert_eq!(job.solid_cost(1, &profile, 50, true, 4096).1, files - 50);
+        assert_eq!(
+            job.solid_cost(1, &profile, 50, true, 4096.into()).1,
+            files - 50
+        );
         job.resume = Some(point(20, 30 * 8));
-        assert_eq!(job.solid_cost(1, &profile, 50, true, 4096).1, files - 40);
+        assert_eq!(
+            job.solid_cost(1, &profile, 50, true, 4096.into()).1,
+            files - 40
+        );
         // A point before the unit's start frees nothing of it.
         job.resume = Some(point(20, 10 * 8));
-        assert_eq!(job.solid_cost(1, &profile, 50, true, 4096).1, files - 50);
+        assert_eq!(
+            job.solid_cost(1, &profile, 50, true, 4096.into()).1,
+            files - 50
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -9064,12 +9720,79 @@ mod tests {
                 .unwrap();
             assert!(err.is::<archive::Damaged>(), "{sizes:?}: {err:#}");
         }
-        assert_eq!(on_disk(&unit(0, "f", u64::MAX - 10), 4096), u64::MAX);
+        assert_eq!(on_disk(&unit(0, "f", u64::MAX - 10), 4096.into()), u64::MAX);
         let mut two = unit(0, "f", half);
         two.items.extend(unit(0, "g", half).items);
         assert_eq!(two.size(), u64::MAX);
-        assert_eq!(on_disk(&two, 4096), u64::MAX);
+        assert_eq!(on_disk(&two, 4096.into()), u64::MAX);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A gzip resume point, with its whole window and every number at its
+    /// largest, fits in the room the journal's bound gives a point beside
+    /// the path of the file it lies in.
+    #[test]
+    fn a_gzip_point_fits_in_its_bound() {
+        use crate::archive::targz::{CodecKind, StreamPoint, TarAt};
+        let path = PathBuf::from("d/".repeat(100) + "f\"\\");
+        let point = Resume {
+            unit: u64::MAX,
+            written: u64::MAX,
+            bit: u64::MAX,
+            crc: u32::MAX,
+            stream: Some(Box::new(StreamPoint {
+                kind: CodecKind::Gzip,
+                member_start: true,
+                member_crc: u32::MAX,
+                member_len: u64::MAX,
+                window: vec![0xab; 32 * 1024],
+                block: u64::MAX,
+                level: Some(9),
+                combined_crc: Some(u32::MAX),
+                tar_pos: u64::MAX,
+                at: TarAt::File {
+                    path: path.clone(),
+                    size: u64::MAX,
+                    mode: Some(u32::MAX),
+                    mtime: Some(i64::MIN),
+                    data_start: u64::MAX,
+                },
+            })),
+        };
+        let written = serde_json::to_vec(&Some(point)).unwrap().len() as u64;
+        assert!(written <= POINT_BOUND + json_len(&path), "{written}");
+    }
+
+    /// A folder's record in the list a fresh run saves, with every number
+    /// at its longest and the comma after it, fits in what the side files
+    /// count for it.
+    #[test]
+    fn a_folder_record_fits_in_its_bound() {
+        let path = PathBuf::from("d/".repeat(50) + "e\"");
+        let folder = crate::folders::Folder {
+            path: path.clone(),
+            mode: Some(u32::MAX),
+            mtime: Some((i64::MIN, u32::MAX)),
+        };
+        let written = serde_json::to_vec(&folder).unwrap().len() as u64 + 1;
+        assert!(written <= json_len(&path) + 80, "{written}");
+    }
+
+    /// The journal's bound counts the output folder's entries a run that
+    /// replaces files sets aside, and the highest new folder of each
+    /// branch it makes, by their names as JSON writes them.
+    #[test]
+    fn the_journal_bound_counts_what_the_output_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let units = vec![unit(0, "a/b/f.txt", 1), unit(10, "g.txt", 1)];
+        let fresh = journal_bound_in(&units, &out, 0);
+        fs::create_dir_all(out.join("a")).unwrap();
+        fs::write(out.join("g.txt"), b"there").unwrap();
+        let there = journal_bound_in(&units, &out, 0);
+        // `g.txt` is listed to be set aside, and `a/b` is made inside `a`.
+        let listed = json_len(Path::new("g.txt")) + 8 + json_len(Path::new("a/b")) + 8;
+        assert_eq!(there, fresh - 16 + listed);
     }
 }
 

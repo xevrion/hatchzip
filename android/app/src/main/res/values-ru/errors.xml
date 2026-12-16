@@ -10,12 +10,14 @@
     <string name="error_password_needed">Этот архив защищён паролем.</string>
     <string name="error_wrong_password">Неверный пароль.</string>
     <string name="error_missing_part">Нет %1$s. Положите все тома архива в одну папку и повторите попытку.</string>
+    <string name="error_missing_rar_volume">Архив продолжается в %1$s. Выберите %1$s вместо .rar, чтобы HatchZip открыл все тома через их папку.</string>
     <string name="error_damaged">Этот файл повреждён или не является архивом.</string>
     <string name="error_refused_name">Одно из имён в этом архиве нельзя использовать здесь.</string>
+    <string name="error_case_clash">Два имени в этом архиве различаются только регистром, а Android не может их разделить. Переименуйте одно из них и повторите попытку или распакуйте архив другой программой.</string>
     <string name="error_unsupported">Этот архив использует то, что HatchZip не может извлечь.</string>
     <string name="error_all_extracted">Всё уже извлечено. Нажмите «Продолжить», чтобы завершить.</string>
     <string name="open_failed">Не удалось открыть архив.</string>
-    <string name="open_not_archive">HatchZip не может открыть %1$s. Он извлекает архивы zip, 7z и tar, включая .tar.gz, .tar.bz2, .tar.xz и .tar.zst.</string>
+    <string name="open_not_archive">HatchZip не может открыть %1$s. Он извлекает архивы zip, 7z, rar и tar, включая .tar.gz, .tar.bz2, .tar.xz и .tar.zst.</string>
     <string name="share_file_path">Это приложение передало путь к файлу, а HatchZip не может открыть его без разрешения на доступ к хранилищу. Используйте «Выбрать архив».</string>
     <string name="share_unreadable">HatchZip не может открыть то, что передало это приложение.</string>
     <string name="open_read_only">Это приложение не может изменить этот файл. Сначала скопируйте архив на этот телефон.</string>
