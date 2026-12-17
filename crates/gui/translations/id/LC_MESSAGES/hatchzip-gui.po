@@ -1081,7 +1081,7 @@ msgid "The update could not be installed: {}"
 msgstr "Pembaruan tidak dapat dipasang: {}"
 
 msgid "HatchZip is up to date"
-msgstr "HatchZip sudah terbaru"
+msgstr "HatchZip sudah versi terbaru"
 
 msgid "The update to HatchZip {} did not finish"
 msgstr "Pembaruan ke HatchZip {} tidak selesai"
