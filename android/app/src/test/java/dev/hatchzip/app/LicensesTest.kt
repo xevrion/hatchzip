@@ -5,7 +5,6 @@ import dev.hatchzip.app.ui.Notice
 import dev.hatchzip.app.ui.RUST_CRATES
 import java.io.File
 import java.util.concurrent.TimeUnit
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,49 +16,29 @@ class LicensesTest {
     /**
      * The crates libhatchzip_android.so links: normal dependencies of
      * hatchzip-android on Android, without proc macros or the workspace's own.
+     * cargo tree resolves features for this package alone, as the app's build
+     * does; cargo metadata would resolve them for the whole workspace, where
+     * the desktop app's keychain feature brings in crates Android never builds.
      */
     private fun shippedCrates(): Set<Notice> {
         val process = ProcessBuilder(
-            "cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-linux-android",
+            "cargo", "tree", "--locked", "-p", "hatchzip-android", "--target", "aarch64-linux-android",
+            "-e", "normal,no-proc-macro",
             // The app's build turns RAR on (build.gradle.kts).
-            "--features", "hatchzip-android/rar",
+            "--features", "rar",
+            "--prefix", "none", "--format", "{p}|{l}",
         ).directory(repo).redirectError(ProcessBuilder.Redirect.INHERIT).start()
-        val json = process.inputStream.bufferedReader().readText()
-        assertTrue("cargo metadata did not finish", process.waitFor(5, TimeUnit.MINUTES))
-        assertEquals("cargo metadata failed", 0, process.exitValue())
-        val metadata = JSONObject(json)
-
-        val packages = metadata.getJSONArray("packages").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
-            .associateBy { it.getString("id") }
-        val nodes = metadata.getJSONObject("resolve").getJSONArray("nodes")
-            .let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
-            .associateBy { it.getString("id") }
-        fun isProcMacro(p: JSONObject): Boolean {
-            val targets = p.getJSONArray("targets")
-            return (0 until targets.length()).any { t ->
-                val kinds = targets.getJSONObject(t).getJSONArray("kind")
-                (0 until kinds.length()).any { kinds.getString(it) == "proc-macro" }
+        val out = process.inputStream.bufferedReader().readText()
+        assertTrue("cargo tree did not finish", process.waitFor(5, TimeUnit.MINUTES))
+        assertEquals("cargo tree failed", 0, process.exitValue())
+        // "name vX.Y.Z (path)|licence", with " (*)" after a crate seen before.
+        return out.lines()
+            .filter { it.contains('|') }
+            .map { line ->
+                val (pkg, licence) = line.split('|', limit = 2)
+                Notice(pkg.substringBefore(' '), licence.removeSuffix(" (*)").trim())
             }
-        }
-
-        val root = packages.values.single { it.getString("name") == "hatchzip-android" }.getString("id")
-        val seen = mutableSetOf<String>()
-        val todo = ArrayDeque(listOf(root))
-        while (todo.isNotEmpty()) {
-            val id = todo.removeLast()
-            if (!seen.add(id)) continue
-            val deps = nodes.getValue(id).getJSONArray("deps")
-            for (i in 0 until deps.length()) {
-                val dep = deps.getJSONObject(i)
-                val kinds = dep.getJSONArray("dep_kinds")
-                val normal = (0 until kinds.length()).any { kinds.getJSONObject(it).isNull("kind") }
-                val pkg = dep.getString("pkg")
-                if (normal && !isProcMacro(packages.getValue(pkg))) todo.addLast(pkg)
-            }
-        }
-        return seen.map { packages.getValue(it) }
-            .filterNot { it.getString("name").startsWith("hatchzip-") }
-            .map { Notice(it.getString("name"), it.optString("license", "")) }
+            .filterNot { it.name.startsWith("hatchzip-") }
             .toSet()
     }
 
