@@ -24,6 +24,8 @@ type Answer = (&'static str, Vec<&'static str>);
 struct Fake {
     asked: Arc<Mutex<Vec<Vec<String>>>>,
     answers: Arc<Mutex<Vec<Answer>>>,
+    /// Starts a job, as a person could, while `install` downloads.
+    job_during_install: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Fake {
@@ -50,6 +52,14 @@ impl Helper for Fake {
         let answers = self.answers.lock().unwrap().clone();
         for (_, lines) in answers.iter().filter(|(c, _)| *c == args[0]) {
             for l in lines {
+                if args[0] == "install"
+                    && l.contains("ready")
+                    && self
+                        .job_during_install
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    main_window::pretend_job_running(true);
+                }
                 if !line(l) {
                     return Ok(());
                 }
@@ -98,6 +108,18 @@ fn update_checks() {
     slint::select_bundled_translation("en").unwrap();
     let fake = Fake::default();
     main_window::fake_updater(fake.clone());
+
+    // Closing the question without an answer is no: not asked again.
+    let closed = open(Settings::default());
+    main_window::update_checks(NOW);
+    let ask = main_window::update_ask_window().unwrap();
+    ask.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert_eq!(
+        main_window::current_settings().unwrap().check_updates,
+        Some(false)
+    );
+    closed.hide().unwrap();
 
     // First start: asked once, nothing checked until the answer.
     let ui = open(Settings::default());
@@ -155,6 +177,24 @@ fn update_checks() {
     }
     assert!(install.iter().any(|a| a == "9.9.9"));
 
+    // A job started while the update downloaded: at ready the app does not
+    // quit, so the job goes on; the helper gives up when the app stays.
+    fake.answer(
+        "install",
+        &[r#"{"status":"ready","version":"9.9.9","signature":"valid"}"#],
+    );
+    fake.job_during_install
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    offer.invoke_update_now();
+    assert!(offer.window().is_visible(), "quit with a job running");
+    assert_eq!(
+        offer.get_status(),
+        "An extraction or a pack is running. Update once it is done."
+    );
+    fake.job_during_install
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    main_window::pretend_job_running(false);
+
     // Ready: the app hides the offer to quit, and nothing after ready is read.
     fake.answer(
         "install",
@@ -195,6 +235,32 @@ fn update_checks() {
     main_window::update_checks(NOW + 2 * DAY + 60);
     assert_eq!(fake.asked("check").len(), checks + 1);
     ui2.hide().unwrap();
+
+    // An offer found while a job runs waits until the job is done.
+    fake.answer("check", &[UPDATE]);
+    let ui6 = open(Settings {
+        check_updates: Some(true),
+        ..Settings::default()
+    });
+    main_window::pretend_job_running(true);
+    main_window::check_for_updates();
+    assert!(
+        main_window::update_window().is_none_or(|w| !w.window().is_visible()),
+        "an offer in the middle of a job"
+    );
+    main_window::pretend_job_running(false);
+    main_window::update_idle();
+    let offer = main_window::update_window().unwrap();
+    assert!(offer.window().is_visible());
+    // Something else for the window while it shows the offer waits its turn.
+    fake.answer("check", &[r#"{"status":"current","published":1899000000}"#]);
+    main_window::check_for_updates();
+    assert_eq!(offer.get_version(), "9.9.9");
+    assert!(!offer.get_message_only());
+    offer.invoke_later();
+    assert!(offer.get_message_only(), "the queued message after Later");
+    offer.invoke_later();
+    ui6.hide().unwrap();
 
     // Help > Check for updates asks now, and says when there is nothing new.
     fake.answer("check", &[r#"{"status":"current","published":1899000000}"#]);

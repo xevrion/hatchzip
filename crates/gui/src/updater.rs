@@ -3,7 +3,7 @@
 //! itself never connects: it starts the helper, only once the person has
 //! turned update checks on, and reads the JSON lines it prints.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -11,6 +11,9 @@ use serde_json::Value;
 
 use crate::platform;
 use crate::updates::VERSION;
+
+/// The longest line read from the helper.
+const MAX_LINE: u64 = 1 << 20;
 
 /// A check is due once a day.
 pub const CHECK_EVERY: u64 = 24 * 60 * 60;
@@ -258,9 +261,19 @@ impl Helper for Program {
             .spawn()
             .map_err(|e| format!("could not start {}: {e}", self.0.display()))?;
         if let Some(out) = child.stdout.take() {
-            for text in BufReader::new(out).lines() {
-                let Ok(text) = text else { break };
-                if !line(&text) {
+            let mut out = BufReader::new(out);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                // A line longer than any the helper writes (release notes
+                // included) ends the reading rather than filling memory.
+                match (&mut out).take(MAX_LINE).read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if !buf.ends_with(b"\n") && buf.len() as u64 >= MAX_LINE => break,
+                    Ok(_) => {}
+                }
+                let text = String::from_utf8_lossy(&buf);
+                if !line(text.trim_end()) {
                     break;
                 }
             }
