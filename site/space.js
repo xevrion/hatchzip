@@ -370,18 +370,22 @@
 
   async function readZip(src, set) {
     const last = set.parts[set.parts.length - 1];
-    const lastLen = last.file.size;
-    const back = Math.min(lastLen, 22 + 65535 + 20);
-    const tailBytes = await src.raw(last.start + lastLen - back, back);
+    // A byte split (.zip.001) can cut the end record or its comment in
+    // two. A native split (.z01) keeps the end record on the last disk.
+    const start = Math.max(set.kind === 'num' ? 0 : last.start, src.size - (22 + 65535 + 20));
+    const tailBytes = await src.raw(start, src.size - start);
     let e = -1;
     for (let i = tailBytes.length - 22; i >= 0; i--) {
-      if (u32(tailBytes, i) === 0x06054b50 && i + 22 + u16(tailBytes, i + 20) <= tailBytes.length) {
+      if (u32(tailBytes, i) !== 0x06054b50) continue;
+      const end = i + 22 + u16(tailBytes, i + 20);
+      // Don't accept a record that ended before the last part even began.
+      if (end <= tailBytes.length && start + end > last.start) {
         e = i;
         break;
       }
     }
     if (e < 0) return null;
-    const eocdAt = last.start + lastLen - back + e;
+    const eocdAt = start + e;
     let disk = u16(tailBytes, e + 4);
     let cdDisk = u16(tailBytes, e + 6);
     let total = u16(tailBytes, e + 10);
@@ -391,16 +395,21 @@
     const split = set.kind === 'zip';
     const diskStart = (d) => (split ? (set.parts[d] ? set.parts[d].start : NaN) : 0);
 
-    if (split && disk + 1 !== set.parts.length) {
+    // A lone .zip may itself be the last disk. buildSet already checked
+    // that any .z01, .z02, ... supplied form a consecutive prefix.
+    const locator = e >= 20 && u32(tailBytes, e - 20) === 0x07064b50;
+    const disks = disk === 0xffff && locator ? u32(tailBytes, e - 4) : disk + 1;
+    if (last.set === 'zip' && disks !== set.parts.length) {
       const want = [];
-      for (let n = 1; n <= disk; n++) {
-        if (!set.parts.some((p) => p.n === n)) want.push(partName('zip', set.parts[0].stem, n));
+      for (let n = set.parts.length; n < disks && want.length < 10; n++) {
+        want.push(partName('zip', last.stem, n));
       }
+      if (disks - set.parts.length > want.length) want.push('...');
       throw new Fail(want.length ? S.missing(want.join(', ')) : S.notSet);
     }
 
     if (total === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff || disk === 0xffff) {
-      if (e >= 20 && u32(tailBytes, e - 20) === 0x07064b50) {
+      if (locator) {
         const z64Disk = u32(tailBytes, e - 16);
         const z64Off = u64(tailBytes, e - 12);
         let at = diskStart(z64Disk) + z64Off;
