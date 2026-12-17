@@ -944,10 +944,10 @@ msgid "Show password"
 msgstr "Tampilkan kata sandi"
 
 msgid "The passwords do not match."
-msgstr "Kata sandi tidak cocok."
+msgstr "Kedua kata sandi tidak cocok."
 
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
-msgstr "Setiap berkas dienkripsi dengan AES-256, yang dapat dibuka dengan 7-Zip dan WinZip. Nama berkas dan folder tetap dapat dibaca. Kata sandi tidak disimpan di mana pun, dan tanpa kata sandi itu berkas tidak dapat dibuka."
+msgstr "Setiap berkas dienkripsi dengan AES-256 dan dapat dibuka dengan 7-Zip atau WinZip. Nama berkas dan folder tetap dapat dibaca. Kata sandi tidak disimpan di mana pun, dan tanpa kata sandi itu berkas tidak dapat dibuka."
 
 msgid "Remember this password"
 msgstr "Ingat kata sandi ini"
