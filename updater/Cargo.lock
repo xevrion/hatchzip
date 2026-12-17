@@ -233,6 +233,7 @@ dependencies = [
 name = "hatchzip-updater"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "minisign",
  "minisign-verify",
  "rustls",

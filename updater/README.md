@@ -56,8 +56,10 @@ See `src/main.rs`.
 
 ## Installing
 
-Windows only so far (the setup and the MSI; the portable zip only opens
-the download). See `src/install.rs` and `src/main.rs`.
+Windows (the setup and the MSI; the portable zip only opens the download)
+and macOS (the dmg). See `src/install.rs`, `src/main.rs` and
+`src/platform/`. The steps below are Windows'; macOS differs where noted
+under "macOS".
 
 1. `install`, started by the app: refuses with `busy` if any program other
    than the app runs from the install folder, such as an extraction in
@@ -93,6 +95,34 @@ nowhere: the app reads `install`'s output only up to `ready`.
 An interrupted extraction is not running, so it doesn't hold the update
 back: its journal sits next to its archive, and every HatchZip version
 resumes the journals older versions wrote.
+
+### macOS
+
+- Before downloading, `install` refuses an app macOS runs from a temporary
+  copy (opened from Downloads without being moved, "App Translocation")
+  and an app in a folder this user can't write to.
+- After the download, it mounts the dmg read-only and hidden
+  (`hdiutil attach -nobrowse -readonly -noautoopen`) in the work folder,
+  checks HatchZip.app with `codesign --verify --strict --deep`. In a
+  signed release (built with `HATCHZIP_TEAM_ID`, the APPLE_TEAM_ID
+  variable) that check uses a pinned requirement: Apple's chain, the
+  identifier `io.github.xevrion.hatchzip`, a leaf certificate of HatchZip's
+  team and Apple's Developer ID intermediate. It copies the app out with
+  `ditto` and removes the dmg. A build without the team ID (a local or ad
+  hoc one) checks only that the signature is valid and names our
+  identifier, so there the release key's signature on the dmg is what
+  vouches for it.
+- `apply` copies the app next to the installed one, checks the copy again
+  there and, with a team built in, asks Gatekeeper (`spctl --assess`,
+  which includes notarization; the download carries no quarantine flag,
+  so macOS would not ask itself). Then it waits as on Windows, checks once
+  more that nothing runs from the app, and swaps the two in one rename
+  (`renamex_np` with `RENAME_SWAP`), so the install is the old app or the
+  new one, never a mix. The old app is then deleted (a failure is reported
+  with the result) and the new one opened with `open`.
+- Sparkle is not used: it would put networking into the app itself, which
+  the release's no-networking check exists to stop, and this helper
+  already downloads and checks the update.
 
 ## The release key
 

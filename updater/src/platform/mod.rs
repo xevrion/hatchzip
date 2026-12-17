@@ -1,14 +1,25 @@
-//! What differs per system. Only Windows installs updates so far; the
-//! others report that they can't, and the app opens the release page.
+//! What differs per system. Each system's file provides the same items:
+//! which downloads it installs, the checks before and after the download,
+//! putting the new version in place, and the process handling `apply`
+//! needs. Windows installs the setup and the MSI, macOS the dmg; the others
+//! install nothing yet, and the app opens the release page there.
+
+#[cfg(unix)]
+mod unix;
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+
+#[cfg(all(unix, not(target_os = "macos")))]
 mod other;
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub use other::*;
 
 /// A file's Authenticode signature, where the system has them.

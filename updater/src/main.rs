@@ -24,7 +24,7 @@
 //! ```
 //!
 //! prints `{"status":"downloading","done":..,"total":..}` lines, then one of
-//! `{"status":"ready","version":"0.2.1","authenticode":"valid"}` (quit now:
+//! `{"status":"ready","version":"0.2.1","signature":"valid"}` (quit now:
 //! the update installs once the app is gone, and the app is started again),
 //! `{"status":"busy","programs":["hatchzip.exe"]}` (other HatchZip programs
 //! run from the install folder; nothing was downloaded), `disabled` or
@@ -47,7 +47,7 @@ use hatchzip_updater::Keys;
 use hatchzip_updater::feed::{self, Decision, Verified, safe_name};
 use hatchzip_updater::fetch::Client;
 use hatchzip_updater::install::{self, Apply, Kind};
-use hatchzip_updater::platform::{self, Trust};
+use hatchzip_updater::platform;
 use hatchzip_updater::version::Version;
 use serde_json::{Value, json};
 
@@ -233,17 +233,19 @@ fn install(flags: &Flags) -> Result<Value, String> {
     let asset_name = flags
         .asset()?
         .ok_or_else(|| format!("--asset is required; {USAGE}"))?;
-    // The installer is told by the file name, here and again in `apply`,
-    // so a portable zip or a dmg can't be run as a setup.
-    Kind::of_asset(&asset_name).ok_or_else(|| {
-        format!("{asset_name} is not an installer HatchZip can run; open its download instead")
-    })?;
+    // What to do with the download is told by its name, here and again in
+    // `apply`, so a portable zip can't be run as a setup.
+    let kind = Kind::of_asset(&asset_name)
+        .filter(|&k| platform::supports(k))
+        .ok_or_else(|| {
+            format!(
+                "{asset_name} is not something HatchZip can install here; open its download instead"
+            )
+        })?;
     let app_pid = flags.pid()?;
     let relaunch = flags.path("relaunch")?;
     let seen = flags.number("seen")?;
-    if !platform::INSTALLS {
-        return Err("this system can't install updates from HatchZip yet".into());
-    }
+    platform::preflight(kind, &relaunch)?;
     let dir = relaunch
         .parent()
         .ok_or_else(|| format!("{} is not in a folder", relaunch.display()))?;
@@ -292,29 +294,23 @@ fn install(flags: &Flags) -> Result<Value, String> {
         })
         .map_err(|e| e.to_string())?;
 
-    // Signed by the release key already. Once HatchZip's programs carry an
-    // Authenticode signature (this helper's own tells), an installer
-    // without a valid one is refused too.
-    let exe = std::env::current_exe().map_err(|e| format!("could not find this program: {e}"))?;
-    let got = platform::authenticode(&file);
-    if platform::authenticode(&exe) == Trust::Valid && got != Trust::Valid {
-        let _ = std::fs::remove_file(&file);
-        return Err(format!(
-            "{} has no valid Authenticode signature ({got:?}), though this HatchZip has one",
-            asset.name
-        ));
-    }
+    // Signed by the release key already; the system's own signature is
+    // checked too: Authenticode on Windows, the app's code signature and
+    // team on macOS, where the app is also copied out of the dmg here.
+    let (staged, signature) = platform::stage(kind, &file, &work)?;
 
     // The installer replaces this program's file, which Windows won't do
-    // while it runs, so the rest runs from a copy.
+    // while it runs, and on macOS the app this program is in is replaced,
+    // so the rest runs from a copy.
+    let exe = std::env::current_exe().map_err(|e| format!("could not find this program: {e}"))?;
     let copy = work.join(exe.file_name().unwrap_or("hatchzip-updater".as_ref()));
     std::fs::copy(&exe, &copy).map_err(|e| format!("could not copy {}: {e}", exe.display()))?;
     let mut apply = Command::new(&copy);
     apply
         .arg("apply")
         .arg("--file")
-        .arg(&file)
-        .args(["--sha256", &asset.sha256])
+        .arg(&staged)
+        .args(["--asset", &asset.name])
         .args(["--version", &release.feed.version])
         .args(["--app-pid", &app_pid.to_string()])
         .arg("--relaunch")
@@ -323,27 +319,34 @@ fn install(flags: &Flags) -> Result<Value, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if kind.runs_installer() {
+        apply.args(["--sha256", &asset.sha256]);
+    }
     platform::spawn_detached(&mut apply)
         .map_err(|e| format!("could not start the install: {e}"))?;
-    let authenticode = match got {
-        Trust::Valid => "valid",
-        Trust::Unsigned => "unsigned",
-        Trust::Invalid(_) => "invalid",
-    };
-    Ok(json!({"status": "ready", "version": release.feed.version, "authenticode": authenticode}))
+    Ok(json!({"status": "ready", "version": release.feed.version, "signature": signature}))
 }
 
 fn apply(flags: &Flags) -> Result<Value, String> {
-    flags.only(&["file", "sha256", "version", "app-pid", "relaunch"])?;
+    flags.only(&["file", "asset", "sha256", "version", "app-pid", "relaunch"])?;
     let file = flags.path("file")?;
-    let kind = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(Kind::of_asset)
-        .ok_or_else(|| format!("{} is not an installer", file.display()))?;
+    let asset = flags.asset()?.ok_or("--asset is required")?;
+    let kind = Kind::of_asset(&asset)
+        .filter(|&k| platform::supports(k))
+        .ok_or_else(|| format!("{asset} is not something HatchZip can install here"))?;
+    let sha256 = flags.text("sha256")?.map(str::to_owned);
+    // An installer is run as the file it was downloaded as, with its hash.
+    if kind.runs_installer()
+        && (sha256.is_none() || file.file_name().and_then(|n| n.to_str()) != Some(asset.as_str()))
+    {
+        return Err(format!(
+            "{} is not the {asset} that was checked",
+            file.display()
+        ));
+    }
     let job = Apply {
         file,
-        sha256: flags.required("sha256")?.to_owned(),
+        sha256,
         kind,
         version: flags.required("version")?.to_owned(),
         app_pid: flags.pid()?,

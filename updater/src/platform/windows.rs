@@ -26,8 +26,63 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::Trust;
+use crate::install::Kind;
 
-pub const INSTALLS: bool = true;
+pub fn supports(kind: Kind) -> bool {
+    matches!(kind, Kind::Setup | Kind::Msi)
+}
+
+/// Nothing to refuse up front: both installers install for this user.
+pub fn preflight(_kind: Kind, _relaunch: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+/// The download was checked against the release key already. Once
+/// HatchZip's programs carry an Authenticode signature (this helper's own
+/// tells), an installer without a valid one is refused too. The installer
+/// itself is what `apply` runs.
+pub fn stage(_kind: Kind, download: &Path, _work: &Path) -> Result<(PathBuf, String), String> {
+    let got = authenticode(download);
+    let own = std::env::current_exe()
+        .map(|exe| authenticode(&exe))
+        .unwrap_or(Trust::Unsigned);
+    if own == Trust::Valid && got != Trust::Valid {
+        let _ = std::fs::remove_file(download);
+        return Err(format!(
+            "{} has no valid Authenticode signature ({got:?}), though this HatchZip has one",
+            download.display()
+        ));
+    }
+    let word = match got {
+        Trust::Valid => "valid",
+        Trust::Unsigned => "unsigned",
+        Trust::Invalid(_) => "invalid",
+    };
+    Ok((download.to_owned(), word.into()))
+}
+
+/// Only the installers run on Windows; nothing is copied into place.
+pub fn prepare(kind: Kind, _staged: &Path, _relaunch: &Path) -> Result<PathBuf, String> {
+    Err(format!("a {} is run, not copied into place", kind.name()))
+}
+
+pub fn discard(_prepared: &Path) {}
+
+pub fn put_in_place(
+    kind: Kind,
+    _prepared: &Path,
+    _relaunch: &Path,
+) -> Result<Option<String>, String> {
+    Err(format!("a {} is run, not copied into place", kind.name()))
+}
+
+pub fn relaunch(program: &Path) {
+    let mut app = Command::new(program);
+    if let Some(dir) = program.parent() {
+        app.current_dir(dir);
+    }
+    let _ = app.spawn();
+}
 
 /// Closes the handle when dropped. Only ever holds a handle that is not
 /// null and not `INVALID_HANDLE_VALUE`.
