@@ -215,7 +215,7 @@ class UpdateManifestsTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             self.run_script()
         message = str(raised.exception.code)
-        self.assertIn("chocolatey/tools/chocolateyinstall.ps1", message)
+        self.assertIn(str(install.relative_to(self.root)), message)
         self.assertIn(stray, message)
         self.assertIn(f"belongs to no download of {self.old}", message)
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
