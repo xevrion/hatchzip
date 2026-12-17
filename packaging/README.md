@@ -125,7 +125,9 @@ library. CI uses Ubuntu 22.04.
 
 ```powershell
 cargo build --release --locked --bin hatchzip-gui
+cargo build --release --locked --manifest-path updater\Cargo.toml
 # dist\payload: the files of hatchzip-x86_64-windows.zip, plus hatchzip-gui.exe
+# and hatchzip-updater.exe
 packaging\windows\build-setup.ps1 dist\payload 0.1.0
 packaging\windows\test-setup.ps1 dist\HatchZip-x64-setup.exe
 ```
@@ -156,9 +158,9 @@ packaging\windows\test-msi.ps1 dist\HatchZip-x64.msi dist\HatchZip-x64-setup.exe
 
 `windows/hatchzip.wxs` installs the same files to the same folder as the
 setup, for the current user and without an admin prompt (`Scope="perUser"`):
-`hatchzip-gui.exe`, `hatchzip.exe`, `hz.exe`, the PowerShell completion
-script, the README and the three licenses. It adds the Start menu shortcut,
-the folder to the user PATH, the same "Open with" keys as the setup, and an
+`hatchzip-gui.exe`, `hatchzip.exe`, `hz.exe`, `hatchzip-updater.exe`, the
+PowerShell completion script, the README and the three licenses. It adds
+the Start menu shortcut, the folder to the user PATH, the same "Open with" keys as the setup, and an
 entry in Settings > Apps with the icon and links to hatchzip.dev and the
 repository. A deferred custom action runs the installed
 `hatchzip-gui --register-shell` after the files are in, and
@@ -184,11 +186,12 @@ zip has to be added there too.
 ## Windows: signing
 
 The release workflow can sign everything Windows runs with Authenticode:
-`hatchzip.exe` and `hatchzip-gui.exe` right after the build, so the zip,
-the setup and the MSI all carry signed copies (`hz.exe` is a copy of
-`hatchzip.exe`), then the setup and the MSI once they are built. The setup's
-uninstaller is signed with the programs: Inno Setup writes it unsigned
-first, and the setup is built with the signed copy (see `build-setup.ps1`).
+`hatchzip.exe`, `hatchzip-gui.exe` and `hatchzip-updater.exe` right after
+the build, so the zip, the setup and the MSI all carry signed copies
+(`hz.exe` is a copy of `hatchzip.exe`), then the setup and the MSI once
+they are built. The setup's uninstaller is signed with the programs: Inno
+Setup writes it unsigned first, and the setup is built with the signed copy
+(see `build-setup.ps1`).
 Each signed file is checked for a valid, timestamped signature before it
 replaces the unsigned one, and the install tests run on the signed
 installers and check that every program they install is signed,
@@ -438,6 +441,24 @@ To set it up, on a Mac signed in to the Apple Developer account:
 A Developer ID certificate is valid for five years. Apps signed with it
 keep working after it expires, since the signature is timestamped; new
 releases need a new certificate in `MACOS_CERT_P12`.
+
+## Update helper
+
+`hatchzip-updater` (`updater/`, its own workspace; see
+[updater/README.md](../updater/README.md)) ships next to the desktop app in
+the downloads that update themselves when the person says so: the setup,
+the MSI and the portable zip on Windows (`hatchzip-updater.exe`), the dmg
+(`HatchZip.app/Contents/MacOS/hatchzip-updater`) and the AppImage
+(`usr/bin/hatchzip-updater`). It is signed like the other programs, but
+not checked by `no-network.py`: it is the one program allowed to connect.
+The CLI downloads, the deb, the rpm, the Microsoft Store package, Flatpak
+and Snap don't carry it, and without it the app has no update checks.
+Package managers that install the setup, the portable zip or the dmg
+(winget, Chocolatey, Scoop, the Homebrew cask) get it with them.
+
+The release workflow also signs every download with the release key
+(`<file>.minisig`) and writes the update feed, `hatchzip-update.json`,
+once the key exists; the steps to make it are in updater/README.md.
 
 ## PyPI
 

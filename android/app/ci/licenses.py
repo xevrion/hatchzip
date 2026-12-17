@@ -4,7 +4,8 @@
     python3 ci/licenses.py      (from android/app; needs cargo and the crates fetched)
 
 For each crate linked into libhatchzip_android.so (the normal dependencies of
-hatchzip-android on Android, without proc macros or the workspace's own) it
+hatchzip-android on Android, as `cargo tree -p hatchzip-android` resolves
+them, without proc macros or the workspace's own) it
 copies the licence, copying and notice files the crate ships. The Java and
 Kotlin libraries are all Apache-2.0, whose text closes the file. LicensesTest
 fails when the file's crates differ from RUST_CRATES in ui/Licenses.kt; run
@@ -41,24 +42,24 @@ EXTRA = {
 }
 
 
+# What libhatchzip_android.so links: hatchzip-android's normal dependencies
+# on Android with the features its own build turns on, without proc macros.
+# cargo tree resolves features for this package alone, as the app's build
+# does; cargo metadata resolves them for the whole workspace, where the
+# desktop app's keychain feature brings in crates Android never builds.
+TREE = [
+    "cargo", "tree", "--locked", "-p", "hatchzip-android", "--target", "aarch64-linux-android",
+    "-e", "normal,no-proc-macro", "--features", "rar", "--prefix", "none", "--format", "{p}",
+]
+
+
 def shipped(meta):
-    pk = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    root = next(i for i, p in pk.items() if p["name"] == "hatchzip-android")
-    seen, todo = set(), [root]
-    while todo:
-        i = todo.pop()
-        if i in seen:
-            continue
-        seen.add(i)
-        for d in nodes[i]["deps"]:
-            p = pk[d["pkg"]]
-            normal = any(k["kind"] is None for k in d["dep_kinds"])
-            macro = any("proc-macro" in t["kind"] for t in p["targets"])
-            if normal and not macro:
-                todo.append(d["pkg"])
-    crates = [pk[i] for i in seen if not pk[i]["name"].startswith("hatchzip-")]
-    return sorted(crates, key=lambda p: (p["name"], p["version"])), {p["name"]: p for p in pk.values()}
+    out = subprocess.check_output(TREE, cwd=REPO, text=True)
+    # "name vX.Y.Z", then "(path)" for a local crate and "(*)" for a repeat.
+    linked = {(f[0], f[1].removeprefix("v")) for f in (line.split() for line in out.splitlines()) if len(f) >= 2}
+    pk = meta["packages"]
+    crates = [p for p in pk if (p["name"], p["version"]) in linked and not p["name"].startswith("hatchzip-")]
+    return sorted(crates, key=lambda p: (p["name"], p["version"])), {p["name"]: p for p in pk}
 
 
 def texts(dir):

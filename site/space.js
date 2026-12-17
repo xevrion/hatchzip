@@ -537,6 +537,28 @@
     return v;
   }
 
+  // A pax value can contain newlines. The length includes its own digits
+  // and counts bytes, so find each record's end before decoding any text.
+  function* paxRecords(data) {
+    const bad = () => new Fail(S.damaged('tar header'));
+    const decoder = new TextDecoder();
+    let start = 0;
+    while (start < data.length) {
+      let space = start;
+      let len = 0;
+      while (data[space] >= 48 && data[space] <= 57) {
+        len = len * 10 + data[space++] - 48;
+      }
+      const end = start + len;
+      if (space === start || data[space] !== 32 || end <= space + 2 || end > data.length || data[end - 1] !== 10) throw bad();
+      const field = decoder.decode(data.subarray(space + 1, end - 1));
+      const eq = field.indexOf('=');
+      if (eq < 1 || field.slice(0, eq).includes('\n')) throw bad();
+      yield [field.slice(0, eq), field.slice(eq + 1)];
+      start = end;
+    }
+  }
+
   async function readTar(src, progress) {
     const units = [];
     // As in tar.rs: a unit starts where the previous entry ended, so long
@@ -554,14 +576,17 @@
       const type = String.fromCharCode(h[156]);
       const stored = tarNumber(h, 124, 12);
       if (type === 'x' || type === 'g' || type === 'L' || type === 'K') {
-        if (type === 'x' && stored <= MiB) {
-          const text = new TextDecoder().decode(await src.read(pos + 512, stored));
-          const m = /(?:^|\n)\d+ size=(\d+)\n/.exec(text);
-          if (m) paxSize = +m[1];
-          // A pax sparse file: size= is what is stored, the file is larger.
-          const r = /(?:^|\n)\d+ GNU\.sparse\.(?:realsize|size)=(\d+)\n/.exec(text);
-          if (r) paxReal = +r[1];
-          if (/(?:^|\n)\d+ GNU\.sparse\./.test(text)) paxSparse = true;
+        if (type === 'x') {
+          if (stored > MiB) throw new Fail(S.tooBig);
+          const data = await src.read(pos + 512, stored);
+          if (data.length !== stored) throw new Fail(S.damaged('tar header'));
+          for (const [key, value] of paxRecords(data)) {
+            if (key.startsWith('GNU.sparse.')) paxSparse = true;
+            if (!/^\d+$/.test(value)) continue;
+            if (key === 'size' && paxSize === null) paxSize = +value;
+            // A pax sparse file: size= is what is stored, the file is larger.
+            if ((key === 'GNU.sparse.realsize' || key === 'GNU.sparse.size') && paxReal === null) paxReal = +value;
+          }
         }
         pos += 512 + Math.ceil(stored / 512) * 512;
         continue;

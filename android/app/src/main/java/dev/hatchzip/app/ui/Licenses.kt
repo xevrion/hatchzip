@@ -5,8 +5,9 @@ data class Notice(val name: String, val license: String)
 
 /**
  * The crates linked into libhatchzip_android.so: the normal dependencies of
- * crates/android for Android targets, proc macros left out since none of
- * their code ships. LicensesTest compares this with `cargo metadata` and
+ * crates/android for Android targets with the features the app's build
+ * turns on, proc macros left out since none of their code ships.
+ * LicensesTest compares this with `cargo tree -p hatchzip-android` and
  * prints the list to paste here when they differ.
  */
 val RUST_CRATES = listOf(
@@ -47,7 +48,6 @@ val RUST_CRATES = listOf(
     Notice("errno", "MIT OR Apache-2.0"),
     Notice("filetime", "MIT/Apache-2.0"),
     Notice("flate2", "MIT OR Apache-2.0"),
-    Notice("foldhash", "Zlib"),
     Notice("fs4", "MIT OR Apache-2.0"),
     Notice("getrandom", "MIT OR Apache-2.0"),
     Notice("hashbrown", "MIT OR Apache-2.0"),

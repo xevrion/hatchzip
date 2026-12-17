@@ -6,11 +6,14 @@
 #
 #   sh packaging/macos/build-dmg.sh aarch64 \
 #       target/aarch64-apple-darwin/release/hatchzip-gui \
-#       dist/hatchzip-aarch64-macos
+#       dist/hatchzip-aarch64-macos \
+#       updater/target/aarch64-apple-darwin/release/hatchzip-updater
 #
-# The last argument is the unpacked CLI release tarball. Its hatchzip, man
+# The third argument is the unpacked CLI release tarball. Its hatchzip, man
 # page and shell completions go inside the app too, so the one download has everything; the
 # app's README section in packaging/README.md shows how to put them on PATH.
+# The last, optional, is the update helper (updater/README.md), which goes
+# next to the app's program; without it the app has no update checks.
 #
 # By default the app is signed ad hoc, which Apple Silicon requires to run
 # anything at all; Gatekeeper still asks the user to confirm the first
@@ -24,6 +27,7 @@ set -eu
 arch="$1"
 gui="$2"
 cli="$3"
+updater="${4:-}"
 
 # Read from the workspace rather than by running the CLI, since the Intel
 # build can't run on an Apple Silicon Mac without Rosetta.
@@ -38,6 +42,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/man/man1"
 cp "$gui" "$app/Contents/MacOS/hatchzip-gui"
 cp "$cli/hatchzip" "$app/Contents/MacOS/hatchzip"
 chmod 755 "$app/Contents/MacOS/hatchzip-gui" "$app/Contents/MacOS/hatchzip"
+bins="hatchzip hatchzip-gui"
+if [ -n "$updater" ]; then
+    cp "$updater" "$app/Contents/MacOS/hatchzip-updater"
+    chmod 755 "$app/Contents/MacOS/hatchzip-updater"
+    bins="$bins hatchzip-updater"
+fi
 cp "$cli/man/hatchzip.1" "$app/Contents/Resources/man/man1/hatchzip.1"
 # bash, zsh and fish completions for hatchzip and hz, as the deb and rpm
 # install them.
@@ -57,12 +67,13 @@ plutil -lint "$app/Contents/Info.plist"
 # hardened runtime's defaults fit it.
 identity="${MACOS_SIGN_IDENTITY:-}"
 if [ -n "$identity" ]; then
-    for bin in hatchzip hatchzip-gui; do
+    for bin in $bins; do
         codesign --force --timestamp --options runtime --sign "$identity" "$app/Contents/MacOS/$bin"
     done
     codesign --force --timestamp --options runtime --sign "$identity" "$app"
 else
     codesign --force --sign - "$app/Contents/MacOS/hatchzip"
+    [ -z "$updater" ] || codesign --force --sign - "$app/Contents/MacOS/hatchzip-updater"
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict --verbose=2 "$app"

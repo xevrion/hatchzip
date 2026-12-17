@@ -36,13 +36,13 @@ Write-Host "version info: $($info.ProductName) $($info.ProductVersion) ($($info.
 
 Write-Host 'install'
 Run $Setup $quiet
-foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-completion.ps1', 'unins000.exe') {
+foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe', 'hatchzip-completion.ps1', 'unins000.exe') {
     if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is missing" }
 }
 # A signed build installs only signed programs, the uninstaller included
 # (SignedUninstaller in hatchzip.iss).
 if ($env:SIGNER) {
-    foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'unins000.exe') {
+    foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe', 'unins000.exe') {
         Assert-Signed (Join-Path $dir $f)
     }
 }
