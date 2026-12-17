@@ -72,6 +72,7 @@
     hz: 'HatchZip 就地解压',
     needs: (x) => `需要 ${x} 可用空间`,
     about: (x) => `约需 ${x} 可用空间`,
+    incompleteTar: '所选文件在 tar 条目尚未读完时就结束了。请选齐所有分卷，或重新下载压缩包。',
     sparseTar: '这个 tar 包含稀疏文件，HatchZip 不支持稀疏文件。请运行 hatchzip check 查看它的结果。',
     peakNormal: (a, c) => `磁盘峰值占用：压缩包 ${a} + 解压出的文件 ${c}。`,
     peakTemp: (a, c) => `磁盘峰值占用约为：压缩包 ${a} + 两倍的解压内容 ${c}。前提是临时文件夹在同一块磁盘上，并且文件是从那里复制出来的。临时文件夹在其他磁盘上时，那块磁盘也需要放得下解压内容。`,
@@ -131,6 +132,7 @@
     hz: 'HatchZip in place',
     needs: (x) => `Needs ${x} free`,
     about: (x) => `Needs about ${x} free`,
+    incompleteTar: 'The selected files end in the middle of a tar entry. Pick all parts or download the archive again.',
     sparseTar: 'This tar holds a sparse file, which HatchZip does not support. Run hatchzip check to see what it reports.',
     peakNormal: (a, c) => `At the peak the drive holds the archive (${a}) plus the contents (${c}).`,
     peakTemp: (a, c) => `At the peak the drive holds about the archive (${a}) plus twice the contents (${c}), when the temporary folder is on this drive and the files are copied out of it. When the temporary folder is on another drive, that drive needs room for the contents too.`,
@@ -569,13 +571,19 @@
     let paxReal = null;
     let paxSparse = false;
     let sparse = false;
-    while (pos + 512 <= src.size) {
+    let needsEntry = false;
+    while (pos < src.size) {
       const h = await src.read(pos, 512);
+      // The end markers may be missing, but a nonzero header needs a full block.
       if (h.every((x) => x === 0)) break;
+      if (h.length < 512) throw new Fail(S.incompleteTar);
       if (!tarHeaderOk(h)) throw new Fail(S.damaged('tar header'));
       const type = String.fromCharCode(h[156]);
       const stored = tarNumber(h, 124, 12);
       if (type === 'x' || type === 'g' || type === 'L' || type === 'K') {
+        const next = pos + 512 + Math.ceil(stored / 512) * 512;
+        if (next > src.size) throw new Fail(S.incompleteTar);
+        if (type !== 'g') needsEntry = true;
         if (type === 'x') {
           if (stored > MiB) throw new Fail(S.tooBig);
           const data = await src.read(pos + 512, stored);
@@ -588,7 +596,7 @@
             if ((key === 'GNU.sparse.realsize' || key === 'GNU.sparse.size') && paxReal === null) paxReal = +value;
           }
         }
-        pos += 512 + Math.ceil(stored / 512) * 512;
+        pos = next;
         continue;
       }
       const dataLen = type === 'S' ? stored : paxSize ?? stored;
@@ -602,12 +610,14 @@
       // by extension blocks, each saying in byte 504 whether another follows.
       if (type === 'S' && h[482]) {
         let more = 1;
-        while (more && pos + 512 <= src.size) {
+        while (more) {
+          if (pos + 512 > src.size) throw new Fail(S.incompleteTar);
           more = (await src.read(pos, 512))[504];
           pos += 512;
         }
       }
       end = pos + Math.ceil(dataLen / 512) * 512;
+      if (end > src.size) throw new Fail(S.incompleteTar);
       units.push({
         start,
         size: file ? real : 0,
@@ -618,12 +628,14 @@
         dataStart: pos,
       });
       pos = end;
+      needsEntry = false;
       paxSize = null;
       paxReal = null;
       paxSparse = false;
       if (units.length > MAX_ENTRIES) throw new Fail(S.tooMany);
       if (units.length % 5000 === 0) progress(units.length);
     }
+    if (needsEntry) throw new Fail(S.incompleteTar);
     return { format: 'tar', units, top: src.size, tailStart: end, refuse: sparse ? 'sparse' : null, notes: [] };
   }
 
