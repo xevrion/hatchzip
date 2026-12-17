@@ -1012,3 +1012,31 @@ msgstr "Kata sandi itu terlalu panjang untuk disimpan."
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "Penyimpanan kata sandi sistem tidak dapat dibuka. Di Linux, kata sandi tersimpan memerlukan Secret Service seperti GNOME Keyring atau KWallet."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Versi ini berumur {} bulan. Versi yang lebih baru mungkin berisi perbaikan."
+
+msgid "What's new in HatchZip {}"
+msgstr "Yang baru di HatchZip {}"
+
+msgid "Full release notes"
+msgstr "Catatan rilis lengkap"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip dipasang dengan {}. Untuk memperbaruinya, jalankan perintah ini:"
+
+msgid "Copy"
+msgstr "Salin"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "Saat versi baru pertama kali dibuka, sebuah jendela menampilkan perubahan utamanya, dari catatan rilis yang ada di dalam aplikasi."
+
+msgid "Show what's new after an update"
+msgstr "Tampilkan yang baru setelah pembaruan"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "Satu baris di layar awal setelah versi ini berumur 60 hari, paling banyak sekali dalam 14 hari. Aplikasi tidak memeriksa secara daring."
+
+msgid "Remind me when this version is old"
+msgstr "Ingatkan saya jika versi ini sudah lama"

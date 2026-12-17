@@ -146,6 +146,8 @@ fn the_keyboard_reaches_everything() {
             "After extracting",
             "Close the progress window when extraction completes",
             "Ask for support after a large extraction",
+            "Show what's new after an update",
+            "Remind me when this version is old",
         ],
         &[
             "Remove the archive during extraction",

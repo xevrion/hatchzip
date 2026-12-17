@@ -963,6 +963,35 @@ msgstr "Arkivet är en enda fil på {0}. Dess utrymme i arkivet frigörs först 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "En fil i arkivet är på {0}. Dess utrymme i arkivet frigörs först när hela filen är uppackad, så det behövs plats för hela filen. Frigör ytterligare {1} eller packa upp till en annan enhet."
 
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Den här versionen är {} månad gammal. Nyare versioner kan innehålla rättningar."
+msgstr[1] "Den här versionen är {} månader gammal. Nyare versioner kan innehålla rättningar."
+
+msgid "What's new in HatchZip {}"
+msgstr "Nyheter i HatchZip {}"
+
+msgid "Full release notes"
+msgstr "Fullständiga versionsanteckningar"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip installerades med {}. Kör det här kommandot för att uppdatera:"
+
+msgid "Copy"
+msgstr "Kopiera"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "Första gången en ny version startar visar ett fönster de viktigaste ändringarna, från versionsanteckningarna som finns i appen."
+
+msgid "Show what's new after an update"
+msgstr "Visa nyheter efter en uppdatering"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "En rad på startskärmen när den här versionen är 60 dagar gammal, högst en gång var 14:e dag. Appen kontrollerar inget på nätet."
+
+msgid "Remind me when this version is old"
+msgstr "Påminn mig när den här versionen är gammal"
+
 msgid "Protect with a password"
 msgstr "Skydda med lösenord"
 

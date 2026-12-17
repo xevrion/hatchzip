@@ -1,0 +1,156 @@
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Shown once, the first time a newer version starts. The lines come from
+// the release notes built into the app, which are written in English.
+export component WhatsNewWindow inherits Window {
+    in property <string> version;
+    in property <[string]> highlights;
+    callback release-notes();
+    callback dismiss();
+
+    title: @tr("What's new in HatchZip {}", root.version);
+    preferred-width: 480px;
+    min-width: 380px;
+    background: Palette.background;
+    default-font-family: Theme.font-family;
+
+    init => {
+        keys.focus();
+    }
+
+    // Escape closes it, as it closes About and Settings.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: root.title;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            // At most eight short lines, so the window fits them all.
+            VerticalLayout {
+                spacing: 8px;
+                for line in root.highlights: HorizontalLayout {
+                    spacing: 8px;
+                    // A dot, not a glyph: some fonts have no bullet.
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 6px;
+                        Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: Theme.muted;
+                        }
+                    }
+                    Text {
+                        // The notes are English whatever the language.
+                        horizontal-alignment: left;
+                        text: line;
+                        wrap: word-wrap;
+                        height: self.preferred-height;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: Theme.trail;
+                spacing: 8px;
+                Button {
+                    text: @tr("Full release notes");
+                    clicked => {
+                        root.release-notes();
+                    }
+                }
+                Button {
+                    text: @tr("Close");
+                    primary: true;
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Help > Check for updates for an install a package manager keeps: the
+// command that updates it, which a click copies. Nothing is run.
+export component UpdateCommandWindow inherits Window {
+    in property <string> manager;
+    in property <string> command;
+    callback dismiss();
+
+    title: @tr("Check for updates");
+    preferred-width: 460px;
+    min-width: 360px;
+    background: Palette.background;
+    default-font-family: Theme.font-family;
+
+    init => {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: @tr("HatchZip was installed with {}. To update it, run this command:", root.manager);
+                wrap: word-wrap;
+                height: self.preferred-height;
+            }
+            command-field := LineEdit {
+                text: root.command;
+                read-only: true;
+                // A command reads left to right in every language.
+                horizontal-alignment: left;
+                accessible-label: root.command;
+            }
+            HorizontalLayout {
+                alignment: Theme.trail;
+                spacing: 8px;
+                Button {
+                    text: @tr("Copy");
+                    clicked => {
+                        command-field.select-all();
+                        command-field.copy();
+                    }
+                }
+                Button {
+                    text: @tr("Close");
+                    primary: true;
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+            }
+        }
+    }
+}

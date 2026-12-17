@@ -939,6 +939,34 @@ msgstr "此压缩包是一个 {0} 的文件。只有整个文件解压完成后�
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "此压缩包中有一个文件大小为 {0}。只有整个文件解压完成后，它在压缩包中占用的空间才会释放，因此需要能容纳整个文件的空间。请再释放 {1}，或解压到其他磁盘。"
 
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "此版本已发布 {} 个月。较新的版本可能包含修复。"
+
+msgid "What's new in HatchZip {}"
+msgstr "HatchZip {} 的新功能"
+
+msgid "Full release notes"
+msgstr "完整发行说明"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip 是通过 {} 安装的。要更新，请运行此命令："
+
+msgid "Copy"
+msgstr "复制"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "新版本首次启动时，会在窗口中列出其主要更改，内容来自应用内置的发行说明。"
+
+msgid "Show what's new after an update"
+msgstr "更新后显示新功能"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "此版本发布满 60 天后，在开始屏幕上显示一行，每 14 天最多一次。应用不会联网检查。"
+
+msgid "Remind me when this version is old"
+msgstr "此版本过旧时提醒我"
+
 msgid "Protect with a password"
 msgstr "使用密码保护"
 

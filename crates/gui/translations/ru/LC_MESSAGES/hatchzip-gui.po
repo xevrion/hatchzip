@@ -987,6 +987,36 @@ msgstr "Этот архив состоит из одного файла разм
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Один файл в этом архиве занимает {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."
 
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Этой версии {} месяц. В более новых версиях могут быть исправления."
+msgstr[1] "Этой версии {} месяца. В более новых версиях могут быть исправления."
+msgstr[2] "Этой версии {} месяцев. В более новых версиях могут быть исправления."
+
+msgid "What's new in HatchZip {}"
+msgstr "Что нового в HatchZip {}"
+
+msgid "Full release notes"
+msgstr "Полные примечания к выпуску"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip установлен через {}. Чтобы обновить его, выполните эту команду:"
+
+msgid "Copy"
+msgstr "Копировать"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "При первом запуске новой версии окно показывает её главные изменения из примечаний к выпуску, встроенных в приложение."
+
+msgid "Show what's new after an update"
+msgstr "Показывать новое после обновления"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "Одна строка на начальном экране, когда этой версии исполнится 60 дней, не чаще раза в 14 дней. Приложение ничего не проверяет в сети."
+
+msgid "Remind me when this version is old"
+msgstr "Напоминать, когда эта версия устареет"
+
 msgid "Protect with a password"
 msgstr "Защитить паролем"
 

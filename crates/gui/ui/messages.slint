@@ -6,6 +6,8 @@ export global Messages {
     public function shell-explorer() -> string { return @tr("Show in the Explorer context menu"); }
     public function shell-files() -> string { return @tr("Show in the file manager's context menu"); }
     public function shell-finder() -> string { return @tr("Show in the Finder context menu"); }
+    // n is the build's age in whole months, at least two.
+    public function old-version(n: int) -> string { return @tr("This version is {} month old. Newer versions may have fixes." | "This version is {} months old. Newer versions may have fixes." % n, n); }
     public function open-archive-title() -> string { return @tr("Open archive"); }
     public function select-part(name: string) -> string { return @tr("Select part {}", name); }
     public function part-needed(name: string) -> string { return @tr("Part {} is still missing. Reopen the archive to try again.", name); }

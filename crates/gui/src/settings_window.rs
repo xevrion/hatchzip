@@ -181,6 +181,8 @@ pub fn show_choices(w: &SettingsWindow, s: &Settings) {
     w.set_after_index(after_index(s.after_extracting));
     w.set_close_when_done(s.close_when_done);
     w.set_support_line(s.support_line);
+    w.set_whats_new(s.whats_new);
+    w.set_old_version_reminder(s.old_version_reminder);
     w.set_remove_archive(!s.keep_archive);
     w.set_verify_first(s.verify_first);
     w.set_destination_index(destination_index(s.destination));
@@ -198,6 +200,7 @@ pub fn show_choices(w: &SettingsWindow, s: &Settings) {
 /// Fills a new window, or one whose settings were all reset.
 pub fn show_all(w: &SettingsWindow, s: &Settings) {
     w.set_shell_menu_available(platform::shell_menu());
+    w.set_old_version_available(!platform::update_channel().updates_itself());
     w.set_file_manager(match platform::SHELL_MENU_NAME {
         platform::ShellMenuName::Explorer => FileManager::Explorer,
         platform::ShellMenuName::Finder => FileManager::Finder,

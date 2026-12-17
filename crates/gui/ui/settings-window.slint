@@ -265,6 +265,10 @@ export component SettingsWindow inherits Window {
     in-out property <int> after-index;
     in-out property <bool> close-when-done: true;
     in-out property <bool> support-line: true;
+    in-out property <bool> whats-new: true;
+    in-out property <bool> old-version-reminder: true;
+    // Off where the install updates itself, as from the Microsoft Store.
+    in property <bool> old-version-available: true;
 
     in-out property <bool> remove-archive: true;
     in-out property <bool> verify-first;
@@ -308,6 +312,8 @@ export component SettingsWindow inherits Window {
     callback choose-after(int);
     callback close-when-done-toggled();
     callback support-line-toggled();
+    callback whats-new-toggled();
+    callback old-version-reminder-toggled();
     callback remove-archive-toggled();
     callback verify-first-toggled();
     callback keep-free-edited(string);
@@ -528,6 +534,26 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.support-line;
                                 toggled => {
                                     root.support-line-toggled();
+                                }
+                            }
+                        }
+                        Field {
+                            note: @tr("The first time a new version starts, a window lists its main changes, from the release notes built into the app.");
+                            SwitchRow {
+                                text: @tr("Show what's new after an update");
+                                checked <=> root.whats-new;
+                                toggled => {
+                                    root.whats-new-toggled();
+                                }
+                            }
+                        }
+                        if root.old-version-available: Field {
+                            note: @tr("One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online.");
+                            SwitchRow {
+                                text: @tr("Remind me when this version is old");
+                                checked <=> root.old-version-reminder;
+                                toggled => {
+                                    root.old-version-reminder-toggled();
                                 }
                             }
                         }
