@@ -46,12 +46,26 @@ impl Fake {
     }
 }
 
+thread_local! {
+    /// Run by the stand-in helper in the middle of a download, on the UI
+    /// thread, as a person clicking around the app would.
+    static DURING_DOWNLOAD: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl Helper for Fake {
     fn run(&self, args: &[String], line: &mut dyn FnMut(&str) -> bool) -> Result<(), String> {
         self.asked.lock().unwrap().push(args.to_vec());
         let answers = self.answers.lock().unwrap().clone();
         for (_, lines) in answers.iter().filter(|(c, _)| *c == args[0]) {
             for l in lines {
+                if args[0] == "install" && l.contains("downloading") {
+                    DURING_DOWNLOAD.with(|d| {
+                        if let Some(f) = d.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
                 if args[0] == "install"
                     && l.contains("ready")
                     && self
@@ -176,6 +190,48 @@ fn update_checks() {
         assert!(install.iter().any(|a| a == flag), "{flag} in {install:?}");
     }
     assert!(install.iter().any(|a| a == "9.9.9"));
+
+    // During the download, the buttons that start work, Resume and Skip
+    // damaged included, start nothing: each brings the download back.
+    let weak_ui = ui.as_weak();
+    let weak_offer = offer.as_weak();
+    let blocked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = blocked.clone();
+    DURING_DOWNLOAD.with(|d| {
+        *d.borrow_mut() = Some(Box::new(move || {
+            let (ui, offer) = (weak_ui.upgrade().unwrap(), weak_offer.upgrade().unwrap());
+            let starts: [&dyn Fn(); 4] = [
+                &|| ui.invoke_resume(),
+                &|| ui.invoke_skip_damaged(),
+                &|| ui.invoke_test(),
+                &|| ui.invoke_extract_inside(),
+            ];
+            for start in starts {
+                offer.hide().unwrap();
+                start();
+                if offer.window().is_visible() {
+                    count.set(count.get() + 1);
+                }
+            }
+        }));
+    });
+    fake.answer(
+        "install",
+        &[
+            r#"{"status":"downloading","done":1,"total":2}"#,
+            r#"{"status":"error","message":"stopped by the test"}"#,
+        ],
+    );
+    offer.invoke_update_now();
+    assert_eq!(
+        blocked.get(),
+        4,
+        "a start that wasn't held during the download"
+    );
+    DURING_DOWNLOAD.with(|d| *d.borrow_mut() = None);
+    assert!(offer.window().is_visible(), "shown again with how it ended");
+    assert!(!main_window::update_downloading());
+    offer.set_installs(true);
 
     // A job started while the update downloaded: at ready the app does not
     // quit, so the job goes on; the helper gives up when the app stays.

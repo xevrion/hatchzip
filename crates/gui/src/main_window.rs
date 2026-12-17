@@ -765,6 +765,15 @@ pub fn update_idle() {
     with_app(|app| app.show_next_update());
 }
 
+/// Update now is downloading.
+pub fn update_downloading() -> bool {
+    APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .is_some_and(|app| app.update_installing.get())
+    })
+}
+
 /// The settings as they stand, for tests.
 pub fn current_settings() -> Option<Settings> {
     APP.with(|a| a.borrow().as_ref().map(|app| app.settings.borrow().clone()))
@@ -948,9 +957,19 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_pause(move || a.runner.pause());
     let a = app.clone();
-    ui.on_resume(move || a.runner.retry());
+    // A paused or failed run doesn't count as running, so these start
+    // work too, and wait like any other while an update downloads.
+    ui.on_resume(move || {
+        if !a.update_blocks_jobs() {
+            a.runner.retry();
+        }
+    });
     let a = app.clone();
-    ui.on_skip_damaged(move || a.runner.skip_damaged());
+    ui.on_skip_damaged(move || {
+        if !a.update_blocks_jobs() {
+            a.runner.skip_damaged();
+        }
+    });
     let a = app.clone();
     ui.on_open_folder(move || a.open_folder());
     ui.on_support(open_sponsor_page);
@@ -3393,6 +3412,8 @@ impl App {
                     });
                 }
             });
+            // Closed during a download, the window stays the download's: what
+            // waits shows once the download has ended.
             w.window().on_close_requested(|| {
                 with_app(|app| app.show_next_update());
                 slint::CloseRequestResponse::HideWindow
@@ -3456,7 +3477,7 @@ impl App {
             .update_window
             .borrow()
             .as_ref()
-            .is_some_and(|w| w.window().is_visible());
+            .is_some_and(|w| w.window().is_visible() || w.get_working());
         let held = matches!(shown, UpdateShown::Offer(_)) && self.jobs_running();
         if window_busy || held {
             self.update_queue.borrow_mut().push_back(shown);
@@ -3481,7 +3502,7 @@ impl App {
             .update_window
             .borrow()
             .as_ref()
-            .is_some_and(|w| w.window().is_visible())
+            .is_some_and(|w| w.window().is_visible() || w.get_working())
         {
             return;
         }
@@ -3585,6 +3606,8 @@ impl App {
     fn installed(&self, end: updater::Install) {
         self.update_busy.set(false);
         self.update_installing.set(false);
+        // A manual check asked for during the download has had its answer.
+        self.update_manual_pending.set(false);
         let Some(w) = self
             .update_window
             .borrow()
@@ -3609,6 +3632,7 @@ impl App {
                 let _ = w.hide();
                 self.close_previews();
                 let _ = slint::quit_event_loop();
+                return;
             }
             updater::Install::Busy(programs) => {
                 w.set_status(m.invoke_update_busy(programs.join(", ").into()));
@@ -3623,6 +3647,8 @@ impl App {
                 w.set_status(m.invoke_update_failed(reason.into()));
             }
         }
+        // Closed during the download, it comes back with how it ended.
+        let _ = w.show();
     }
 
     /// The language's font and the chosen appearance, for a window opened
