@@ -315,6 +315,7 @@ pub fn font_family(language: &str) -> &'static str {
     match language {
         "zh_CN" => "Microsoft YaHei UI",
         "hi" => "Nirmala UI",
+        "ko" => "Malgun Gothic",
         _ => "Segoe UI",
     }
 }

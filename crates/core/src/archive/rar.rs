@@ -1153,10 +1153,28 @@ fn getv(b: &[u8], p: &mut usize) -> u64 {
 }
 
 /// Where a RAR 5 main header's locator record puts the quick open record,
-/// counted from the main header, read from its extra area as UnRAR's
-/// `ProcessExtra50` reads it, so both find the same one.
+/// counted from the main header.
 fn quick_open_offset(extra: &[u8]) -> Option<u64> {
-    let mut found = None;
+    let quick_open = |(kind, _, offset)| (kind == QUICK_OPEN).then_some(offset);
+    locator_offsets(extra)
+        .into_iter()
+        .rev()
+        .find_map(quick_open)
+}
+
+/// The flags of a locator record that say which offsets it holds, in order.
+const QUICK_OPEN: u64 = 1;
+const RECOVERY: u64 = 2;
+
+/// The archive flag of a RAR 5 main header that says the volume has a
+/// recovery record.
+const HAS_RECOVERY: u64 = 8;
+
+/// The offsets other than 0 in the locator records of a RAR 5 main header's
+/// extra area, each with its flag and the bytes it takes there. Read as
+/// UnRAR's `ProcessExtra50` reads them, so both find the same ones.
+fn locator_offsets(extra: &[u8]) -> Vec<(u64, std::ops::Range<usize>, u64)> {
+    let mut found = Vec::new();
     let mut p = 0;
     while extra.len() - p >= 2 {
         let size = getv(extra, &mut p) as i64;
@@ -1171,10 +1189,13 @@ fn quick_open_offset(extra: &[u8]) -> Option<u64> {
         }
         if kind == 1 {
             let flags = getv(extra, &mut p);
-            if flags & 1 != 0 {
-                let offset = getv(extra, &mut p);
-                if offset != 0 {
-                    found = Some(offset);
+            for flag in [QUICK_OPEN, RECOVERY] {
+                if flags & flag != 0 {
+                    let from = p;
+                    let offset = getv(extra, &mut p);
+                    if offset != 0 {
+                        found.push((flag, from..p, offset));
+                    }
                 }
             }
         }
@@ -1761,15 +1782,20 @@ fn decode_name(raw: &[u8]) -> String {
     String::from_utf16_lossy(&out)
 }
 
+/// What restore writes over bytes of the archive, and where.
+type Patches = Vec<(u64, Vec<u8>)>;
+
 /// What ends a restored set: an end of archive header, in the format of the
 /// volume `keep` falls in, saying no volume follows. Everything below `keep`
-/// is untouched files with their headers.
+/// is untouched files with their headers, but for the main header of a RAR 5
+/// volume that points at records the extraction cut off: the patches returned
+/// with the end header clear those offsets, see [`clear_locator`].
 ///
 /// A volume made with "Encrypt file names" gets its end header encrypted
 /// the way every other header of it is, so it needs `password`, which the
 /// caller has already proven by reading the headers with it. It is only
 /// used here, and never written anywhere.
-pub fn closing(storage: &Storage, keep: u64, password: Option<&str>) -> Result<Vec<u8>> {
+pub fn closing(storage: &Storage, keep: u64, password: Option<&str>) -> Result<(Vec<u8>, Patches)> {
     let part = storage
         .parts()
         .iter()
@@ -1799,36 +1825,99 @@ pub fn closing(storage: &Storage, keep: u64, password: Option<&str>) -> Result<V
         let body = [3u8, 5, 0, 0];
         let mut out = crc32fast::hash(&body).to_le_bytes().to_vec();
         out.extend(body);
-        let Some(password) = password else {
-            return Ok(out);
-        };
         let mut vol = Volume {
             r: &mut r,
             start: part.start,
             len: part.len,
             live: (keep - part.start).min(part.len),
         };
+        let Some(password) = password else {
+            return Ok((out, clear_locator(&mut vol, 8, None)?));
+        };
         let (salt, count) = archive_key5(&mut vol, password)?;
         let key = crypt::key5(&rar_password(password), &salt, count);
         let iv: [u8; 16] = random()?;
         out.resize(crypt::BLOCK as usize, 0);
         crypt::encrypt5(&key, &iv, &mut out);
-        Ok([&iv[..], &out].concat())
+        // The main header comes right after the archive encryption header.
+        let main = read5(&mut vol, 8, None)?.2;
+        let patches = clear_locator(&mut vol, main, Some(&key))?;
+        Ok(([&iv[..], &out].concat(), patches))
     } else if sig.starts_with(SIG4) {
         let mut b = vec![0, 0, 0x7B, 0x00, 0x40, 7, 0];
         let crc = (crc32fast::hash(&b[2..]) & 0xFFFF) as u16;
         b[..2].copy_from_slice(&crc.to_le_bytes());
         let Some(password) = password else {
-            return Ok(b);
+            return Ok((b, Vec::new()));
         };
         let salt: [u8; 8] = random()?;
         let (key, iv) = crypt::key4(&utf16_raw(password), &salt);
         b.resize(crypt::BLOCK as usize, 0);
         crypt::encrypt4(&key, &iv, &mut b);
-        Ok([&salt[..], &b].concat())
+        Ok(([&salt[..], &b].concat(), Vec::new()))
     } else {
         bail!("{} is not a RAR volume", part.path.display())
     }
+}
+
+/// A RAR 5 main header can say where the volume's quick open and recovery
+/// records are, which lie behind its files and are cut off before them.
+/// UnRAR follows the offset of a quick open record that is gone and reports
+/// "Unexpected end of archive", although every file is there. This is the
+/// patch that writes 0, no record, over each offset past the end of what is
+/// left, in as many bytes as it had, so that no header moves. A volume cut
+/// anywhere has lost its recovery record, so the flag that says it has one
+/// is cleared too. `pos` is where the main header is, and `key` its key if
+/// it is encrypted.
+fn clear_locator(vol: &mut Volume, pos: u64, key: Option<&[u8; 32]>) -> Result<Patches> {
+    let (mut block, at, _) = read5(vol, pos, key)?;
+    let mut p = at;
+    if vint(&block, &mut p)? != 1 {
+        return Ok(Vec::new());
+    }
+    let flags = vint(&block, &mut p)?;
+    let extra = match flags & 1 {
+        0 => 0,
+        _ => vint(&block, &mut p)?,
+    };
+    if flags & 2 != 0 {
+        vint(&block, &mut p)?;
+    }
+    let archive_flags_at = p;
+    let archive_flags = vint(&block, &mut p)?;
+    let extra_at = usize::try_from(extra)
+        .ok()
+        .and_then(|e| block.len().checked_sub(e))
+        .filter(|&e| e >= p)
+        .ok_or_else(|| anyhow!("a header's extra area is larger than the header"))?;
+    let stale: Vec<_> = locator_offsets(&block[extra_at..])
+        .into_iter()
+        .filter(|(_, _, offset)| pos.saturating_add(*offset) >= vol.live)
+        .collect();
+    let no_recovery = archive_flags & HAS_RECOVERY != 0 && vol.live < vol.len;
+    if stale.is_empty() && !no_recovery {
+        return Ok(Vec::new());
+    }
+    if no_recovery {
+        // The flag is in the lowest seven bits, so in the number's lowest
+        // byte, which stays as long as it was.
+        block[archive_flags_at] &= !(HAS_RECOVERY as u8);
+    }
+    for (_, bytes, _) in stale {
+        let field = &mut block[extra_at + bytes.start..extra_at + bytes.end];
+        let last = field.len() - 1;
+        field[..last].fill(0x80);
+        field[last] = 0;
+    }
+    let mut out = crc32fast::hash(&block).to_le_bytes().to_vec();
+    out.extend(block);
+    if let Some(key) = key {
+        let iv: [u8; 16] = random()?;
+        out.resize(out.len().next_multiple_of(crypt::BLOCK as usize), 0);
+        crypt::encrypt5(key, &iv, &mut out);
+        out = [&iv[..], &out].concat();
+    }
+    Ok(vec![(vol.start + pos, out)])
 }
 
 /// The salt and iteration count of the header key in the archive encryption

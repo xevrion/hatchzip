@@ -295,6 +295,7 @@ fn in_place_rar_crashes(set: Fixture) {
             copy_volume_back(&selected(relocated, set)[0]);
             assert_success(run_child(root, relocated, set, "restore"));
             assert!(selected(relocated, set)[0].is_file());
+            assert_others_read(root, relocated, set);
             assert_success(run_child(root, relocated, set, "read-restored"));
             let remaining = files(&root.join("remaining"));
             assert!(completed.keys().all(|name| !remaining.contains_key(name)));
@@ -382,6 +383,42 @@ fn in_place_rar_crashes(set: Fixture) {
             }
         }
         assert!(!paths.exists() && !paths.tail.exists() && !paths.folders.exists());
+    }
+}
+
+/// `unrar t` and `7z t` on what a restore left find nothing to report, once
+/// the volumes are in one folder, where those programs look for them.
+fn assert_others_read(root: &Path, relocated: &Path, set: Fixture) {
+    let together = tempfile::tempdir().unwrap();
+    let chosen = selected(relocated, set);
+    let beside = fs::read_dir(root.join("source")).unwrap();
+    let volumes = beside
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| !path.to_string_lossy().contains(".hatchzip"))
+        .chain(chosen.into_iter().filter(|path| path.exists()));
+    let mut count = 0;
+    for path in volumes {
+        fs::copy(&path, together.path().join(path.file_name().unwrap())).unwrap();
+        count += 1;
+    }
+    assert!(count > 1, "only one volume was left");
+    for program in ["unrar", "7z"] {
+        match Command::new(program)
+            .args(["t", "-p-"])
+            .arg(together.path().join(set.first))
+            .output()
+        {
+            Ok(t) => assert_success(t),
+            // CI installs both and sets this, so neither is skipped there.
+            Err(e) => {
+                let expected = std::env::var("HATCHZIP_EXPECT_RAR_READERS");
+                assert!(
+                    expected.map_or(true, |v| v.is_empty()),
+                    "{program} was not run ({e})"
+                );
+                eprintln!("SKIPPED: {program} was not run ({e})");
+            }
+        }
     }
 }
 

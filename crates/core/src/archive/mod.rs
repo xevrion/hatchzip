@@ -1142,9 +1142,10 @@ pub fn rebuild_index(
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;
             (header, vec![(0, start)])
         }
-        // No index: the last volume left only needs its end header back.
+        // No index: the last volume left only needs its end header back, and
+        // its main header not to point at records that are gone.
         #[cfg(feature = "rar")]
-        RAR => (rar::closing(storage, keep, password)?, Vec::new()),
+        RAR => rar::closing(storage, keep, password)?,
         #[cfg(not(feature = "rar"))]
         RAR => {
             let _ = password;

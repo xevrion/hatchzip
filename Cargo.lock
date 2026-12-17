@@ -2019,10 +2019,12 @@ dependencies = [
 name = "hatchzip"
 version = "0.2.0"
 dependencies = [
+ "aes",
  "anstream",
  "anstyle",
  "anyhow",
  "bzip2",
+ "cbc",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -2034,6 +2036,7 @@ dependencies = [
  "hatchzip-core",
  "indicatif",
  "lzma-rust2 0.26.0",
+ "pbkdf2",
  "rpassword",
  "serde",
  "serde_json",

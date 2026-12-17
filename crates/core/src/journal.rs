@@ -971,6 +971,12 @@ impl HeldIdentity {
                 journal.committed_len.saturating_sub(start).min(*original)
             };
             let stable = unchanged.saturating_sub(start).min(*original);
+            // An interrupted restore may have written over the bytes the
+            // binding covers, as `read_original` allows for in the first.
+            let binding = recorded.binding.clone();
+            if let Some(undo) = &journal.restoring {
+                binding.note_overwritten(start, *original, undo);
+            }
             start += original;
             let matches = |file: &fs::File| -> io::Result<Option<String>> {
                 let id = crate::platform::file_identity(file)?;
@@ -992,7 +998,7 @@ impl HeldIdentity {
                 // One the run emptied already has nothing left to compare,
                 // and is known by its identity, as on the desktop.
                 let emptied = needed == 0 && recorded.binding.emptied(file)?;
-                if !emptied && !recorded.binding.matches(file, stable)? {
+                if !emptied && !binding.matches(file, stable)? {
                     return Ok(Some(
                         "its first bytes are not the ones the extraction began with".into(),
                     ));
@@ -1796,12 +1802,11 @@ impl Journal {
         }
         let rar = self.format == crate::archive::RAR;
         if self.selected_volumes() {
-            // A RAR restore only ever appends; the other formats patch
-            // their index in place, as they do in one folder. Their links
-            // are checked below like any journal's.
+            // A restore may patch the archive in place, as it does in one
+            // folder; the bytes it saved are checked below, and so are the
+            // links of the other formats, like any journal's.
             if self.resume.is_some()
                 || (self.keep && self.restoring.is_some())
-                || (rar && self.restoring.as_ref().is_some_and(|undo| !undo.is_empty()))
                 || (rar && !self.links.is_empty())
                 || !paths.beside_archive()
                 || !self.chosen_volumes(&paths.archive)

@@ -353,11 +353,27 @@ TeamIdentifier=ABCDE12345
     }
 
     #[test]
-    fn finds_itself_running() {
-        let exe = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let found = super::running_from(exe.parent().unwrap(), &[]);
-        assert!(found.contains(&exe), "{found:?}");
-        assert!(!super::running_from(exe.parent().unwrap(), &[std::process::id()]).contains(&exe));
+    fn finds_a_program_running_from_a_folder() {
+        // A copy of sleep in a folder of its own: the test's own folder may
+        // hold other test processes (nextest runs each test as one), so
+        // nothing there can be expected to be absent.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let sleep = dir.join("hatchzip");
+        std::fs::copy("/bin/sleep", &sleep).unwrap();
+        let mut child = std::process::Command::new(&sleep)
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        assert_eq!(
+            super::running_from(&dir, &[me]),
+            std::slice::from_ref(&sleep)
+        );
+        assert!(super::running_from(&dir, &[me, child.id()]).is_empty());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(super::running_from(&dir, &[me]).is_empty());
     }
 
     #[test]
