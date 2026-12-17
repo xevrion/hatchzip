@@ -41,6 +41,8 @@ pub enum Kind {
     Setup,
     /// The Windows Installer package, `HatchZip-x64.msi`.
     Msi,
+    /// The macOS disk image, `HatchZip-aarch64.dmg`, holding HatchZip.app.
+    Dmg,
 }
 
 impl Kind {
@@ -51,32 +53,33 @@ impl Kind {
             Some(Kind::Setup)
         } else if name.ends_with(".msi") {
             Some(Kind::Msi)
+        } else if name.ends_with(".dmg") {
+            Some(Kind::Dmg)
         } else {
             None
         }
     }
 
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "setup" => Some(Kind::Setup),
-            "msi" => Some(Kind::Msi),
-            _ => None,
-        }
+    /// Whether installing runs the download (a setup or an MSI) rather than
+    /// copying what it holds into place (a dmg).
+    pub fn runs_installer(self) -> bool {
+        matches!(self, Kind::Setup | Kind::Msi)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Setup => "setup",
             Kind::Msi => "msi",
+            Kind::Dmg => "dmg",
         }
     }
 
     /// The program to run and its arguments. Both installers run without a
     /// window or a question, write a log next to the download, and never
     /// restart Windows; both install for this user only, so no admin
-    /// prompt appears.
-    pub fn command(self, file: &Path, log: &Path) -> (PathBuf, Vec<OsString>) {
-        match self {
+    /// prompt appears. A dmg is not run; `None`.
+    pub fn command(self, file: &Path, log: &Path) -> Option<(PathBuf, Vec<OsString>)> {
+        Some(match self {
             Kind::Setup => {
                 let mut log_arg = OsString::from("/LOG=");
                 log_arg.push(log);
@@ -102,7 +105,8 @@ impl Kind {
                     log.as_os_str().to_owned(),
                 ],
             ),
-        }
+            Kind::Dmg => return None,
+        })
     }
 
     /// 3010 and 1641 are Windows Installer's "done, a restart would finish
@@ -111,6 +115,7 @@ impl Kind {
         match self {
             Kind::Setup => code == Some(0),
             Kind::Msi => matches!(code, Some(0 | 1641 | 3010)),
+            Kind::Dmg => false,
         }
     }
 }
@@ -207,8 +212,11 @@ pub fn wait_until_idle(dir: &Path, except: &[u32], timeout: Duration) -> Vec<Str
 }
 
 pub struct Apply {
+    /// The installer to run, or for a dmg the app copied out of it.
     pub file: PathBuf,
-    pub sha256: String,
+    /// The installer's SHA-256, checked again before it runs. A dmg's app
+    /// is a folder; its code signature is checked again instead.
+    pub sha256: Option<String>,
     pub kind: Kind,
     pub version: String,
     pub app_pid: u32,
@@ -233,14 +241,11 @@ pub fn apply(job: &Apply) -> Outcome {
         let _ = fs::write(&job.result, text);
     }
     if relaunch {
-        let mut app = std::process::Command::new(&job.relaunch);
-        if let Some(dir) = job.relaunch.parent() {
-            app.current_dir(dir);
-        }
-        let _ = app.spawn();
+        platform::relaunch(&job.relaunch);
     }
     if matches!(outcome, Outcome::Installed { .. }) {
         let _ = fs::remove_file(&job.file);
+        let _ = fs::remove_dir_all(&job.file);
     }
     outcome
 }
@@ -273,6 +278,15 @@ fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
             programs: still,
         };
     }
+    let Some(sha256) = job.sha256.as_deref() else {
+        // A dmg: the app copied out of it is put in place of the old one.
+        return match platform::put_in_place(job.kind, &job.file, &job.relaunch) {
+            Ok(()) => Outcome::Installed {
+                version: job.version.clone(),
+            },
+            Err(message) => failed(message),
+        };
+    };
     // The file was checked against the release key a moment ago. It is
     // opened so that nothing can write to it while it stays open, checked
     // again through that handle, and kept open until the installer is done,
@@ -284,7 +298,7 @@ fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
         Ok(read) => read,
         Err(e) => return failed(format!("could not read {}: {e}", job.file.display())),
     };
-    if crate::fetch::sha256_hex(&bytes) != job.sha256 {
+    if crate::fetch::sha256_hex(&bytes) != sha256 {
         return failed(format!(
             "{} changed after it was checked",
             job.file.display()
@@ -292,7 +306,9 @@ fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
     }
     drop(bytes);
     let log = job.file.with_extension("log");
-    let (program, args) = job.kind.command(&job.file, &log);
+    let Some((program, args)) = job.kind.command(&job.file, &log) else {
+        return failed(format!("a {} has no installer to run", job.kind.name()));
+    };
     let mut child = match std::process::Command::new(&program).args(&args).spawn() {
         Ok(child) => child,
         Err(e) => return failed(format!("could not start {}: {e}", program.display())),
@@ -337,7 +353,7 @@ mod tests {
         let file =
             Path::new(r"C:\Users\a b\AppData\Local\Temp\hatchzip-update\HatchZip-x64-setup.exe");
         let log = Path::new(r"C:\t\setup.log");
-        let (program, args) = Kind::Setup.command(file, log);
+        let (program, args) = Kind::Setup.command(file, log).unwrap();
         assert_eq!(program, file);
         assert_eq!(
             args,
@@ -349,7 +365,8 @@ mod tests {
                 r"/LOG=C:\t\setup.log"
             ]
         );
-        let (program, args) = Kind::Msi.command(Path::new("x.msi"), log);
+        let (program, args) = Kind::Msi.command(Path::new("x.msi"), log).unwrap();
+        assert!(Kind::Dmg.command(Path::new("x.dmg"), log).is_none());
         assert!(program.ends_with("msiexec.exe") || program == Path::new("msiexec"));
         assert_eq!(
             args,
@@ -383,12 +400,11 @@ mod tests {
             serde_json::to_string(&o).unwrap(),
             r#"{"status":"busy","version":"0.2.1","programs":["hatchzip.exe"]}"#
         );
-        assert_eq!(Kind::parse("msi"), Some(Kind::Msi));
         assert_eq!(Kind::of_asset("HatchZip-x64-setup.exe"), Some(Kind::Setup));
         assert_eq!(Kind::of_asset("HatchZip-x64.msi"), Some(Kind::Msi));
         assert_eq!(Kind::of_asset("HatchZip-x64-portable.zip"), None);
-        assert_eq!(Kind::of_asset("HatchZip-aarch64.dmg"), None);
-        assert_eq!(Kind::parse("dmg"), None);
+        assert_eq!(Kind::of_asset("HatchZip-aarch64.dmg"), Some(Kind::Dmg));
+        assert_eq!(Kind::of_asset("HatchZip-x86_64.AppImage"), None);
     }
 
     /// The whole second half with stand-ins: a copy of whoami.exe as the
@@ -420,7 +436,7 @@ mod tests {
         gone.wait().unwrap();
         let job = |sha256: &str| Apply {
             file: setup.clone(),
-            sha256: sha256.to_owned(),
+            sha256: Some(sha256.to_owned()),
             kind: Kind::Setup,
             version: "0.2.1".into(),
             app_pid: pid,

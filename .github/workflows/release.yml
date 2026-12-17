@@ -392,14 +392,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A signed release builds the update helper with the team ID, and it
+      # then installs only apps signed by that team (updater/README.md).
       - name: build
+        env:
+          TEAM_ID: ${{ env.MACOS_SIGNING == 'true' && vars.APPLE_TEAM_ID || '' }}
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           for arch in aarch64 x86_64; do
             cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar --target "$arch-apple-darwin"
             # The update helper, a workspace of its own (updater/README.md),
             # copied next to the others.
-            cargo build --release --locked --manifest-path updater/Cargo.toml --target "$arch-apple-darwin"
+            HATCHZIP_TEAM_ID="$TEAM_ID" cargo build --release --locked --manifest-path updater/Cargo.toml --target "$arch-apple-darwin"
             cp "updater/target/$arch-apple-darwin/release/hatchzip-updater" "target/$arch-apple-darwin/release/"
           done
           file target/x86_64-apple-darwin/release/hatchzip | grep -q x86_64
