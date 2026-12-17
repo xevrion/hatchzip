@@ -108,7 +108,12 @@ pub(crate) const INSIDE_POINT_VERSION: u32 = 17;
 /// while the point is in force. 0.2.0 reads version 16, and would take such
 /// a point for a block or frame header; it refuses 18 as newer.
 pub(crate) const LEAVE_INSIDE_VERSION: u32 = 18;
-const READABLE: [u32; 17] = [
+/// A run where an explicit `--name-encoding` decoded unflagged non-ASCII ZIP
+/// names whose bytes were valid UTF-8 writes version 19, whatever else it
+/// does. Builds before it would ignore `names_explicit` and leave those names
+/// as UTF-8 on resume, splitting the output across two paths.
+const EXPLICIT_NAMES_VERSION: u32 = 19;
+const READABLE: [u32; 18] = [
     2,
     3,
     4,
@@ -126,6 +131,7 @@ const READABLE: [u32; 17] = [
     LEAVE_ARCHIVE_VERSION,
     INSIDE_POINT_VERSION,
     LEAVE_INSIDE_VERSION,
+    EXPLICIT_NAMES_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -345,10 +351,15 @@ pub struct Journal {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub damaged: Vec<DamagedEntry>,
     /// What a ZIP's names that are not UTF-8 are read as, when that is not
-    /// CP437. Every run of the extraction reads them so; see
-    /// [`NAMES_VERSION`].
+    /// CP437 (or when [`Self::names_explicit`] is set). Every run of the
+    /// extraction reads them so; see [`NAMES_VERSION`] and
+    /// [`EXPLICIT_NAMES_VERSION`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<NameEncoding>,
+    /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII ZIP
+    /// names whose bytes were valid UTF-8; see [`EXPLICIT_NAMES_VERSION`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_explicit: bool,
     /// For an archive handed over open, the file a resume, restore or
     /// finish works on, once [`HeldIdentity::check`] said it is the one
     /// this journal was written for. Nothing is then opened by name.
@@ -1117,6 +1128,8 @@ pub struct Plan {
     /// What the archive's names that are not UTF-8 were read as, if it
     /// has any.
     pub names: Option<NameEncoding>,
+    /// See [`Journal::names_explicit`].
+    pub names_explicit: bool,
     /// See [`Journal::leave_archive`].
     pub leave_archive: bool,
     /// See [`Journal::renamed`].
@@ -1125,11 +1138,15 @@ pub struct Plan {
     pub made: Vec<PathBuf>,
 }
 
-/// Whether reading names as `names` needs [`NAMES_VERSION`]: CP437 is
-/// what builds before it read them as, and nothing is what they read for
-/// an archive whose names are all UTF-8.
-fn names_to_record(names: Option<NameEncoding>) -> Option<NameEncoding> {
-    names.filter(|&n| n != NameEncoding::Cp437)
+/// Whether reading names as `names` needs [`NAMES_VERSION`] or
+/// [`EXPLICIT_NAMES_VERSION`]: CP437 is what builds before it read them as
+/// unless an explicit `--name-encoding` also decoded valid-UTF-8 bytes.
+fn names_to_record(names: Option<NameEncoding>, explicit: bool) -> Option<NameEncoding> {
+    if explicit {
+        names
+    } else {
+        names.filter(|&n| n != NameEncoding::Cp437)
+    }
 }
 
 fn version_for(
@@ -1343,7 +1360,8 @@ impl Journal {
 
     pub fn create(paths: &Paths, storage: &Storage, plan: Plan) -> Result<Self> {
         let parts = storage.record();
-        let names = names_to_record(plan.names);
+        let names = names_to_record(plan.names, plan.names_explicit);
+        let names_explicit = plan.names_explicit && names.is_some();
         // A kept archive is never emptied and a pack's restore deletes its
         // own. A front end that deletes the archive holds one file, so a set
         // of volumes is never left to it.
@@ -1388,6 +1406,8 @@ impl Journal {
             } else {
                 SELECTED_IN_PLACE_VERSION
             }
+        } else if names_explicit {
+            EXPLICIT_NAMES_VERSION
         } else if names.is_some() {
             NAMES_VERSION
         } else {
@@ -1437,6 +1457,7 @@ impl Journal {
             skip_damaged: false,
             damaged: Vec::new(),
             names,
+            names_explicit,
             held: None,
             held_run: paths.identity.is_some(),
             leave_archive: plan.leave_archive,
@@ -1551,7 +1572,9 @@ impl Journal {
         // Written whatever else the run does, like the shared version, so
         // the version says nothing about the rest; the fields do.
         let names = version == NAMES_VERSION;
-        let later = folders || selects || skips || shares || selected_volumes || names;
+        let explicit_names = version == EXPLICIT_NAMES_VERSION;
+        let any_names = names || explicit_names;
+        let later = folders || selects || skips || shares || selected_volumes || any_names;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
         let inside = |p: &PathBuf| {
             p.components().next().is_some()
@@ -1561,20 +1584,21 @@ impl Journal {
             && !skips
             && !shares
             && !selected_volumes
-            && !names
+            && !any_names
             && journal.folders.is_some() != folders)
-            || (!names && journal.shared != shares)
+            || (!any_names && journal.shared != shares)
             || (journal.shared && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
-            || (!skips && !selected_volumes && !names && journal.only.is_some() != selects)
+            || (!skips && !selected_volumes && !any_names && journal.only.is_some() != selects)
             || ((journal.only.is_some() || selects || version == SELECTED_KEEP_VERSION) && !journal.keep)
             || (version == SELECTED_IN_PLACE_VERSION && journal.keep)
-            || (!names && journal.skip_damaged != skips)
+            || (!any_names && journal.skip_damaged != skips)
             || (journal.skip_damaged && journal.replace.is_some())
             || (!journal.skip_damaged && !journal.damaged.is_empty())
-            || journal.names.is_some() != names
-            || journal.names == Some(NameEncoding::Cp437)
-            || (names && !matches!(journal.format.as_str(), "zip" | crate::archive::SPLIT_ZIP))
+            || journal.names.is_some() != any_names
+            || journal.names_explicit != explicit_names
+            || (journal.names == Some(NameEncoding::Cp437) && !explicit_names)
+            || (any_names && !matches!(journal.format.as_str(), "zip" | crate::archive::SPLIT_ZIP))
             || !journal
                 .damaged
                 .iter()
@@ -1740,6 +1764,9 @@ impl Journal {
     /// The version a journal with these fields is written as, for any but
     /// selected volumes.
     fn version_now(&self) -> u32 {
+        if self.names_explicit {
+            return EXPLICIT_NAMES_VERSION;
+        }
         if self.names.is_some() {
             return NAMES_VERSION;
         }
@@ -2640,7 +2667,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, LEAVE_INSIDE_VERSION + 1))
+        let err = Journal::load(&write(&dir, EXPLICIT_NAMES_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
@@ -2650,6 +2677,7 @@ mod tests {
             SEVENZ_POINT_VERSION,
             INSIDE_POINT_VERSION,
             LEAVE_INSIDE_VERSION,
+            EXPLICIT_NAMES_VERSION,
         ] {
             let err = Journal::load(&write(&dir, version)).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");

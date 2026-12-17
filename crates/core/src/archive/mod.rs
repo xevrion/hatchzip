@@ -765,6 +765,10 @@ pub trait Format: Send + Sync {
         None
     }
 
+    fn names_explicit(&self) -> bool {
+        false
+    }
+
     /// For a unit that is a solid block: whether its compressed data has
     /// places decoding could restart at, for `check` to report. Read only,
     /// and nothing the extraction depends on: a block is still freed only
@@ -935,6 +939,20 @@ pub fn open(
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
     password: Option<&str>,
     names: Option<names::NameEncoding>,
+) -> Result<Opened> {
+    open_with_names(
+        storage,
+        resume,
+        password,
+        names::NameMode::from_explicit(names),
+    )
+}
+
+pub(crate) fn open_with_names(
+    storage: &Arc<Storage>,
+    resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
+    password: Option<&str>,
+    names: names::NameMode,
 ) -> Result<Opened> {
     let fresh = resume.is_none();
     let (name, tail, point) = match resume {
