@@ -1071,3 +1071,60 @@ msgstr "Esa contraseña es demasiado larga para guardarla."
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "No se pudo abrir el almacén de contraseñas del sistema. En Linux, las contraseñas guardadas necesitan un Secret Service como GNOME Keyring o KWallet."
+
+msgid "Check for updates automatically?"
+msgstr "¿Buscar actualizaciones automáticamente?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Una vez al día, un programa aparte, hatchzip-updater, descarga un archivo firmado de GitHub para ver si hay una versión más reciente. No se envía nada sobre ti ni sobre tus archivos. Si la hay, HatchZip pregunta antes de instalarla. Puedes cambiarlo en Ajustes."
+
+msgid "Don't check"
+msgstr "No buscar"
+
+msgid "Check automatically"
+msgstr "Buscar automáticamente"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} está disponible"
+
+msgid "Skip this version"
+msgstr "Omitir esta versión"
+
+msgid "Later"
+msgstr "Más tarde"
+
+msgid "Update now"
+msgstr "Actualizar ahora"
+
+msgid "Download"
+msgstr "Descargar"
+
+msgid "Downloading the update: {}%"
+msgstr "Descargando la actualización: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Cierra primero las otras ventanas y programas de HatchZip y vuelve a intentarlo: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Hay una extracción o un empaquetado en curso. Actualiza cuando termine."
+
+msgid "The update could not be installed: {}"
+msgstr "No se pudo instalar la actualización: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip está actualizado"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "La actualización a HatchZip {} no terminó"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "El instalador seguía en ejecución. Si HatchZip no se abre solo, vuelve a iniciarlo cuando termine el instalador."
+
+msgid "Could not check for updates: {}"
+msgstr "No se pudo buscar actualizaciones: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Una vez al día, el programa aparte hatchzip-updater descarga un archivo firmado de GitHub. No se envía nada sobre ti. Una actualización solo se instala cuando pulsas Actualizar ahora."
+
+msgid "Check for updates automatically"
+msgstr "Buscar actualizaciones automáticamente"

@@ -206,6 +206,8 @@ winget and Chocolatey install the same setup as a manual install. The app recogn
 
 After an update, the first start shows a short **What's new** window with the main changes of the new version, from the release notes built into the app, and a button for the full release notes. It does not appear on a first install. When the version running is 60 days old or more, the start screen shows one line saying how old it is, with **Check for updates**, at most once every 14 days. Installs from the Microsoft Store, Flatpak and Snap update themselves and never show it. Both are worked out from the version and the date of the source built into the app; nothing is fetched. Settings > General turns each off.
 
+**Automatic update checks** are off unless you turn them on. The setup, the MSI, the portable zip, the dmg and the AppImage come with a small separate program, `hatchzip-updater`; on its first start the desktop app asks once whether to check for updates automatically, and Settings > General changes the answer. When on, the helper downloads one file from GitHub at most once a day, never while an extraction or a pack runs, signed with HatchZip's release key, and the app shows **HatchZip X is available** with the release notes as plain text and **Update now**, **Later** and **Skip this version**. On Windows, **Update now** downloads the setup or the MSI for the install, checks its signature, waits for the app to quit and for no other HatchZip program to run (so an extraction is never interrupted), installs it silently and opens the app again; the portable zip, the dmg and the AppImage open the download for now. Installs from a store or a package manager leave updates to it, and the app shows none of this. With checks on, the 60-day reminder is not shown. [updater/README.md](updater/README.md) lists exactly what the helper sends and checks.
+
 ### With Cargo
 
 ```sh
@@ -861,7 +863,7 @@ What it cannot protect against: if the download itself is damaged, the files bef
 
 ### Antivirus warnings
 
-HatchZip does not connect to the network. It has no networking code and no networking library, and CI fails if an HTTP, TLS or socket crate enters the dependency tree ([deny.toml](deny.toml)). It collects nothing and sends nothing.
+HatchZip does not connect to the network to extract, pack or restore. The engine, the `hatchzip` command and the desktop app have no networking code and no networking library, and CI fails if an HTTP, TLS or socket crate enters their dependency tree ([deny.toml](deny.toml)). The one exception is opt-in: with **Check for updates automatically** on, a separate program, `hatchzip-updater`, fetches one signed file from GitHub once a day, and the installer when you click **Update now**. Both are plain HTTPS requests with no ID, no cookie and no query string. HatchZip collects nothing and sends nothing about you.
 
 The Windows release files are not code-signed yet, and some antivirus engines that score files by machine learning or behaviour flag new, unsigned programs. From 0.1.12 the macOS downloads are signed with a Developer ID and notarized by Apple. On VirusTotal, the v0.1.3 Windows setup is flagged by 4 of 70 engines, all heuristic or machine-learning scores; Microsoft Defender reports it clean. What sandboxes list is what any installer does: it writes program files, adds the right-click menu and "Open with" entries, and runs Inno Setup's helper process. Windows code signing is planned through the [SignPath Foundation](https://hatchzip.dev/code-signing.html).
 

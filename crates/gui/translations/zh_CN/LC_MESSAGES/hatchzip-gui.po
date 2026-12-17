@@ -1045,3 +1045,60 @@ msgstr "该密码太长，无法保存。"
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "无法打开系统的密码存储。在 Linux 上，已保存的密码需要 GNOME Keyring 或 KWallet 等 Secret Service。"
+
+msgid "Check for updates automatically?"
+msgstr "自动检查更新？"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "每天一次，独立程序 hatchzip-updater 会从 GitHub 下载一个已签名的文件，查看是否有新版本。不会发送任何关于你或你的文件的信息。如有新版本，HatchZip 会在安装前询问你。你可以在设置中更改此项。"
+
+msgid "Don't check"
+msgstr "不检查"
+
+msgid "Check automatically"
+msgstr "自动检查"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} 已发布"
+
+msgid "Skip this version"
+msgstr "跳过此版本"
+
+msgid "Later"
+msgstr "稍后"
+
+msgid "Update now"
+msgstr "立即更新"
+
+msgid "Download"
+msgstr "下载"
+
+msgid "Downloading the update: {}%"
+msgstr "正在下载更新：{}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "请先关闭其他 HatchZip 窗口和程序，然后重试：{}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "正在进行解压或打包。完成后再更新。"
+
+msgid "The update could not be installed: {}"
+msgstr "无法安装更新：{}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip 已是最新版本"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "更新到 HatchZip {} 未完成"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "安装程序仍在运行。如果 HatchZip 没有自动打开，请在安装程序完成后重新启动它。"
+
+msgid "Could not check for updates: {}"
+msgstr "无法检查更新：{}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "每天一次，独立程序 hatchzip-updater 会从 GitHub 下载一个已签名的文件。不会发送任何关于你的信息。只有在你点击“立即更新”时才会安装更新。"
+
+msgid "Check for updates automatically"
+msgstr "自动检查更新"

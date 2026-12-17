@@ -269,6 +269,9 @@ export component SettingsWindow inherits Window {
     in-out property <bool> old-version-reminder: true;
     // Off where the install updates itself, as from the Microsoft Store.
     in property <bool> old-version-available: true;
+    // The update helper ships with this install.
+    in property <bool> updates-available: false;
+    in-out property <bool> check-updates: false;
 
     in-out property <bool> remove-archive: true;
     in-out property <bool> verify-first;
@@ -314,6 +317,7 @@ export component SettingsWindow inherits Window {
     callback support-line-toggled();
     callback whats-new-toggled();
     callback old-version-reminder-toggled();
+    callback check-updates-toggled();
     callback remove-archive-toggled();
     callback verify-first-toggled();
     callback keep-free-edited(string);
@@ -547,7 +551,18 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        if root.old-version-available: Field {
+                        if root.updates-available: Field {
+                            note: @tr("Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now.");
+                            SwitchRow {
+                                text: @tr("Check for updates automatically");
+                                checked <=> root.check-updates;
+                                toggled => {
+                                    root.check-updates-toggled();
+                                }
+                            }
+                        }
+                        // Checking online makes the reminder redundant.
+                        if root.old-version-available && !(root.updates-available && root.check-updates): Field {
                             note: @tr("One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online.");
                             SwitchRow {
                                 text: @tr("Remind me when this version is old");

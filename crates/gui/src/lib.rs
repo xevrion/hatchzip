@@ -26,6 +26,7 @@ pub mod shell;
 mod task;
 pub mod task_window;
 mod text;
+pub mod updater;
 pub mod updates;
 mod work;
 

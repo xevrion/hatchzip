@@ -168,6 +168,33 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub old_version_shown: Option<u64>,
+    /// Check once a day for a newer version, through the separate update
+    /// helper. `None` until the app has asked, which it does once; off
+    /// unless the person says yes.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub check_updates: Option<bool>,
+    /// When the last check succeeded, in Unix seconds. A record.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub update_checked: Option<u64>,
+    /// The newest update feed accepted, as its `published` time, passed
+    /// back to the helper so an older feed is refused. A record.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub update_seen: Option<u64>,
+    /// The version "Skip this version" was pressed for. A record.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub skipped_version: Option<String>,
     /// Try the saved passwords, kept in the system's password store and
     /// never here, before asking for one. Off until the person turns it on.
     #[serde(deserialize_with = "or_default")]
@@ -217,6 +244,10 @@ impl Default for Settings {
             old_version_reminder: true,
             last_version: None,
             old_version_shown: None,
+            check_updates: None,
+            update_checked: None,
+            update_seen: None,
+            skipped_version: None,
             saved_passwords: false,
         }
     }
@@ -435,6 +466,10 @@ mod tests {
             old_version_reminder: false,
             last_version: Some("0.2.0".into()),
             old_version_shown: Some(1_800_000_000),
+            check_updates: Some(true),
+            update_checked: Some(1_800_000_100),
+            update_seen: Some(1_799_000_000),
+            skipped_version: Some("0.2.1".into()),
             saved_passwords: true,
         };
         s.save_to(&Settings::default(), &path).unwrap();
@@ -769,5 +804,7 @@ mod tests {
         assert!(old.whats_new && old.old_version_reminder);
         assert_eq!(old.last_version, None);
         assert_eq!(old.old_version_shown, None);
+        // Update checks stay off until the app has asked.
+        assert_eq!(old.check_updates, None);
     }
 }

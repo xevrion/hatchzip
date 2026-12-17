@@ -1071,3 +1071,60 @@ msgstr "यह पासवर्ड सहेजने के लिए बह�
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "सिस्टम का पासवर्ड स्टोर खोला नहीं जा सका। Linux पर, सहेजे गए पासवर्ड के लिए GNOME Keyring या KWallet जैसी Secret Service चाहिए।"
+
+msgid "Check for updates automatically?"
+msgstr "क्या अपडेट अपने आप देखे जाएँ?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "दिन में एक बार, एक अलग प्रोग्राम, hatchzip-updater, GitHub से एक हस्ताक्षरित फ़ाइल डाउनलोड करके देखता है कि नया संस्करण है या नहीं। आपके या आपकी फ़ाइलों के बारे में कुछ नहीं भेजा जाता। नया संस्करण होने पर HatchZip उसे इंस्टॉल करने से पहले पूछता है। आप इसे सेटिंग्स में बदल सकते हैं।"
+
+msgid "Don't check"
+msgstr "न देखें"
+
+msgid "Check automatically"
+msgstr "अपने आप देखें"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} उपलब्ध है"
+
+msgid "Skip this version"
+msgstr "यह संस्करण छोड़ें"
+
+msgid "Later"
+msgstr "बाद में"
+
+msgid "Update now"
+msgstr "अभी अपडेट करें"
+
+msgid "Download"
+msgstr "डाउनलोड करें"
+
+msgid "Downloading the update: {}%"
+msgstr "अपडेट डाउनलोड हो रहा है: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "पहले HatchZip की बाकी विंडो और प्रोग्राम बंद करें, फिर दोबारा कोशिश करें: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "एक निकालना या पैक चल रहा है। उसके पूरा होने के बाद अपडेट करें।"
+
+msgid "The update could not be installed: {}"
+msgstr "अपडेट इंस्टॉल नहीं हो सका: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip अद्यतन है"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "HatchZip {} का अपडेट पूरा नहीं हुआ"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "इंस्टॉलर अभी भी चल रहा था। अगर HatchZip अपने आप नहीं खुलता, तो इंस्टॉलर पूरा होने के बाद उसे फिर से शुरू करें।"
+
+msgid "Could not check for updates: {}"
+msgstr "अपडेट नहीं देखे जा सके: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "दिन में एक बार, अलग प्रोग्राम hatchzip-updater GitHub से एक हस्ताक्षरित फ़ाइल डाउनलोड करता है। आपके बारे में कुछ नहीं भेजा जाता। अपडेट तभी इंस्टॉल होता है जब आप अभी अपडेट करें पर क्लिक करते हैं।"
+
+msgid "Check for updates automatically"
+msgstr "अपडेट अपने आप देखें"

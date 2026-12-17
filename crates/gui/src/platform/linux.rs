@@ -333,6 +333,9 @@ fn uri_list(paths: impl IntoIterator<Item = PathBuf>) -> Vec<u8> {
 /// their own D-Bus interface. The end of a run still marks the window urgent.
 pub fn show_progress(_window: &slint::Window, _shown: crate::progress::Indicator) {}
 
+/// Only Windows opens a console window for a program the app starts.
+pub fn hide_console(_command: &mut std::process::Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

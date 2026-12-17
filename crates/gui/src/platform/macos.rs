@@ -488,6 +488,9 @@ pub fn show_progress(_window: &slint::Window, shown: crate::progress::Indicator)
         .setBadgeLabel(label.as_deref());
 }
 
+/// Only Windows opens a console window for a program the app starts.
+pub fn hide_console(_command: &mut std::process::Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

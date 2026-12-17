@@ -1071,3 +1071,60 @@ msgstr "Lösenordet är för långt för att sparas."
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "Systemets lösenordslager kunde inte öppnas. På Linux kräver sparade lösenord en Secret Service som GNOME Keyring eller KWallet."
+
+msgid "Check for updates automatically?"
+msgstr "Söka efter uppdateringar automatiskt?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "En gång om dagen hämtar ett separat program, hatchzip-updater, en signerad fil från GitHub för att se om det finns en nyare version. Inget om dig eller dina filer skickas. Om det finns en frågar HatchZip innan den installeras. Du kan ändra det i Inställningar."
+
+msgid "Don't check"
+msgstr "Sök inte"
+
+msgid "Check automatically"
+msgstr "Sök automatiskt"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} finns"
+
+msgid "Skip this version"
+msgstr "Hoppa över den här versionen"
+
+msgid "Later"
+msgstr "Senare"
+
+msgid "Update now"
+msgstr "Uppdatera nu"
+
+msgid "Download"
+msgstr "Hämta"
+
+msgid "Downloading the update: {}%"
+msgstr "Hämtar uppdateringen: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Stäng HatchZips andra fönster och program först och försök sedan igen: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "En uppackning eller packning pågår. Uppdatera när den är klar."
+
+msgid "The update could not be installed: {}"
+msgstr "Uppdateringen kunde inte installeras: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip är uppdaterat"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "Uppdateringen till HatchZip {} slutfördes inte"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "Installationsprogrammet körde fortfarande. Om HatchZip inte öppnas av sig självt, starta det igen när installationen är klar."
+
+msgid "Could not check for updates: {}"
+msgstr "Det gick inte att söka efter uppdateringar: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "En gång om dagen hämtar det separata programmet hatchzip-updater en signerad fil från GitHub. Inget om dig skickas. En uppdatering installeras bara när du klickar på Uppdatera nu."
+
+msgid "Check for updates automatically"
+msgstr "Sök efter uppdateringar automatiskt"
