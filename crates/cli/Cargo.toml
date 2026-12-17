@@ -75,9 +75,13 @@ pkg-fmt = "zip"
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
+# Decrypt the encrypted RAR 5 main header the restore tests check; already
+# in the tree through core, like `cbc` and `pbkdf2`.
+aes = "0.9.3"
 # Writes the small .tar.bz2 archives the empty-archive tests need; already in
 # the tree through core.
 bzip2 = "0.6.1"
+cbc = "0.2.1"
 # Writes the .tar.gz test archives and the RAR 4 volumes; already in the tree.
 crc32fast = "1.5.3"
 # Writes ZIP entry names in the code pages core reads them in.
@@ -94,6 +98,7 @@ lzma-rust2 = { version = "0.26.0", default-features = false, features = [
     "encoder",
     "xz",
 ] }
+pbkdf2 = "0.13.0"
 # `zstd` is for the Zstandard blocks the codec tests write; core already
 # builds the decoder.
 sevenz-rust2 = { version = "=0.27.0", default-features = false, features = ["compress", "zstd"] }

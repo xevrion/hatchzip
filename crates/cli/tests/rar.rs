@@ -20,6 +20,11 @@
 //!   small:  rar a -r -idq -ma5 -m3 -v4k -hpsecret <fixtures>/rar5-hp-set/set.rar game
 //!   small:  rar a -r -idq -ma4 -m3 -v4k -hpsecret <fixtures>/rar4-hp-set/set.rar game
 //!
+//! `rar5-hp-extras` is the small tree archived with RAR 7.23 for Android:
+//! RAR 5, normal compression, password `hi123` with encrypted file names
+//! and a 5% recovery record. RAR added the quick open record by itself,
+//! so the encrypted main header's locator holds both offsets.
+//!
 //! `README` in the small tree is the archive comment, not part of it. The
 //! `-hp-long` fixtures hold one file, `hello.txt` ("hello\n"), made with
 //! `rar a -idq -ma4 -m3 "-hp$LONG_PW"` and the same with `-ma5`.
@@ -2429,7 +2434,7 @@ fn restore_with_the_password_closes_encrypted_file_names() {
             // the others, so nothing can be read without the password.
             let listed = hatchzip(&["list", a], &[]);
             assert_eq!(listed.status.code(), Some(5), "{set}: {}", stderr(&listed));
-            assert_others_read(&archive, set);
+            assert_others_read(&archive, set, PW);
             assert_ok(&extract_with(&archive, &out, Some(PW)));
             assert_tree(&out, &small());
             assert_consumed(&archive);
@@ -2439,10 +2444,10 @@ fn restore_with_the_password_closes_encrypted_file_names() {
 
 /// `unrar t` and `7z t` on a restored archive find nothing to report. Only
 /// UnRAR follows the main header's offset to the quick open record.
-fn assert_others_read(archive: &Path, set: &str) {
+fn assert_others_read(archive: &Path, set: &str, pw: &str) {
     for program in ["unrar", "7z"] {
         match std::process::Command::new(program)
-            .args(["t", &format!("-p{PW}")])
+            .args(["t", &format!("-p{pw}")])
             .arg(archive)
             .output()
         {
@@ -2475,19 +2480,21 @@ struct Main5 {
     offsets: Vec<(std::ops::Range<usize>, u64)>,
 }
 
-fn main5(b: &[u8]) -> Main5 {
-    fn number(b: &[u8], at: &mut usize) -> u64 {
-        let mut v = 0;
-        for shift in (0..).step_by(7) {
-            let byte = b[*at];
-            *at += 1;
-            v |= u64::from(byte & 0x7F) << shift;
-            if byte & 0x80 == 0 {
-                break;
-            }
+/// A RAR 5 variable length number at `at`, which it moves past it.
+fn number(b: &[u8], at: &mut usize) -> u64 {
+    let mut v = 0;
+    for shift in (0..).step_by(7) {
+        let byte = b[*at];
+        *at += 1;
+        v |= u64::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            break;
         }
-        v
     }
+    v
+}
+
+fn main5(b: &[u8]) -> Main5 {
     // The header follows the 8 bytes of the signature.
     let mut at = 12;
     let size = number(b, &mut at) as usize;
@@ -2517,6 +2524,39 @@ fn main5(b: &[u8]) -> Main5 {
         flags,
         offsets,
     }
+}
+
+/// The main header of a RAR 5 archive with encrypted headers, decrypted
+/// with `pw` and put behind 8 bytes in place of the signature, so that
+/// [`main5`] reads it.
+fn main5_hp(b: &[u8], pw: &str) -> Vec<u8> {
+    use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
+    // The archive encryption header follows the signature and its CRC.
+    let mut at = 12;
+    let size = number(b, &mut at) as usize;
+    let end = at + size;
+    assert_eq!(number(b, &mut at), 4, "headers not encrypted");
+    for _ in 0..3 {
+        number(b, &mut at);
+    }
+    let count = b[at];
+    let salt = &b[at + 1..at + 17];
+    let mut key = [0; 32];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pw.as_bytes(), salt, 1 << count, &mut key);
+    let (iv, data) = (&b[end..end + 16], &b[end + 16..]);
+    let decrypt = |len: usize| {
+        let mut out = data[..len].to_vec();
+        cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, iv)
+            .unwrap()
+            .decrypt_padded::<NoPadding>(&mut out)
+            .unwrap();
+        out
+    };
+    let mut at = 4;
+    let size = number(&decrypt(16), &mut at) as usize;
+    let mut header = vec![0; 8];
+    header.extend(decrypt((at + size).div_ceil(16) * 16));
+    header
 }
 
 /// Restore only needs the password of a RAR whose file names are encrypted.
@@ -3107,7 +3147,7 @@ fn restore_gives_back_a_set_holding_the_rest() {
         ));
         assert_no_side_files(&archive);
         assert_ok(&hatchzip(&["test", archive.to_str().unwrap()], &[]));
-        assert_others_read(&archive, set);
+        assert_others_read(&archive, set, PW);
 
         let more = tmp.path().join("more");
         assert_ok(&extract(&archive, &more, &[]));
@@ -3194,9 +3234,55 @@ fn restore_clears_what_the_main_header_says_of_records_that_are_gone() {
             assert_eq!(restored[now.crc], sum.to_le_bytes());
             let end = restored.len() - 8;
             assert_eq!(restored[now.body.end..end], original[header.body.end..end]);
-            assert_others_read(&archive, "records that are gone");
+            assert_others_read(&archive, "records that are gone", PW);
         }
     }
+}
+
+/// With encrypted headers the main header is written back encrypted:
+/// after a restore it still decrypts with the password and its CRC holds,
+/// with the locator's offsets and the recovery record flag cleared.
+#[test]
+fn restore_clears_an_encrypted_main_header() {
+    const HP_PW: &str = "hi123";
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-hp-extras", tmp.path());
+    let before = main5_hp(&fs::read(&archive).unwrap(), HP_PW);
+    let header = main5(&before);
+    assert_eq!((header.offsets.len(), header.flags), (2, 8));
+    assert!(header.offsets.iter().all(|(_, offset)| *offset != 0));
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_PASSWORD", HP_PW),
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(aborted(&crashed), "{}", stderr(&crashed));
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &["restore", a, "-o", o, "--password", HP_PW],
+        &[],
+    ));
+    let after = main5_hp(&fs::read(&archive).unwrap(), HP_PW);
+    let now = main5(&after);
+    assert_eq!(now.body, header.body);
+    assert_eq!(now.flags, 0);
+    let places = |h: &Main5| {
+        h.offsets
+            .iter()
+            .map(|(at, _)| at.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(places(&now), places(&header));
+    assert!(now.offsets.iter().all(|(_, offset)| *offset == 0));
+    let sum = crc32fast::hash(&after[now.body.clone()]);
+    assert_eq!(after[now.crc], sum.to_le_bytes());
+    assert_others_read(&archive, "rar5-hp-extras", HP_PW);
 }
 
 /// Killed after it appends the end header, restore is undone by the next
