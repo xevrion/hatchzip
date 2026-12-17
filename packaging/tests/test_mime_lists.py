@@ -6,10 +6,14 @@
 metainfo. The deb, rpm and AppImage ship packaging/linux as is. Flatpak and
 snap build without RAR support and replace the desktop entry's MimeType with
 `desktop-file-edit --set-value`, so their lists are the shared one without
-the RAR types.
+the RAR types. The AUR source package filters the shared files at install time.
 """
 
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -47,6 +51,36 @@ class MimeLists(unittest.TestCase):
         metainfo = metainfo_types(PACKAGING / "linux/io.github.xevrion.hatchzip.metainfo.xml")
         self.assertEqual(desktop, metainfo)
         self.assertLessEqual(RAR, desktop)
+
+    @unittest.skipUnless(sys.platform == "linux", "the PKGBUILD uses GNU install and sed")
+    def test_aur_source_package_does_not_advertise_rar(self):
+        # Run only package(), with empty stand-ins for the build outputs.
+        recipe = PACKAGING / "aur/hatchzip/PKGBUILD"
+        (version,) = re.findall(r"^pkgver=(.+)$", recipe.read_text(), re.M)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / f"hatchzip-{version}"
+            shutil.copytree(PACKAGING / "linux", src / "packaging/linux")
+            for name in (
+                "LICENSE-MIT", "LICENSE-APACHE",
+                "target/release/hatchzip", "target/release/hatchzip-gui",
+                "generated/hatchzip.1", "generated/hatchzip.bash",
+                "generated/_hatchzip", "generated/hatchzip.fish",
+            ):
+                path = src / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            subprocess.run(
+                ["bash", "-ec", 'source "$1"; pkgdir="$PWD/pkg"; package', "bash", recipe],
+                cwd=tmp, check=True,
+            )
+            share = Path(tmp) / "pkg/usr/share"
+            desktop = share / "applications/io.github.xevrion.hatchzip.desktop"
+            metainfo = share / "metainfo/io.github.xevrion.hatchzip.metainfo.xml"
+            expected = desktop_types(PACKAGING / "linux" / desktop.name) - RAR
+            self.assertEqual(desktop_types(desktop), expected)
+            self.assertEqual(metainfo_types(metainfo), expected)
+            self.assertNotRegex(desktop.read_text(), r"(?m)^Keywords=.*\brar;")
+            self.assertNotRegex(metainfo.read_text(), r"<li>Reads [^<]*\bRAR\b")
 
     def test_flatpak_and_snap_list_the_shared_types_without_rar(self):
         shared = desktop_types(PACKAGING / "linux/io.github.xevrion.hatchzip.desktop") - RAR

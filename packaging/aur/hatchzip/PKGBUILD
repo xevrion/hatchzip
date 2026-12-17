@@ -2,7 +2,7 @@
 
 pkgname=hatchzip
 pkgver=0.2.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Extract huge archives in place, without needing room for both the archive and its contents'
 arch=('x86_64' 'aarch64')
 url='https://hatchzip.dev'
@@ -75,10 +75,15 @@ package() {
   install -Dm644 generated/hatchzip.fish -t "$pkgdir/usr/share/fish/vendor_completions.d/"
 
   install -Dm644 "packaging/linux/$id.desktop" -t "$pkgdir/usr/share/applications/"
-  # This build has no `rar` feature, so the menu shouldn't offer RAR files.
-  sed -i -E 's#application/(vnd\.rar|x-rar(-compressed)?);##g' \
-    "$pkgdir/usr/share/applications/$id.desktop"
   install -Dm644 "packaging/linux/$id.metainfo.xml" -t "$pkgdir/usr/share/metainfo/"
+  # The source build omits UnRAR. Keep the menu and software centres in sync.
+  local rar='(vnd\.rar|x-rar(-compressed)?)'
+  sed -i -E -e "s#application/$rar;##g" -e '/^Keywords=/s/;rar;/;/' \
+    "$pkgdir/usr/share/applications/$id.desktop"
+  sed -i -E -e "/<mediatype>application\/$rar</d" \
+    -e 's/, RAR and split archives/ and split archives/' \
+    "$pkgdir/usr/share/metainfo/$id.metainfo.xml"
+
   local icon
   for icon in packaging/linux/icons/hicolor/*/apps/"$id".*; do
     install -Dm644 "$icon" "$pkgdir/usr/share/icons/${icon#packaging/linux/icons/}"
