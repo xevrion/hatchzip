@@ -14,8 +14,9 @@ with its own `Cargo.lock` and [deny.toml](deny.toml), so the repository's
 - `check`: one HTTPS GET of
   `https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip-update.json`,
   following GitHub's redirect to its download host.
-- Installing an update (later pull requests): one HTTPS GET of the release
-  download that replaces this install, such as `HatchZip-x64-setup.exe`.
+- `install`, when the person clicks Update now: the feed again, then one
+  HTTPS GET of the release download that replaces this install, such as
+  `HatchZip-x64-setup.exe`.
 
 No query string, cookie, account or identifier is sent. A proxy set in
 `HTTPS_PROXY`, `ALL_PROXY` or `HTTP_PROXY` (and `NO_PROXY`) is used on
@@ -52,6 +53,46 @@ hatchzip-updater check --current 0.2.0 [--seen 1765800000] [--asset HatchZip-x64
 prints `{"status":"update",...}`, `{"status":"current",...}`,
 `{"status":"disabled"}` (a build without a key) or `{"status":"error",...}`.
 See `src/main.rs`.
+
+## Installing
+
+Windows only so far (the setup and the MSI; the portable zip only opens
+the download). See `src/install.rs` and `src/main.rs`.
+
+1. `install`, started by the app: refuses with `busy` if any program other
+   than the app runs from the install folder, such as an extraction in
+   another window or `hatchzip` in a terminal. Otherwise it fetches the
+   feed, insists on the version the person agreed to, and downloads the
+   file into a new folder with a random name under the user's temporary
+   folder. The file must match the feed's size, SHA-256 and signature.
+   Once HatchZip's own programs are Authenticode-signed (this helper's
+   signature tells), the installer must carry a valid Authenticode
+   signature too.
+2. It copies itself next to the download (the installer replaces its
+   file), starts that copy as `apply`, prints `ready`, and the app quits.
+3. `apply` waits for the app to exit, then until nothing runs from the
+   install folder (ten minutes at most; if something still does, nothing is
+   installed). It opens the download so nothing can write to it, checks
+   its SHA-256 again through that handle, and runs, with the handle still
+   open, `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+   /CLOSEAPPLICATIONS /LOG=...` or `msiexec /i ... /qn /norestart /l*v ...`
+   (from System32). Both install for the current user, so no admin prompt.
+   The installer is chosen by the download's name (`*-setup.exe` or
+   `*.msi`), never by an argument, and gets thirty minutes.
+4. It starts the app again, new version or old, and leaves how it went in
+   `%LOCALAPPDATA%\HatchZip\updater\update-result.json` for
+   `hatchzip-updater result`, which the app reads on its next start. It
+   does not start the app if the app never quit (it is still open) or the
+   installer is still running after thirty minutes.
+
+`apply` is started outside the app's process group and, where Windows
+allows it, outside its job object, so neither the app quitting nor a
+launcher that ends its children can stop it halfway. Its output goes
+nowhere: the app reads `install`'s output only up to `ready`.
+
+An interrupted extraction is not running, so it doesn't hold the update
+back: its journal sits next to its archive, and every HatchZip version
+resumes the journals older versions wrote.
 
 ## The release key
 
