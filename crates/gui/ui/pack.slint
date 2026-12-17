@@ -166,6 +166,10 @@ component PackSpace inherits VerticalLayout {
 export component PackScreen inherits VerticalLayout {
     in property <PackView> pack;
     in-out property <bool> remove;
+    // Encrypt every file with the password typed twice here.
+    in-out property <bool> protect;
+    in-out property <string> password;
+    in-out property <string> password-again;
     callback change-output();
     callback remove-toggled();
     callback begin();
@@ -178,6 +182,8 @@ export component PackScreen inherits VerticalLayout {
     property <bool> idle: root.pack.phase == PackPhase.idle;
     property <bool> running: root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.restoring;
     property <PlanView> chosen: root.remove ? root.pack.remove-plan : root.pack.keep-plan;
+    property <bool> show-password;
+    property <bool> password-ok: !root.protect || (root.password != "" && root.password == root.password-again);
 
     if Theme.menu-edge: Line { }
     GridLayout {
@@ -279,6 +285,55 @@ export component PackScreen inherits VerticalLayout {
                         horizontal-alignment: Theme.text-lead;
                         text: root.remove ? @tr("Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy.") : @tr("The folder is left exactly as it is.");
                         color: root.remove ? Theme.danger : Theme.muted;
+                        font-size: Theme.small-size;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    alignment: Theme.lead;
+                    CheckBox {
+                        text: @tr("Protect with a password");
+                        checked <=> root.protect;
+                    }
+                }
+                if root.protect: VerticalLayout {
+                    padding-left: Theme.rtl ? 0 : 28px;
+                    padding-right: Theme.rtl ? 28px : 0;
+                    spacing: 6px;
+                    LineEdit {
+                        input-type: root.show-password ? InputType.text : InputType.password;
+                        placeholder-text: @tr("Password");
+                        accessible-label: @tr("Password");
+                        text <=> root.password;
+                    }
+                    LineEdit {
+                        input-type: root.show-password ? InputType.text : InputType.password;
+                        placeholder-text: @tr("Confirm password");
+                        accessible-label: @tr("Confirm password");
+                        text <=> root.password-again;
+                    }
+                    HorizontalLayout {
+                        alignment: Theme.lead;
+                        CheckBox {
+                            text: @tr("Show password");
+                            checked <=> root.show-password;
+                        }
+                    }
+                    if root.password-again != "" && root.password != root.password-again: Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("The passwords do not match.");
+                        color: Theme.danger;
+                        font-size: Theme.small-size;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened.");
+                        color: Theme.muted;
                         font-size: Theme.small-size;
                         wrap: word-wrap;
                     }
@@ -393,7 +448,7 @@ export component PackScreen inherits VerticalLayout {
         if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: Button {
             text: root.remove ? @tr("Pack and remove files…") : @tr("Pack");
             primary: true;
-            enabled: root.chosen.ready && root.chosen.fits;
+            enabled: root.chosen.ready && root.chosen.fits && root.password-ok;
             clicked => {
                 root.begin();
             }

@@ -992,6 +992,21 @@ msgstr "En rad på startskärmen när den här versionen är 60 dagar gammal, h�
 msgid "Remind me when this version is old"
 msgstr "Påminn mig när den här versionen är gammal"
 
+msgid "Protect with a password"
+msgstr "Skydda med lösenord"
+
+msgid "Confirm password"
+msgstr "Bekräfta lösenordet"
+
+msgid "Show password"
+msgstr "Visa lösenordet"
+
+msgid "The passwords do not match."
+msgstr "Lösenorden stämmer inte överens."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Varje fil krypteras med AES-256, som 7-Zip och WinZip kan öppna. Namnen på filer och mappar går fortfarande att läsa. Lösenordet sparas ingenstans, och utan det går filerna inte att öppna."
+
 msgid "Remember this password"
 msgstr "Kom ihåg lösenordet"
 

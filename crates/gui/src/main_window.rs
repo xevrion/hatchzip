@@ -284,6 +284,14 @@ fn names_index(names: Option<NameEncoding>) -> i32 {
 /// one, so it never waits on them.
 type SharedJob = Arc<Mutex<Option<Job>>>;
 
+/// The pack screen's password, when it is asked for, is typed and typed
+/// again the same, as the Pack button needs. Checked again here.
+fn password_ok(ui: &MainWindow) -> bool {
+    !ui.get_pack_protect()
+        || (!ui.get_pack_password().is_empty()
+            && ui.get_pack_password() == ui.get_pack_password_again())
+}
+
 // Slint's plural selector is an int; the formatted count is passed separately.
 fn plural_count(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
@@ -1935,6 +1943,9 @@ impl App {
         *self.packing.folder.borrow_mut() = Some(folder);
         *self.packing.chosen.borrow_mut() = None;
         ui.set_pack_remove(false);
+        ui.set_pack_protect(false);
+        ui.set_pack_password("".into());
+        ui.set_pack_password_again("".into());
         ui.set_pack_confirm_shown(false);
         ui.set_screen(Screen::Pack);
         self.plan_pack();
@@ -2079,7 +2090,7 @@ impl App {
                 p.keep_fits()
             }
         });
-        if self.packing.phase.get() != PackPhase::Idle || !fits {
+        if self.packing.phase.get() != PackPhase::Idle || !fits || !password_ok(&ui) {
             return;
         }
         if ui.get_pack_remove() {
@@ -2135,8 +2146,19 @@ impl App {
                 with_app(|app| app.show_pack());
             });
         let keep_free = self.keep_free.get();
+        // Only a new pack takes the password typed on screen; going on with
+        // one asks for the password it began with. Cleared from the screen
+        // once the run has it.
+        let ui = self.ui();
+        let password = (how != pack::How::Continue && ui.get_pack_protect())
+            .then(|| ui.get_pack_password().to_string());
+        ui.set_pack_password("".into());
+        ui.set_pack_password_again("".into());
+        ui.set_pack_protect(false);
         std::thread::spawn(move || {
-            let ran = pack::run(&folder, shown, &archive, how, keep_free, &counters);
+            let ran = pack::run(
+                &folder, shown, &archive, how, keep_free, password, &counters,
+            );
             post(move |app| app.pack_ended(ran));
         });
     }
@@ -2161,7 +2183,8 @@ impl App {
                 ran @ (pack::Ran::NothingToContinue
                 | pack::Ran::FolderChanged
                 | pack::Ran::NothingToPutBack
-                | pack::Ran::RestorePaused),
+                | pack::Ran::RestorePaused
+                | pack::Ran::NoPassword),
             ) => {
                 if p.quit_when_stopped.get() {
                     let _ = slint::quit_event_loop();

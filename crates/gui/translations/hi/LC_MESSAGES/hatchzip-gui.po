@@ -992,6 +992,21 @@ msgstr "यह संस्करण 60 दिन पुराना होन�
 msgid "Remind me when this version is old"
 msgstr "यह संस्करण पुराना होने पर याद दिलाएँ"
 
+msgid "Protect with a password"
+msgstr "पासवर्ड से सुरक्षित करें"
+
+msgid "Confirm password"
+msgstr "पासवर्ड की पुष्टि करें"
+
+msgid "Show password"
+msgstr "पासवर्ड दिखाएँ"
+
+msgid "The passwords do not match."
+msgstr "पासवर्ड मेल नहीं खाते।"
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "हर फ़ाइल AES-256 से एन्क्रिप्ट होती है, जिसे 7-Zip और WinZip खोलते हैं। फ़ाइलों और फ़ोल्डरों के नाम पढ़े जा सकते हैं। पासवर्ड कहीं सहेजा नहीं जाता, और उसके बिना फ़ाइलें नहीं खोली जा सकतीं।"
+
 msgid "Remember this password"
 msgstr "यह पासवर्ड याद रखें"
 

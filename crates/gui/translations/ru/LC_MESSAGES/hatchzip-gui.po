@@ -1017,6 +1017,21 @@ msgstr "Одна строка на начальном экране, когда �
 msgid "Remind me when this version is old"
 msgstr "Напоминать, когда эта версия устареет"
 
+msgid "Protect with a password"
+msgstr "Защитить паролем"
+
+msgid "Confirm password"
+msgstr "Подтвердите пароль"
+
+msgid "Show password"
+msgstr "Показать пароль"
+
+msgid "The passwords do not match."
+msgstr "Пароли не совпадают."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Каждый файл шифруется AES-256, такие архивы открывают 7-Zip и WinZip. Имена файлов и папок остаются читаемыми. Пароль нигде не сохраняется, и без него файлы открыть нельзя."
+
 msgid "Remember this password"
 msgstr "Запомнить этот пароль"
 

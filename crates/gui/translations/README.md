@@ -7,6 +7,7 @@ The desktop app is translated with Slint's `@tr()` and gettext catalogs. Each la
 | العربية (Arabic) | `ar` |
 | Español | `es` |
 | हिन्दी (Hindi) | `hi` |
+| Bahasa Indonesia (Indonesian) | `id` |
 | Русский (Russian) | `ru` |
 | Svenska (Swedish) | `sv` |
 | Türkçe (Turkish) | `tr` |

@@ -967,6 +967,21 @@ msgstr "此版本发布满 60 天后，在开始屏幕上显示一行，每 14 �
 msgid "Remind me when this version is old"
 msgstr "此版本过旧时提醒我"
 
+msgid "Protect with a password"
+msgstr "使用密码保护"
+
+msgid "Confirm password"
+msgstr "确认密码"
+
+msgid "Show password"
+msgstr "显示密码"
+
+msgid "The passwords do not match."
+msgstr "两次输入的密码不一致。"
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "每个文件都使用 AES-256 加密，7-Zip 和 WinZip 可以打开。文件和文件夹的名称仍然可见。密码不会保存在任何地方，没有密码就无法打开这些文件。"
+
 msgid "Remember this password"
 msgstr "记住此密码"
 

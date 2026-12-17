@@ -1092,6 +1092,21 @@ msgstr "سطر واحد في شاشة البدء بعد أن يمضي على ه�
 msgid "Remind me when this version is old"
 msgstr "تذكيري عندما يصبح هذا الإصدار قديمًا"
 
+msgid "Protect with a password"
+msgstr "حماية بكلمة مرور"
+
+msgid "Confirm password"
+msgstr "تأكيد كلمة المرور"
+
+msgid "Show password"
+msgstr "إظهار كلمة المرور"
+
+msgid "The passwords do not match."
+msgstr "كلمتا المرور غير متطابقتين."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "يُشفَّر كل ملف بـ AES-256، الذي يفتحه 7-Zip وWinZip. تبقى أسماء الملفات والمجلدات مقروءة. لا تُحفظ كلمة المرور في أي مكان، ومن دونها لا يمكن فتح الملفات."
+
 msgid "Remember this password"
 msgstr "تذكّر كلمة المرور هذه"
 

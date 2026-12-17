@@ -992,6 +992,21 @@ msgstr "Una línea en la pantalla de inicio cuando esta versión tiene 60 días,
 msgid "Remind me when this version is old"
 msgstr "Recordarme cuando esta versión sea antigua"
 
+msgid "Protect with a password"
+msgstr "Proteger con contraseña"
+
+msgid "Confirm password"
+msgstr "Confirmar contraseña"
+
+msgid "Show password"
+msgstr "Mostrar contraseña"
+
+msgid "The passwords do not match."
+msgstr "Las contraseñas no coinciden."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Cada fichero se cifra con AES-256, que abren 7-Zip y WinZip. Los nombres de ficheros y carpetas siguen siendo legibles. La contraseña no se guarda en ningún sitio y, sin ella, los ficheros no se pueden abrir."
+
 msgid "Remember this password"
 msgstr "Recordar esta contraseña"
 
