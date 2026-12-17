@@ -90,12 +90,50 @@ fn run(command: &mut Command) -> Result<String, String> {
 /// --deep`), for our bundle identifier and, when built in, our team.
 /// Returns a word for the app to show.
 pub fn verify_app(app: &Path) -> Result<String, String> {
-    run(Command::new("/usr/bin/codesign")
-        .args(["--verify", "--strict", "--deep"])
-        .arg(app))
-    .map_err(|e| format!("the new HatchZip.app's signature is not valid: {e}"))?;
+    verify_app_for(app, team_id())
+}
+
+fn verify_app_for(app: &Path, team: Option<&str>) -> Result<String, String> {
+    let mut verify = Command::new("/usr/bin/codesign");
+    verify.args(["--verify", "--strict", "--deep"]);
+    // On its own, --verify checks the app against the requirement the app
+    // carries, which a self-made certificate meets too. With a team built
+    // in, the requirement is ours: Apple's chain, our identifier, a
+    // Developer ID certificate of our team.
+    if let Some(team) = team {
+        verify.arg(format!("-R={}", requirement(team)?));
+    }
+    run(verify.arg(app))
+        .map_err(|e| format!("the new HatchZip.app's signature is not valid: {e}"))?;
     let details = run(Command::new("/usr/bin/codesign").arg("-dvv").arg(app))?;
-    check_details(&details, team_id())
+    check_details(&details, team)
+}
+
+/// The code requirement a Developer ID release of HatchZip meets. The OID
+/// marks Apple's Developer ID intermediate certificate.
+fn requirement(team: &str) -> Result<String, String> {
+    // A team ID is ten capital letters and digits; anything else could
+    // change the requirement's meaning.
+    if team.len() != 10
+        || !team
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    {
+        return Err(format!("{team:?} is not a team ID"));
+    }
+    Ok(format!(
+        "anchor apple generic and identifier \"{BUNDLE_ID}\" and certificate leaf[subject.OU] = \"{team}\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+    ))
+}
+
+/// Gatekeeper's verdict, which includes notarization. The download carries
+/// no quarantine flag, so macOS would never ask on its own.
+fn assess(app: &Path) -> Result<(), String> {
+    run(Command::new("/usr/sbin/spctl")
+        .args(["--assess", "--type", "execute"])
+        .arg(app))
+    .map(drop)
+    .map_err(|e| format!("Gatekeeper refuses the new HatchZip.app: {e}"))
 }
 
 fn check_details(details: &str, team: Option<&str>) -> Result<String, String> {
@@ -155,19 +193,56 @@ pub fn stage(_kind: Kind, dmg: &Path, work: &Path) -> Result<(PathBuf, String), 
 /// install is either the old app or the new one, never half of each. The
 /// copy is made next to the installed app first, since a swap can't cross
 /// volumes, and checked there again.
-pub fn put_in_place(_kind: Kind, staged: &Path, relaunch: &Path) -> Result<(), String> {
+/// Copies the staged app next to the installed one (a swap can't cross
+/// volumes) and checks the copy there: signature, and with a team built in
+/// Gatekeeper's verdict. Done before waiting for the app's programs to
+/// stop, so the swap follows the last check closely.
+pub fn prepare(_kind: Kind, staged: &Path, relaunch: &Path) -> Result<PathBuf, String> {
     let bundle = bundle_of(relaunch)?;
     let parent = bundle
         .parent()
         .ok_or_else(|| format!("{} is not in a folder", bundle.display()))?;
     let incoming = parent.join(format!(".HatchZip-update-{}.app", std::process::id()));
     let _ = std::fs::remove_dir_all(&incoming);
-    let result = run(Command::new("/usr/bin/ditto").arg(staged).arg(&incoming))
+    let checked = run(Command::new("/usr/bin/ditto").arg(staged).arg(&incoming))
         .and_then(|_| verify_app(&incoming))
-        .and_then(|_| swap(&incoming, &bundle));
-    // After the swap `incoming` holds the old app; on failure, the copy.
-    let _ = std::fs::remove_dir_all(&incoming);
-    result
+        .and_then(|_| match team_id() {
+            Some(_) => assess(&incoming),
+            None => Ok(()),
+        });
+    if let Err(e) = checked {
+        discard(&incoming);
+        return Err(e);
+    }
+    Ok(incoming)
+}
+
+/// Drops a prepared copy that won't be used.
+pub fn discard(prepared: &Path) {
+    let _ = std::fs::remove_dir_all(prepared);
+}
+
+/// Swaps the prepared copy with the installed app in a single rename, so
+/// the install is either the old app or the new one, never half of each,
+/// then deletes the old one. Returns a note when that delete fails: the
+/// update is in place, but the old app is left behind under a hidden name.
+pub fn put_in_place(
+    _kind: Kind,
+    prepared: &Path,
+    relaunch: &Path,
+) -> Result<Option<String>, String> {
+    let bundle = bundle_of(relaunch)?;
+    if let Err(e) = swap(prepared, &bundle) {
+        discard(prepared);
+        return Err(e);
+    }
+    // `prepared` now holds the old app.
+    Ok(std::fs::remove_dir_all(prepared).err().map(|e| {
+        format!(
+            "the old HatchZip.app could not be deleted from {}: {e}",
+            prepared.display()
+        )
+    }))
 }
 
 fn swap(a: &Path, b: &Path) -> Result<(), String> {
@@ -355,7 +430,11 @@ TeamIdentifier=ABCDE12345
         make_app(&installed, "0.2.0");
         let program = installed.join("Contents/MacOS/hatchzip-gui");
         super::preflight(crate::install::Kind::Dmg, &program).unwrap();
-        super::put_in_place(crate::install::Kind::Dmg, &staged, &program).unwrap();
+        let prepared = super::prepare(crate::install::Kind::Dmg, &staged, &program).unwrap();
+        assert_eq!(
+            super::put_in_place(crate::install::Kind::Dmg, &prepared, &program).unwrap(),
+            None
+        );
         assert_eq!(
             std::fs::read_to_string(installed.join("Contents/Resources/version.txt")).unwrap(),
             "0.2.1"
@@ -368,6 +447,19 @@ TeamIdentifier=ABCDE12345
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left, ["HatchZip.app"]);
+    }
+
+    #[test]
+    fn a_pinned_requirement_refuses_an_ad_hoc_app() {
+        // What a self-made signature meets on its own, but not ours.
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("HatchZip.app");
+        make_app(&app, "0.2.1");
+        assert!(super::verify_app_for(&app, None).is_ok());
+        let err = super::verify_app_for(&app, Some("ABCDE12345")).unwrap_err();
+        assert!(err.contains("not valid"), "{err}");
+        assert!(super::requirement("ABC\" or true").is_err());
+        assert!(super::requirement("abcde12345").is_err());
     }
 
     #[test]

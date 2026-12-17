@@ -19,7 +19,17 @@ pub fn stage(_kind: Kind, _download: &Path, _work: &Path) -> Result<(PathBuf, St
     Err("this system can't install updates from HatchZip yet".into())
 }
 
-pub fn put_in_place(_kind: Kind, _staged: &Path, _relaunch: &Path) -> Result<(), String> {
+pub fn prepare(_kind: Kind, _staged: &Path, _relaunch: &Path) -> Result<PathBuf, String> {
+    Err("this system can't install updates from HatchZip yet".into())
+}
+
+pub fn discard(_prepared: &Path) {}
+
+pub fn put_in_place(
+    _kind: Kind,
+    _prepared: &Path,
+    _relaunch: &Path,
+) -> Result<Option<String>, String> {
     Err("this system can't install updates from HatchZip yet".into())
 }
 

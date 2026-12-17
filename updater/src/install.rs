@@ -168,6 +168,9 @@ pub const INSTALLER_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub enum Outcome {
     Installed {
         version: String,
+        /// Something left over that the person may want to remove.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// Other HatchZip programs were still running; nothing was changed.
     Busy {
@@ -271,22 +274,38 @@ fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
     let Some(dir) = job.relaunch.parent() else {
         return failed(format!("{} is not in a folder", job.relaunch.display()));
     };
-    let still = wait_until_idle(dir, &[std::process::id()], job.busy_timeout);
-    if !still.is_empty() {
-        return Outcome::Busy {
-            version: job.version.clone(),
-            programs: still,
-        };
-    }
+    let busy = |programs| Outcome::Busy {
+        version: job.version.clone(),
+        programs,
+    };
     let Some(sha256) = job.sha256.as_deref() else {
-        // A dmg: the app copied out of it is put in place of the old one.
-        return match platform::put_in_place(job.kind, &job.file, &job.relaunch) {
-            Ok(()) => Outcome::Installed {
+        // A dmg: the app copied out of it is copied next to the old one and
+        // checked, then, once nothing runs from the old one, swapped in.
+        let prepared = match platform::prepare(job.kind, &job.file, &job.relaunch) {
+            Ok(prepared) => prepared,
+            Err(message) => return failed(message),
+        };
+        let mut still = wait_until_idle(dir, &[std::process::id()], job.busy_timeout);
+        if still.is_empty() {
+            // Once more right before the swap, which is a single rename.
+            still = self::busy(dir, &[std::process::id()]);
+        }
+        if !still.is_empty() {
+            platform::discard(&prepared);
+            return busy(still);
+        }
+        return match platform::put_in_place(job.kind, &prepared, &job.relaunch) {
+            Ok(note) => Outcome::Installed {
                 version: job.version.clone(),
+                note,
             },
             Err(message) => failed(message),
         };
     };
+    let still = wait_until_idle(dir, &[std::process::id()], job.busy_timeout);
+    if !still.is_empty() {
+        return busy(still);
+    }
     // The file was checked against the release key a moment ago. It is
     // opened so that nothing can write to it while it stays open, checked
     // again through that handle, and kept open until the installer is done,
@@ -332,6 +351,7 @@ fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
     if job.kind.succeeded(status.code()) {
         Outcome::Installed {
             version: job.version.clone(),
+            note: None,
         }
     } else {
         failed(format!(

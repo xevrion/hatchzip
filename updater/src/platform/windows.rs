@@ -62,7 +62,17 @@ pub fn stage(_kind: Kind, download: &Path, _work: &Path) -> Result<(PathBuf, Str
 }
 
 /// Only the installers run on Windows; nothing is copied into place.
-pub fn put_in_place(kind: Kind, _staged: &Path, _relaunch: &Path) -> Result<(), String> {
+pub fn prepare(kind: Kind, _staged: &Path, _relaunch: &Path) -> Result<PathBuf, String> {
+    Err(format!("a {} is run, not copied into place", kind.name()))
+}
+
+pub fn discard(_prepared: &Path) {}
+
+pub fn put_in_place(
+    kind: Kind,
+    _prepared: &Path,
+    _relaunch: &Path,
+) -> Result<Option<String>, String> {
     Err(format!("a {} is run, not copied into place", kind.name()))
 }
 

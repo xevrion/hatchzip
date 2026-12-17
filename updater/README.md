@@ -103,17 +103,23 @@ resumes the journals older versions wrote.
   and an app in a folder this user can't write to.
 - After the download, it mounts the dmg read-only and hidden
   (`hdiutil attach -nobrowse -readonly -noautoopen`) in the work folder,
-  checks HatchZip.app with `codesign --verify --strict --deep` and its
-  details with `codesign -dvv`: the bundle identifier must be
-  `io.github.xevrion.hatchzip`, and in a signed release (built with
-  `HATCHZIP_TEAM_ID`, the APPLE_TEAM_ID variable) the team must be
-  HatchZip's and the authority a Developer ID Application certificate. It
-  copies the app out with `ditto` and removes the dmg.
-- `apply` waits as on Windows, copies the app next to the installed one,
-  checks the copy's signature again there, and swaps the two in one
-  rename (`renamex_np` with `RENAME_SWAP`), so the install is the old app
-  or the new one, never a mix. The old app is then deleted and the new
-  one opened with `open`.
+  checks HatchZip.app with `codesign --verify --strict --deep`. In a
+  signed release (built with `HATCHZIP_TEAM_ID`, the APPLE_TEAM_ID
+  variable) that check uses a pinned requirement: Apple's chain, the
+  identifier `io.github.xevrion.hatchzip`, a leaf certificate of HatchZip's
+  team and Apple's Developer ID intermediate. It copies the app out with
+  `ditto` and removes the dmg. A build without the team ID (a local or ad
+  hoc one) checks only that the signature is valid and names our
+  identifier, so there the release key's signature on the dmg is what
+  vouches for it.
+- `apply` copies the app next to the installed one, checks the copy again
+  there and, with a team built in, asks Gatekeeper (`spctl --assess`,
+  which includes notarization; the download carries no quarantine flag,
+  so macOS would not ask itself). Then it waits as on Windows, checks once
+  more that nothing runs from the app, and swaps the two in one rename
+  (`renamex_np` with `RENAME_SWAP`), so the install is the old app or the
+  new one, never a mix. The old app is then deleted (a failure is reported
+  with the result) and the new one opened with `open`.
 - Sparkle is not used: it would put networking into the app itself, which
   the release's no-networking check exists to stop, and this helper
   already downloads and checks the update.
