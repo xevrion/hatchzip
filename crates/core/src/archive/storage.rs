@@ -789,6 +789,14 @@ impl Storage {
         self.volume_bindings.as_deref()
     }
 
+    /// Tells the volume bindings which bytes a restore writes over, with
+    /// what was there, so each volume is still known as the original.
+    pub(crate) fn note_overwritten(&self, undo: &[(u64, Vec<u8>)]) {
+        for (part, binding) in self.parts.iter().zip(self.volume_bindings().unwrap_or(&[])) {
+            binding.note_overwritten(part.start, part.len, undo);
+        }
+    }
+
     /// Volumes beyond the committed prefix may already have been removed.
     pub(crate) fn check_volume_prefix(&self, committed: u64) -> Result<()> {
         self.check_volume_lengths(committed, false)

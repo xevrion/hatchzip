@@ -215,6 +215,66 @@ fn run_held(l: &Layout) -> anyhow::Result<()> {
     }
 }
 
+/// The volumes of the split RAR in `dir`, in order.
+#[cfg(feature = "rar")]
+fn volumes(dir: &Path) -> Vec<PathBuf> {
+    (1..=7)
+        .map(|i| dir.join(format!("set.part{i}.rar")))
+        .collect()
+}
+
+/// Extracts the split RAR in the layout's folder in place, or goes on with
+/// that: handed over open, or by its path when `HELD_BY_PATH` is set.
+#[cfg(feature = "rar")]
+fn run_set(l: &Layout) -> anyhow::Result<()> {
+    let names = volumes(l.name.parent().unwrap());
+    let reads = Arc::new(Reads::default());
+    let out = Output::Named(l.out.clone());
+    let by_path = std::env::var_os("HELD_BY_PATH").is_some();
+    let (state, paths) = if by_path {
+        let (primary, paths) = session::locate(&l.name)?;
+        let state = session::open(&primary, &paths, out, None, true, None, &reads)?;
+        (state, paths)
+    } else {
+        let open = |p: &PathBuf| OpenOptions::new().read(true).write(true).open(p);
+        let first = open(&names[0])?;
+        let later = names[1..].iter().map(|p| open(p).ok()).collect();
+        let paths = l.paths();
+        let state =
+            session::open_held_set(&first, later, &names, &paths, out, None, true, None, &reads)?;
+        (state, paths)
+    };
+    let (job, journal) = match state {
+        State::Fresh(job, out) => {
+            if !by_path {
+                job.storage.vouch_file_numbers();
+            }
+            let journal = session::begin(&job, &paths, out, false, None)?;
+            (job, journal)
+        }
+        State::Resume(job, journal) => {
+            session::clear_uncommitted(&job, &journal.output)?;
+            (job, journal)
+        }
+        State::Orphan(_) => anyhow::bail!("nothing was left to extract"),
+    };
+    let run = Run {
+        job,
+        journal,
+        paths,
+        stop: &AtomicBool::new(false),
+        progress: Progress {
+            on_bytes: Box::new(|_| {}),
+            on_commit: Box::new(|_| {}),
+        },
+        keep_free: 0,
+    };
+    match run.execute()? {
+        Outcome::Finished(_) => Ok(()),
+        Outcome::Paused => anyhow::bail!("paused"),
+    }
+}
+
 /// Gives back what is left of the held archive.
 fn restore_held(l: &Layout) -> anyhow::Result<()> {
     let file = open_and_move(l);
@@ -250,6 +310,12 @@ fn child() {
     let ran = match std::env::var("HELD_MODE").as_deref() {
         Ok("begin-from-a-look") => begin_from_a_look(&l),
         Ok("restore") => restore_held(&l),
+        #[cfg(feature = "rar")]
+        Ok("set") => run_set(&l),
+        #[cfg(feature = "rar")]
+        Ok("restore-set-by-path") => {
+            hatchzip_core::restore::restore(&l.name, None).map(|_| println!("restored"))
+        }
         Ok("finish-emptied") => {
             let file = open_and_move(&l);
             engine::finish_emptied_held(&l.paths(), &file)
@@ -275,6 +341,7 @@ fn spawn(root: &Path, l: &Layout, env: &[(&str, &str)]) -> ProcessOutput {
         .env_remove("HELD_VOUCH")
         .env_remove("HELD_REPLACE")
         .env_remove("HELD_LEAVE")
+        .env_remove("HELD_BY_PATH")
         .env_remove("HATCHZIP_HELD_FILE_NUMBERS")
         .env_remove("HATCHZIP_HELD_CUT_FAILS")
         .env_remove("HATCHZIP_HELD_CHANGE_AFTER_CHECK")
@@ -1876,6 +1943,109 @@ fn a_held_file_changed_above_the_cut_during_a_restore_is_refused() {
     flip(&l.away, committed);
     assert_ok(&spawn(tmp.path(), &l, &[("HELD_MODE", "restore")]));
     assert!(!l.paths().any_exist());
+}
+
+/// A split RAR handed over open whose restore was killed goes on, although
+/// the restore wrote over the main header of a later volume, which its
+/// identity record covers. `restore_held` refuses split sets, so no run
+/// leaves this yet: what a kill leaves is taken from the same set extracted
+/// and restored by its path.
+#[cfg(feature = "rar")]
+#[test]
+fn a_held_rar_set_whose_restore_was_killed_resumes() {
+    if !hatchzip_core::archive::RAR_HELD {
+        return;
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/rar/rar5");
+    let whole = tempfile::tempdir().unwrap();
+    let copied = |root: &Path| {
+        for (from, to) in volumes(&fixture).iter().zip(volumes(root)) {
+            fs::copy(from, to).unwrap();
+        }
+        Layout::new(root, "set.part1.rar")
+    };
+    let l = copied(whole.path());
+    assert_ok(&spawn(whole.path(), &l, &[("HELD_MODE", "set")]));
+    let expected = snapshot(&l.out);
+    let expected: BTreeMap<_, _> = expected
+        .iter()
+        .map(|(p, data)| (p.strip_prefix(&l.out).unwrap(), data))
+        .collect();
+    assert!(!expected.is_empty());
+
+    for appended in [true, false] {
+        let (held, twin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (l, t) = (copied(held.path()), copied(twin.path()));
+        let crash = [
+            ("HELD_MODE", "set"),
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "5"),
+        ];
+        let killed = spawn(held.path(), &l, &crash);
+        assert!(!killed.status.success(), "{}", said(&killed));
+        let by_path = [&crash[..], &[("HELD_BY_PATH", "1")]].concat();
+        let killed = spawn(twin.path(), &t, &by_path);
+        assert!(!killed.status.success(), "{}", said(&killed));
+        let killed = spawn(
+            twin.path(),
+            &t,
+            &[
+                ("HELD_MODE", "restore-set-by-path"),
+                ("HATCHZIP_CRASH_AT", "restore-appended"),
+            ],
+        );
+        assert!(!killed.status.success(), "{}", said(&killed));
+
+        let journal_at = session::locate(&t.name).unwrap().1.journal;
+        let restoring: serde_json::Value =
+            serde_json::from_slice(&fs::read(journal_at).unwrap()).unwrap();
+        let mut journal = journal_json(&l);
+        let committed = journal["committed_len"].as_u64().unwrap();
+        assert_eq!(restoring["committed_len"], committed);
+        let undo = &restoring["restoring"];
+        let patched = undo[0][0].as_u64().expect("the restore patched nothing");
+        let first_len = journal["parts"][0][1].as_u64().unwrap();
+        assert!(patched > first_len, "a later volume was to be patched");
+        journal["restoring"] = undo.clone();
+        fs::write(l.paths().journal, journal.to_string()).unwrap();
+        let mut start = 0;
+        for (i, (to, from)) in volumes(held.path())
+            .iter()
+            .zip(volumes(twin.path()))
+            .enumerate()
+        {
+            let mut bytes = fs::read(from).unwrap_or_default();
+            if !appended {
+                bytes.truncate(committed.saturating_sub(start) as usize);
+            }
+            // Written over, so the file keeps its number.
+            fs::write(to, bytes).unwrap();
+            start += journal["parts"][i][1].as_u64().unwrap();
+        }
+
+        // A byte the restore did not write still tells the volume apart.
+        let part = volumes(held.path())
+            .into_iter()
+            .rfind(|p| fs::metadata(p).unwrap().len() > 0)
+            .unwrap();
+        flip(&part, 100);
+        let refused = spawn(held.path(), &l, &[("HELD_MODE", "set")]);
+        assert!(
+            said(&refused).contains("its first bytes are not the ones"),
+            "{}",
+            said(&refused)
+        );
+        flip(&part, 100);
+
+        assert_ok(&spawn(held.path(), &l, &[("HELD_MODE", "set")]));
+        let got = snapshot(&l.out);
+        let got: BTreeMap<_, _> = got
+            .iter()
+            .map(|(p, data)| (p.strip_prefix(&l.out).unwrap(), data))
+            .collect();
+        assert!(got == expected, "appended: {appended}");
+    }
 }
 
 /// Kills an in-place held run that leaves its archive to the app after its
