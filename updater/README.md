@@ -56,10 +56,10 @@ See `src/main.rs`.
 
 ## Installing
 
-Windows (the setup and the MSI; the portable zip only opens the download)
-and macOS (the dmg). See `src/install.rs`, `src/main.rs` and
-`src/platform/`. The steps below are Windows'; macOS differs where noted
-under "macOS".
+Windows (the setup and the MSI; the portable zip only opens the download),
+macOS (the dmg) and Linux (the AppImage). See `src/install.rs`,
+`src/main.rs` and `src/platform/`. The steps below are Windows'; macOS and
+Linux differ where noted under their names.
 
 1. `install`, started by the app: refuses with `busy` if any program other
    than the app runs from the install folder, such as an extraction in
@@ -123,6 +123,27 @@ resumes the journals older versions wrote.
 - Sparkle is not used: it would put networking into the app itself, which
   the release's no-networking check exists to stop, and this helper
   already downloads and checks the update.
+
+### Linux
+
+- The app passes the AppImage file it runs from (`APPIMAGE`), not the
+  program inside the AppImage's temporary mount, which disappears when the
+  app quits. `install` refuses anything else, and a folder this user can't
+  write to.
+- "Programs running from the install" are the AppImage's runtime, whose
+  program is the AppImage file itself, and every process started from its
+  mount, which the runtime gives the file's path in `APPIMAGE` (read from
+  `/proc/<pid>/environ`, this user's processes only). The runtime of the
+  app asking is left out with the app.
+- After the download, the file must be a type 2 AppImage (`AI` and 2 at
+  byte 8 of an ELF file). `apply` copies it next to the installed one,
+  executable, checks the copy's SHA-256 against the one the release key
+  signed, waits as on Windows, and renames it over the installed file, so
+  the file is the old version or the new one. The person's own file name
+  is kept. It then starts the new AppImage without the old run's
+  `APPDIR`, `APPIMAGE`, `ARGV0` and `OWD`.
+- The deb, the rpm, Flatpak, Snap and the AUR carry no helper; their
+  package managers update them.
 
 ## The release key
 

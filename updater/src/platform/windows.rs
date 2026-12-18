@@ -62,7 +62,12 @@ pub fn stage(_kind: Kind, download: &Path, _work: &Path) -> Result<(PathBuf, Str
 }
 
 /// Only the installers run on Windows; nothing is copied into place.
-pub fn prepare(kind: Kind, _staged: &Path, _relaunch: &Path) -> Result<PathBuf, String> {
+pub fn prepare(
+    kind: Kind,
+    _staged: &Path,
+    _relaunch: &Path,
+    _sha256: Option<&str>,
+) -> Result<PathBuf, String> {
     Err(format!("a {} is run, not copied into place", kind.name()))
 }
 
@@ -189,6 +194,15 @@ pub fn running_from(dir: &Path, except: &[u32]) -> Vec<PathBuf> {
         more = unsafe { Process32NextW(snapshot.0.as_ptr(), &mut entry) } != 0;
     }
     found
+}
+
+/// The HatchZip programs running from the install `program` belongs to:
+/// everything in its folder.
+pub fn running_from_install(program: &Path, except: &[u32]) -> Vec<PathBuf> {
+    program
+        .parent()
+        .map(|dir| running_from(dir, except))
+        .unwrap_or_default()
 }
 
 fn image_path(pid: u32) -> Option<PathBuf> {
