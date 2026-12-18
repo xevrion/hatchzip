@@ -96,7 +96,53 @@ impl NameEncoding {
             Utf8 => Some(encoding_rs::UTF_8),
         }
     }
+
+    pub(crate) fn decode(self, raw: &[u8]) -> String {
+        match self.decoder() {
+            Some(d) => d.decode_without_bom_handling(raw).0.into_owned(),
+            None => raw
+                .iter()
+                .map(|&b| match b {
+                    0..0x80 => char::from(b),
+                    _ => CP437_HIGH[usize::from(b - 0x80)],
+                })
+                .collect(),
+        }
+    }
 }
+
+/// How unflagged ZIP entry names are decoded when opening an archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NameMode {
+    /// Auto-detect from unflagged names that are not valid UTF-8.
+    Auto,
+    /// Resume an auto-detected run using its recorded encoding: still decode
+    /// only unflagged names that are not valid UTF-8.
+    Detected(NameEncoding),
+    /// User explicitly requested `--name-encoding`: decode every unflagged
+    /// non-ASCII name (except UTF-8, which stays UTF-8).
+    Explicit(NameEncoding),
+}
+
+impl NameMode {
+    pub(crate) fn from_explicit(names: Option<NameEncoding>) -> Self {
+        match names {
+            Some(enc) => Self::Explicit(enc),
+            None => Self::Auto,
+        }
+    }
+}
+
+const CP437_HIGH: [char; 128] = [
+    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', //
+    'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', //
+    'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', //
+    '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', //
+    '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', //
+    '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐', '▀', //
+    'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩', //
+    '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
+];
 
 impl fmt::Display for NameEncoding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

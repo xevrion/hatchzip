@@ -732,3 +732,147 @@ fn a_resume_of_a_cp437_run_keeps_cp437() {
     assert_eq!(names_under(&out), cp437);
     assert_consumed(&archive);
 }
+
+/// Auto-detected GBK keeps valid-UTF-8 unflagged names as UTF-8 on both the
+/// first run and resume (never splitting output across two folders), while an
+/// explicit `--name-encoding` decodes them consistently across crash/resume.
+#[test]
+fn resume_preserves_detected_vs_explicit_name_encoding() {
+    let tmp = TempDir::new().unwrap();
+    let gbk_mixed = |dir: &Path| {
+        let entries = [
+            Entry::legacy(encoding_rs::GBK, "中文文件.txt", b"one"),
+            Entry::legacy(encoding_rs::GBK, "文档/说明.txt", b"two"),
+            // GBK for "目录/a.txt" and "目录/b.txt"; bytes C4 BF C2 BC are valid UTF-8 ("Ŀ¼").
+            Entry {
+                name: b"\xC4\xBF\xC2\xBC/a.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"three".to_vec(),
+            },
+            Entry {
+                name: b"\xC4\xBF\xC2\xBC/b.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"four".to_vec(),
+            },
+        ];
+        write_zip(dir, "mixed.zip", &entries)
+    };
+
+    // 1. Auto-detected GBK: both runs keep \xC4\xBF\xC2\xBC as "Ŀ¼".
+    let auto_dir = tmp.path().join("auto");
+    fs::create_dir(&auto_dir).unwrap();
+    let archive = gbk_mixed(&auto_dir);
+    let out = tmp.path().join("auto-out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    let journal = journal_of(&archive);
+    assert_eq!(journal["names"], "gbk");
+    assert!(journal.get("names_explicit").is_none(), "{journal}");
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["中文文件.txt", "文档/说明.txt", "Ŀ¼/a.txt", "Ŀ¼/b.txt"].map(String::from))
+    );
+    assert_consumed(&archive);
+
+    // 2. Explicit --name-encoding gbk: both runs decode \xC4\xBF\xC2\xBC as "目录".
+    let exp_dir = tmp.path().join("explicit-gbk");
+    fs::create_dir(&exp_dir).unwrap();
+    let archive = gbk_mixed(&exp_dir);
+    let out = tmp.path().join("explicit-gbk-out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "gbk",
+        ],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    let journal = journal_of(&archive);
+    assert_eq!(journal["version"], 19);
+    assert_eq!(journal["names"], "gbk");
+    assert_eq!(journal["names_explicit"], true);
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(
+            ["中文文件.txt", "文档/说明.txt", "目录/a.txt", "目录/b.txt"].map(String::from)
+        )
+    );
+    assert_consumed(&archive);
+
+    // 3. Explicit --name-encoding cp437: decodes valid-UTF-8 bytes as CP437 across resume.
+    let cp_dir = tmp.path().join("explicit-cp437");
+    fs::create_dir(&cp_dir).unwrap();
+    let archive = write_zip(
+        &cp_dir,
+        "cp.zip",
+        &[
+            Entry {
+                name: b"\xC4\xBF/a.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: b"\xC4\xBF/b.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("explicit-cp437-out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp437",
+        ],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    let journal = journal_of(&archive);
+    assert_eq!(journal["version"], 19);
+    assert_eq!(journal["names"], "cp437");
+    assert_eq!(journal["names_explicit"], true);
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["─┐/a.txt", "─┐/b.txt"].map(String::from))
+    );
+    assert_consumed(&archive);
+}
