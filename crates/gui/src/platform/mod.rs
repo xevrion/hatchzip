@@ -2,6 +2,8 @@
 //! provides the same items; nothing outside this module may use
 //! `cfg(target_os)`.
 
+use std::path::PathBuf;
+
 /// The page that lists every file of the newest release. The app opens it
 /// when it cannot tell which file the running install needs.
 pub const RELEASES: &str = "https://github.com/xevrion/hatchzip/releases/latest";
@@ -10,6 +12,63 @@ pub const RELEASES: &str = "https://github.com/xevrion/hatchzip/releases/latest"
 /// link.
 pub fn download_url(asset: &str) -> String {
     format!("{RELEASES}/download/{asset}")
+}
+
+/// The update helper next to this program, in the downloads that carry it
+/// (the setup, the MSI, the portable zip, the dmg and the AppImage), and
+/// only for an install the person updates by hand: a Store or package
+/// manager install leaves updates to them, even when the helper came along
+/// (a Chocolatey or Homebrew install of the setup or the dmg).
+pub fn updater() -> Option<PathBuf> {
+    if update_channel() != Channel::Download {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let helper = exe
+        .parent()?
+        .join(format!("hatchzip-updater{}", std::env::consts::EXE_SUFFIX));
+    helper.is_file().then_some(helper)
+}
+
+/// The release download that replaces this install, such as
+/// `HatchZip-x64-setup.exe`, when the install can tell.
+pub fn update_asset() -> Option<String> {
+    update_url()
+        .strip_prefix(&format!("{RELEASES}/download/"))
+        .map(str::to_owned)
+}
+
+/// How this install gets newer versions, as far as cheap local checks can
+/// tell: the folder it runs from, the environment and the package identity.
+/// Nothing is asked of the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// A download replaced by hand. Check for updates opens the new file.
+    Download,
+    /// The Microsoft Store, which installs updates itself. Check for updates
+    /// opens the app's Store page.
+    // Only Windows has a Store build.
+    #[allow(dead_code)]
+    Store,
+    /// A package manager. Check for updates shows its command; Flatpak and
+    /// Snap also install updates on their own.
+    Manager {
+        name: &'static str,
+        command: &'static str,
+        updates_itself: bool,
+    },
+}
+
+impl Channel {
+    /// Installs that update without the person, which the reminder that
+    /// this version is old leaves alone.
+    pub fn updates_itself(self) -> bool {
+        match self {
+            Channel::Download => false,
+            Channel::Store => true,
+            Channel::Manager { updates_itself, .. } => updates_itself,
+        }
+    }
 }
 
 /// Moves `from` to `to` unless something is already at `to`, checked just

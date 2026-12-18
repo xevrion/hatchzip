@@ -59,6 +59,9 @@
     <Component Id="HatchZip" Directory="INSTALLFOLDER" Guid="CFD8DFE3-6B45-471E-AC29-05B26668E3B3">
       <File Id="HatchZipGui" Source="$(var.Payload)\hatchzip-gui.exe" KeyPath="no" />
       <File Id="HatchZipCli" Source="$(var.Payload)\hatchzip.exe" KeyPath="no" />
+      <!-- The update helper, the one program that may connect, and only once
+           the person turns update checks on (updater/README.md). -->
+      <File Id="HatchZipUpdater" Source="$(var.Payload)\hatchzip-updater.exe" KeyPath="no" />
       <!-- The short name for the CLI. A copy, since Windows has no symlinks
            without developer mode. -->
       <File Id="Hz" Source="$(var.Payload)\hatchzip.exe" Name="hz.exe" KeyPath="no" />

@@ -63,6 +63,8 @@ jobs:
   #          the core alone without default features, so each 7z coder
   #          feature still builds without the others.
   # site     the website's own check.
+  # updater  updater/, the update helper: a workspace of its own, so a
+  #          change there runs only its own job, on all three systems.
   #
   # Any workflow change, or the `full-ci` label, runs everything. The label
   # is read when the run starts, so after adding it re-run the workflow or
@@ -81,6 +83,7 @@ jobs:
       fuzz: ${{ steps.diff.outputs.fuzz }}
       core: ${{ steps.diff.outputs.core }}
       site: ${{ steps.diff.outputs.site }}
+      updater: ${{ steps.diff.outputs.updater }}
       tests: ${{ steps.diff.outputs.tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,8 +99,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          all() { rust=true bridge=true deny=true fuzz=true core=true windows=true macos=true site=true; }
-          rust=false bridge=false deny=false fuzz=false core=false windows=false macos=false site=false
+          all() { rust=true bridge=true deny=true fuzz=true core=true windows=true macos=true site=true updater=true; }
+          rust=false bridge=false deny=false fuzz=false core=false windows=false macos=false site=false updater=false
           if [ "$EVENT" != pull_request ]; then
             all
           else
@@ -105,7 +108,7 @@ jobs:
             printf '%s\n' "$changed"
             has() { printf '%s\n' "$changed" | grep -qE "$1"; }
             if printf '%s\n' "$changed" \
-              | grep -vE '^(site/|docs/|android/|crates/android/|fuzz/|\.github/|LICENSE|deny\.toml$)|\.md$' \
+              | grep -vE '^(site/|docs/|android/|crates/android/|fuzz/|updater/|\.github/|LICENSE|deny\.toml$)|\.md$' \
               | grep -q .; then
               rust=true
             fi
@@ -116,6 +119,7 @@ jobs:
             has '^(crates/(core|cli|shell)/|vendor/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
             has '^(vendor/.*|crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
             has '^site/' && site=true
+            has '^(updater/|rust-toolchain\.toml$)' && updater=true
             has '^\.github/workflows/' && all
             labels=$(gh api "repos/$REPO/issues/$NUMBER/labels" --jq '.[].name')
             if printf '%s\n' "$labels" | grep -qx full-ci; then echo "full-ci label"; all; fi
@@ -136,6 +140,7 @@ jobs:
             echo "fuzz=$fuzz"
             echo "core=$core"
             echo "site=$site"
+            echo "updater=$updater"
             echo "tests=[$tests]"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -216,7 +221,7 @@ jobs:
       # longer leaves the other cores idle; on Linux and macOS that took
       # 2 to 3 minutes off. Each test runs in its own process, so
       # environment variables a test sets stay with it.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@0.9.151
       # Without the Microsoft package source, as above.
@@ -224,6 +229,12 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
           sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      # Programs other than HatchZip that read what a RAR restore leaves.
+      # The tests skip one that is missing, except here; see
+      # HATCHZIP_EXPECT_RAR_READERS below.
+      - if: runner.os == 'Linux' && matrix.features == 'rar'
+        name: UnRAR and 7-Zip
+        run: sudo apt-get install -y unrar 7zip
       # The disc image tests check restored images with `7z t` and `7z x`.
       # The macOS runner's `7z` is p7zip 17.05, which predates 7-Zip 23.01
       # and lists UDF records marked deleted, so the tests run both: the
@@ -253,6 +264,7 @@ jobs:
         shell: bash
         env:
           HATCHZIP_EXPECT_PUNCH: '1'
+          HATCHZIP_EXPECT_RAR_READERS: ${{ runner.os == 'Linux' && matrix.features == 'rar' && '1' || '' }}
           FEATURES: ${{ matrix.features }}
           SHARD: ${{ matrix.shard }}
       # The X11 drag out of the app's window, against a scripted XDND
@@ -280,6 +292,7 @@ jobs:
           cargo nextest run -p hatchzip-core --locked --features rar --test kept_rar_volumes
         env:
           HATCHZIP_RAR_TEST_OTHER_FILESYSTEM: /dev/shm
+          HATCHZIP_EXPECT_RAR_READERS: '1'
       # The quick check lints Linux only; code behind `cfg(windows)` and
       # `cfg(target_os = "macos")`, and test helpers only Unix tests use,
       # get linted here.
@@ -406,13 +419,48 @@ jobs:
           persist-credentials: false
       - run: python3 site/support.py --check
 
+  # The update helper, a workspace of its own with its own Cargo.lock and
+  # deny.toml (updater/README.md): fmt, clippy and the tests on each system
+  # it ships for, and cargo deny once. The tests serve signed feeds from a
+  # local HTTP server; nothing reaches GitHub.
+  updater:
+    name: updater (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.updater == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: updater
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --manifest-path updater/Cargo.toml --check
+      - run: cargo clippy --manifest-path updater/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path updater/Cargo.toml --locked
+      - if: runner.os == 'Linux'
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: updater/Cargo.toml
+          arguments: --locked
+          command-arguments: --hide-inclusion-graph
+
   # The one check branch protection requires, so adding or renaming a job
   # above never means editing the protection rules. This passes when
   # everything that ran passed, and treats skipped as fine.
   result:
     name: ci result
     if: always()
-    needs: [changes, check, test, deny, android, fuzz, site]
+    needs: [changes, check, test, deny, android, fuzz, site, updater]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

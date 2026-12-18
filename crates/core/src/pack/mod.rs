@@ -12,8 +12,10 @@
 //!
 //! Everything either one writes is a ZIP HatchZip extracts in place: one
 //! entry per file, folder and link, sizes in the local headers, the central
-//! directory at the end.
+//! directory at the end. With a [`Password`], each file's data is encrypted
+//! as WinZip AES-256 (see `aes.rs`).
 
+mod aes;
 mod journal;
 pub mod remove;
 mod writer;
@@ -26,6 +28,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+pub use aes::Password;
 use writer::{Meta, Writer};
 pub use writer::{Method, Stopped};
 
@@ -134,6 +137,8 @@ pub struct Plan {
     pub available: u64,
     /// The archive goes on the disk the folder is on.
     pub same_disk: bool,
+    /// Every file is to be encrypted, and [`pack`] takes the password.
+    pub encrypted: bool,
 }
 
 impl Plan {
@@ -143,8 +148,9 @@ impl Plan {
 }
 
 /// Walks `source` and checks everything that can be checked before writing
-/// `archive`. Nothing is written.
-pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
+/// `archive`, with every file encrypted when `encrypted`. Nothing is
+/// written.
+pub fn plan(source: &Path, archive: &Path, method: Method, encrypted: bool) -> Result<Plan> {
     let source = fs::canonicalize(source)
         .with_context(|| format!("cannot open the folder {}", platform::shown_path(source)))?;
     let meta = fs::metadata(&source)
@@ -199,9 +205,15 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
                 let size = *size;
                 files += 1;
                 bytes += size;
-                match method {
+                let data = match method {
                     Method::Store => size,
                     Method::Deflate(level) => writer::deflate_bound(size, level),
+                };
+                if encrypted {
+                    // And the AES field in both headers.
+                    data + aes::OVERHEAD + 2 * aes::EXTRA
+                } else {
+                    data
                 }
             }
         };
@@ -223,6 +235,7 @@ pub fn plan(source: &Path, archive: &Path, method: Method) -> Result<Plan> {
         bytes,
         outside: walk.outside,
         needed,
+        encrypted,
     })
 }
 
@@ -782,16 +795,21 @@ fn knob(name: &str) -> Option<String> {
 }
 
 /// Writes the archive the plan describes: under [`Plan::temp`], then
-/// flushed, read back and renamed to [`Plan::archive`]. `read` hears how
-/// many bytes of the files each read took. On any failure the temporary
-/// file is removed; the source folder is never changed. Returns the
-/// archive's size.
+/// flushed, read back and renamed to [`Plan::archive`], every file
+/// encrypted with `password` for a plan made to be encrypted. `read` hears
+/// how many bytes of the files each read took. On any failure the
+/// temporary file is removed; the source folder is never changed. Returns
+/// the archive's size.
 pub fn pack(
     plan: &Plan,
     method: Method,
+    password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<u64> {
+    if password.is_some() != plan.encrypted {
+        bail!("the plan and the password disagree on whether to encrypt. Nothing was written");
+    }
     if plan.leftover {
         remove_leftover(&plan.temp)?;
     }
@@ -812,7 +830,7 @@ pub fn pack(
             return Err(e).with_context(|| format!("locking {}", platform::shown_path(&plan.temp)));
         }
     }
-    let (file, size) = match write(plan, file, method, stop, read) {
+    let (file, size) = match write(plan, file, method, password, stop, read) {
         Ok(written) => written,
         Err(e) => {
             let _ = fs::remove_file(&plan.temp);
@@ -927,11 +945,13 @@ fn write(
     plan: &Plan,
     file: fs::File,
     method: Method,
+    password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<(fs::File, u64)> {
     let crash_after: Option<usize> = knob("HATCHZIP_PACK_CRASH_AFTER").and_then(|v| v.parse().ok());
     let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
+    w.protect(password.cloned());
     for (i, e) in plan.entries.iter().enumerate() {
         if crash_after == Some(i) {
             std::process::abort();
@@ -1186,6 +1206,7 @@ mod tests {
             fs::write(PathBuf::from(left), b"left by an interrupted run").unwrap();
             assert_eq!(archive_place(&archive, &source).unwrap(), archive);
             let opts = remove::Options {
+                encrypt: false,
                 method: Method::Store,
                 keep_free: 0,
                 keep_hard_links: false,
@@ -1203,7 +1224,7 @@ mod tests {
                 "{suffix}: {err}"
             );
             // A pack that keeps its sources is told about the unfinished one.
-            let err = match plan(&source, &archive, Method::Store) {
+            let err = match plan(&source, &archive, Method::Store, false) {
                 Ok(_) => panic!("{suffix}: planned over an unfinished pack"),
                 Err(e) => format!("{e:#}"),
             };

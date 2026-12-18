@@ -63,19 +63,33 @@ unicode-normalization = "0.1.24"
 # LICENSE-UNRAR and docs/formats.md. Pinned, since a new version brings new
 # vendored C++.
 unrar-ng-sys = { version = "=0.7.7", optional = true }
-# The RAR 5 password check value and header key, PBKDF2-HMAC-SHA256, and
-# AES-CBC for encrypted RAR headers; all already in the tree through zip and
-# sevenz-rust2.
-aes = { version = "0.9.3", optional = true }
+# AES-CBC for encrypted RAR headers (with cbc), and the WinZip AES (AE-2)
+# entries `pack --encrypt` writes: AES-256 in counter mode, keyed by
+# PBKDF2-HMAC-SHA1 and authenticated by HMAC-SHA1. pbkdf2 also derives the
+# RAR 5 password check value and header key. All of these are already in
+# the tree through the zip crate, whose own AES writer is private to its
+# `ZipWriter`, which pack's writer is not.
+aes = "0.9.3"
 cbc = { version = "0.2.1", optional = true }
-pbkdf2 = { version = "0.13.0", optional = true }
-# The IV or salt in front of the encrypted end header restore writes for a
-# RAR with encrypted file names. Already in the tree through sevenz-rust2.
-getrandom = { version = "0.4.3", optional = true }
+hmac = "0.13.0"
+pbkdf2 = "0.13.0"
+sha1 = "0.11.0"
+# Wipes a pack's password and keys from memory, and the saved password
+# list's bytes once they are written or read (`saved.rs`).
+zeroize = "1.9.1"
+# A fresh salt for each encrypted pack entry, and the IV or salt in front
+# of the encrypted end header restore writes for a RAR with encrypted file
+# names. Already in the tree through zip and sevenz-rust2.
+getrandom = "0.4.3"
 # Checking the archive against a SHA-256 before it is touched, and the RAR
 # check value; not optional, as the first needs no RAR build.
 sha2 = "0.11.1"
 zip.workspace = true
+# The saved password list (`saved.rs`): the system's own secret store, a
+# Keychain on macOS, Credential Manager on Windows and the Secret Service on
+# Linux. keyring-core is the API, each store its own small crate, so a build
+# only carries the one its system uses.
+keyring-core = { version = "1.1.0", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -104,10 +118,32 @@ sevenz-lz4 = ["sevenz-rust2/lz4"]
 sevenz-ppmd = ["sevenz-rust2/ppmd"]
 sevenz-zstd = ["sevenz-rust2/zstd"]
 
+# The saved password list in the system's secret store. The desktop app and
+# the command line turn it on; Android has no use for it.
+keychain = [
+    "dep:keyring-core",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
+
 # RAR archives, decoded by UnRAR. Off by default: without it the build is
 # open source throughout and needs no C++ compiler, and a RAR archive is
 # refused before anything is touched. The release builds turn it on.
-rar = ["dep:unrar-ng-sys", "dep:aes", "dep:cbc", "dep:pbkdf2", "dep:getrandom"]
+rar = ["dep:unrar-ng-sys", "dep:cbc"]
+
+[target."cfg(target_os = \"macos\")".dependencies]
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"], optional = true }
+
+[target."cfg(windows)".dependencies.windows-native-keyring-store]
+version = "1.1.0"
+default-features = false
+optional = true
+
+# The Secret Service over D-Bus in pure Rust, on the zbus and async-io the
+# desktop app already has for accessibility; no libsecret or libdbus to link.
+[target."cfg(target_os = \"linux\")".dependencies]
+zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = ["rt-async-io-crypto-rust"], optional = true }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

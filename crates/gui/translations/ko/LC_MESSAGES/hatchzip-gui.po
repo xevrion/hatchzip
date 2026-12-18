@@ -1,0 +1,1099 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ko\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "Name"
+msgstr "이름"
+
+msgid "Size"
+msgstr "크기"
+
+msgid "File"
+msgstr "파일"
+
+msgid "Open…"
+msgstr "열기…"
+
+msgid "Quit"
+msgstr "끝내기"
+
+msgid "Settings"
+msgstr "설정"
+
+msgid "Verify archive before extracting"
+msgstr "압축을 풀기 전에 압축 파일 검사"
+
+msgid "Remove the archive during extraction"
+msgstr "압축을 푸는 동안 압축 파일 삭제"
+
+msgid "Close the progress window when extraction completes"
+msgstr "압축 풀기가 끝나면 진행 창 닫기"
+
+msgid "Language"
+msgstr "언어"
+
+msgid "Use the system language"
+msgstr "시스템 언어 사용"
+
+msgid "Help"
+msgstr "도움말"
+
+msgid "Check for updates"
+msgstr "업데이트 확인"
+
+msgid "About HatchZip"
+msgstr "HatchZip 정보"
+
+msgid "Version {}"
+msgstr "버전 {}"
+
+msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
+msgstr "큰 압축 파일을 그 자리에서 풉니다. 압축을 푸는 동안 압축 파일을 조금씩 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
+
+msgid "Licensed under MIT or Apache-2.0"
+msgstr "MIT 또는 Apache-2.0 라이선스"
+
+msgid "Drop the archive to open it"
+msgstr "압축 파일을 놓으면 열립니다"
+
+msgid "Drop an archive here"
+msgstr "여기에 압축 파일을 끌어다 놓으세요"
+
+msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
+msgstr "HatchZip은 압축을 풀면서 압축 파일을 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
+
+msgid "Open archive…"
+msgstr "압축 파일 열기…"
+
+msgid "Open another archive…"
+msgstr "다른 압축 파일 열기…"
+
+msgid "All entries have been extracted."
+msgstr "모든 항목의 압축을 풀었습니다."
+
+msgid "This archive is empty."
+msgstr "이 압축 파일은 비어 있습니다."
+
+msgid "Filter by name"
+msgstr "이름으로 필터링"
+
+msgid "No entries match the filter."
+msgstr "필터와 일치하는 항목이 없습니다."
+
+msgid "The file names may read differently in another encoding. Pick one to open the archive with it."
+msgstr "다른 인코딩에서는 파일 이름이 다르게 읽힐 수 있습니다. 인코딩을 고르면 그 인코딩으로 압축 파일을 엽니다."
+
+msgid "File name encoding"
+msgstr "파일 이름 인코딩"
+
+msgid "This archive is partially extracted, so its names keep the encoding the extraction began with."
+msgstr "이 압축 파일은 일부만 풀린 상태라, 압축 풀기를 시작할 때의 인코딩으로 이름을 계속 표시합니다."
+
+msgid "Western, DOS (CP437)"
+msgstr "서유럽어, DOS (CP437)"
+
+msgid "Japanese (Shift JIS / CP932)"
+msgstr "일본어 (Shift JIS / CP932)"
+
+msgid "Chinese Simplified (GBK)"
+msgstr "중국어 간체 (GBK)"
+
+msgid "Chinese Traditional (Big5)"
+msgstr "중국어 번체 (Big5)"
+
+msgid "Korean (EUC-KR / CP949)"
+msgstr "한국어 (EUC-KR / CP949)"
+
+msgid "Cyrillic, DOS (CP866)"
+msgstr "키릴 문자, DOS (CP866)"
+
+msgid "Cyrillic, Windows (CP1251)"
+msgstr "키릴 문자, Windows (CP1251)"
+
+msgid "Unicode (UTF-8)"
+msgstr "유니코드 (UTF-8)"
+
+msgid "The file names can't be read in that encoding, so they are still shown as before."
+msgstr "그 인코딩으로는 파일 이름을 읽을 수 없어 이전처럼 표시합니다."
+
+msgid "Extract to"
+msgstr "풀 위치"
+
+msgid "Browse…"
+msgstr "찾아보기…"
+
+msgid "Reserved space"
+msgstr "남겨 둘 공간"
+
+msgid "GB. Enter a number, such as 2 or 0.5."
+msgstr "GB. 2나 0.5 같은 숫자를 입력하세요."
+
+msgid "The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored."
+msgstr "파일을 풀면서 압축 파일을 지웁니다. 중단된 압축 풀기는 이어서 할 수 있고, 대부분의 경우 압축 파일을 복원할 수도 있습니다."
+
+msgid "The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed."
+msgstr "압축 파일을 그대로 두므로 풀린 파일 전체가 들어갈 공간이 필요합니다. 중단된 압축 풀기는 이어서 할 수 있습니다."
+
+msgid "Test"
+msgstr "검사"
+
+msgid "Restore archive"
+msgstr "압축 파일 복원"
+
+msgid "Extract"
+msgstr "압축 풀기"
+
+msgid "Resume extraction"
+msgstr "압축 풀기 이어서 하기"
+
+msgid "Finish"
+msgstr "마무리"
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
+
+msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
+
+msgid "Opening {}…"
+msgstr "{} 여는 중…"
+
+msgid "Unable to open {}"
+msgstr "{}을(를) 열 수 없습니다"
+
+msgid "This archive is partially extracted to {}."
+msgstr "이 압축 파일은 {}에 일부만 풀린 상태입니다."
+
+msgid " The archive is kept."
+msgstr " 압축 파일은 그대로 두었습니다."
+
+msgid "All entries have been extracted to {}. Select Finish to remove the remaining temporary files."
+msgstr "모든 항목을 {}에 풀었습니다. 남은 임시 파일을 지우려면 마무리를 선택하세요."
+
+msgid "Show in the Explorer context menu"
+msgstr "탐색기 오른쪽 클릭 메뉴에 표시"
+
+msgid "Show in the file manager's context menu"
+msgstr "파일 관리자 오른쪽 클릭 메뉴에 표시"
+
+msgid "Show in the Finder context menu"
+msgstr "Finder 오른쪽 클릭 메뉴에 표시"
+
+msgid "Open archive"
+msgstr "압축 파일 열기"
+
+msgid "Archives"
+msgstr "압축 파일"
+
+msgid "All files"
+msgstr "모든 파일"
+
+msgid "Select destination folder"
+msgstr "풀 위치 폴더 선택"
+
+msgid "Context menu entries added."
+msgstr "오른쪽 클릭 메뉴 항목을 추가했습니다."
+
+msgid "Context menu entries removed."
+msgstr "오른쪽 클릭 메뉴 항목을 제거했습니다."
+
+msgid "Move HatchZip to the Applications folder and open it from there, then turn this on again."
+msgstr "HatchZip을 응용 프로그램 폴더로 옮겨 그곳에서 연 다음, 이 옵션을 다시 켜세요."
+
+msgid "No entries remaining"
+msgstr "남은 항목 없음"
+
+msgid "Reading archive… {}%"
+msgstr "압축 파일 읽는 중… {}%"
+
+msgid "{} archive"
+msgstr "{} 압축 파일"
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "항목 {}개"
+
+msgid "{} in {} remaining"
+msgstr "남은 양 {0} ({1})"
+
+msgid "{} uncompressed"
+msgstr "압축을 푼 크기: {}"
+
+msgid "Disk space"
+msgstr "디스크 공간"
+
+msgid "Calculating…"
+msgstr "계산 중…"
+
+msgid "Back"
+msgstr "뒤로"
+
+msgid "Cancel"
+msgstr "취소"
+
+msgid "Close"
+msgstr "닫기"
+
+msgid "Pausing…"
+msgstr "일시 정지하는 중…"
+
+msgid "Pause"
+msgstr "일시 정지"
+
+msgid "Resume"
+msgstr "이어서 하기"
+
+msgid "Check again"
+msgstr "다시 확인"
+
+msgid "Retry"
+msgstr "다시 시도"
+
+msgid "Open folder"
+msgstr "폴더 열기"
+
+msgid "Password required"
+msgstr "암호 필요"
+
+msgid "Password"
+msgstr "암호"
+
+msgid "Incorrect password."
+msgstr "암호가 틀렸습니다."
+
+msgid "OK"
+msgstr "확인"
+
+msgid "Replace or skip files"
+msgstr "파일 바꾸기 또는 건너뛰기"
+
+msgid "Keep both"
+msgstr "둘 다 유지"
+
+msgid "Skip"
+msgstr "건너뛰기"
+
+msgid "Replace"
+msgstr "바꾸기"
+
+msgid "Enter the password for {}."
+msgstr "{}의 암호를 입력하세요."
+
+msgid "Available"
+msgstr "사용 가능"
+
+msgid "Required, archive removed"
+msgstr "필요(압축 파일 삭제 시)"
+
+msgid "Required, archive kept"
+msgstr "필요(압축 파일 유지 시)"
+
+msgid "Reserved"
+msgstr "남겨 둘 공간"
+
+msgid "Available after extraction"
+msgstr "압축을 푼 뒤 사용 가능"
+
+msgid "Not enough"
+msgstr "부족"
+
+msgid "Restore complete"
+msgstr "복원 완료"
+
+msgid "Restore failed"
+msgstr "복원 실패"
+
+msgid "Restoring {}"
+msgstr "{} 복원 중"
+
+msgid "Test complete"
+msgstr "검사 완료"
+
+msgid "Test failed"
+msgstr "검사 실패"
+
+msgid "Testing {}"
+msgstr "{} 검사 중"
+
+msgid "Extraction complete"
+msgstr "압축 풀기 완료"
+
+msgid "Extraction paused"
+msgstr "압축 풀기 일시 정지됨"
+
+msgid "Extraction failed"
+msgstr "압축 풀기 실패"
+
+msgid "Insufficient disk space"
+msgstr "디스크 공간 부족"
+
+msgid "Extracting {}"
+msgstr "{} 압축 푸는 중"
+
+msgid "Checking disk space…"
+msgstr "디스크 공간 확인 중…"
+
+msgid "Converting it back to a standard archive. Extracted files are kept."
+msgstr "일반 압축 파일로 되돌리는 중입니다. 이미 풀린 파일은 그대로 둡니다."
+
+msgid "Verifying every entry. No files are written."
+msgstr "모든 항목을 검사하는 중입니다. 파일은 쓰지 않습니다."
+
+msgid "Pausing after the current batch…"
+msgstr "현재 묶음을 마친 뒤 일시 정지합니다…"
+
+msgid "Step 1 of 2: checking the archive. Nothing is changed yet."
+msgstr "1/2단계: 압축 파일을 검사하는 중입니다. 아직 아무것도 바꾸지 않았습니다."
+
+msgid "Step 2 of 2: extracting. The archive passed the check."
+msgstr "2/2단계: 압축을 푸는 중입니다. 압축 파일이 검사를 통과했습니다."
+
+msgid "If something goes wrong"
+msgstr "문제가 생기면"
+
+msgid "Archive data is deleted only after what was extracted from it is saved to disk and read back."
+msgstr "압축 파일의 데이터는 거기서 풀린 내용을 디스크에 저장하고 다시 읽어 확인한 뒤에만 지웁니다."
+
+msgid "If the computer crashes or loses power, open the archive again and choose Resume extraction or Finish. It continues where it stopped."
+msgstr "컴퓨터가 멈추거나 전원이 꺼지면 압축 파일을 다시 열고 압축 풀기 이어서 하기 또는 마무리를 선택하세요. 멈춘 곳부터 계속합니다."
+
+msgid "To stop for good, Restore archive turns what is left back into a normal archive in most cases, and the files already extracted stay. When it can't, partway through a compressed tar, a 7z solid block or a large file, it says so before changing anything, and the extraction has to be finished."
+msgstr "완전히 그만두려면, 대부분의 경우 압축 파일 복원으로 남은 부분을 일반 압축 파일로 되돌릴 수 있고 이미 풀린 파일은 그대로 남습니다. 압축된 tar, 7z 솔리드 블록, 큰 파일의 중간이라서 복원할 수 없을 때는 아무것도 바꾸기 전에 알려 주며, 이때는 압축 풀기를 끝까지 마쳐야 합니다."
+
+msgid "How it works"
+msgstr "작동 방식"
+
+msgid "Don't show this again"
+msgstr "다시 표시하지 않기"
+
+msgid "Progress is saved. The extraction can be resumed now or later."
+msgstr "진행 상황을 저장했습니다. 지금이나 나중에 압축 풀기를 이어서 할 수 있습니다."
+
+msgid "All entries were extracted. The archive was kept."
+msgstr "모든 항목의 압축을 풀었습니다. 압축 파일은 그대로 두었습니다."
+
+msgid "All entries were extracted. The archive was removed."
+msgstr "모든 항목의 압축을 풀었습니다. 압축 파일은 삭제했습니다."
+
+msgid "Test passed: 1 entry verified."
+msgid_plural "Test passed: {} entries verified."
+msgstr[0] "검사 통과: 항목 {}개를 확인했습니다."
+
+msgid "'{}' already exists in {}."
+msgstr "'{}'이(가) {}에 이미 있습니다."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it, and the archive's copy is not kept. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "바꾸기를 고르면 압축 풀기가 끝날 때 기존 파일을 지웁니다. 건너뛰기를 고르면 기존 파일을 두고 압축 파일의 사본은 남기지 않습니다. 둘 다 유지를 고르면 기존 파일을 두고 압축 파일의 사본을 이름 뒤에 번호를 붙여 추가합니다."
+
+msgid "Replace deletes the existing file when the extraction completes. Skip keeps it. Keep both keeps it and adds the archive's copy with a number after its name."
+msgstr "바꾸기를 고르면 압축 풀기가 끝날 때 기존 파일을 지웁니다. 건너뛰기를 고르면 기존 파일을 그대로 둡니다. 둘 다 유지를 고르면 기존 파일을 두고 압축 파일의 사본을 이름 뒤에 번호를 붙여 추가합니다."
+
+msgid "Do the same for the next file"
+msgid_plural "Do the same for the next {} files"
+msgstr[0] "다음 파일 {}개에도 똑같이 적용"
+
+msgid "Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."
+msgstr "HatchZip이 확인한 뒤에 풀 위치에 파일이 생겼습니다. 아무것도 바꾸지 않았습니다. 다시 시도하세요."
+
+msgid "Destination: {}"
+msgstr "풀 위치: {}"
+
+msgid "{} of {}"
+msgstr "{0} / {1}"
+
+msgid "Archive remaining: {}"
+msgstr "남은 압축 파일: {}"
+
+msgid "Waiting for disk"
+msgstr "디스크 공간 기다리는 중"
+
+msgid "Waiting for free space: free {} more to continue. Progress is saved."
+msgstr "빈 공간을 기다리는 중: 계속하려면 {}를 더 확보하세요. 진행 상황은 저장되었습니다."
+
+msgid "{}/s, {} remaining"
+msgstr "초당 {}, {} 남음"
+
+msgid "less than 5 seconds"
+msgstr "5초 미만"
+
+msgid "{} second"
+msgid_plural "{} seconds"
+msgstr[0] "{}초"
+
+msgid "{} minute"
+msgid_plural "{} minutes"
+msgstr[0] "{}분"
+
+msgid "{} hour"
+msgid_plural "{} hours"
+msgstr[0] "{}시간"
+
+msgid "the 1 entry"
+msgid_plural "the {} entries"
+msgstr[0] "항목 {}개"
+
+msgid "Extraction progress discarded. The archive was not modified, since nothing had been extracted from it yet."
+msgstr "압축 풀기 진행 상황을 버렸습니다. 아직 아무것도 풀지 않았으므로 압축 파일은 바뀌지 않았습니다."
+
+msgid "Extraction progress discarded. The archive was not modified. Extracted files remain in {}."
+msgstr "압축 풀기 진행 상황을 버렸습니다. 압축 파일은 바뀌지 않았습니다. 이미 풀린 파일은 {}에 남아 있습니다."
+
+msgid "Archive restored. It contains {} not yet extracted. Extracted files remain in {}."
+msgstr "압축 파일을 복원했습니다. 아직 풀지 않은 것: {}. 이미 풀린 파일은 {}에 남아 있습니다."
+
+msgid "1 replaced file remains in {1}, since the file extracted at its path is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files extracted at their paths are no longer in the archive."
+msgstr[0] "바뀐 파일 {0}개가 {1}에 남아 있습니다. 그 경로에 풀었던 파일이 더 이상 압축 파일에 없기 때문입니다."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are."
+msgstr[0] "바뀐 파일 {0}개가 {1}에 남아 있습니다. 그 경로의 파일을 그대로 두었기 때문입니다."
+
+msgid "1 replaced file remains in {1}, since the file at its path was left as it is or is no longer in the archive."
+msgid_plural "{} replaced files remain in {}, since the files at their paths were left as they are or are no longer in the archive."
+msgstr[0] "바뀐 파일 {0}개가 {1}에 남아 있습니다. 그 경로의 파일을 그대로 두었거나 그 파일이 더 이상 압축 파일에 없기 때문입니다."
+
+msgid "1 file that changed after the run was left as it is: {1}."
+msgid_plural "{} files that changed after the run were left as they are: {}."
+msgstr[0] "작업 뒤에 바뀐 파일 {0}개를 그대로 두었습니다: {1}."
+
+msgid "1 file could not be checked against the archive, so it was left as it is: {1}."
+msgid_plural "{} files could not be checked against the archive, so they were left as they are: {}."
+msgstr[0] "압축 파일과 대조할 수 없는 파일 {0}개를 그대로 두었습니다: {1}."
+
+msgid "link"
+msgstr "링크"
+
+msgid "Progress is saved; the extraction can be resumed."
+msgstr "진행 상황을 저장했습니다. 압축 풀기를 이어서 할 수 있습니다."
+
+msgid "Folder"
+msgstr "폴더"
+
+msgid "Link"
+msgstr "링크"
+
+msgid "{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive."
+msgstr "{}. 압축 파일을 남겨 두고 풀려면 \"압축을 푸는 동안 압축 파일 삭제\"를 끄세요."
+
+msgid "Sufficient disk space"
+msgstr "디스크 공간 충분"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "디스크 공간이 부족합니다. {}가 더 필요합니다."
+
+msgid "Removing the archive during extraction requires only {}."
+msgstr "압축을 풀면서 압축 파일을 지우면 {}만 있으면 됩니다."
+
+msgid "There is also enough space to keep the archive."
+msgstr "압축 파일을 남겨 둘 공간도 충분합니다."
+
+msgid "Most of the required space is one solid block, which can only be released after it is fully extracted."
+msgstr "필요한 공간 대부분이 솔리드 블록 하나여서, 이 블록을 모두 푼 뒤에야 공간을 돌려받을 수 있습니다."
+
+msgid "The destination is on another drive, so removing the archive does not free space there."
+msgstr "풀 위치가 다른 드라이브에 있어서, 압축 파일을 지워도 그곳의 공간은 늘지 않습니다."
+
+msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
+msgstr "이 드라이브는 파일 안의 공간을 비울 수 없어서, 압축 파일이 압축 풀기가 끝날 때까지 그대로 남습니다."
+
+msgid "Extract with {} reserved"
+msgstr "{}를 남겨 두고 압축 풀기"
+
+msgid "Extract without a reserve"
+msgstr "남겨 둘 공간 없이 압축 풀기"
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run with {} reserved, with {} left once it finishes."
+msgstr "남겨 둘 공간 설정만 걸림돌입니다: {}가 필요하고 {}를 쓸 수 있으므로, {}를 남겨 두고 실행할 수 있으며 끝나면 {}가 남습니다."
+
+msgid "The reserve is all that stands in the way: {} is needed and {} is available, so it can run without one, with {} left once it finishes."
+msgstr "남겨 둘 공간 설정만 걸림돌입니다: {}가 필요하고 {}를 쓸 수 있으므로, 남겨 둘 공간 없이 실행할 수 있으며 끝나면 {}가 남습니다."
+
+msgid "Available: {}. Required: {}, plus {} reserved."
+msgstr "사용 가능: {}. 필요: {}, 그리고 남겨 둘 공간 {}."
+
+msgid "Settings…"
+msgstr "설정…"
+
+msgid "General"
+msgstr "일반"
+
+msgid "Extraction"
+msgstr "압축 풀기"
+
+msgid "Integration"
+msgstr "통합"
+
+msgid "Advanced"
+msgstr "고급"
+
+msgid "Appearance"
+msgstr "모양"
+
+msgid "Follows the light or dark setting of the operating system."
+msgstr "운영 체제의 라이트·다크 설정을 따릅니다."
+
+msgid "System"
+msgstr "시스템"
+
+msgid "Light"
+msgstr "라이트"
+
+msgid "Dark"
+msgstr "다크"
+
+msgid "After extracting"
+msgstr "압축을 푼 뒤"
+
+msgid "The destination folder opens in the file manager when an extraction completes."
+msgstr "압축 풀기가 끝나면 파일 관리자에서 풀 위치 폴더를 엽니다."
+
+msgid "The result is shown in the window and nothing else is opened."
+msgstr "결과를 창에만 보여 주고 다른 것은 열지 않습니다."
+
+msgid "Do nothing"
+msgstr "아무것도 하지 않기"
+
+msgid "Open the folder"
+msgstr "폴더 열기"
+
+msgid "Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open."
+msgstr "오른쪽 클릭 메뉴로 연 창에 적용됩니다. 검사하거나 일시 정지했거나 실패했을 때는 창을 열어 둡니다."
+
+msgid "Every entry is read and checked before anything is extracted or removed, which takes longer."
+msgstr "압축을 풀거나 지우기 전에 모든 항목을 읽고 검사하므로 시간이 더 걸립니다."
+
+msgid "Free space left untouched on the destination drive, so the system and other programs keep room to work."
+msgstr "풀 위치 드라이브에 손대지 않고 남겨 두는 빈 공간입니다. 시스템과 다른 프로그램이 일할 공간을 남깁니다."
+
+msgid "Default destination"
+msgstr "기본 풀 위치"
+
+msgid "Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive."
+msgstr "각 압축 파일을 고른 폴더 안에 그 이름을 딴 폴더로 풉니다. 오른쪽 클릭 메뉴의 \"여기에 풀기\"는 여전히 압축 파일 옆에 풉니다."
+
+msgid "Each archive is extracted into a folder named after it, next to the archive."
+msgstr "각 압축 파일을 그 옆에 이름을 딴 폴더로 풉니다."
+
+msgid "Next to the archive"
+msgstr "압축 파일 옆"
+
+msgid "Always in a folder"
+msgstr "항상 지정한 폴더"
+
+msgid "No folder chosen"
+msgstr "선택한 폴더 없음"
+
+msgid "When a file already exists"
+msgstr "파일이 이미 있을 때"
+
+msgid "Existing files are replaced. The old copies are kept until the extraction completes, then deleted."
+msgstr "기존 파일을 바꿉니다. 이전 사본은 압축 풀기가 끝날 때까지 두었다가 지웁니다."
+
+msgid "Existing files are kept, and the archive's copies of them are not."
+msgstr "기존 파일을 두고, 압축 파일의 사본은 남기지 않습니다."
+
+msgid "Existing files are kept, and the archive's copies are added beside them with a number after their names."
+msgstr "기존 파일을 두고, 압축 파일의 사본을 이름 뒤에 번호를 붙여 그 옆에 추가합니다."
+
+msgid "Each file already in the destination is shown, with the choice to replace it, skip it or keep both."
+msgstr "풀 위치에 이미 있는 파일마다 바꾸기, 건너뛰기, 둘 다 유지 중에서 고르게 합니다."
+
+msgid "Ask"
+msgstr "묻기"
+
+msgid "Adds HatchZip's extract and test entries to the right-click menu of archives."
+msgstr "압축 파일의 오른쪽 클릭 메뉴에 HatchZip의 압축 풀기·검사 항목을 추가합니다."
+
+msgid "Settings file"
+msgstr "설정 파일"
+
+msgid "Settings are saved here as soon as they change."
+msgstr "설정은 바뀌는 즉시 여기에 저장됩니다."
+
+msgid "Show in Explorer"
+msgstr "탐색기에서 보기"
+
+msgid "Show in Finder"
+msgstr "Finder에서 보기"
+
+msgid "Show in the file manager"
+msgstr "파일 관리자에서 보기"
+
+msgid "Every setting returns to its default, including the language and the appearance."
+msgstr "언어와 모양을 포함한 모든 설정이 기본값으로 돌아갑니다."
+
+msgid "Reset all settings…"
+msgstr "모든 설정 초기화…"
+
+msgid "Reset all settings?"
+msgstr "모든 설정을 초기화할까요?"
+
+msgid "The language, the appearance and every extraction setting return to their defaults. The right-click menu is not changed."
+msgstr "언어, 모양, 모든 압축 풀기 설정이 기본값으로 돌아갑니다. 오른쪽 클릭 메뉴는 바뀌지 않습니다."
+
+msgid "Reset"
+msgstr "초기화"
+
+msgid "Select the default destination folder"
+msgstr "기본 풀 위치 폴더 선택"
+
+msgid "Archive {} of {}"
+msgstr "압축 파일 {0} / {1}"
+
+msgid "1 archive completed."
+msgid_plural "All {} archives completed."
+msgstr[0] "압축 파일 {}개를 모두 마쳤습니다."
+
+msgid "Archive {} of {}. 1 more archive has not started."
+msgid_plural "Archive {} of {}. {} more archives have not started."
+msgstr[0] "압축 파일 {0} / {1}. 아직 시작하지 않은 압축 파일이 {2}개 있습니다."
+
+msgid "Not started: {}."
+msgstr "시작하지 않음: {}."
+
+msgid "{} of {} archive completed."
+msgid_plural "{} of {} archives completed."
+msgstr[0] "압축 파일 {1}개 중 {0}개를 마쳤습니다."
+
+msgid "{} could not be handed to the HatchZip window that is already open, so it may not be added there. If it isn't, choose the same menu entry again once that window is done."
+msgstr "{}을(를) 이미 열려 있는 HatchZip 창에 넘기지 못해 그 창에 추가되지 않았을 수 있습니다. 추가되지 않았다면 그 창의 작업이 끝난 뒤 같은 메뉴 항목을 다시 선택하세요."
+
+msgid "Not completed: {}. Choosing the same menu entry for one again resumes it or shows why it stopped."
+msgstr "마치지 못함: {}. 그중 하나에 같은 메뉴 항목을 다시 선택하면 이어서 하거나 멈춘 이유를 보여 줍니다."
+
+msgid "Required: {}. Available: {}."
+msgstr "필요: {}. 사용 가능: {}."
+
+msgid "Test cancelled. The archive was not modified."
+msgstr "검사를 취소했습니다. 압축 파일은 바뀌지 않았습니다."
+
+msgid "Extraction cancelled. The archive was not modified."
+msgstr "압축 풀기를 취소했습니다. 압축 파일은 바뀌지 않았습니다."
+
+msgid "{} {}"
+msgstr "{} {}"
+
+msgid "{} {}."
+msgstr "{} {}."
+
+msgid "Extract selected…"
+msgstr "선택 항목 풀기…"
+
+msgid "{} item selected. Extracting the selection keeps the archive unchanged."
+msgid_plural "{} items selected. Extracting the selection keeps the archive unchanged."
+msgstr[0] "항목 {}개를 선택했습니다. 선택 항목만 풀면 압축 파일은 바뀌지 않습니다."
+
+msgid "The selected entries were extracted. The archive was kept."
+msgstr "선택한 항목의 압축을 풀었습니다. 압축 파일은 그대로 두었습니다."
+
+msgid "Extract all"
+msgstr "모두 풀기"
+
+msgid "Extract {} archive inside"
+msgid_plural "Extract {} archives inside"
+msgstr[0] "안에 든 압축 파일 {}개 풀기"
+
+msgid "Extract and remove {} archive inside"
+msgid_plural "Extract and remove {} archives inside"
+msgstr[0] "안에 든 압축 파일 {}개 풀고 삭제"
+
+msgid "Only the files this run wrote were checked for archives."
+msgstr "이번 작업에서 쓴 파일만 압축 파일인지 확인했습니다."
+
+msgid "Up to {} can be dragged out at once. Use Extract selected… for more."
+msgstr "한 번에 {}까지 밖으로 끌어낼 수 있습니다. 그보다 많으면 선택 항목 풀기…를 사용하세요."
+
+msgid "The temporary copy goes on the drive of {}. Extract selected… writes straight to the destination without one."
+msgstr "임시 사본은 {}이(가) 있는 드라이브에 만들어집니다. 선택 항목 풀기…는 임시 사본 없이 풀 위치에 바로 씁니다."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder."
+msgstr "기본 풀 위치 폴더 {}을(를) 사용할 수 없습니다. 그 드라이브를 연결하거나 다른 폴더를 고르세요."
+
+msgid "The default destination folder {} is not available. Connect its drive or choose another folder in Settings."
+msgstr "기본 풀 위치 폴더 {}을(를) 사용할 수 없습니다. 그 드라이브를 연결하거나 설정에서 다른 폴더를 고르세요."
+
+msgid "Entries dragged out of the archive are still being extracted. Try again when they are done."
+msgstr "압축 파일에서 끌어낸 항목을 아직 푸는 중입니다. 끝난 뒤 다시 시도하세요."
+
+msgid "macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions."
+msgstr "macOS는 이 항목들을 꺼진 상태로 추가합니다. 한 번만 켜 주세요: Finder에서 압축 파일을 오른쪽 클릭하고 빠른 동작, 사용자화…를 차례로 고른 다음 HatchZip 동작에 체크하세요."
+
+msgid "To see them, tick them once under Quick Actions, Customize… in Finder."
+msgstr "보이게 하려면 Finder의 빠른 동작, 사용자화…에서 한 번 체크하세요."
+
+msgid "Select part {}"
+msgstr "{}번째 분할 파일 선택"
+
+msgid "Part {} is still missing. Reopen the archive to try again."
+msgstr "{}번째 분할 파일이 아직 없습니다. 다시 시도하려면 압축 파일을 다시 여세요."
+
+msgid "The file {} is not part {}. Reopen the archive and select that part."
+msgstr "{} 파일은 {}번째 분할 파일이 아닙니다. 압축 파일을 다시 열고 그 분할 파일을 선택하세요."
+
+msgid "The archive does not read whole without part {}. If it has that part, reopen the archive and select it."
+msgstr "{}번째 분할 파일이 없으면 압축 파일 전체를 읽을 수 없습니다. 그 분할 파일이 있다면 압축 파일을 다시 열고 선택하세요."
+
+msgid "Extraction complete except for the damaged entries."
+msgstr "손상된 항목을 빼고 압축 풀기를 마쳤습니다."
+
+msgid "1 entry is damaged in the archive and was not extracted whole."
+msgid_plural "{} entries are damaged in the archive and were not extracted whole."
+msgstr[0] "압축 파일에서 항목 {}개가 손상되어 온전히 풀지 못했습니다."
+
+msgid "This list is saved in {}."
+msgstr "이 목록은 {}에 저장되었습니다."
+
+msgid "The damaged data is in part {}, which was not removed."
+msgstr "손상된 데이터는 {}번째 분할 파일에 있으며, 그 파일은 지우지 않았습니다."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. The archive is kept, so nothing is lost."
+msgstr "압축 파일의 항목 하나가 손상되었습니다: 데이터를 해독할 수 없습니다. HatchZip은 손상된 항목을 건너뛰고 계속할 수 있습니다. 각 항목에서 해독된 부분은 이름 뒤에 .damaged를 붙인 파일로 저장하고, 다른 항목은 평소처럼 풉니다. 압축 파일은 그대로 두므로 잃는 것은 없습니다."
+
+msgid "An entry in the archive is damaged: its data does not decode. HatchZip can go past damaged entries. What decodes of each is saved as a file with .damaged added to its name, and the other entries are extracted as usual. Their data is then removed from the archive with the rest, so no other program can try to read it again. In a solid block, the files after data that cannot be decoded are lost with nothing saved."
+msgstr "압축 파일의 항목 하나가 손상되었습니다: 데이터를 해독할 수 없습니다. HatchZip은 손상된 항목을 건너뛰고 계속할 수 있습니다. 각 항목에서 해독된 부분은 이름 뒤에 .damaged를 붙인 파일로 저장하고, 다른 항목은 평소처럼 풉니다. 손상된 항목의 데이터도 나머지와 함께 압축 파일에서 지워지므로 다른 프로그램으로 다시 읽어 볼 수 없습니다. 솔리드 블록에서는 해독할 수 없는 데이터 뒤의 파일을 아무것도 저장하지 못하고 잃습니다."
+
+msgid "{}: nothing could be decoded, so nothing was saved."
+msgstr "{}: 아무것도 해독하지 못해 저장한 것이 없습니다."
+
+msgid "{}: lost with nothing saved, since it follows a damaged entry in the same solid block."
+msgstr "{}: 같은 솔리드 블록에서 손상된 항목 뒤에 있어 아무것도 저장하지 못하고 잃었습니다."
+
+msgid "{}: {} saved as {}, but its data does not match its checksum, so part of it is wrong."
+msgstr "{}: {}를 {}(으)로 저장했지만 데이터가 체크섬과 맞지 않아 일부가 잘못되었습니다."
+
+msgid "{}: {} of {} saved as {}, where its data stopped decoding."
+msgstr "{0}: {2} 중 {1}을(를) {3}(으)로 저장했습니다. 그 지점에서 데이터 해독이 멈췄습니다."
+
+msgid "{}: {} saved as {}, but its data did not decode cleanly to the end."
+msgstr "{}: {}를 {}(으)로 저장했지만 데이터를 끝까지 제대로 해독하지 못했습니다."
+
+msgid "Remove their data and continue"
+msgstr "그 데이터를 지우고 계속"
+
+msgid "Continue past damaged entries"
+msgstr "손상된 항목을 건너뛰고 계속"
+
+msgid "Pack a folder…"
+msgstr "폴더 압축하기…"
+
+msgid "Required, files kept"
+msgstr "필요(파일 유지 시)"
+
+msgid "Required, files removed"
+msgstr "필요(파일 삭제 시)"
+
+msgid "Removing files as they are packed requires only {}."
+msgstr "압축하면서 파일을 지우면 {}만 있으면 됩니다."
+
+msgid "Save as"
+msgstr "저장 위치"
+
+msgid "Remove files from the folder as they are packed"
+msgstr "압축하면서 폴더의 파일 삭제"
+
+msgid "Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy."
+msgstr "각 파일은 압축 파일에 들어가 디스크에 기록되고 원본과 비교한 뒤에만 지웁니다. 파일을 휴지통으로 옮기지 않으므로 ZIP이 유일한 사본이 됩니다."
+
+msgid "The folder is left exactly as it is."
+msgstr "폴더는 지금 그대로 둡니다."
+
+msgid "Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder."
+msgstr "이 폴더를 {}(으)로 압축하다가 중단되었습니다. 이미 압축한 파일은 압축 파일에 들어 있고 폴더에는 없습니다."
+
+msgid "Packing complete"
+msgstr "압축 완료"
+
+msgid "Packing paused"
+msgstr "압축 일시 정지됨"
+
+msgid "Packing failed"
+msgstr "압축 실패"
+
+msgid "Packing stopped"
+msgstr "압축 중지됨"
+
+msgid "Putting the files back"
+msgstr "파일을 되돌려 놓는 중"
+
+msgid "Packing {}"
+msgstr "{} 압축하는 중"
+
+msgid "Progress is saved: the files packed so far are in the archive. Packing can be continued now or later."
+msgstr "진행 상황을 저장했습니다. 지금까지 압축한 파일은 압축 파일에 들어 있습니다. 지금이나 나중에 압축을 이어서 할 수 있습니다."
+
+msgid "Nothing was kept, and the folder was not changed."
+msgstr "아무것도 남기지 않았고 폴더도 바뀌지 않았습니다."
+
+msgid "{} was created. The folder was not changed."
+msgstr "{}을(를) 만들었습니다. 폴더는 바뀌지 않았습니다."
+
+msgid "{} was created. The files were removed from the folder."
+msgstr "{}을(를) 만들었습니다. 폴더에서 파일을 지웠습니다."
+
+msgid "The files were put back into {}. The archive was removed."
+msgstr "파일을 {}에 되돌려 놓았습니다. 압축 파일은 삭제했습니다."
+
+msgid "Pack and remove files…"
+msgstr "압축하고 파일 삭제…"
+
+msgid "Pack"
+msgstr "압축"
+
+msgid "Put the files back"
+msgstr "파일 되돌려 놓기"
+
+msgid "Continue packing"
+msgstr "압축 이어서 하기"
+
+msgid "This is not a backup"
+msgstr "백업이 아닙니다"
+
+msgid "Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy."
+msgstr "각 파일은 압축되는 대로 {}에서 영구히 지워지며 휴지통으로 가지 않습니다. {}이(가) 유일한 사본이 됩니다."
+
+msgid "Packing can be paused and continued later, and the files can be put back from the archive."
+msgstr "압축은 일시 정지했다가 나중에 이어서 할 수 있고, 압축 파일에서 파일을 되돌려 놓을 수도 있습니다."
+
+msgid "To go ahead, type the folder's name: {}"
+msgstr "계속하려면 폴더 이름을 입력하세요: {}"
+
+msgid "Folder name"
+msgstr "폴더 이름"
+
+msgid "Remove and pack"
+msgstr "삭제하고 압축"
+
+msgid "Select a folder to pack"
+msgstr "압축할 폴더 선택"
+
+msgid "Save the archive as"
+msgstr "압축 파일 저장 위치"
+
+msgid "{} in {} file"
+msgid_plural "{} in {} files"
+msgstr[0] "파일 {1}개, {0}"
+
+msgid "{} file is still in the folder."
+msgid_plural "{} files are still in the folder."
+msgstr[0] "파일 {}개가 아직 폴더에 있습니다."
+
+msgid "{} file had changed after it was packed, so the archive's copy was put next to it under a numbered name."
+msgid_plural "{} files had changed after they were packed, so the archive's copies were put next to them under numbered names."
+msgstr[0] "파일 {}개가 압축된 뒤 바뀌어서, 압축 파일의 사본을 번호 붙은 이름으로 그 옆에 두었습니다."
+
+msgid "Finish putting the files back"
+msgstr "파일 되돌려 놓기 마치기"
+
+msgid "Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again."
+msgstr "{}에서 이 폴더로 파일을 되돌려 놓다가 중단되었습니다. 이미 되돌려 놓은 파일은 다시 폴더에 있습니다."
+
+msgid "The folder changed after its plan was shown, so nothing was packed. Look at the plan again before packing."
+msgstr "계획을 보여 준 뒤 폴더가 바뀌어서 아무것도 압축하지 않았습니다. 압축하기 전에 계획을 다시 확인하세요."
+
+msgid "That pack is no longer there, so nothing was put back."
+msgstr "그 압축 작업이 더 이상 없어서 아무것도 되돌려 놓지 않았습니다."
+
+msgid "HatchZip saved you {}."
+msgstr "HatchZip이 {}를 아껴 드렸습니다."
+
+msgid "Support HatchZip"
+msgstr "HatchZip 후원하기"
+
+msgid "Hide"
+msgstr "숨기기"
+
+msgid "Ask for support after a large extraction"
+msgstr "큰 압축 풀기 뒤에 후원 요청 보기"
+
+msgid "One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked."
+msgstr "압축 풀기로 5GB 이상을 비웠을 때 결과 아래에 한 줄을 보여 주며, 30일에 한 번까지만 보입니다. 클릭할 때만 후원 페이지를 엽니다."
+
+msgid "Open from archive…"
+msgstr "압축 파일에서 열기…"
+
+msgid "Preparing a temporary copy…"
+msgstr "임시 사본 준비 중…"
+
+msgid "Could not open a temporary copy. The archive was not changed."
+msgstr "임시 사본을 열 수 없습니다. 압축 파일은 바뀌지 않았습니다."
+
+msgid "This archive is one {} file split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "This archive is one {} file split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "이 압축 파일은 {0} 크기의 파일 하나가 분할 파일 {1}개로 나뉜 것입니다. 분할 파일은 그 파일 전체를 풀어낸 뒤에만 지울 수 있으므로 전체가 들어갈 공간이 필요합니다. {2}를 더 비우거나 다른 드라이브에 푸세요."
+
+msgid "One {} file in this archive is split across {} part. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgid_plural "One {} file in this archive is split across {} parts. Parts can only be removed once that whole file is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr[0] "이 압축 파일 안의 {0} 크기 파일 하나가 분할 파일 {1}개로 나뉘어 있습니다. 분할 파일은 그 파일 전체를 풀어낸 뒤에만 지울 수 있으므로 전체가 들어갈 공간이 필요합니다. {2}를 더 비우거나 다른 드라이브에 푸세요."
+
+msgid "This archive is one {} file. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "이 압축 파일은 {} 크기의 파일 하나입니다. 압축 파일 안의 그 공간은 파일 전체를 풀어낸 뒤에야 비워지므로 전체가 들어갈 공간이 필요합니다. {}를 더 비우거나 다른 드라이브에 푸세요."
+
+msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
+msgstr "이 압축 파일 안의 파일 하나가 {}입니다. 압축 파일 안의 그 공간은 파일 전체를 풀어낸 뒤에야 비워지므로 전체가 들어갈 공간이 필요합니다. {}를 더 비우거나 다른 드라이브에 푸세요."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "이 버전은 나온 지 {}개월 되었습니다. 새 버전에 수정 사항이 있을 수 있습니다."
+
+msgid "What's new in HatchZip {}"
+msgstr "HatchZip {}의 새로운 기능"
+
+msgid "Full release notes"
+msgstr "전체 릴리스 노트"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip은 {}(으)로 설치되었습니다. 업데이트하려면 이 명령을 실행하세요:"
+
+msgid "Copy"
+msgstr "복사"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "새 버전을 처음 실행하면, 앱에 들어 있는 릴리스 노트에서 주요 변경 사항을 뽑아 창으로 보여 줍니다."
+
+msgid "Show what's new after an update"
+msgstr "업데이트 뒤 새로운 기능 보기"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "이 버전이 나온 지 60일이 지나면 시작 화면에 한 줄을 보여 주며, 14일에 한 번까지만 보입니다. 앱이 온라인으로 확인하지는 않습니다."
+
+msgid "Remind me when this version is old"
+msgstr "이 버전이 오래되면 알려 주기"
+
+msgid "Protect with a password"
+msgstr "암호로 보호"
+
+msgid "Confirm password"
+msgstr "암호 확인"
+
+msgid "Show password"
+msgstr "암호 표시"
+
+msgid "The passwords do not match."
+msgstr "암호가 일치하지 않습니다."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "모든 파일을 AES-256으로 암호화하며, 7-Zip과 WinZip에서 열 수 있습니다. 파일과 폴더 이름은 그대로 읽힙니다. 암호는 어디에도 저장되지 않으며, 암호가 없으면 파일을 열 수 없습니다."
+
+msgid "Remember this password"
+msgstr "이 암호 기억하기"
+
+msgid "Passwords"
+msgstr "암호"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "압축 파일에 암호가 필요하면 저장된 암호를 먼저 시도합니다. 각 암호는 압축을 풀거나 지우기 전에 암호화된 파일로 먼저 확인합니다. 암호는 설정 파일이 아니라 시스템 암호 저장소에 보관합니다."
+
+msgid "Try saved passwords"
+msgstr "저장된 암호 시도"
+
+msgid "Saved passwords"
+msgstr "저장된 암호"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "암호 {}개가 저장되어 있습니다."
+
+msgid "Add"
+msgstr "추가"
+
+msgid "Remove"
+msgstr "제거"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "저장된 암호는 표시되지 않습니다. 하나를 제거하려면 그 암호를 입력하고 제거를 선택하세요."
+
+msgid "Remove all saved passwords"
+msgstr "저장된 암호 모두 제거"
+
+msgid "The password was saved."
+msgstr "암호를 저장했습니다."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "이미 저장된 암호입니다. 이제 이 암호를 가장 먼저 시도합니다."
+
+msgid "The password was removed."
+msgstr "암호를 제거했습니다."
+
+msgid "That password is not among the saved ones."
+msgstr "저장된 암호 중에 그 암호가 없습니다."
+
+msgid "Every saved password was removed."
+msgstr "저장된 암호를 모두 제거했습니다."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "이 패키지는 시스템 암호 저장소에 접근할 수 없어 암호 저장 기능을 쓸 수 없습니다. 릴리스 페이지에서 HatchZip을 설치하거나 패키지에 Secret Service 접근 권한을 주세요."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "시스템 암호 저장소가 잠겨 있거나 접근이 거부되었습니다. 잠금을 풀고 다시 시도하세요."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "저장된 암호 목록을 읽을 수 없습니다. 새 목록을 시작하려면 저장된 암호를 모두 제거하세요."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "목록이 가득 찼습니다. 다른 암호를 추가하기 전에 하나를 제거하세요."
+
+msgid "That password is too long to save."
+msgstr "암호가 너무 길어 저장할 수 없습니다."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "시스템 암호 저장소를 열 수 없습니다. Linux에서 암호를 저장하려면 GNOME Keyring이나 KWallet 같은 Secret Service가 필요합니다."
+
+msgid "Check for updates automatically?"
+msgstr "업데이트를 자동으로 확인할까요?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "하루에 한 번, 별도 프로그램인 hatchzip-updater가 GitHub에서 서명된 파일 하나를 내려받아 새 버전이 있는지 확인합니다. 사용자나 파일에 관한 정보는 보내지 않습니다. 새 버전이 있으면 HatchZip은 설치하기 전에 묻습니다. 설정에서 바꿀 수 있습니다."
+
+msgid "Don't check"
+msgstr "확인 안 함"
+
+msgid "Check automatically"
+msgstr "자동으로 확인"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {}을(를) 사용할 수 있습니다"
+
+msgid "Skip this version"
+msgstr "이 버전 건너뛰기"
+
+msgid "Later"
+msgstr "나중에"
+
+msgid "Update now"
+msgstr "지금 업데이트"
+
+msgid "Download"
+msgstr "내려받기"
+
+msgid "Downloading the update: {}%"
+msgstr "업데이트 내려받는 중: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "먼저 다른 HatchZip 창과 프로그램을 닫은 뒤 다시 시도하세요: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "압축 풀기 또는 압축 작업이 진행 중입니다. 끝난 뒤에 업데이트하세요."
+
+msgid "The update could not be installed: {}"
+msgstr "업데이트를 설치할 수 없습니다: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip이 최신 버전입니다"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "HatchZip {}(으)로 업데이트를 마치지 못했습니다"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "설치 프로그램이 아직 실행 중이었습니다. HatchZip이 저절로 열리지 않으면 설치가 끝난 뒤 다시 실행하세요."
+
+msgid "Could not check for updates: {}"
+msgstr "업데이트를 확인할 수 없습니다: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "하루에 한 번, 별도 프로그램인 hatchzip-updater가 GitHub에서 서명된 파일 하나를 내려받습니다. 사용자에 관한 정보는 보내지 않습니다. 업데이트는 지금 업데이트를 누를 때만 설치됩니다."
+
+msgid "Check for updates automatically"
+msgstr "업데이트 자동 확인"

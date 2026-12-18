@@ -986,3 +986,171 @@ msgstr "Этот архив состоит из одного файла разм
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Один файл в этом архиве занимает {0}. Его место в архиве освобождается только после того, как он будет извлечён целиком, поэтому нужно место для всего файла. Освободите ещё {1} или извлеките архив на другой диск."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Этой версии {} месяц. В более новых версиях могут быть исправления."
+msgstr[1] "Этой версии {} месяца. В более новых версиях могут быть исправления."
+msgstr[2] "Этой версии {} месяцев. В более новых версиях могут быть исправления."
+
+msgid "What's new in HatchZip {}"
+msgstr "Что нового в HatchZip {}"
+
+msgid "Full release notes"
+msgstr "Полные примечания к выпуску"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip установлен через {}. Чтобы обновить его, выполните эту команду:"
+
+msgid "Copy"
+msgstr "Копировать"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "При первом запуске новой версии окно показывает её главные изменения из примечаний к выпуску, встроенных в приложение."
+
+msgid "Show what's new after an update"
+msgstr "Показывать новое после обновления"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "Одна строка на начальном экране, когда этой версии исполнится 60 дней, не чаще раза в 14 дней. Приложение ничего не проверяет в сети."
+
+msgid "Remind me when this version is old"
+msgstr "Напоминать, когда эта версия устареет"
+
+msgid "Protect with a password"
+msgstr "Защитить паролем"
+
+msgid "Confirm password"
+msgstr "Подтвердите пароль"
+
+msgid "Show password"
+msgstr "Показать пароль"
+
+msgid "The passwords do not match."
+msgstr "Пароли не совпадают."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Каждый файл шифруется AES-256, такие архивы открывают 7-Zip и WinZip. Имена файлов и папок остаются читаемыми. Пароль нигде не сохраняется, и без него файлы открыть нельзя."
+
+msgid "Remember this password"
+msgstr "Запомнить этот пароль"
+
+msgid "Passwords"
+msgstr "Пароли"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "Когда архиву нужен пароль, сначала пробуются сохранённые пароли. Каждый проверяется на зашифрованном файле, прежде чем что-либо будет извлечено или удалено. Они хранятся в системном хранилище паролей, а не в файле настроек."
+
+msgid "Try saved passwords"
+msgstr "Пробовать сохранённые пароли"
+
+msgid "Saved passwords"
+msgstr "Сохранённые пароли"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "Сохранён {} пароль."
+msgstr[1] "Сохранено {} пароля."
+msgstr[2] "Сохранено {} паролей."
+
+msgid "Add"
+msgstr "Добавить"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Сохранённые пароли никогда не показываются. Чтобы удалить пароль, введите его и нажмите «Удалить»."
+
+msgid "Remove all saved passwords"
+msgstr "Удалить все сохранённые пароли"
+
+msgid "The password was saved."
+msgstr "Пароль сохранён."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Этот пароль уже был сохранён. Теперь он пробуется первым."
+
+msgid "The password was removed."
+msgstr "Пароль удалён."
+
+msgid "That password is not among the saved ones."
+msgstr "Этого пароля нет среди сохранённых."
+
+msgid "Every saved password was removed."
+msgstr "Все сохранённые пароли удалены."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Этот пакет не может обратиться к системному хранилищу паролей, поэтому сохранённые пароли недоступны. Установите HatchZip со страницы релизов или дайте пакету доступ к Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "Системное хранилище паролей заблокировано, или в доступе отказано. Разблокируйте его и повторите попытку."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "Не удаётся прочитать список сохранённых паролей. Удалите все сохранённые пароли, чтобы начать новый список."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "Список заполнен. Удалите пароль, прежде чем добавлять новый."
+
+msgid "That password is too long to save."
+msgstr "Этот пароль слишком длинный для сохранения."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "Не удалось открыть системное хранилище паролей. В Linux для сохранённых паролей нужна служба Secret Service, например GNOME Keyring или KWallet."
+
+msgid "Check for updates automatically?"
+msgstr "Проверять обновления автоматически?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Раз в день отдельная программа hatchzip-updater загружает с GitHub один подписанный файл, чтобы узнать, есть ли новая версия. Ничего о вас и ваших файлах не отправляется. Если новая версия есть, HatchZip спросит перед установкой. Это можно изменить в настройках."
+
+msgid "Don't check"
+msgstr "Не проверять"
+
+msgid "Check automatically"
+msgstr "Проверять автоматически"
+
+msgid "HatchZip {} is available"
+msgstr "Доступна версия HatchZip {}"
+
+msgid "Skip this version"
+msgstr "Пропустить эту версию"
+
+msgid "Later"
+msgstr "Позже"
+
+msgid "Update now"
+msgstr "Обновить сейчас"
+
+msgid "Download"
+msgstr "Скачать"
+
+msgid "Downloading the update: {}%"
+msgstr "Загрузка обновления: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Сначала закройте другие окна и программы HatchZip, затем повторите попытку: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Идёт извлечение или упаковка. Обновите после завершения."
+
+msgid "The update could not be installed: {}"
+msgstr "Не удалось установить обновление: {}"
+
+msgid "HatchZip is up to date"
+msgstr "Установлена последняя версия HatchZip"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "Обновление до HatchZip {} не завершено"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "Установщик ещё работал. Если HatchZip не откроется сам, запустите его снова после завершения установщика."
+
+msgid "Could not check for updates: {}"
+msgstr "Не удалось проверить обновления: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Раз в день отдельная программа hatchzip-updater загружает с GitHub один подписанный файл. Ничего о вас не отправляется. Обновление устанавливается, только когда вы нажмёте «Обновить сейчас»."
+
+msgid "Check for updates automatically"
+msgstr "Проверять обновления автоматически"

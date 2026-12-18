@@ -1,0 +1,38 @@
+[package]
+name = "hatchzip-updater"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+minisign-verify = "0.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+# TLS through rustls with aws-lc (rustls' default, with post-quantum key
+# exchange), and the system's own certificate checks
+# (rustls-platform-verifier) instead of a bundled root list, so a CA the
+# system distrusts is distrusted here too.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+
+# Its own workspace: the networking this program needs stays out of the
+# extractor's dependency tree, deny.toml and Cargo.lock.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+minisign = "0.11.0"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"

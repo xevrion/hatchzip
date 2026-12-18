@@ -116,7 +116,9 @@ fn the_keyboard_reaches_everything() {
         (Key::DownArrow, 1),
         (Key::DownArrow, 2),
         (Key::DownArrow, 3),
-        (Key::DownArrow, 3),
+        (Key::DownArrow, 4),
+        (Key::DownArrow, 4),
+        (Key::UpArrow, 3),
         (Key::UpArrow, 2),
         (Key::UpArrow, 1),
         (Key::UpArrow, 0),
@@ -137,13 +139,15 @@ fn the_keyboard_reaches_everything() {
     // Tab and Shift+Tab reach every control of every section, in order,
     // and wrap back to the sidebar. The window is made here without the
     // main window, so its file manager is the default, Explorer.
-    let sections: [&[&str]; 4] = [
+    let sections: [&[&str]; 5] = [
         &[
             "Language",
             "Appearance",
             "After extracting",
             "Close the progress window when extraction completes",
             "Ask for support after a large extraction",
+            "Show what's new after an update",
+            "Remind me when this version is old",
         ],
         &[
             "Remove the archive during extraction",
@@ -153,6 +157,8 @@ fn the_keyboard_reaches_everything() {
             "When a file already exists",
         ],
         &["Show in the Explorer context menu"],
+        // Saved passwords off: only the switch.
+        &["Try saved passwords"],
         &["Show in Explorer", "Reset all settings…"],
     ];
     for (section, want) in sections.iter().enumerate() {
@@ -189,8 +195,22 @@ fn the_keyboard_reaches_everything() {
         }
     }
 
-    // Enter on a focused button presses it.
+    // Saved passwords on: the field, its buttons, which wait for a
+    // password, and Remove all.
     w.set_section(3);
+    w.set_saved_passwords(true);
+    assert_eq!(
+        tab_cycle(&w, false),
+        [
+            "Try saved passwords",
+            "Password",
+            "Remove all saved passwords"
+        ]
+    );
+    w.set_saved_passwords(false);
+
+    // Enter on a focused button presses it.
+    w.set_section(4);
     press(&w, Key::Tab);
     assert_eq!(focused(&w), "Show in Explorer");
     press(&w, Key::Return);

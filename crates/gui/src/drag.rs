@@ -258,7 +258,13 @@ fn extract_temporary(
     // one left in `work` by a crash is refused rather than resumed.
     // Only a preview can ask for a password. A drag uses the one the
     // window already has, without opening a dialog during a drop.
-    let (state, _) = session::open_encrypted_noting(
+    let archive_name = primary
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut asker = crate::password::Asker::new(&archive_name);
+    let (state, used) = session::open_encrypted_noting(
         &primary,
         &paths,
         Output::Computed(output(work)),
@@ -272,11 +278,13 @@ fn extract_temporary(
             if !one_file || stop.load(Ordering::Acquire) {
                 return None;
             }
-            let archive_name = primary.file_name().unwrap_or_default().to_string_lossy();
-            crate::password::ask(&archive_name, wrong)
+            asker.ask(wrong)
         },
         |_, _| {},
     )?;
+    if let Some(p) = &used {
+        asker.proven(p);
+    }
     let State::Fresh(job, out) = state else {
         bail!(
             "this archive is partially extracted. Resume or restore it first. Nothing was modified"

@@ -259,6 +259,36 @@ pub fn update_url() -> String {
     update_url_for(packaged(), dir, local.as_deref())
 }
 
+/// The Store build updates itself. Chocolatey runs the same setup as a
+/// manual install, but keeps the package's folder under its own `lib`, so a
+/// setup install with that folder came from it. winget leaves nothing of the
+/// kind next to the app, so a winget install opens the setup like a manual
+/// one.
+pub fn update_channel() -> super::Channel {
+    if packaged() {
+        return super::Channel::Store;
+    }
+    let exe = std::env::current_exe().ok();
+    let Some(dir) = exe.as_deref().and_then(Path::parent) else {
+        return super::Channel::Download;
+    };
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let setup = install_kind(dir, local.as_deref()) == InstallKind::Setup;
+    let choco = std::env::var_os("ChocolateyInstall")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("ProgramData").map(|d| PathBuf::from(d).join("chocolatey")))
+        .is_some_and(|root| root.join("lib").join("hatchzip").is_dir());
+    if setup && choco {
+        super::Channel::Manager {
+            name: "Chocolatey",
+            command: "choco upgrade hatchzip",
+            updates_itself: false,
+        }
+    } else {
+        super::Channel::Download
+    }
+}
+
 /// AppImages exist only on Linux.
 pub fn appimage() -> Option<PathBuf> {
     None
@@ -285,6 +315,7 @@ pub fn font_family(language: &str) -> &'static str {
     match language {
         "zh_CN" => "Microsoft YaHei UI",
         "hi" => "Nirmala UI",
+        "ko" => "Malgun Gothic",
         _ => "Segoe UI",
     }
 }
@@ -609,6 +640,13 @@ fn set_progress(
             }
         }
     }
+}
+
+/// A console program started from the app opens no console window.
+pub fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW
+    command.creation_flags(0x0800_0000);
 }
 
 #[cfg(test)]

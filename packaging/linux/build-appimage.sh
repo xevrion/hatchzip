@@ -3,7 +3,11 @@
 # repository root on the oldest system the AppImage should run on (CI uses
 # Ubuntu 22.04), since it uses that system's C library:
 #
-#   sh packaging/linux/build-appimage.sh target/release/hatchzip-gui
+#   sh packaging/linux/build-appimage.sh target/release/hatchzip-gui \
+#       updater/target/release/hatchzip-updater
+#
+# The second argument, optional, is the update helper (updater/README.md),
+# put next to the app in usr/bin; without it the app has no update checks.
 #
 # linuxdeploy copies in the shared libraries the app links that aren't part
 # of every desktop system; appimagetool packs the folder into one file. Both
@@ -13,6 +17,7 @@
 set -eu
 
 gui="$1"
+updater="${2:-}"
 id=io.github.xevrion.hatchzip
 linux=packaging/linux
 tools="${TOOLS_DIR:-dist/appimage-tools}"
@@ -46,6 +51,9 @@ set --
 for size in 16 24 32 48 64 128 256 512; do
     set -- "$@" --icon-file "$linux/icons/hicolor/${size}x${size}/apps/$id.png"
 done
+if [ -n "$updater" ]; then
+    set -- "$@" --executable "$updater"
+fi
 "$tools/linuxdeploy" --appdir "$appdir" \
     --executable "$gui" \
     --desktop-file "$linux/$id.desktop" \

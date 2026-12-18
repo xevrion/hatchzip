@@ -962,3 +962,169 @@ msgstr "Este archivo es un único fichero de {0}. Su espacio en el archivo solo 
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Un fichero de este archivo ocupa {0}. Su espacio en el archivo solo se libera cuando ha salido entero, así que necesita espacio para todo él. Libera {1} más o extráelo en otra unidad."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Esta versión tiene {} mes. Puede que las versiones más recientes tengan correcciones."
+msgstr[1] "Esta versión tiene {} meses. Puede que las versiones más recientes tengan correcciones."
+
+msgid "What's new in HatchZip {}"
+msgstr "Novedades de HatchZip {}"
+
+msgid "Full release notes"
+msgstr "Notas de la versión completas"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip se instaló con {}. Para actualizarlo, ejecuta este comando:"
+
+msgid "Copy"
+msgstr "Copiar"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "La primera vez que se abre una versión nueva, una ventana muestra sus cambios principales, tomados de las notas de la versión incluidas en la aplicación."
+
+msgid "Show what's new after an update"
+msgstr "Mostrar las novedades después de una actualización"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "Una línea en la pantalla de inicio cuando esta versión tiene 60 días, como mucho una vez cada 14 días. La aplicación no consulta internet."
+
+msgid "Remind me when this version is old"
+msgstr "Recordarme cuando esta versión sea antigua"
+
+msgid "Protect with a password"
+msgstr "Proteger con contraseña"
+
+msgid "Confirm password"
+msgstr "Confirmar contraseña"
+
+msgid "Show password"
+msgstr "Mostrar contraseña"
+
+msgid "The passwords do not match."
+msgstr "Las contraseñas no coinciden."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Cada fichero se cifra con AES-256, que abren 7-Zip y WinZip. Los nombres de ficheros y carpetas siguen siendo legibles. La contraseña no se guarda en ningún sitio y, sin ella, los ficheros no se pueden abrir."
+
+msgid "Remember this password"
+msgstr "Recordar esta contraseña"
+
+msgid "Passwords"
+msgstr "Contraseñas"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "Cuando un archivo necesita contraseña, primero se prueban las contraseñas guardadas. Cada una se comprueba con un fichero cifrado antes de extraer o eliminar nada. Se guardan en el almacén de contraseñas del sistema, nunca en el fichero de ajustes."
+
+msgid "Try saved passwords"
+msgstr "Probar las contraseñas guardadas"
+
+msgid "Saved passwords"
+msgstr "Contraseñas guardadas"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "Hay {} contraseña guardada."
+msgstr[1] "Hay {} contraseñas guardadas."
+
+msgid "Add"
+msgstr "Añadir"
+
+msgid "Remove"
+msgstr "Quitar"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Las contraseñas guardadas nunca se muestran. Para quitar una, escríbela y elige Quitar."
+
+msgid "Remove all saved passwords"
+msgstr "Quitar todas las contraseñas guardadas"
+
+msgid "The password was saved."
+msgstr "Se guardó la contraseña."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Esa contraseña ya estaba guardada. Ahora se prueba primero."
+
+msgid "The password was removed."
+msgstr "Se quitó la contraseña."
+
+msgid "That password is not among the saved ones."
+msgstr "Esa contraseña no está entre las guardadas."
+
+msgid "Every saved password was removed."
+msgstr "Se quitaron todas las contraseñas guardadas."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Este paquete no puede acceder al almacén de contraseñas del sistema, así que las contraseñas guardadas no están disponibles. Instala HatchZip desde la página de versiones o da al paquete acceso al Secret Service."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "El almacén de contraseñas del sistema está bloqueado o se denegó el acceso. Desbloquéalo y vuelve a intentarlo."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "No se puede leer la lista de contraseñas guardadas. Quita todas las contraseñas guardadas para empezar una lista nueva."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "La lista está llena. Quita una contraseña antes de añadir otra."
+
+msgid "That password is too long to save."
+msgstr "Esa contraseña es demasiado larga para guardarla."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "No se pudo abrir el almacén de contraseñas del sistema. En Linux, las contraseñas guardadas necesitan un Secret Service como GNOME Keyring o KWallet."
+
+msgid "Check for updates automatically?"
+msgstr "¿Buscar actualizaciones automáticamente?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Una vez al día, un programa aparte, hatchzip-updater, descarga un archivo firmado de GitHub para ver si hay una versión más reciente. No se envía nada sobre ti ni sobre tus archivos. Si la hay, HatchZip pregunta antes de instalarla. Puedes cambiarlo en Ajustes."
+
+msgid "Don't check"
+msgstr "No buscar"
+
+msgid "Check automatically"
+msgstr "Buscar automáticamente"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} está disponible"
+
+msgid "Skip this version"
+msgstr "Omitir esta versión"
+
+msgid "Later"
+msgstr "Más tarde"
+
+msgid "Update now"
+msgstr "Actualizar ahora"
+
+msgid "Download"
+msgstr "Descargar"
+
+msgid "Downloading the update: {}%"
+msgstr "Descargando la actualización: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Cierra primero las otras ventanas y programas de HatchZip y vuelve a intentarlo: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Hay una extracción o un empaquetado en curso. Actualiza cuando termine."
+
+msgid "The update could not be installed: {}"
+msgstr "No se pudo instalar la actualización: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip está actualizado"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "La actualización a HatchZip {} no terminó"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "El instalador seguía en ejecución. Si HatchZip no se abre solo, vuelve a iniciarlo cuando termine el instalador."
+
+msgid "Could not check for updates: {}"
+msgstr "No se pudo buscar actualizaciones: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Una vez al día, el programa aparte hatchzip-updater descarga un archivo firmado de GitHub. No se envía nada sobre ti. Una actualización solo se instala cuando pulsas Actualizar ahora."
+
+msgid "Check for updates automatically"
+msgstr "Buscar actualizaciones automáticamente"

@@ -23,11 +23,13 @@ zstd frame") has the design and the measurements.
   A snapshot is taken only once everything past the window is read out, so
   the window held is the output not yet handed out. `restore` checks
   everything it reads (the header parses and names no dictionary, the window
-  is within the limit it is given, the counters fit together, no repeat
-  offset is 0, each FSE table has an accuracy log from 5 to its maximum and
-  probabilities of -1 or more that sum to its size, the Huffman table has at
-  most 255 weights and builds, RLE symbols are in range, the window held is
-  no larger than the window) and returns an error, never panics.
+  is within the limit it is given, the counters fit together and stay far
+  from overflowing (at most 2^40 blocks, the input and output no more than
+  those blocks could hold, the output no more than the header's content
+  size), no repeat offset is 0 or past the window, each FSE table has an
+  accuracy log from 5 to its maximum and probabilities of -1 or more that
+  sum to its size, the Huffman table has at most 255 weights and builds, RLE
+  symbols are in range, the window held is no larger than the window) and returns an error, never panics.
 - `src/decoding/frame_decoder.rs`: a `failed` flag, set when `reset`,
   `decode_blocks` or `decode_from_to` returns an error, so no snapshot is
   taken from a decoder left part way into a block. Those three moved

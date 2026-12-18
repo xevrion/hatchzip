@@ -148,6 +148,57 @@ pub struct Settings {
     pub destination_folder: Option<PathBuf>,
     #[serde(deserialize_with = "or_default")]
     pub existing_files: Existing,
+    /// The What's new window after an update.
+    #[serde(deserialize_with = "true_or_default")]
+    pub whats_new: bool,
+    /// The line on the start screen once this build is old.
+    #[serde(deserialize_with = "true_or_default")]
+    pub old_version_reminder: bool,
+    /// The newest version that ran, to tell an update from a first install.
+    /// A record, not a choice: Reset leaves it.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub last_version: Option<String>,
+    /// When the old-version reminder was last shown, in Unix seconds. A
+    /// record like `last_version`.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub old_version_shown: Option<u64>,
+    /// Check once a day for a newer version, through the separate update
+    /// helper. `None` until the app has asked, which it does once; off
+    /// unless the person says yes.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub check_updates: Option<bool>,
+    /// When the last check succeeded, in Unix seconds. A record.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub update_checked: Option<u64>,
+    /// The newest update feed accepted, as its `published` time, passed
+    /// back to the helper so an older feed is refused. A record.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub update_seen: Option<u64>,
+    /// The version "Skip this version" was pressed for. A record.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub skipped_version: Option<String>,
+    /// Try the saved passwords, kept in the system's password store and
+    /// never here, before asking for one. Off until the person turns it on.
+    #[serde(deserialize_with = "or_default")]
+    pub saved_passwords: bool,
 }
 
 /// A value this version can't read, such as a choice added by a newer one,
@@ -189,6 +240,15 @@ impl Default for Settings {
             destination: Destination::NextToArchive,
             destination_folder: None,
             existing_files: Existing::Ask,
+            whats_new: true,
+            old_version_reminder: true,
+            last_version: None,
+            old_version_shown: None,
+            check_updates: None,
+            update_checked: None,
+            update_seen: None,
+            skipped_version: None,
+            saved_passwords: false,
         }
     }
 }
@@ -402,6 +462,15 @@ mod tests {
             destination: Destination::Folder,
             destination_folder: Some(dir.path().join("Extracted")),
             existing_files: Existing::Skip,
+            whats_new: false,
+            old_version_reminder: false,
+            last_version: Some("0.2.0".into()),
+            old_version_shown: Some(1_800_000_000),
+            check_updates: Some(true),
+            update_checked: Some(1_800_000_100),
+            update_seen: Some(1_799_000_000),
+            skipped_version: Some("0.2.1".into()),
+            saved_passwords: true,
         };
         s.save_to(&Settings::default(), &path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
@@ -731,5 +800,11 @@ mod tests {
         assert!(old.support_line);
         assert_eq!(old.destination, Destination::NextToArchive);
         assert_eq!(old.existing_files, Existing::Ask);
+        // Both notices are new, so they start on, with nothing recorded.
+        assert!(old.whats_new && old.old_version_reminder);
+        assert_eq!(old.last_version, None);
+        assert_eq!(old.old_version_shown, None);
+        // Update checks stay off until the app has asked.
+        assert_eq!(old.check_updates, None);
     }
 }

@@ -137,7 +137,9 @@ standard input with --password-stdin; only one of these can be given. The passwo
 verified on one file before the archive is modified. With several archives, a password \
 typed at the prompt is tried first on each next encrypted archive, and the prompt comes \
 back only if it does not open one. It is kept in memory only and never stored, so \
-resuming an interrupted extraction prompts again.";
+resuming an interrupted extraction prompts again. With --saved-passwords, the passwords \
+saved with `hatchzip passwords add` in the system's password store are tried before the \
+prompt, each checked the same way.";
 
 // Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
 // the command, then what it does from column 40, or on the next line when
@@ -173,6 +175,14 @@ Examples:
   hatchzip test secret.zip --password-file pw.txt
                                        Take the password from the first line of pw.txt";
 
+const PASSWORDS_EXAMPLES: &str = "\
+Examples:
+  hatchzip passwords add               Save a password, typed with hidden input
+  hatchzip passwords list --count      Print how many passwords are saved
+  hatchzip extract game.rar --saved-passwords
+                                       Try the saved passwords before asking for one
+  hatchzip passwords clear             Remove every saved password";
+
 const RESTORE_EXAMPLES: &str = "\
 Examples:
   hatchzip restore game.zip            Make a partially extracted game.zip a standard
@@ -185,7 +195,9 @@ Examples:
   hatchzip pack old-site --keep-source --level 9 -o site.zip
                                        Pack it into site.zip, compressing as much as possible
   hatchzip pack old-site --remove-sources --check
-                                       Show what packing in place would do and need";
+                                       Show what packing in place would do and need
+  hatchzip pack old-site --keep-source --encrypt
+                                       Pack it with every file protected by a password";
 
 const COMPLETIONS_EXAMPLES: &str = "\
 Examples:
@@ -555,6 +567,10 @@ pub enum Command {
         /// status 5
         #[arg(long)]
         password_stdin: bool,
+        /// Try the passwords saved with `hatchzip passwords add` before
+        /// prompting, as extract does
+        #[arg(long)]
+        saved_passwords: bool,
     },
     /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
     #[command(
@@ -638,6 +654,18 @@ pub enum Command {
             is packed; a change that alters the file's size or times is noticed and the file \
             kept, a change that alters neither is not. A flush is as good as the drive's own \
             promise that the data is on it.\n\n\
+            --encrypt protects every file with a password, as WinZip AES-256 (AE-2) entries, \
+            the encryption 7-Zip and WinZip write for ZIP, which HatchZip and 7-Zip open. \
+            File and folder names, link targets, sizes and times stay readable, as in any \
+            encrypted ZIP. The password is \
+            asked twice on a terminal, or taken from --password, --password-file, \
+            --password-stdin or the HATCHZIP_PASSWORD environment variable, as extract takes \
+            one; giving it any of the first three ways implies --encrypt. With \
+            --remove-sources each entry is decrypted with the password and compared with its \
+            file before the file is removed. The password is never stored: the journal only \
+            says the pack encrypts, so resuming the pack or putting the files back with \
+            --restore asks for it again, and a password that does not decrypt a file already \
+            packed is refused before anything is changed.\n\n\
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
@@ -710,7 +738,50 @@ pub enum Command {
             conflicts_with_all = ["keep_source", "remove_sources", "check", "store", "level", "output", "restore"]
         )]
         finish: bool,
+        /// Protect every file with a password (WinZip AES-256). Asked
+        /// twice on a terminal unless given another way
+        #[arg(long, conflicts_with_all = ["restore", "finish"])]
+        encrypt: bool,
+        /// Password to encrypt with; implies --encrypt. If omitted,
+        /// HatchZip prompts for it with hidden input, which is preferred:
+        /// this value is visible to other programs. The HATCHZIP_PASSWORD
+        /// environment variable is read when no password option is given
+        #[arg(
+            short,
+            long,
+            value_name = "PASSWORD",
+            conflicts_with_all = ["password_file", "password_stdin", "finish"]
+        )]
+        password: Option<String>,
+        /// Read the password from the first line of this file; implies
+        /// --encrypt. On Linux and macOS a file that every user can read is
+        /// refused (chmod 600 it)
+        #[arg(
+            long,
+            value_name = "PATH",
+            value_hint = ValueHint::FilePath,
+            conflicts_with_all = ["password_stdin", "finish"]
+        )]
+        password_file: Option<PathBuf>,
+        /// Read the password from the first line of standard input; implies
+        /// --encrypt. HatchZip then never prompts for one, so a wrong
+        /// password ends the run with status 5; --remove-sources needs --yes
+        #[arg(long, conflicts_with = "finish")]
+        password_stdin: bool,
     },
+    /// Manage the saved passwords that --saved-passwords tries
+    #[command(
+        subcommand,
+        after_long_help = PASSWORDS_EXAMPLES,
+        long_about = "Manage the saved passwords that --saved-passwords tries.\n\n\
+            The list is kept in the system's password store: the login keychain on macOS, \
+            Credential Manager on Windows and the Secret Service (GNOME Keyring, KWallet) on \
+            Linux. It is never written to a file, and no command prints a saved password. \
+            The desktop app uses the same list, under Settings, Passwords.\n\n\
+            add and remove read the password with hidden input, or from the first line of \
+            standard input when it is not a terminal."
+    )]
+    Passwords(Passwords),
     /// Print a shell completion script
     #[command(after_long_help = COMPLETIONS_EXAMPLES, long_about = "Print a shell completion script.\n\n\
         bash:        hatchzip completions bash > ~/.local/share/bash-completion/completions/hatchzip\n\
@@ -722,6 +793,24 @@ pub enum Command {
     #[command(after_long_help = MAN_EXAMPLES, long_about = "Print the man page in roff format.\n\n\
         hatchzip man > ~/.local/share/man/man1/hatchzip.1")]
     Man,
+}
+
+#[derive(Subcommand)]
+pub enum Passwords {
+    /// Save a password. Saving one already saved moves it to the front, where
+    /// it is tried first
+    Add,
+    /// Say how many passwords are saved. The passwords themselves are never
+    /// shown
+    List {
+        /// Print only the number
+        #[arg(long)]
+        count: bool,
+    },
+    /// Remove one saved password
+    Remove,
+    /// Remove every saved password
+    Clear,
 }
 
 #[derive(Args)]
@@ -797,6 +886,16 @@ pub struct Secret {
     /// clone and held in memory only.
     #[arg(skip)]
     pub typed: Rc<RefCell<Option<String>>>,
+    /// Try the passwords saved with `hatchzip passwords add` when an archive
+    /// needs one, before prompting. Each is checked on one encrypted file
+    /// before the archive is modified. Off unless given, so scripts behave
+    /// the same as before
+    #[arg(long)]
+    pub saved_passwords: bool,
+    /// The saved list, read once for the whole command when
+    /// --saved-passwords is given.
+    #[arg(skip)]
+    pub saved: Rc<Vec<String>>,
     /// How to read ZIP entry names that are not marked as UTF-8: cp437,
     /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251 or utf-8.
     /// Detected from the names when omitted. An interrupted extraction

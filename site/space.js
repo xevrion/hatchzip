@@ -72,6 +72,7 @@
     hz: 'HatchZip 就地解压',
     needs: (x) => `需要 ${x} 可用空间`,
     about: (x) => `约需 ${x} 可用空间`,
+    incompleteTar: '所选文件在 tar 条目尚未读完时就结束了。请选齐所有分卷，或重新下载压缩包。',
     sparseTar: '这个 tar 包含稀疏文件，HatchZip 不支持稀疏文件。请运行 hatchzip check 查看它的结果。',
     peakNormal: (a, c) => `磁盘峰值占用：压缩包 ${a} + 解压出的文件 ${c}。`,
     peakTemp: (a, c) => `磁盘峰值占用约为：压缩包 ${a} + 两倍的解压内容 ${c}。前提是临时文件夹在同一块磁盘上，并且文件是从那里复制出来的。临时文件夹在其他磁盘上时，那块磁盘也需要放得下解压内容。`,
@@ -131,6 +132,7 @@
     hz: 'HatchZip in place',
     needs: (x) => `Needs ${x} free`,
     about: (x) => `Needs about ${x} free`,
+    incompleteTar: 'The selected files end in the middle of a tar entry. Pick all parts or download the archive again.',
     sparseTar: 'This tar holds a sparse file, which HatchZip does not support. Run hatchzip check to see what it reports.',
     peakNormal: (a, c) => `At the peak the drive holds the archive (${a}) plus the contents (${c}).`,
     peakTemp: (a, c) => `At the peak the drive holds about the archive (${a}) plus twice the contents (${c}), when the temporary folder is on this drive and the files are copied out of it. When the temporary folder is on another drive, that drive needs room for the contents too.`,
@@ -370,18 +372,22 @@
 
   async function readZip(src, set) {
     const last = set.parts[set.parts.length - 1];
-    const lastLen = last.file.size;
-    const back = Math.min(lastLen, 22 + 65535 + 20);
-    const tailBytes = await src.raw(last.start + lastLen - back, back);
+    // A byte split (.zip.001) can cut the end record or its comment in
+    // two. A native split (.z01) keeps the end record on the last disk.
+    const start = Math.max(set.kind === 'num' ? 0 : last.start, src.size - (22 + 65535 + 20));
+    const tailBytes = await src.raw(start, src.size - start);
     let e = -1;
     for (let i = tailBytes.length - 22; i >= 0; i--) {
-      if (u32(tailBytes, i) === 0x06054b50 && i + 22 + u16(tailBytes, i + 20) <= tailBytes.length) {
+      if (u32(tailBytes, i) !== 0x06054b50) continue;
+      const end = i + 22 + u16(tailBytes, i + 20);
+      // Don't accept a record that ended before the last part even began.
+      if (end <= tailBytes.length && start + end > last.start) {
         e = i;
         break;
       }
     }
     if (e < 0) return null;
-    const eocdAt = last.start + lastLen - back + e;
+    const eocdAt = start + e;
     let disk = u16(tailBytes, e + 4);
     let cdDisk = u16(tailBytes, e + 6);
     let total = u16(tailBytes, e + 10);
@@ -391,16 +397,21 @@
     const split = set.kind === 'zip';
     const diskStart = (d) => (split ? (set.parts[d] ? set.parts[d].start : NaN) : 0);
 
-    if (split && disk + 1 !== set.parts.length) {
+    // A lone .zip may itself be the last disk. buildSet already checked
+    // that any .z01, .z02, ... supplied form a consecutive prefix.
+    const locator = e >= 20 && u32(tailBytes, e - 20) === 0x07064b50;
+    const disks = disk === 0xffff && locator ? u32(tailBytes, e - 4) : disk + 1;
+    if (last.set === 'zip' && disks !== set.parts.length) {
       const want = [];
-      for (let n = 1; n <= disk; n++) {
-        if (!set.parts.some((p) => p.n === n)) want.push(partName('zip', set.parts[0].stem, n));
+      for (let n = set.parts.length; n < disks && want.length < 10; n++) {
+        want.push(partName('zip', last.stem, n));
       }
+      if (disks - set.parts.length > want.length) want.push('...');
       throw new Fail(want.length ? S.missing(want.join(', ')) : S.notSet);
     }
 
     if (total === 0xffff || cdSize === 0xffffffff || cdOff === 0xffffffff || disk === 0xffff) {
-      if (e >= 20 && u32(tailBytes, e - 20) === 0x07064b50) {
+      if (locator) {
         const z64Disk = u32(tailBytes, e - 16);
         const z64Off = u64(tailBytes, e - 12);
         let at = diskStart(z64Disk) + z64Off;
@@ -528,6 +539,28 @@
     return v;
   }
 
+  // A pax value can contain newlines. The length includes its own digits
+  // and counts bytes, so find each record's end before decoding any text.
+  function* paxRecords(data) {
+    const bad = () => new Fail(S.damaged('tar header'));
+    const decoder = new TextDecoder();
+    let start = 0;
+    while (start < data.length) {
+      let space = start;
+      let len = 0;
+      while (data[space] >= 48 && data[space] <= 57) {
+        len = len * 10 + data[space++] - 48;
+      }
+      const end = start + len;
+      if (space === start || data[space] !== 32 || end <= space + 2 || end > data.length || data[end - 1] !== 10) throw bad();
+      const field = decoder.decode(data.subarray(space + 1, end - 1));
+      const eq = field.indexOf('=');
+      if (eq < 1 || field.slice(0, eq).includes('\n')) throw bad();
+      yield [field.slice(0, eq), field.slice(eq + 1)];
+      start = end;
+    }
+  }
+
   async function readTar(src, progress) {
     const units = [];
     // As in tar.rs: a unit starts where the previous entry ended, so long
@@ -538,23 +571,32 @@
     let paxReal = null;
     let paxSparse = false;
     let sparse = false;
-    while (pos + 512 <= src.size) {
+    let needsEntry = false;
+    while (pos < src.size) {
       const h = await src.read(pos, 512);
+      // The end markers may be missing, but a nonzero header needs a full block.
       if (h.every((x) => x === 0)) break;
+      if (h.length < 512) throw new Fail(S.incompleteTar);
       if (!tarHeaderOk(h)) throw new Fail(S.damaged('tar header'));
       const type = String.fromCharCode(h[156]);
       const stored = tarNumber(h, 124, 12);
       if (type === 'x' || type === 'g' || type === 'L' || type === 'K') {
-        if (type === 'x' && stored <= MiB) {
-          const text = new TextDecoder().decode(await src.read(pos + 512, stored));
-          const m = /(?:^|\n)\d+ size=(\d+)\n/.exec(text);
-          if (m) paxSize = +m[1];
-          // A pax sparse file: size= is what is stored, the file is larger.
-          const r = /(?:^|\n)\d+ GNU\.sparse\.(?:realsize|size)=(\d+)\n/.exec(text);
-          if (r) paxReal = +r[1];
-          if (/(?:^|\n)\d+ GNU\.sparse\./.test(text)) paxSparse = true;
+        const next = pos + 512 + Math.ceil(stored / 512) * 512;
+        if (next > src.size) throw new Fail(S.incompleteTar);
+        if (type !== 'g') needsEntry = true;
+        if (type === 'x') {
+          if (stored > MiB) throw new Fail(S.tooBig);
+          const data = await src.read(pos + 512, stored);
+          if (data.length !== stored) throw new Fail(S.damaged('tar header'));
+          for (const [key, value] of paxRecords(data)) {
+            if (key.startsWith('GNU.sparse.')) paxSparse = true;
+            if (!/^\d+$/.test(value)) continue;
+            if (key === 'size' && paxSize === null) paxSize = +value;
+            // A pax sparse file: size= is what is stored, the file is larger.
+            if ((key === 'GNU.sparse.realsize' || key === 'GNU.sparse.size') && paxReal === null) paxReal = +value;
+          }
         }
-        pos += 512 + Math.ceil(stored / 512) * 512;
+        pos = next;
         continue;
       }
       const dataLen = type === 'S' ? stored : paxSize ?? stored;
@@ -568,12 +610,14 @@
       // by extension blocks, each saying in byte 504 whether another follows.
       if (type === 'S' && h[482]) {
         let more = 1;
-        while (more && pos + 512 <= src.size) {
+        while (more) {
+          if (pos + 512 > src.size) throw new Fail(S.incompleteTar);
           more = (await src.read(pos, 512))[504];
           pos += 512;
         }
       }
       end = pos + Math.ceil(dataLen / 512) * 512;
+      if (end > src.size) throw new Fail(S.incompleteTar);
       units.push({
         start,
         size: file ? real : 0,
@@ -584,12 +628,14 @@
         dataStart: pos,
       });
       pos = end;
+      needsEntry = false;
       paxSize = null;
       paxReal = null;
       paxSparse = false;
       if (units.length > MAX_ENTRIES) throw new Fail(S.tooMany);
       if (units.length % 5000 === 0) progress(units.length);
     }
+    if (needsEntry) throw new Fail(S.incompleteTar);
     return { format: 'tar', units, top: src.size, tailStart: end, refuse: sparse ? 'sparse' : null, notes: [] };
   }
 

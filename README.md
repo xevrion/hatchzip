@@ -73,11 +73,11 @@ To keep the archive when there is room for both, choose **Extract here (keep arc
 
 Open them with **File > Settings…** (Ctrl+, or Cmd+, on macOS), or the gear at the top right of the window. Every change applies at once and is saved; the main window's own controls and the right-click menu's windows use the same settings.
 
-The app is in English, Arabic, Spanish, Hindi, Russian, Simplified Chinese, Swedish and Turkish. It follows the system language until another is chosen under **Language**. In Arabic the windows are laid out right to left.
+The app is in English, Arabic, Spanish, Hindi, Indonesian, Korean, Russian, Simplified Chinese, Swedish and Turkish. It follows the system language until another is chosen under **Language**. In Arabic the windows are laid out right to left.
 
 | Section | Setting | Default |
 |---|---|---|
-| General | **Language**: the system's, or English, Arabic, Spanish, Hindi, Russian, Simplified Chinese, Swedish or Turkish | The system language |
+| General | **Language**: the system's, or English, Arabic, Spanish, Hindi, Indonesian, Korean, Russian, Simplified Chinese, Swedish or Turkish | The system language |
 | General | **Appearance**: System, Light or Dark | System |
 | General | **After extracting**: do nothing, or open the destination folder | Do nothing |
 | General | **Close the progress window when extraction completes**, for the window the right-click menu opens | On |
@@ -202,7 +202,11 @@ brew upgrade xevrion/tap/hatchzip        # command line
 brew upgrade --cask xevrion/tap/hatchzip # app
 ```
 
-winget and Chocolatey install the same setup as a manual install, so the app cannot tell them apart and opens the setup too.
+winget and Chocolatey install the same setup as a manual install. The app recognizes a Chocolatey install by the package folder Chocolatey keeps, and a Homebrew cask by its Caskroom folder; for those, and for Flatpak and Snap installs, **Check for updates** shows the command that updates it, with a button that copies it. A winget install leaves nothing the app can see, so it opens the setup like a manual install.
+
+After an update, the first start shows a short **What's new** window with the main changes of the new version, from the release notes built into the app, and a button for the full release notes. It does not appear on a first install. When the version running is 60 days old or more, the start screen shows one line saying how old it is, with **Check for updates**, at most once every 14 days. Installs from the Microsoft Store, Flatpak and Snap update themselves and never show it. Both are worked out from the version and the date of the source built into the app; nothing is fetched. Settings > General turns each off.
+
+**Automatic update checks** are off unless you turn them on. The setup, the MSI, the portable zip, the dmg and the AppImage come with a small separate program, `hatchzip-updater`; on its first start the desktop app asks once whether to check for updates automatically, and Settings > General changes the answer. When on, the helper downloads one file from GitHub at most once a day, never while an extraction or a pack runs, signed with HatchZip's release key, and the app shows **HatchZip X is available** with the release notes as plain text and **Update now**, **Later** and **Skip this version**. On Windows and macOS, **Update now** downloads the setup, the MSI or the dmg for the install and checks its signature (on macOS also the app's Developer ID signature and Gatekeeper's verdict), waits for the app to quit and for no other HatchZip program to run (so an extraction is never interrupted), installs it (the dmg's app replaces the old one in a single rename) and opens the app again. No extraction or pack can start while the update downloads. The portable zip and the AppImage open the download for now. Installs from a store or a package manager leave updates to it, and the app shows none of this. With checks on, the 60-day reminder is not shown. [updater/README.md](updater/README.md) lists exactly what the helper sends and checks.
 
 ### With Cargo
 
@@ -492,6 +496,22 @@ hatchzip extract a.zip --password 'secret'                          # visible to
 
 Each is used for every archive of the command, and the line ending of the first line is dropped. On Linux and macOS, `--password-file` refuses a file that every user of the computer can read; `chmod 600` it. With `--password-stdin` HatchZip never prompts, so a wrong password ends the run with status 5, and extraction needs `--yes` or `--keep-archive`, since standard input can no longer confirm it. `--password-file` and `--password-stdin` take precedence over `HATCHZIP_PASSWORD`.
 
+#### Saved passwords
+
+A list of passwords can be kept in the system's password store: the login keychain on macOS, Credential Manager on Windows, and the Secret Service (GNOME Keyring, KWallet, KeePassXC) on Linux. It is never written to a file, and no command prints a saved password.
+
+```sh
+hatchzip passwords add                          # type it with hidden input, or pipe it in
+hatchzip passwords list --count                 # how many are saved
+hatchzip extract game.rar --saved-passwords     # try them before asking
+hatchzip passwords remove                       # type the one to remove
+hatchzip passwords clear                        # remove them all
+```
+
+With `--saved-passwords`, an archive that needs a password is tried with the one given, if any, then each saved password, most recently added first, then the prompt. Each is proven on one encrypted file exactly as a typed password is, before anything is touched, and a wrong one is passed over without a message. If none opens the archive and there is no terminal to ask on, the run ends with status 5. The list is only read with `--saved-passwords`, so scripts behave as before. It holds up to 100 passwords. Each one tried costs a password check: a 7z derives its key in a fraction of a second, while an encrypted RAR 4, or data stored without compression, has its smallest file decoded whole for each, so a long list makes an archive none of them opens slower to reach the prompt. `restore` takes `--saved-passwords` too.
+
+The desktop app uses the same list under Settings, Passwords, off by default. Turned on, saved passwords are tried before the prompt, and the prompt offers "Remember this password", which adds the password to the list once it has opened the archive. A Flatpak or snap without access to the Secret Service says so instead of saving anything.
+
 ### Archives inside an archive
 
 ```sh
@@ -654,6 +674,22 @@ What it cannot guarantee:
 
 [How it works](docs/how-it-works.md#removing-sources) has the journal, the order of every step and what the tests kill.
 
+### Pack with a password
+
+`--encrypt` protects every file with a password, with either mode. Each file becomes a WinZip AES-256 entry (AE-2), the encryption 7-Zip and WinZip write for ZIP. The password is taken the way `extract` takes one: asked twice with hidden input on a terminal, or given with `--password-file`, `--password-stdin` or `--password`, any of which implies `--encrypt`. `HATCHZIP_PASSWORD` is read only with `--encrypt`, so a variable set for extraction never encrypts a pack by itself.
+
+```sh
+hatchzip pack old-site --keep-source --encrypt                         # asks for the password twice
+hatchzip pack old-site --keep-source --password-file ~/.config/pass    # first line of a file
+hatchzip pack old-site --remove-sources --encrypt                      # pack in place, encrypted
+```
+
+What it protects: the content of every file. As in any encrypted ZIP, the names of files and folders, link targets, sizes and times stay readable. Each file has its own random salt and its own key, derived from the password with PBKDF2-HMAC-SHA1, and an HMAC that a reader checks before it trusts the data. A password outside ASCII is encrypted as 7-Zip on the same system reads it: on Windows in the system's ANSI code page when every character has a form there, which is what 7-Zip 26 on Windows uses for every ZIP password, and as UTF-8 elsewhere, as 7-Zip on macOS and Linux reads it. Such a password may not open the archive in 7-Zip on another system; HatchZip tries both. A password in ASCII opens it everywhere.
+
+What opens it, as tested: `hatchzip extract`, 7-Zip 26.06 (`7zz x -p`, a password with an accented letter included) and bsdtar 3.7.4 (libarchive, `bsdtar -xf old-site.zip --passphrase ...`) give back the files byte for byte, and refuse a wrong password. On macOS 27, `unzip` (Info-ZIP 6.0) skips every file ("need PK compat. v5.1") and `ditto -x -k` stops with "Unknown compression type"; Archive Utility was not tried. WinZip and WinRAR were not tried.
+
+With `--remove-sources`, every entry of a batch is decrypted with the password, its authentication code checked and its bytes compared with the file before the file is removed. The password is never written anywhere but into the archive's entries, as the format puts it there: the journal only says the pack encrypts. So a resume, and `--restore`, ask for the password again, check it by decrypting the smallest file already packed, and refuse a password that does not decrypt it with status 5, before anything is cut, packed or removed. A pack that began without a password is not resumed with one. `--finish` needs no password, as it reads no file's data. In the desktop app, **Protect with a password** on the pack screen asks for the password and its confirmation, with **Show password**; continuing an encrypted pack or putting its files back asks for it again.
+
 ### Machine-readable output (JSON)
 
 The `list` and `check` commands support `--json` for scripts and other tools:
@@ -784,7 +820,7 @@ Before the first extraction that removes its archive, the command line prints tw
 | 2 | Invalid command line |
 | 3 | Not enough free space. This run changed nothing; a resumed extraction keeps its saved progress. The exception is `pack --remove-sources` when the disk fills during the run: the batches before that are packed and their files removed from the folder. That progress is saved, and the same command goes on once space is free. `extract -` keeps the files it wrote before the one that did not fit. |
 | 4 | The archive is damaged, found by `check`, `test` or the checks before an extraction starts. Nothing was deleted. `extract -` also exits 4 when the stream ends early or does not decode, keeping the files before that point. |
-| 5 | The archive is password protected and no correct password was given. |
+| 5 | The archive is password protected and no correct password was given. For `pack`, going on with or restoring a pack that encrypts, without the password it began with. |
 | 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. With `--salvage`: entries were skipped, listed the same way, or the archive ends before its index. |
 | 130 | Paused with Ctrl+C. Run the same command to continue. |
 
@@ -827,7 +863,7 @@ What it cannot protect against: if the download itself is damaged, the files bef
 
 ### Antivirus warnings
 
-HatchZip does not connect to the network. It has no networking code and no networking library, and CI fails if an HTTP, TLS or socket crate enters the dependency tree ([deny.toml](deny.toml)). It collects nothing and sends nothing.
+HatchZip does not connect to the network to extract, pack or restore. The engine, the `hatchzip` command and the desktop app have no networking code and no networking library, and CI fails if an HTTP, TLS or socket crate enters their dependency tree ([deny.toml](deny.toml)). The one exception is opt-in: with **Check for updates automatically** on, a separate program, `hatchzip-updater`, fetches one signed file from GitHub once a day, and the installer when you click **Update now**. Both are plain HTTPS requests with no ID, no cookie and no query string. HatchZip collects nothing and sends nothing about you.
 
 The Windows release files are not code-signed yet, and some antivirus engines that score files by machine learning or behaviour flag new, unsigned programs. From 0.1.12 the macOS downloads are signed with a Developer ID and notarized by Apple. On VirusTotal, the v0.1.3 Windows setup is flagged by 4 of 70 engines, all heuristic or machine-learning scores; Microsoft Defender reports it clean. What sandboxes list is what any installer does: it writes program files, adds the right-click menu and "Open with" entries, and runs Inno Setup's helper process. Windows code signing is planned through the [SignPath Foundation](https://hatchzip.dev/code-signing.html).
 
@@ -852,7 +888,7 @@ gh attestation verify HatchZip-x64-setup.exe --repo xevrion/hatchzip
 | `.tar.zst`, `.tzst` | Supported when the zstd stream holds more than one frame, as `pzstd` and concatenated files write. Each frame is independent and decoded on its own, with its XXH64 checksum verified before the frame behind it is freed, so a point needs no window. Skippable frames are skipped, including the one `pzstd` writes before every frame and the seekable format's table. The `zstd` CLI writes one frame even with `-T0`, so most `.tar.zst` files are refused in place and extract with `--keep-archive`. Refused before anything is touched: frames that name a dictionary, and windows over 1 GiB (`--long=31`). A stream whose frames carry no checksum is refused in place, since damage inside it could not be caught before the bytes are freed, and extracts with `--keep-archive`. On FAT32 and exFAT it needs room for the archive and every file at once. | 256 MiB of output |
 | A single `.xz`, `.zst`, `.gz` or `.bz2` file that is not a tar (`game.img.xz`, `disk.iso.zst`, `dump.sql.gz`) | Supported under the same rules as the compressed tars: extracted from the front to one file named after the archive without `.xz`, `.zst`, `.zstd`, `.gz` or `.bz2` (`game.img`), freeing the blocks, frames or members behind the decoder. Gzip and bzip2 never record the exact length (a gzip member's ISIZE wraps at 4 GiB), so those are always decoded once more before extraction to count it. Its size comes from the xz index, or from the zstd frame headers; when a frame header leaves it out, as `pzstd` and a `zstd` reading a pipe do, the stream is decoded once more before extraction to count it. A one-block or one-frame file, which is what `xz -T1` and the `zstd` CLI write, and a file without checks are refused in place and extract with `--keep-archive`. Without `-o`, the file is written next to the archive, as `xz -d` writes it; a file already there with that name is refused unless `--replace`, `--skip-existing` or `--keep-both` says what to do, as for any entry. In the desktop app, "Always in a folder" puts it straight into that folder. | 256 MiB of output |
 | Split archives (`.001`, `.002`, ...) of any format above, as 7-Zip makes them | Supported | One file or block; each volume is deleted once emptied |
-| Password-protected ZIP (ZipCrypto and AES) and 7z (AES, including encrypted file lists) | Supported. HatchZip asks for the password, once for several archives that share it, or takes `--password`, `--password-file`, `--password-stdin` or `HATCHZIP_PASSWORD` (see [Passwords](#passwords)), and proves it on one file before anything is deleted. It is never saved, so a resumed run asks again. | Same as unencrypted |
+| Password-protected ZIP (ZipCrypto and AES) and 7z (AES, including encrypted file lists) | Supported. HatchZip asks for the password, once for several archives that share it, or takes `--password`, `--password-file`, `--password-stdin` or `HATCHZIP_PASSWORD` (see [Passwords](#passwords)), and proves it on one file before anything is deleted. It is never saved, so a resumed run asks again, unless it is in the [saved passwords](#saved-passwords) in the system's password store. | Same as unencrypted |
 | One huge solid 7z block | An LZMA2 block of 512 MiB of output or more with restart points (7-Zip's default on 4 or more threads) frees its space while it is extracted, on a disk that can punch holes. Otherwise it needs free space for the whole block, as the table above shows. `check` says which. | |
 | RAR, RAR 5 and RAR 4, single files and volume sets (`.part1.rar`, `.part2.rar`, ... or `.rar`, `.r00`, ...) | Supported in the release builds, decoded by UnRAR (see [License](#license)); builds without the `rar` feature, such as `cargo install hatchzip`, refuse RAR before anything is touched. Password-protected files work as for ZIP: a RAR 5 password is proven by its check value, a RAR 4 one by decoding the smallest encrypted file, which for a large file can take a while. Archives with encrypted file names ("Encrypt file names", `rar -hp`) need the password even to be listed, and are freed file by file like any other. A large stored file is freed while it is written, as in tar. The desktop app can locate missing volumes in other folders or on other drives. It can keep the volumes or extract in place when the archive and filesystems support it. Symbolic links (RAR 5 Unix and Windows links, RAR 4 Unix links) are made at the end like tar's. Refused before anything is touched: hard links, file copies, junctions, Windows links to absolute paths, an encrypted or split RAR 4 link, links whose target cannot be made on this system, dictionaries over 4 GB, a volume that cannot be found, or a stray volume after the last. `restore` works; for archives with encrypted file names it needs the password, and writes the new end header encrypted like the archive's other headers. Tested with archives made by RAR 6.24 (RAR 5 and RAR 4) and archives written by the test suite; sets made by WinRAR 7.23 were tested on Windows when RAR support was first written. | One file; a volume once every file that reaches into it is out |
 | Solid RAR | Extracted only while the archive is kept (`--keep-archive`): a solid archive decodes front to back in one pass and UnRAR can't save its state, so it can't be freed as it goes or resumed mid-way. In place, it is refused before anything is touched. | |

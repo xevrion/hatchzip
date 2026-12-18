@@ -821,11 +821,13 @@ fn held_paths_look_like_a_path_run(name: &Path, paths: &Paths) -> bool {
 }
 
 /// [`open`] for `pack --restore`, the only caller that goes on with an
-/// extraction into a folder in use; see [`Journal::shared`].
+/// extraction into a folder in use; see [`Journal::shared`]. `password` is
+/// that of a pack that encrypted its files.
 pub(crate) fn open_shared(
     primary: &Path,
     paths: &Paths,
     output: Output,
+    password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
     open_any(
@@ -834,7 +836,7 @@ pub(crate) fn open_shared(
         output,
         None,
         true,
-        None,
+        password,
         None,
         Volumes::default(),
         reads,

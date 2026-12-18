@@ -47,13 +47,29 @@ pub fn has_wildcard(given: &[PathBuf]) -> bool {
 }
 
 fn matches(pattern: &[String], path: &[String]) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((p, rest)) if p == "**" => (0..=path.len()).any(|skip| matches(rest, &path[skip..])),
-        Some((p, rest)) => path
-            .split_first()
-            .is_some_and(|(s, tail)| component(p, s) && matches(rest, tail)),
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < path.len() {
+        match pattern.get(pi) {
+            Some(p) if p == "**" => {
+                star = Some((pi, si));
+                pi += 1;
+            }
+            Some(p) if component(p, &path[si]) => {
+                pi += 1;
+                si += 1;
+            }
+            _ => match star {
+                Some((sp, ss)) => {
+                    pi = sp + 1;
+                    si = ss + 1;
+                    star = Some((sp, si));
+                }
+                None => return false,
+            },
+        }
     }
+    pattern[pi..].iter().all(|p| p == "**")
 }
 
 /// `*` and `?` within one name.
@@ -260,5 +276,13 @@ mod tests {
     fn paths_outside_are_refused() {
         assert!(Pattern::new(Path::new("../*")).is_err());
         assert!(Pattern::new(Path::new("/etc/*")).is_err());
+    }
+
+    #[test]
+    fn repeated_globstars_do_not_backtrack_exponentially() {
+        let pat = ["**"; 12].join("/") + "/nope.txt";
+        let path = ["a"; 30].join("/");
+        assert!(!m(&pat, &path));
+        assert!(m(&(["**"; 12].join("/") + "/a"), &path));
     }
 }

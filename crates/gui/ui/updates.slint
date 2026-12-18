@@ -1,0 +1,325 @@
+import { Button, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Shown once, the first time a newer version starts. The lines come from
+// the release notes built into the app, which are written in English.
+export component WhatsNewWindow inherits Window {
+    in property <string> version;
+    in property <[string]> highlights;
+    callback release-notes();
+    callback dismiss();
+
+    title: @tr("What's new in HatchZip {}", root.version);
+    preferred-width: 480px;
+    min-width: 380px;
+    background: Palette.background;
+    default-font-family: Theme.font-family;
+
+    init => {
+        keys.focus();
+    }
+
+    // Escape closes it, as it closes About and Settings.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: root.title;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            // At most eight short lines, so the window fits them all.
+            VerticalLayout {
+                spacing: 8px;
+                for line in root.highlights: HorizontalLayout {
+                    spacing: 8px;
+                    // A dot, not a glyph: some fonts have no bullet.
+                    VerticalLayout {
+                        alignment: start;
+                        padding-top: 6px;
+                        Rectangle {
+                            width: 5px;
+                            height: 5px;
+                            border-radius: 2.5px;
+                            background: Theme.muted;
+                        }
+                    }
+                    Text {
+                        // The notes are English whatever the language.
+                        horizontal-alignment: left;
+                        text: line;
+                        wrap: word-wrap;
+                        height: self.preferred-height;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: Theme.trail;
+                spacing: 8px;
+                Button {
+                    text: @tr("Full release notes");
+                    clicked => {
+                        root.release-notes();
+                    }
+                }
+                Button {
+                    text: @tr("Close");
+                    primary: true;
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Help > Check for updates for an install a package manager keeps: the
+// command that updates it, which a click copies. Nothing is run.
+export component UpdateCommandWindow inherits Window {
+    in property <string> manager;
+    in property <string> command;
+    callback dismiss();
+
+    title: @tr("Check for updates");
+    preferred-width: 460px;
+    min-width: 360px;
+    background: Palette.background;
+    default-font-family: Theme.font-family;
+
+    init => {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: @tr("HatchZip was installed with {}. To update it, run this command:", root.manager);
+                wrap: word-wrap;
+                height: self.preferred-height;
+            }
+            command-field := LineEdit {
+                text: root.command;
+                read-only: true;
+                // A command reads left to right in every language.
+                horizontal-alignment: left;
+                accessible-label: root.command;
+            }
+            HorizontalLayout {
+                alignment: Theme.trail;
+                spacing: 8px;
+                Button {
+                    text: @tr("Copy");
+                    clicked => {
+                        command-field.select-all();
+                        command-field.copy();
+                    }
+                }
+                Button {
+                    text: @tr("Close");
+                    primary: true;
+                    clicked => {
+                        root.dismiss();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Asked once, on the first start of an install that can update itself.
+// Off unless the person says yes; Settings changes it later.
+export component UpdateAskWindow inherits Window {
+    callback answer(bool);
+
+    title: @tr("Check for updates automatically?");
+    preferred-width: 480px;
+    min-width: 380px;
+    background: Palette.background;
+    default-font-family: Theme.font-family;
+
+    init => {
+        keys.focus();
+    }
+
+    // Escape is "Don't check": no answer means no.
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.answer(false);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: root.title;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: @tr("Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings.");
+                wrap: word-wrap;
+                height: self.preferred-height;
+            }
+            HorizontalLayout {
+                alignment: Theme.trail;
+                spacing: 8px;
+                Button {
+                    text: @tr("Don't check");
+                    clicked => {
+                        root.answer(false);
+                    }
+                }
+                Button {
+                    text: @tr("Check automatically");
+                    primary: true;
+                    clicked => {
+                        root.answer(true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A newer version, from the update helper's signed feed. The notes are
+// the release's, in English, shown as plain text: nothing in them opens.
+export component UpdateWindow inherits Window {
+    in property <string> version;
+    in property <string> notes;
+    // A line under the notes: download progress, why it can't install now.
+    in property <string> status;
+    // Downloading: the buttons wait.
+    in property <bool> working;
+    // Update now installs here; otherwise it opens the download.
+    in property <bool> installs: true;
+    // "Up to date" or a finished install's problem: only Close.
+    in property <bool> message-only;
+    in property <string> message-title;
+    callback update-now();
+    callback later();
+    callback skip();
+
+    title: root.message-only ? root.message-title : @tr("HatchZip {} is available", root.version);
+    preferred-width: 520px;
+    min-width: 400px;
+    background: Palette.background;
+    default-font-family: Theme.font-family;
+
+    init => {
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && !root.working {
+                root.later();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                text: root.title;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                wrap: word-wrap;
+                height: self.preferred-height;
+            }
+            if !root.message-only && root.notes != "": notes-view := ScrollView {
+                min-height: 120px;
+                preferred-height: 220px;
+                content-width: self.visible-width;
+                content-height: notes-text.preferred-height;
+                notes-text := Text {
+                    x: 0;
+                    y: 0;
+                    // The notes are English whatever the language.
+                    horizontal-alignment: left;
+                    vertical-alignment: top;
+                    text: root.notes;
+                    wrap: word-wrap;
+                    width: notes-view.visible-width - 8px;
+                }
+            }
+            if root.status != "": Text {
+                horizontal-alignment: Theme.text-lead;
+                text: root.status;
+                color: Theme.muted;
+                wrap: word-wrap;
+                height: self.preferred-height;
+            }
+            HorizontalLayout {
+                alignment: Theme.trail;
+                spacing: 8px;
+                if !root.message-only: Button {
+                    text: @tr("Skip this version");
+                    enabled: !root.working;
+                    clicked => {
+                        root.skip();
+                    }
+                }
+                Button {
+                    text: root.message-only ? @tr("Close") : @tr("Later");
+                    enabled: !root.working;
+                    clicked => {
+                        root.later();
+                    }
+                }
+                if !root.message-only: Button {
+                    text: root.installs ? @tr("Update now") : @tr("Download");
+                    primary: true;
+                    enabled: !root.working;
+                    clicked => {
+                        root.update-now();
+                    }
+                }
+            }
+        }
+    }
+}

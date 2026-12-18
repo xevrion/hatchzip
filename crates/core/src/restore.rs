@@ -418,6 +418,7 @@ fn restore_loaded(
             held.identity.note_append(keep, &index.append);
             held.identity.save(paths)?;
         }
+        job.storage.note_overwritten(&undo);
         journal.restoring = Some(undo);
         journal.save(paths)?;
 
@@ -862,6 +863,7 @@ pub(crate) fn recover(journal: &mut Journal, paths: &Paths) -> Result<()> {
     let undo = journal.restoring.take().unwrap_or_default();
     if let Some(ids) = journal.volume_bindings()? {
         storage = storage.with_volume_bindings(ids);
+        storage.note_overwritten(&undo);
     }
     storage
         .cut_to(journal.committed_len)

@@ -74,6 +74,35 @@ pub fn update_url() -> String {
     update_url_for(appimage().is_some(), cfg!(target_arch = "x86_64"))
 }
 
+/// Flatpak and Snap name the app they start in its environment, and both
+/// update it on their own (GNOME Software and snapd by default). The names
+/// are checked, not just set: a terminal in another snap or flatpak, such
+/// as VS Code's, passes its own on to anything started from it. A deb, an
+/// rpm, an AppImage or an AUR package can't be told from a copy put there
+/// by hand, so those count as downloads.
+pub fn update_channel() -> super::Channel {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    channel_for(&var("FLATPAK_ID"), &var("SNAP_NAME"))
+}
+
+fn channel_for(flatpak_id: &str, snap_name: &str) -> super::Channel {
+    if flatpak_id == crate::APP_ID {
+        super::Channel::Manager {
+            name: "Flatpak",
+            command: "flatpak update io.github.xevrion.hatchzip",
+            updates_itself: true,
+        }
+    } else if snap_name == "hatchzip" {
+        super::Channel::Manager {
+            name: "Snap",
+            command: "snap refresh hatchzip",
+            updates_itself: true,
+        }
+    } else {
+        super::Channel::Download
+    }
+}
+
 /// The AppImage file this app runs from, if it runs from one. Inside an
 /// AppImage the executable sits in a mount that disappears when the app
 /// exits, so the right-click menu entries run this file instead.
@@ -304,6 +333,9 @@ fn uri_list(paths: impl IntoIterator<Item = PathBuf>) -> Vec<u8> {
 /// their own D-Bus interface. The end of a run still marks the window urgent.
 pub fn show_progress(_window: &slint::Window, _shown: crate::progress::Indicator) {}
 
+/// Only Windows opens a console window for a program the app starts.
+pub fn hide_console(_command: &mut std::process::Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +455,30 @@ mod tests {
             update_url_for(true, false),
             "https://github.com/xevrion/hatchzip/releases/latest"
         );
+    }
+
+    #[test]
+    fn flatpak_and_snap_update_themselves() {
+        assert_eq!(channel_for("", ""), super::super::Channel::Download);
+        // Inherited from another app's sandbox, as in VS Code's terminal.
+        assert_eq!(
+            channel_for("com.visualstudio.code", "code"),
+            super::super::Channel::Download
+        );
+        for (flatpak, snap, command) in [
+            (
+                "io.github.xevrion.hatchzip",
+                "",
+                "flatpak update io.github.xevrion.hatchzip",
+            ),
+            ("", "hatchzip", "snap refresh hatchzip"),
+        ] {
+            let channel = channel_for(flatpak, snap);
+            assert!(channel.updates_itself());
+            assert!(
+                matches!(channel, super::super::Channel::Manager { command: c, .. } if c == command)
+            );
+        }
     }
 
     #[test]

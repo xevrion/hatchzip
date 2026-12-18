@@ -962,3 +962,169 @@ msgstr "Bu arşiv {0} boyutunda tek bir dosyadır. Arşivde kapladığı alan an
 
 msgid "One file in this archive is {}. Its space in the archive is only released once all of it is out, so it needs room for all of it. Free {} more, or extract it to another drive."
 msgstr "Bu arşivdeki bir dosya {0} boyutunda. Arşivde kapladığı alan ancak dosyanın tamamı çıkarıldıktan sonra boşalır, bu yüzden dosyanın tamamı için yer gerekir. {1} daha yer açın veya başka bir sürücüye çıkarın."
+
+msgid "This version is {} month old. Newer versions may have fixes."
+msgid_plural "This version is {} months old. Newer versions may have fixes."
+msgstr[0] "Bu sürüm {} aylık. Daha yeni sürümlerde düzeltmeler olabilir."
+msgstr[1] "Bu sürüm {} aylık. Daha yeni sürümlerde düzeltmeler olabilir."
+
+msgid "What's new in HatchZip {}"
+msgstr "HatchZip {} sürümündeki yenilikler"
+
+msgid "Full release notes"
+msgstr "Tüm sürüm notları"
+
+msgid "HatchZip was installed with {}. To update it, run this command:"
+msgstr "HatchZip {} ile kuruldu. Güncellemek için bu komutu çalıştırın:"
+
+msgid "Copy"
+msgstr "Kopyala"
+
+msgid "The first time a new version starts, a window lists its main changes, from the release notes built into the app."
+msgstr "Yeni bir sürüm ilk kez başladığında, uygulamanın içindeki sürüm notlarından alınan başlıca değişiklikler bir pencerede listelenir."
+
+msgid "Show what's new after an update"
+msgstr "Güncellemeden sonra yenilikleri göster"
+
+msgid "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online."
+msgstr "Bu sürüm 60 günlük olduğunda başlangıç ekranında tek bir satır, 14 günde en fazla bir kez. Uygulama çevrimiçi kontrol yapmaz."
+
+msgid "Remind me when this version is old"
+msgstr "Bu sürüm eskidiğinde bana hatırlat"
+
+msgid "Protect with a password"
+msgstr "Şifreyle koru"
+
+msgid "Confirm password"
+msgstr "Şifreyi onayla"
+
+msgid "Show password"
+msgstr "Şifreyi göster"
+
+msgid "The passwords do not match."
+msgstr "Şifreler eşleşmiyor."
+
+msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Her dosya AES-256 ile şifrelenir; 7-Zip ve WinZip bunları açabilir. Dosya ve klasör adları okunabilir kalır. Şifre hiçbir yere kaydedilmez ve şifre olmadan dosyalar açılamaz."
+
+msgid "Remember this password"
+msgstr "Bu şifreyi hatırla"
+
+msgid "Passwords"
+msgstr "Şifreler"
+
+msgid "When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file."
+msgstr "Bir arşiv şifre gerektirdiğinde önce kayıtlı şifreler denenir. Her biri, herhangi bir şey çıkarılmadan veya silinmeden önce şifreli bir dosya üzerinde doğrulanır. Şifreler ayar dosyasında değil, sistemin şifre deposunda tutulur."
+
+msgid "Try saved passwords"
+msgstr "Kayıtlı şifreleri dene"
+
+msgid "Saved passwords"
+msgstr "Kayıtlı şifreler"
+
+msgid "{} password is saved."
+msgid_plural "{} passwords are saved."
+msgstr[0] "{} şifre kayıtlı."
+msgstr[1] "{} şifre kayıtlı."
+
+msgid "Add"
+msgstr "Ekle"
+
+msgid "Remove"
+msgstr "Kaldır"
+
+msgid "Saved passwords are never shown. To remove one, type it and choose Remove."
+msgstr "Kayıtlı şifreler hiçbir zaman gösterilmez. Birini kaldırmak için yazın ve Kaldır'ı seçin."
+
+msgid "Remove all saved passwords"
+msgstr "Tüm kayıtlı şifreleri kaldır"
+
+msgid "The password was saved."
+msgstr "Şifre kaydedildi."
+
+msgid "That password was saved already. It is now tried first."
+msgstr "Bu şifre zaten kayıtlıydı. Artık ilk olarak denenecek."
+
+msgid "The password was removed."
+msgstr "Şifre kaldırıldı."
+
+msgid "That password is not among the saved ones."
+msgstr "Bu şifre kayıtlı şifreler arasında yok."
+
+msgid "Every saved password was removed."
+msgstr "Tüm kayıtlı şifreler kaldırıldı."
+
+msgid "This package cannot reach the system's password store, so saved passwords are not available. Install HatchZip from the release page, or give the package access to the Secret Service."
+msgstr "Bu paket sistemin şifre deposuna erişemiyor, bu nedenle kayıtlı şifreler kullanılamıyor. HatchZip'i sürüm sayfasından kurun veya pakete Secret Service erişimi verin."
+
+msgid "The system's password store is locked, or access to it was refused. Unlock it and try again."
+msgstr "Sistemin şifre deposu kilitli veya erişim reddedildi. Kilidini açıp tekrar deneyin."
+
+msgid "The saved password list cannot be read. Remove all saved passwords to start a new list."
+msgstr "Kayıtlı şifre listesi okunamıyor. Yeni bir liste başlatmak için tüm kayıtlı şifreleri kaldırın."
+
+msgid "The list is full. Remove a password before adding another."
+msgstr "Liste dolu. Yenisini eklemeden önce bir şifre kaldırın."
+
+msgid "That password is too long to save."
+msgstr "Bu şifre kaydedilemeyecek kadar uzun."
+
+msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
+msgstr "Sistemin şifre deposu açılamadı. Linux'ta kayıtlı şifreler için GNOME Keyring veya KWallet gibi bir Secret Service gerekir."
+
+msgid "Check for updates automatically?"
+msgstr "Güncellemeler otomatik olarak kontrol edilsin mi?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Günde bir kez, ayrı bir program olan hatchzip-updater, daha yeni bir sürüm olup olmadığını görmek için GitHub'dan imzalı tek bir dosya indirir. Sizinle veya dosyalarınızla ilgili hiçbir şey gönderilmez. Yeni sürüm varsa HatchZip yüklemeden önce sorar. Bunu Ayarlar'dan değiştirebilirsiniz."
+
+msgid "Don't check"
+msgstr "Kontrol etme"
+
+msgid "Check automatically"
+msgstr "Otomatik kontrol et"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} kullanılabilir"
+
+msgid "Skip this version"
+msgstr "Bu sürümü atla"
+
+msgid "Later"
+msgstr "Daha sonra"
+
+msgid "Update now"
+msgstr "Şimdi güncelle"
+
+msgid "Download"
+msgstr "İndir"
+
+msgid "Downloading the update: {}%"
+msgstr "Güncelleme indiriliyor: %{}"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Önce diğer HatchZip pencerelerini ve programlarını kapatın, sonra yeniden deneyin: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Bir çıkarma veya paketleme sürüyor. Bittiğinde güncelleyin."
+
+msgid "The update could not be installed: {}"
+msgstr "Güncelleme yüklenemedi: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip güncel"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "HatchZip {} güncellemesi tamamlanmadı"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "Yükleyici hâlâ çalışıyordu. HatchZip kendiliğinden açılmazsa, yükleyici bittikten sonra yeniden başlatın."
+
+msgid "Could not check for updates: {}"
+msgstr "Güncellemeler kontrol edilemedi: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Günde bir kez, ayrı hatchzip-updater programı GitHub'dan imzalı tek bir dosya indirir. Sizinle ilgili hiçbir şey gönderilmez. Bir güncelleme yalnızca Şimdi güncelle'ye tıkladığınızda yüklenir."
+
+msgid "Check for updates automatically"
+msgstr "Güncellemeleri otomatik olarak kontrol et"

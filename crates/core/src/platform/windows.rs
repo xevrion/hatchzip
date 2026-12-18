@@ -1375,9 +1375,32 @@ pub fn write_all_at(file: &File, mut buf: &[u8], mut offset: u64) -> io::Result<
     Ok(())
 }
 
+/// Available and total bytes for the caller. Query the destination just
+/// as allocation_unit does with its directory handle. The share or drive
+/// root can be on the other side of a mount, junction or symbolic link.
+pub(crate) fn directory_space(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut avail, mut total, mut total_free) = (0, 0, 0);
+    // Supply all three buffers. With a null last argument some shares
+    // (including WSL) put filesystem-wide free bytes in the first output,
+    // which can overstate what this caller may write.
+    // SAFETY: the path is NUL-terminated and all outputs live through the call.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut total_free) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((avail, total))
+}
+
 pub fn available_space(path: &Path) -> io::Result<u64> {
     use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 
+    if let Ok((avail, _)) = directory_space(path) {
+        return Ok(avail);
+    }
     match fs4::available_space(path) {
         // GetVolumePathNameW rejects subst drive roots. The resolved directory
         // gives fs4 the backing volume and preserves its quota-aware result.
@@ -1616,6 +1639,7 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
         fs::remove_file(&part)?;
     }
     stage_text_link(&part, text.as_bytes())?;
+    crate::engine::crash_point("text-link-staged");
     fs::rename(&part, link)
 }
 
@@ -1741,6 +1765,28 @@ fn staged_target(part: &Path, text: &[u8]) -> io::Result<bool> {
     }
     super::flush_link_copy(&file)?;
     Ok(true)
+}
+
+/// Credential Manager, where the saved password list is kept.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain() -> keyring_core::Result<std::sync::Arc<keyring_core::CredentialStore>> {
+    let store: std::sync::Arc<keyring_core::CredentialStore> =
+        windows_native_keyring_store::Store::new()?;
+    Ok(store)
+}
+
+/// Credential Manager is open to every program the person runs, packaged
+/// or not.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_sandbox() -> Option<&'static str> {
+    None
+}
+
+/// Kept on this computer only. The store's default, Enterprise, roams
+/// with a domain profile to every machine the person signs in to.
+#[cfg(feature = "keychain")]
+pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
+    &[("persistence", "Local")]
 }
 
 /// Makes a real link at `link` to the folder `target`, for tests, which
@@ -2391,6 +2437,24 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
 mod tests {
 
     #[test]
+    fn free_space_matches_fs4_for_folders_and_falls_back_for_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let file = dir.join("not-a-folder");
+        fs::write(&file, b"x").unwrap();
+        // Other programs may write in between, so allow some drift.
+        let close = |a: u64, b: u64| a.abs_diff(b) < 256 << 20;
+        let (direct, total) = super::directory_space(dir).unwrap();
+        assert!(close(direct, super::available_space(dir).unwrap()));
+        assert!(close(direct, fs4::available_space(dir).unwrap()));
+        assert_eq!(total, crate::fsutil::total_space(&dir.join("future")));
+        assert!(super::allocation_unit(dir).unwrap() > 0);
+        // GetDiskFreeSpaceExW refuses a file; the fs4 path answers.
+        let via_file = super::available_space(&file).unwrap();
+        assert!(close(via_file, direct));
+    }
+
+    #[test]
     fn a_staged_text_link_can_finish_without_replacing_anything() {
         let dir = tempfile::tempdir().unwrap();
         let link = dir.path().join("link");
@@ -2427,6 +2491,36 @@ mod tests {
             expect_conflict();
             assert!(super::same_file(&part, &other));
         }
+    }
+
+    #[test]
+    fn a_symlink_is_not_taken_as_a_staged_text_link() {
+        use std::os::windows::fs::symlink_file;
+        use std::path::Path;
+        use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        let part = crate::engine::part_path(&link);
+        let other = Path::new("other");
+        // Following the part would find exactly the bytes a retry expects.
+        fs::write(dir.path().join(other), b"target").unwrap();
+        if let Err(e) = symlink_file(other, &part) {
+            // Windows CI can create symlinks. A local account may not.
+            assert!(
+                e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32)
+                    && std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_none(),
+                "{e}"
+            );
+            let _ = writeln!(std::io::stderr(), "SKIPPED staged symlink test: {e}");
+            return;
+        }
+
+        let err = super::create_symlink_new(&link, Path::new("target")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(!link.exists());
+        assert_eq!(fs::read_link(&part).unwrap(), other);
+        assert_eq!(fs::read(&part).unwrap(), b"target");
     }
 
     #[test]

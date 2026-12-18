@@ -15,6 +15,13 @@
 //! everything after it are ignored: nothing an append adds is acted on
 //! until the append is flushed whole. Version 1 is the snapshot alone and is
 //! still read.
+//!
+//! The journal of a pack that encrypts is version 3, so a build that can't
+//! encrypt refuses it instead of packing the rest of the folder in the
+//! clear. It says only that the entries are encrypted: nothing of the
+//! password, nor anything derived from it, nor the CRC-32 of a file's
+//! content, which AE-2 leaves out of the archive too. A resume asks for the
+//! password again and checks it against the archive itself.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -34,6 +41,8 @@ use crate::{fsutil, platform};
 
 const KIND: &str = "hatchzip-pack";
 const VERSION: u32 = 2;
+/// The version of a journal whose entries are encrypted.
+const ENCRYPTED_VERSION: u32 = 3;
 
 /// A record's length and its CRC-32, each 4 bytes, little endian.
 const FRAME: usize = 8;
@@ -63,6 +72,9 @@ pub(super) struct Entry {
     /// The local header carries ZIP64 sizes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub zip64: bool,
+    /// The data is encrypted (AE-2), and `crc` is zero, as in the archive.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
     /// The source as it was when it was read. A record only: a resume
     /// compares bytes, never this.
     pub source: Identity,
@@ -158,6 +170,9 @@ pub(super) struct Journal {
     /// Every ZIP64 field is written, for the tests.
     #[serde(default, skip_serializing_if = "is_false")]
     pub zip64: bool,
+    /// Every file is encrypted with a password, which a resume asks for.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
     /// The archive's length after the last commit. Everything past it is an
     /// uncommitted batch, whose sources were never touched.
     pub committed_len: u64,
@@ -275,12 +290,14 @@ fn inside(name: &str) -> bool {
 
 impl Journal {
     /// `source` is the folder's canonical path and which folder it is.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
         (source, source_id): (&Path, FolderId),
         archive: &Path,
         method: Method,
         zip64: bool,
+        encrypted: bool,
         folders: Vec<Folder>,
         own: Option<Own>,
     ) -> Self {
@@ -290,7 +307,11 @@ impl Journal {
         };
         Self {
             kind: KIND.into(),
-            version: VERSION,
+            version: if encrypted {
+                ENCRYPTED_VERSION
+            } else {
+                VERSION
+            },
             id,
             own,
             source: source.to_path_buf(),
@@ -299,6 +320,7 @@ impl Journal {
             method: method.into(),
             level,
             zip64,
+            encrypted,
             committed_len: 0,
             entries: Vec::new(),
             folders,
@@ -417,7 +439,7 @@ impl Journal {
             return Err(unreadable());
         }
         let version = head["version"].as_u64();
-        if version.is_none_or(|v| v > VERSION.into()) {
+        if version.is_none_or(|v| v > ENCRYPTED_VERSION.into()) {
             bail!(
                 "{} was written by a newer version of HatchZip. Update HatchZip to go on with \
                  this pack. Nothing was modified",
@@ -443,7 +465,14 @@ impl Journal {
                 journal.replayed.set(end > at + 1);
             }
         }
-        journal.version = VERSION;
+        journal.version = if journal.encrypted {
+            ENCRYPTED_VERSION
+        } else {
+            VERSION
+        };
+        if (version == Some(ENCRYPTED_VERSION.into())) != journal.encrypted {
+            return Err(unreadable());
+        }
         journal.check().map_err(|why| {
             anyhow!(
                 "{} does not describe an archive pack wrote ({why}). Nothing was modified",
@@ -504,6 +533,10 @@ impl Journal {
             if !names.insert(e.name.as_str()) {
                 return Err(format!("'{}' listed twice", e.name));
             }
+            // Every file of an encrypted pack is encrypted, and no link.
+            if e.encrypted != (self.encrypted && !e.link) || (e.encrypted && e.crc != 0) {
+                return Err(format!("the encryption of '{}'", e.name));
+            }
             if e.offset < end {
                 return Err(format!("'{}' overlaps the entry before it", e.name));
             }
@@ -560,6 +593,7 @@ mod tests {
             mode: 0o100644,
             mtime: Some(1_700_000_000),
             zip64: false,
+            encrypted: false,
             source: Identity {
                 size: compressed,
                 mtime: (0, 0),
@@ -576,6 +610,7 @@ mod tests {
             (Path::new("/data/site"), FolderId { file: 1, volume: 1 }),
             Path::new("/data/site.zip"),
             Method::Deflate(6),
+            false,
             false,
             vec![Folder {
                 name: "docs".into(),
@@ -610,6 +645,41 @@ mod tests {
         assert_eq!(back.id.len(), 32);
         assert_eq!(back.id, j.id);
         assert_ne!(new_id(), new_id());
+    }
+
+    /// An encrypted pack's journal is version 3, which a build that can't
+    /// encrypt refuses, and every file in it is encrypted with no CRC.
+    #[test]
+    fn an_encrypted_journal_is_version_3_and_holds_no_crc() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("site.zip.hatchzip-pack");
+        let mut j = journal();
+        j.encrypted = true;
+        j.version = ENCRYPTED_VERSION;
+        for e in &mut j.entries {
+            e.encrypted = true;
+        }
+        j.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"version\":3"), "{text}");
+        assert!(Journal::load(&path).unwrap().encrypted);
+
+        // A file left in the clear, or one with a CRC, is refused.
+        j.entries[0].encrypted = false;
+        j.save(&path).unwrap();
+        let err = format!("{:#}", Journal::load(&path).err().unwrap());
+        assert!(err.contains("the encryption of 'a.txt'"), "{err}");
+        j.entries[0].encrypted = true;
+        j.entries[1].crc = 7;
+        j.save(&path).unwrap();
+        let err = format!("{:#}", Journal::load(&path).err().unwrap());
+        assert!(err.contains("the encryption of 'docs/b.txt'"), "{err}");
+
+        // Version 2 that claims encryption was not written by pack.
+        j.entries[1].crc = 0;
+        j.version = VERSION;
+        j.save(&path).unwrap();
+        assert!(Journal::load(&path).is_err());
     }
 
     /// A journal can only name paths below the folder, entries that do not
@@ -690,7 +760,7 @@ mod tests {
         assert!(format!("{e:#}").contains("not a journal of a pack"));
 
         let mut newer = serde_json::to_value(journal()).unwrap();
-        newer["version"] = 3.into();
+        newer["version"] = (ENCRYPTED_VERSION + 1).into();
         std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
         let e = Journal::load(&path).err().unwrap();
         assert!(format!("{e:#}").contains("newer version"));

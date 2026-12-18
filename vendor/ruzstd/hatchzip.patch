@@ -1,5 +1,5 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index ab3290d9..015374ee 100644
+index ab3290d..015374e 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -15,7 +15,10 @@ rust-version = "1.87"
@@ -16,7 +16,7 @@ index ab3290d9..015374ee 100644
      "dict_tests/*",
 diff --git a/build.rs b/build.rs
 new file mode 100644
-index 00000000..db79df03
+index 0000000..db79df0
 --- /dev/null
 +++ b/build.rs
 @@ -0,0 +1,7 @@
@@ -28,7 +28,7 @@ index 00000000..db79df03
 +    println!("cargo::metadata=api=1");
 +}
 diff --git a/src/decoding/decode_buffer.rs b/src/decoding/decode_buffer.rs
-index 0b70aecb..08185a70 100644
+index 0b70aec..08185a7 100644
 --- a/src/decoding/decode_buffer.rs
 +++ b/src/decoding/decode_buffer.rs
 @@ -461,3 +461,23 @@ mod tests {
@@ -56,7 +56,7 @@ index 0b70aecb..08185a70 100644
 +    }
 +}
 diff --git a/src/decoding/frame_decoder.rs b/src/decoding/frame_decoder.rs
-index a39adea5..a064af96 100644
+index a39adea..a064af9 100644
 --- a/src/decoding/frame_decoder.rs
 +++ b/src/decoding/frame_decoder.rs
 @@ -14,6 +14,9 @@ use alloc::collections::BTreeMap;
@@ -179,10 +179,10 @@ index a39adea5..a064af96 100644
          let bytes_read_at_start = match &self.state {
 diff --git a/src/decoding/frame_decoder/snapshot.rs b/src/decoding/frame_decoder/snapshot.rs
 new file mode 100644
-index 00000000..b2deca82
+index 0000000..1f855ab
 --- /dev/null
 +++ b/src/decoding/frame_decoder/snapshot.rs
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,273 @@
 +//! HatchZip: saving a frame decoder between two blocks and restoring it.
 +//!
 +//! Between two blocks, everything the rest of a frame needs is the frame
@@ -380,18 +380,33 @@ index 00000000..b2deca82
 +        let blocks = src.u64().ok_or(SHORT)?;
 +        let bytes_read = src.u64().ok_or(SHORT)?;
 +        let total = src.u64().ok_or(SHORT)?;
-+        // What every block adds: a 3-byte header, at most a full block of
-+        // output.
-+        let consistent = usize::try_from(blocks).is_ok()
-+            && blocks
-+                .checked_mul(3)
-+                .and_then(|h| h.checked_add(header_len as u64))
-+                .is_some_and(|least| bytes_read >= least)
-+            && blocks
-+                .checked_mul(u64::from(MAX_BLOCK_SIZE))
-+                .is_some_and(|most| total <= most);
++        // The snapshot is read from a file that may be damaged or planted,
++        // and the decoder adds to these counters with plain `+=`: each is
++        // held to what the blocks before the point could have made, and the
++        // blocks to far fewer than would let any of them overflow (2^40
++        // blocks are 128 PiB of output), so a restored decoder fails on bad
++        // data instead of panicking or wrapping.
++        //
++        // What every block adds: a 3-byte header and at most a full block of
++        // input (a raw block's bytes, or a compressed block's), and at most
++        // a full block of output.
++        let max_blocks = (1u64 << 40).min(usize::MAX as u64 / 2);
++        let block_in = 3 + u64::from(MAX_BLOCK_SIZE);
++        let consistent = blocks <= max_blocks
++            && bytes_read >= blocks * 3 + header_len as u64
++            && bytes_read <= blocks * block_in + header_len as u64
++            && total <= blocks * u64::from(MAX_BLOCK_SIZE);
 +        if !consistent {
 +            return Err(bad("holds counters that do not fit together"));
++        }
++        // Nor more output than the header says the frame holds, when it says.
++        let fcs_named = state
++            .frame_header
++            .descriptor
++            .frame_content_size_bytes()
++            .is_ok_and(|n| n > 0);
++        if fcs_named && total > state.frame_header.frame_content_size() {
++            return Err(bad("holds more output than its frame header allows"));
 +        }
 +        state.block_counter = blocks as usize;
 +        state.bytes_read_counter = bytes_read;
@@ -399,9 +414,14 @@ index 00000000..b2deca82
 +        let sc = &mut state.decoder_scratch;
 +        for o in sc.offset_hist.iter_mut() {
 +            *o = src.u32().ok_or(SHORT)?;
-+            // Offsets are never 0: a sequence that makes one fails.
++            // Offsets are never 0: a sequence that makes one fails. Nor
++            // past the window, which the format forbids (the starting 1, 4
++            // and 8 aside, for a frame with a window smaller than 8).
 +            if *o == 0 {
 +                return Err(bad("holds a repeat offset of 0"));
++            }
++            if u64::from(*o) > window.max(8) {
++                return Err(bad("holds a repeat offset past its window"));
 +            }
 +        }
 +        sc.huf
@@ -437,7 +457,7 @@ index 00000000..b2deca82
 +    }
 +}
 diff --git a/src/decoding/mod.rs b/src/decoding/mod.rs
-index 80de77af..14016721 100644
+index 80de77a..1401672 100644
 --- a/src/decoding/mod.rs
 +++ b/src/decoding/mod.rs
 @@ -1,11 +1,13 @@
@@ -456,7 +476,7 @@ index 80de77af..14016721 100644
  
  pub(crate) mod block_decoder;
 diff --git a/src/fse/fse_decoder.rs b/src/fse/fse_decoder.rs
-index 7cd59dc6..8540ae19 100644
+index 7cd59dc..8540ae1 100644
 --- a/src/fse/fse_decoder.rs
 +++ b/src/fse/fse_decoder.rs
 @@ -364,3 +364,52 @@ fn calc_baseline_and_numbits(
@@ -513,7 +533,7 @@ index 7cd59dc6..8540ae19 100644
 +    }
 +}
 diff --git a/src/huff0/huff0_decoder.rs b/src/huff0/huff0_decoder.rs
-index 1952aea3..b486706e 100644
+index 1952aea..b486706 100644
 --- a/src/huff0/huff0_decoder.rs
 +++ b/src/huff0/huff0_decoder.rs
 @@ -399,3 +399,33 @@ fn highest_bit_set(x: u32) -> u32 {

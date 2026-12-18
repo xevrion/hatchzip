@@ -4,6 +4,9 @@
 
 pub mod args;
 pub mod backend;
+// build.rs uses it to embed the release notes; here it is only tested.
+#[cfg(test)]
+mod changelog;
 mod drag;
 mod entries;
 pub mod gather;
@@ -23,6 +26,8 @@ pub mod shell;
 mod task;
 pub mod task_window;
 mod text;
+pub mod updater;
+pub mod updates;
 mod work;
 
 slint::include_modules!();

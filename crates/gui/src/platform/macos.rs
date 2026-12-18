@@ -119,6 +119,28 @@ pub fn update_url() -> String {
     super::download_url(dmg_for(cfg!(target_arch = "aarch64")))
 }
 
+/// A Homebrew cask keeps a folder for each installed cask in its Caskroom,
+/// under `/opt/homebrew` on Apple silicon and `/usr/local` on Intel. The app
+/// itself is copied to /Applications like a dmg install, so that folder is
+/// the cheap tell. `brew upgrade` updates it only when the person runs it.
+pub fn update_channel() -> super::Channel {
+    let cask = [
+        "/opt/homebrew/Caskroom/hatchzip",
+        "/usr/local/Caskroom/hatchzip",
+    ]
+    .iter()
+    .any(|dir| Path::new(dir).is_dir());
+    if cask {
+        super::Channel::Manager {
+            name: "Homebrew",
+            command: "brew upgrade --cask xevrion/tap/hatchzip",
+            updates_itself: false,
+        }
+    } else {
+        super::Channel::Download
+    }
+}
+
 /// AppImages exist only on Linux.
 pub fn appimage() -> Option<PathBuf> {
     None
@@ -465,6 +487,9 @@ pub fn show_progress(_window: &slint::Window, shown: crate::progress::Indicator)
         .dockTile()
         .setBadgeLabel(label.as_deref());
 }
+
+/// Only Windows opens a console window for a program the app starts.
+pub fn hide_console(_command: &mut std::process::Command) {}
 
 #[cfg(test)]
 mod tests {

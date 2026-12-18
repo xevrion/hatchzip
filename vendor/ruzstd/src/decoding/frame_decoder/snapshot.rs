@@ -195,18 +195,33 @@ impl FrameDecoder {
         let blocks = src.u64().ok_or(SHORT)?;
         let bytes_read = src.u64().ok_or(SHORT)?;
         let total = src.u64().ok_or(SHORT)?;
-        // What every block adds: a 3-byte header, at most a full block of
-        // output.
-        let consistent = usize::try_from(blocks).is_ok()
-            && blocks
-                .checked_mul(3)
-                .and_then(|h| h.checked_add(header_len as u64))
-                .is_some_and(|least| bytes_read >= least)
-            && blocks
-                .checked_mul(u64::from(MAX_BLOCK_SIZE))
-                .is_some_and(|most| total <= most);
+        // The snapshot is read from a file that may be damaged or planted,
+        // and the decoder adds to these counters with plain `+=`: each is
+        // held to what the blocks before the point could have made, and the
+        // blocks to far fewer than would let any of them overflow (2^40
+        // blocks are 128 PiB of output), so a restored decoder fails on bad
+        // data instead of panicking or wrapping.
+        //
+        // What every block adds: a 3-byte header and at most a full block of
+        // input (a raw block's bytes, or a compressed block's), and at most
+        // a full block of output.
+        let max_blocks = (1u64 << 40).min(usize::MAX as u64 / 2);
+        let block_in = 3 + u64::from(MAX_BLOCK_SIZE);
+        let consistent = blocks <= max_blocks
+            && bytes_read >= blocks * 3 + header_len as u64
+            && bytes_read <= blocks * block_in + header_len as u64
+            && total <= blocks * u64::from(MAX_BLOCK_SIZE);
         if !consistent {
             return Err(bad("holds counters that do not fit together"));
+        }
+        // Nor more output than the header says the frame holds, when it says.
+        let fcs_named = state
+            .frame_header
+            .descriptor
+            .frame_content_size_bytes()
+            .is_ok_and(|n| n > 0);
+        if fcs_named && total > state.frame_header.frame_content_size() {
+            return Err(bad("holds more output than its frame header allows"));
         }
         state.block_counter = blocks as usize;
         state.bytes_read_counter = bytes_read;
@@ -214,9 +229,14 @@ impl FrameDecoder {
         let sc = &mut state.decoder_scratch;
         for o in sc.offset_hist.iter_mut() {
             *o = src.u32().ok_or(SHORT)?;
-            // Offsets are never 0: a sequence that makes one fails.
+            // Offsets are never 0: a sequence that makes one fails. Nor
+            // past the window, which the format forbids (the starting 1, 4
+            // and 8 aside, for a frame with a window smaller than 8).
             if *o == 0 {
                 return Err(bad("holds a repeat offset of 0"));
+            }
+            if u64::from(*o) > window.max(8) {
+                return Err(bad("holds a repeat offset past its window"));
             }
         }
         sc.huf
