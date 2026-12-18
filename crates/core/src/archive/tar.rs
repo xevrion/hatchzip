@@ -99,6 +99,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
     if resuming.is_none() {
         refuse_parts_after_the_end(storage, end)?;
+        refuse_data_after_the_end(storage, end)?;
     }
 
     Ok(Opened {
@@ -138,6 +139,22 @@ fn refuse_parts_after_the_end(storage: &Storage, end: u64) -> Result<()> {
         if !zeros {
             return Err(stray(true).into());
         }
+    }
+    Ok(())
+}
+
+fn refuse_data_after_the_end(storage: &Storage, end: u64) -> Result<()> {
+    let mut reader = storage.reader(None);
+    reader
+        .seek(SeekFrom::Start(end))
+        .with_context(|| format!("reading {}", storage.primary().display()))?;
+    if !only_zeros(reader).with_context(|| format!("reading {}", storage.primary().display()))? {
+        bail!(
+            "{} holds more data after its end marker (such as another tar joined onto it). \
+             Extracting it would delete that data; GNU tar with --ignore-zeros can read it. \
+             Nothing was modified",
+            storage.primary().display()
+        );
     }
     Ok(())
 }
@@ -537,5 +554,17 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("was not changed"), "{error}");
+    }
+
+    #[test]
+    fn concatenated_tars_are_refused() {
+        let mut combined = two_files();
+        combined.extend_from_slice(&two_files());
+        let error = open_error(&combined);
+        assert!(
+            error.contains("holds more data after its end marker"),
+            "{error}"
+        );
+        assert!(error.contains("Nothing was modified"), "{error}");
     }
 }
