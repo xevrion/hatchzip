@@ -1059,13 +1059,18 @@ impl XzFeed {
         let b = &self.blocks[self.block];
         let len = b.uncomp_len as usize;
         let counted = b.comp_len * at as u64 / len as u64;
-        let _ = self
-            .storage
-            .reads()
-            .done
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
-                Some(d.saturating_sub(counted))
-            });
+        // `fetch_update` is deprecated from Rust 1.99, and `try_update`, its
+        // new name, needs 1.95, past the 1.93 this crate supports.
+        let reads = self.storage.reads();
+        let mut d = reads.done.load(Ordering::Relaxed);
+        while let Err(now) = reads.done.compare_exchange_weak(
+            d,
+            d.saturating_sub(counted),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            d = now;
+        }
         let mut stage = Stage::build(b, self.storage.reader(None), None)?;
         self.running = Running::new(self.check);
         let mut skip = vec![0u8; AHEAD_PIECE.min(at.max(1))];
