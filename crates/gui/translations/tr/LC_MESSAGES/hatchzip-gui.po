@@ -1071,3 +1071,60 @@ msgstr "Bu şifre kaydedilemeyecek kadar uzun."
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "Sistemin şifre deposu açılamadı. Linux'ta kayıtlı şifreler için GNOME Keyring veya KWallet gibi bir Secret Service gerekir."
+
+msgid "Check for updates automatically?"
+msgstr "Güncellemeler otomatik olarak kontrol edilsin mi?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Günde bir kez, ayrı bir program olan hatchzip-updater, daha yeni bir sürüm olup olmadığını görmek için GitHub'dan imzalı tek bir dosya indirir. Sizinle veya dosyalarınızla ilgili hiçbir şey gönderilmez. Yeni sürüm varsa HatchZip yüklemeden önce sorar. Bunu Ayarlar'dan değiştirebilirsiniz."
+
+msgid "Don't check"
+msgstr "Kontrol etme"
+
+msgid "Check automatically"
+msgstr "Otomatik kontrol et"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} kullanılabilir"
+
+msgid "Skip this version"
+msgstr "Bu sürümü atla"
+
+msgid "Later"
+msgstr "Daha sonra"
+
+msgid "Update now"
+msgstr "Şimdi güncelle"
+
+msgid "Download"
+msgstr "İndir"
+
+msgid "Downloading the update: {}%"
+msgstr "Güncelleme indiriliyor: %{}"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Önce diğer HatchZip pencerelerini ve programlarını kapatın, sonra yeniden deneyin: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Bir çıkarma veya paketleme sürüyor. Bittiğinde güncelleyin."
+
+msgid "The update could not be installed: {}"
+msgstr "Güncelleme yüklenemedi: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip güncel"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "HatchZip {} güncellemesi tamamlanmadı"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "Yükleyici hâlâ çalışıyordu. HatchZip kendiliğinden açılmazsa, yükleyici bittikten sonra yeniden başlatın."
+
+msgid "Could not check for updates: {}"
+msgstr "Güncellemeler kontrol edilemedi: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Günde bir kez, ayrı hatchzip-updater programı GitHub'dan imzalı tek bir dosya indirir. Sizinle ilgili hiçbir şey gönderilmez. Bir güncelleme yalnızca Şimdi güncelle'ye tıkladığınızda yüklenir."
+
+msgid "Check for updates automatically"
+msgstr "Güncellemeleri otomatik olarak kontrol et"

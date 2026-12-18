@@ -642,6 +642,13 @@ fn set_progress(
     }
 }
 
+/// A console program started from the app opens no console window.
+pub fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW
+    command.creation_flags(0x0800_0000);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

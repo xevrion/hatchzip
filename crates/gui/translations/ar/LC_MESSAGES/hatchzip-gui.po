@@ -1175,3 +1175,60 @@ msgstr "كلمة المرور هذه أطول من أن تُحفظ."
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "تعذّر فتح مخزن كلمات المرور في النظام. على Linux، تحتاج كلمات المرور المحفوظة إلى Secret Service مثل GNOME Keyring أو KWallet."
+
+msgid "Check for updates automatically?"
+msgstr "هل تريد التحقق من وجود تحديثات تلقائيًا؟"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "مرة واحدة يوميًا، ينزّل برنامج منفصل هو hatchzip-updater ملفًا موقّعًا واحدًا من GitHub لمعرفة ما إذا كان هناك إصدار أحدث. لا يُرسَل أي شيء عنك أو عن ملفاتك. وإذا وُجد إصدار أحدث، يسألك HatchZip قبل تثبيته. يمكنك تغيير ذلك في الإعدادات."
+
+msgid "Don't check"
+msgstr "عدم التحقق"
+
+msgid "Check automatically"
+msgstr "التحقق تلقائيًا"
+
+msgid "HatchZip {} is available"
+msgstr "يتوفر HatchZip {}"
+
+msgid "Skip this version"
+msgstr "تخطي هذا الإصدار"
+
+msgid "Later"
+msgstr "لاحقًا"
+
+msgid "Update now"
+msgstr "التحديث الآن"
+
+msgid "Download"
+msgstr "تنزيل"
+
+msgid "Downloading the update: {}%"
+msgstr "جارٍ تنزيل التحديث: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "أغلق نوافذ وبرامج HatchZip الأخرى أولًا، ثم حاول مرة أخرى: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "يجري الآن استخراج أو حزم. حدّث بعد انتهائه."
+
+msgid "The update could not be installed: {}"
+msgstr "تعذر تثبيت التحديث: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip محدّث"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "لم يكتمل التحديث إلى HatchZip {}"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "كان المثبّت لا يزال قيد التشغيل. إذا لم يُفتح HatchZip تلقائيًا، فشغّله مرة أخرى بعد انتهاء المثبّت."
+
+msgid "Could not check for updates: {}"
+msgstr "تعذر التحقق من وجود تحديثات: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "مرة واحدة يوميًا، ينزّل البرنامج المنفصل hatchzip-updater ملفًا موقّعًا واحدًا من GitHub. لا يُرسَل أي شيء عنك. ولا يُثبَّت أي تحديث إلا عند النقر على التحديث الآن."
+
+msgid "Check for updates automatically"
+msgstr "التحقق من وجود تحديثات تلقائيًا"

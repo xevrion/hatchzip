@@ -1040,3 +1040,60 @@ msgstr "Satu baris di layar awal setelah versi ini berumur 60 hari, paling banya
 
 msgid "Remind me when this version is old"
 msgstr "Ingatkan saya jika versi ini sudah lama"
+
+msgid "Check for updates automatically?"
+msgstr "Periksa pembaruan secara otomatis?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Sekali sehari, program terpisah bernama hatchzip-updater mengunduh satu berkas bertanda tangan dari GitHub untuk melihat apakah ada versi yang lebih baru. Tidak ada apa pun tentang Anda atau berkas Anda yang dikirim. Jika ada, HatchZip bertanya sebelum memasangnya. Anda dapat mengubah ini di Pengaturan."
+
+msgid "Don't check"
+msgstr "Jangan periksa"
+
+msgid "Check automatically"
+msgstr "Periksa otomatis"
+
+msgid "HatchZip {} is available"
+msgstr "HatchZip {} tersedia"
+
+msgid "Skip this version"
+msgstr "Lewati versi ini"
+
+msgid "Later"
+msgstr "Nanti"
+
+msgid "Update now"
+msgstr "Perbarui sekarang"
+
+msgid "Download"
+msgstr "Unduh"
+
+msgid "Downloading the update: {}%"
+msgstr "Mengunduh pembaruan: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Tutup dulu jendela dan program HatchZip lainnya, lalu coba lagi: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Ekstraksi atau pengemasan sedang berjalan. Perbarui setelah selesai."
+
+msgid "The update could not be installed: {}"
+msgstr "Pembaruan tidak dapat dipasang: {}"
+
+msgid "HatchZip is up to date"
+msgstr "HatchZip sudah versi terbaru"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "Pembaruan ke HatchZip {} tidak selesai"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "Pemasang masih berjalan. Jika HatchZip tidak terbuka sendiri, jalankan lagi setelah pemasang selesai."
+
+msgid "Could not check for updates: {}"
+msgstr "Tidak dapat memeriksa pembaruan: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Sekali sehari, program terpisah hatchzip-updater mengunduh satu berkas bertanda tangan dari GitHub. Tidak ada apa pun tentang Anda yang dikirim. Pembaruan hanya dipasang saat Anda mengeklik Perbarui sekarang."
+
+msgid "Check for updates automatically"
+msgstr "Periksa pembaruan secara otomatis"

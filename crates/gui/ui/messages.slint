@@ -8,6 +8,19 @@ export global Messages {
     public function shell-finder() -> string { return @tr("Show in the Finder context menu"); }
     // n is the build's age in whole months, at least two.
     public function old-version(n: int) -> string { return @tr("This version is {} month old. Newer versions may have fixes." | "This version is {} months old. Newer versions may have fixes." % n, n); }
+    // The update window's line while the helper downloads, 0 to 100.
+    public function update-downloading(percent: int) -> string { return @tr("Downloading the update: {}%", percent); }
+    // The file names of the HatchZip programs still running, in a list.
+    public function update-busy(programs: string) -> string { return @tr("Close the other HatchZip windows and programs first, then try again: {}", programs); }
+    public function update-job-running() -> string { return @tr("An extraction or a pack is running. Update once it is done."); }
+    // The reason is the update helper's, in English.
+    public function update-failed(reason: string) -> string { return @tr("The update could not be installed: {}", reason); }
+    public function check-for-updates() -> string { return @tr("Check for updates"); }
+    // The reason is the update helper's, in English.
+    public function update-check-failed(reason: string) -> string { return @tr("Could not check for updates: {}", reason); }
+    public function update-up-to-date() -> string { return @tr("HatchZip is up to date"); }
+    public function update-unfinished(version: string) -> string { return @tr("The update to HatchZip {} did not finish", version); }
+    public function update-still-running() -> string { return @tr("The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."); }
     public function open-archive-title() -> string { return @tr("Open archive"); }
     public function select-part(name: string) -> string { return @tr("Select part {}", name); }
     public function part-needed(name: string) -> string { return @tr("Part {} is still missing. Reopen the archive to try again.", name); }

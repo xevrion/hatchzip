@@ -31,8 +31,8 @@ use crate::text::{self, gb_text, parse_gb, plan_view};
 use crate::work::{Request, sentence};
 use crate::{
     AboutWindow, MainWindow, Messages, Mode, PackPhase, PackView, Palette, Phase, PlanView, Screen,
-    SettingsWindow, TaskView, Theme, UpdateCommandWindow, WhatsNewWindow, locale, pack, platform,
-    shell, updates,
+    SettingsWindow, TaskView, Theme, UpdateAskWindow, UpdateCommandWindow, UpdateWindow,
+    WhatsNewWindow, locale, pack, platform, shell, updater, updates,
 };
 
 const REPO: &str = "https://github.com/xevrion/hatchzip";
@@ -347,6 +347,22 @@ struct App {
     about: RefCell<Option<AboutWindow>>,
     whats_new: RefCell<Option<WhatsNewWindow>>,
     update_command: RefCell<Option<UpdateCommandWindow>>,
+    update_ask: RefCell<Option<UpdateAskWindow>>,
+    update_window: RefCell<Option<UpdateWindow>>,
+    /// The release the update window offers.
+    update_release: RefCell<Option<updater::Release>>,
+    /// A check or a download by the update helper is under way.
+    update_busy: Cell<bool>,
+    /// Update now is downloading; no job may start until it ends.
+    update_installing: Cell<bool>,
+    /// Help > Check for updates was chosen while a check ran, so that
+    /// check's answer is shown as the manual one's would be.
+    update_manual_pending: Cell<bool>,
+    /// What waits for the update window: an offer while a job runs, or
+    /// anything while the window shows something else.
+    update_queue: RefCell<std::collections::VecDeque<UpdateShown>>,
+    update_timer: Timer,
+    update_hold_timer: Timer,
     /// How old this build is in months while the start screen's reminder
     /// shows, to word it again in another language.
     old_version_months: Cell<Option<u64>>,
@@ -512,6 +528,7 @@ pub fn run(archive: Option<PathBuf>, pick_pack: bool, drops: Rc<Drops>) -> Resul
     let saved = file.as_deref().map(Settings::load_from).unwrap_or_default();
     let ui = build(archive, &drops, saved, file)?;
     startup_notices(had_settings, updates::source_date(), updates::now());
+    update_checks(updates::now());
     if pick_pack {
         Timer::single_shot(Duration::ZERO, || {
             with_app(|app| app.pick_pack_folder());
@@ -603,6 +620,15 @@ pub fn build(
         about: RefCell::new(None),
         whats_new: RefCell::new(None),
         update_command: RefCell::new(None),
+        update_ask: RefCell::new(None),
+        update_window: RefCell::new(None),
+        update_release: RefCell::new(None),
+        update_busy: Cell::new(false),
+        update_installing: Cell::new(false),
+        update_manual_pending: Cell::new(false),
+        update_queue: RefCell::default(),
+        update_timer: Timer::default(),
+        update_hold_timer: Timer::default(),
         old_version_months: Cell::new(None),
         settings_window: RefCell::new(None),
         password: RefCell::new(None),
@@ -700,6 +726,110 @@ pub fn startup_notices(had_settings: bool, source_date: Option<u64>, now: u64) {
     with_app(|app| app.startup_notices(had_settings, source_date, now));
 }
 
+/// The update helper's part at startup: how the last install ended, the
+/// question whether to check for updates, asked once, and the daily check
+/// when that was answered yes.
+pub fn update_checks(now: u64) {
+    with_app(|app| app.start_update_checks(now));
+}
+
+/// Help > Check for updates, as the menu runs it.
+pub fn check_for_updates() {
+    with_app(|app| app.check_for_updates());
+}
+
+/// The question whether to check for updates, once it has been asked.
+pub fn update_ask_window() -> Option<UpdateAskWindow> {
+    APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .and_then(|app| app.update_ask.borrow().as_ref().map(|w| w.clone_strong()))
+    })
+}
+
+/// The window offering a newer version, once it has been opened.
+pub fn update_window() -> Option<UpdateWindow> {
+    APP.with(|a| {
+        a.borrow().as_ref().and_then(|app| {
+            app.update_window
+                .borrow()
+                .as_ref()
+                .map(|w| w.clone_strong())
+        })
+    })
+}
+
+/// Shows what waited for the update window, as the app does once a job
+/// ends or the window closes.
+pub fn update_idle() {
+    with_app(|app| app.show_next_update());
+}
+
+/// Update now is downloading.
+pub fn update_downloading() -> bool {
+    APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .is_some_and(|app| app.update_installing.get())
+    })
+}
+
+/// The settings as they stand, for tests.
+pub fn current_settings() -> Option<Settings> {
+    APP.with(|a| a.borrow().as_ref().map(|app| app.settings.borrow().clone()))
+}
+
+type SharedHelper = Arc<dyn updater::Helper>;
+
+thread_local! {
+    /// Answers for the update helper in tests, on this thread.
+    static FAKE_UPDATER: RefCell<Option<SharedHelper>> = const { RefCell::new(None) };
+    /// Makes the app see a job running, for tests.
+    static FAKE_JOB: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Stands in for the update helper program in a test. Its answers are used
+/// at once, on this thread, instead of from a background thread.
+pub fn fake_updater(helper: impl updater::Helper + 'static) {
+    FAKE_UPDATER.with(|f| *f.borrow_mut() = Some(Arc::new(helper)));
+}
+
+/// Makes the app act as if an extraction were running, in a test.
+pub fn pretend_job_running(running: bool) {
+    FAKE_JOB.with(|j| j.set(running));
+}
+
+/// The update helper, and whether to run it on this thread (a test's).
+fn helper() -> Option<(SharedHelper, bool)> {
+    if let Some(fake) = FAKE_UPDATER.with(|f| f.borrow().clone()) {
+        return Some((fake, true));
+    }
+    platform::updater().map(|p| (Arc::new(updater::Program(p)) as SharedHelper, false))
+}
+
+/// The update helper ships with this install, and the install is one the
+/// person updates by hand.
+pub fn has_updater() -> bool {
+    helper().is_some()
+}
+
+/// Runs `work` on a thread of its own and `then` with its result on the
+/// UI thread; both on this thread when `inline`.
+fn background<T: Send + 'static>(
+    inline: bool,
+    work: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(T) + Send + 'static,
+) {
+    if inline {
+        then(work());
+    } else {
+        std::thread::spawn(move || {
+            let result = work();
+            let _ = slint::invoke_from_event_loop(move || then(result));
+        });
+    }
+}
+
 /// The What's new window, once it has been opened.
 pub fn whats_new_window() -> Option<WhatsNewWindow> {
     APP.with(|a| {
@@ -728,6 +858,19 @@ pub fn settings_window() -> Option<SettingsWindow> {
                 .map(|w| w.clone_strong())
         })
     })
+}
+
+/// What the update window shows.
+enum UpdateShown {
+    Offer(updater::Release),
+    Message(slint::SharedString, slint::SharedString),
+}
+
+/// The downloads the helper installs: the setup and the MSI on Windows,
+/// the dmg on macOS. Anything else (the portable zip, the AppImage for now)
+/// is opened in the browser instead.
+fn installs_here(asset: &str) -> bool {
+    asset.ends_with("-setup.exe") || asset.ends_with(".msi") || asset.ends_with(".dmg")
 }
 
 /// Runs `f` with the app, for callbacks of windows the app owns, which
@@ -814,9 +957,19 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     let a = app.clone();
     ui.on_pause(move || a.runner.pause());
     let a = app.clone();
-    ui.on_resume(move || a.runner.retry());
+    // A paused or failed run doesn't count as running, so these start
+    // work too, and wait like any other while an update downloads.
+    ui.on_resume(move || {
+        if !a.update_blocks_jobs() {
+            a.runner.retry();
+        }
+    });
     let a = app.clone();
-    ui.on_skip_damaged(move || a.runner.skip_damaged());
+    ui.on_skip_damaged(move || {
+        if !a.update_blocks_jobs() {
+            a.runner.skip_damaged();
+        }
+    });
     let a = app.clone();
     ui.on_open_folder(move || a.open_folder());
     ui.on_support(open_sponsor_page);
@@ -1685,11 +1838,16 @@ impl App {
     fn reset_settings(&self) {
         self.pick_wanted.set(false);
         // The version records are not choices, so Reset keeps them: the
-        // notes of this version must not come back.
+        // notes of this version must not come back, and an update feed
+        // older than one already accepted stays refused. Whether to check
+        // for updates is a choice, so the app asks again.
         self.change_settings(|s| {
             *s = Settings {
                 last_version: s.last_version.take(),
                 old_version_shown: s.old_version_shown,
+                update_checked: s.update_checked,
+                update_seen: s.update_seen,
+                skipped_version: s.skipped_version.take(),
                 ..Settings::default()
             }
         });
@@ -2122,7 +2280,7 @@ impl App {
     /// files, which the engine resumes from its journal.
     fn pack_launch(&self, how: pack::How) {
         let removing = how != pack::How::Keep;
-        if self.packing.running() || self.runner.running() {
+        if self.packing.running() || self.runner.running() || self.update_blocks_jobs() {
             return;
         }
         let (Some(folder), Some((archive, shown))) = (
@@ -2493,6 +2651,9 @@ impl App {
     }
 
     fn start_extraction(&self, task: Task, request: Request) {
+        if self.update_blocks_jobs() {
+            return;
+        }
         self.invalidate_preview_cache();
         self.runner.clear_queue();
         // A new run may open the folder once more.
@@ -2569,6 +2730,9 @@ impl App {
     /// may not block the window, and the paths belong to that archive, read
     /// in the encoding the tree showed then.
     fn extract_only(&self, archive: &Path, only: Only, output: PathBuf) {
+        if self.update_blocks_jobs() {
+            return;
+        }
         if self.runner.running()
             || self.mode.get() != Mode::Fresh
             || self.archive.borrow().as_deref() != Some(archive)
@@ -2810,6 +2974,9 @@ impl App {
     /// folder next to it. Only the files the run wrote are considered, so a
     /// file that was already there is never extracted as if it were new.
     fn extract_inside(&self) {
+        if self.update_blocks_jobs() {
+            return;
+        }
         let (nested, written) = self
             .runner
             .task
@@ -2861,6 +3028,9 @@ impl App {
 
     /// Stops a half-done extraction for good and makes the archive whole.
     fn give_back(&self) {
+        if self.update_blocks_jobs() {
+            return;
+        }
         if self.runner.running() || self.packing.running() {
             return;
         }
@@ -2890,6 +3060,9 @@ impl App {
     }
 
     fn test(&self) {
+        if self.update_blocks_jobs() {
+            return;
+        }
         // Nor while the names are being read again: a test reads them as
         // the tree shows them, and the tree doesn't show the pick yet.
         if self.packing.running() || self.rereading() || self.ui().get_open_entry_preparing() {
@@ -2983,7 +3156,10 @@ impl App {
         }
         // The reminder lives on the start screen. Started with an archive,
         // the window never shows it, so it isn't counted as shown either.
+        // With update checks on, the app hears of a new version within a
+        // day, so the reminder that this one is old would only repeat it.
         if s.old_version_reminder
+            && !(s.check_updates == Some(true) && has_updater())
             && self.ui().get_screen() == Screen::Empty
             && !platform::update_channel().updates_itself()
             && let Some(months) = updates::old_version_months(source_date, s.old_version_shown, now)
@@ -3008,6 +3184,11 @@ impl App {
     /// the download, or the Store page, in the browser. The app itself never
     /// connects to the network.
     fn check_for_updates(&self) {
+        // The person turned checks on: ask the helper now, whatever the day.
+        if self.settings.borrow().check_updates == Some(true) && has_updater() {
+            self.check_for_update(true, updates::now());
+            return;
+        }
         let platform::Channel::Manager { name, command, .. } = platform::update_channel() else {
             let _ = open::that_detached(platform::update_url());
             return;
@@ -3056,6 +3237,418 @@ impl App {
         if let Some(w) = window.as_ref() {
             let _ = w.show();
         }
+    }
+
+    fn start_update_checks(&self, now: u64) {
+        let Some((helper, inline)) = helper() else {
+            return;
+        };
+        let last = helper.clone();
+        background(
+            inline,
+            move || updater::last_result(&*last),
+            |result| with_app(|app| app.show_last_result(result)),
+        );
+        let answer = self.settings.borrow().check_updates;
+        match answer {
+            None => self.ask_about_updates(),
+            Some(true) => self.check_for_update(false, now),
+            Some(false) => {}
+        }
+        // The app may stay open for days; a check that was due during a
+        // job, or the next day's, happens within the hour.
+        if !inline {
+            self.update_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_secs(60 * 60),
+                || with_app(|app| app.check_for_update(false, updates::now())),
+            );
+        }
+    }
+
+    /// An extraction or a pack runs in this window. The helper itself
+    /// refuses while another HatchZip program runs.
+    fn jobs_running(&self) -> bool {
+        FAKE_JOB.with(Cell::get) || self.runner.running() || self.packing.running()
+    }
+
+    fn ask_about_updates(&self) {
+        let mut window = self.update_ask.borrow_mut();
+        if window.is_none() {
+            let Ok(w) = UpdateAskWindow::new() else {
+                return;
+            };
+            self.style_window(w.global::<Theme>(), w.global::<Palette>());
+            let weak = w.as_weak();
+            w.on_answer(move |yes| {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+                with_app(|app| app.set_check_updates(yes));
+            });
+            // Closed without an answer is no, so it isn't asked every start.
+            w.window().on_close_requested(|| {
+                with_app(|app| app.set_check_updates(false));
+                slint::CloseRequestResponse::HideWindow
+            });
+            *window = Some(w);
+        }
+        if let Some(w) = window.as_ref() {
+            let _ = w.show();
+        }
+    }
+
+    fn set_check_updates(&self, on: bool) {
+        self.change_settings(|s| s.check_updates = Some(on));
+        if on {
+            self.show_old_version(None);
+        }
+        self.show_choices();
+        if on {
+            self.check_for_update(false, updates::now());
+        }
+    }
+
+    /// Asks the helper for the latest release: when checks are on and one
+    /// is due, never while a job runs, or `manual`ly from the Help menu.
+    fn check_for_update(&self, manual: bool, now: u64) {
+        let (seen, due) = {
+            let s = self.settings.borrow();
+            let due = s.check_updates == Some(true) && updater::due(s.update_checked, now);
+            (s.update_seen, due)
+        };
+        if self.update_busy.get() {
+            // A check or a download is under way; a manual check gets that
+            // check's answer, and a download shows itself.
+            if manual {
+                self.update_manual_pending.set(true);
+                self.raise_update_window();
+            }
+            return;
+        }
+        if !manual && (!due || self.jobs_running()) {
+            return;
+        }
+        let Some((helper, inline)) = helper() else {
+            return;
+        };
+        self.update_busy.set(true);
+        let asset = platform::update_asset();
+        background(
+            inline,
+            move || updater::check(&*helper, seen, asset.as_deref()),
+            move |check| with_app(|app| app.checked(check, manual, now)),
+        );
+    }
+
+    fn checked(&self, check: updater::Check, manual: bool, now: u64) {
+        self.update_busy.set(false);
+        let manual = manual || self.update_manual_pending.replace(false);
+        match check {
+            updater::Check::Update(release) => {
+                self.change_settings(|s| {
+                    s.update_checked = Some(now);
+                    s.update_seen = Some(release.published);
+                });
+                let skipped = self.settings.borrow().skipped_version.as_deref()
+                    == Some(release.version.as_str());
+                if manual || !skipped {
+                    self.present(UpdateShown::Offer(release));
+                }
+            }
+            updater::Check::Current { published } => {
+                self.change_settings(|s| {
+                    s.update_checked = Some(now);
+                    s.update_seen = Some(published);
+                });
+                if manual {
+                    let title = self.ui().global::<Messages>().invoke_update_up_to_date();
+                    self.present(UpdateShown::Message(title, Default::default()));
+                }
+            }
+            updater::Check::Disabled => {
+                if manual {
+                    let _ = open::that_detached(platform::update_url());
+                }
+            }
+            updater::Check::Failed(reason) => {
+                // Once a day even when it fails, so a lasting problem (no
+                // network, a refused feed) isn't retried every hour.
+                self.change_settings(|s| s.update_checked = Some(now));
+                eprintln!("hatchzip-gui: checking for updates: {reason}");
+                if manual {
+                    let ui = self.ui();
+                    let m = ui.global::<Messages>();
+                    self.present(UpdateShown::Message(
+                        m.invoke_check_for_updates(),
+                        m.invoke_update_check_failed(reason.into()),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn update_window(&self) -> Option<UpdateWindow> {
+        let mut window = self.update_window.borrow_mut();
+        if window.is_none() {
+            let w = UpdateWindow::new().ok()?;
+            self.style_window(w.global::<Theme>(), w.global::<Palette>());
+            w.on_update_now(|| with_app(|app| app.update_now()));
+            let weak = w.as_weak();
+            w.on_later(move || {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                }
+                with_app(|app| app.show_next_update());
+            });
+            let weak = w.as_weak();
+            w.on_skip(move || {
+                if let Some(w) = weak.upgrade() {
+                    let _ = w.hide();
+                    let version = w.get_version().to_string();
+                    with_app(|app| {
+                        app.change_settings(|s| s.skipped_version = Some(version));
+                        app.show_next_update();
+                    });
+                }
+            });
+            // Closed during a download, the window stays the download's: what
+            // waits shows once the download has ended.
+            w.window().on_close_requested(|| {
+                with_app(|app| app.show_next_update());
+                slint::CloseRequestResponse::HideWindow
+            });
+            *window = Some(w);
+        }
+        window.as_ref().map(|w| w.clone_strong())
+    }
+
+    fn show_update(&self, release: updater::Release) {
+        let Some(w) = self.update_window() else {
+            return;
+        };
+        w.set_message_only(false);
+        w.set_version(release.version.clone().into());
+        w.set_notes(updater::plain_notes(&release.notes).into());
+        w.set_status(Default::default());
+        w.set_working(false);
+        w.set_installs(release.asset.as_deref().is_some_and(installs_here));
+        *self.update_release.borrow_mut() = Some(release);
+        let _ = w.show();
+    }
+
+    fn show_update_message(&self, title: slint::SharedString, text: slint::SharedString) {
+        let Some(w) = self.update_window() else {
+            return;
+        };
+        w.set_message_only(true);
+        w.set_message_title(title);
+        w.set_notes(Default::default());
+        w.set_status(text);
+        w.set_working(false);
+        let _ = w.show();
+    }
+
+    fn show_last_result(&self, result: Option<updater::LastResult>) {
+        let ui = self.ui();
+        let m = ui.global::<Messages>();
+        let (version, text) = match result {
+            None | Some(updater::LastResult::Installed) => return,
+            Some(updater::LastResult::Busy { version, programs }) => {
+                (version, m.invoke_update_busy(programs.join(", ").into()))
+            }
+            Some(updater::LastResult::Failed { version, message }) => {
+                (version, m.invoke_update_failed(message.into()))
+            }
+            Some(updater::LastResult::Running { version }) => {
+                (version, m.invoke_update_still_running())
+            }
+        };
+        self.present(UpdateShown::Message(
+            m.invoke_update_unfinished(version.into()),
+            text,
+        ));
+    }
+
+    /// Shows it now, or once the window is free and, for an offer, no job
+    /// runs: an offer never appears in the middle of an extraction.
+    fn present(&self, shown: UpdateShown) {
+        let window_busy = self
+            .update_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.window().is_visible() || w.get_working());
+        let held = matches!(shown, UpdateShown::Offer(_)) && self.jobs_running();
+        if window_busy || held {
+            self.update_queue.borrow_mut().push_back(shown);
+            if held && !self.update_hold_timer.running() {
+                self.update_hold_timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_secs(30),
+                    || with_app(|app| app.show_next_update()),
+                );
+            }
+            return;
+        }
+        match shown {
+            UpdateShown::Offer(release) => self.show_update(release),
+            UpdateShown::Message(title, text) => self.show_update_message(title, text),
+        }
+    }
+
+    /// The next thing waiting for the update window, if it can show now.
+    fn show_next_update(&self) {
+        if self
+            .update_window
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.window().is_visible() || w.get_working())
+        {
+            return;
+        }
+        let next = {
+            let mut queue = self.update_queue.borrow_mut();
+            let offer_waits =
+                matches!(queue.front(), Some(UpdateShown::Offer(_))) && self.jobs_running();
+            if offer_waits { None } else { queue.pop_front() }
+        };
+        match next {
+            Some(UpdateShown::Offer(release)) => self.show_update(release),
+            Some(UpdateShown::Message(title, text)) => self.show_update_message(title, text),
+            None => {}
+        }
+        if self.update_queue.borrow().is_empty() {
+            self.update_hold_timer.stop();
+        }
+    }
+
+    /// While an update downloads, nothing may start that quitting would
+    /// interrupt. Brings the download to the front instead and says no.
+    fn update_blocks_jobs(&self) -> bool {
+        if !self.update_installing.get() {
+            return false;
+        }
+        self.raise_update_window();
+        true
+    }
+
+    fn raise_update_window(&self) {
+        if let Some(w) = self.update_window.borrow().as_ref()
+            && w.get_working()
+        {
+            let _ = w.show();
+        }
+    }
+
+    /// Update now: the helper downloads and checks the update while the
+    /// app is open, then the app quits and the helper installs it and
+    /// opens the app again. Refused while a job runs here, since quitting
+    /// would interrupt it.
+    fn update_now(&self) {
+        let Some(w) = self
+            .update_window
+            .borrow()
+            .as_ref()
+            .map(|w| w.clone_strong())
+        else {
+            return;
+        };
+        let release = self.update_release.borrow().clone();
+        let (Some(release), true) = (release, w.get_installs()) else {
+            let _ = open::that_detached(platform::update_url());
+            let _ = w.hide();
+            return;
+        };
+        let ui = self.ui();
+        let m = ui.global::<Messages>();
+        if self.jobs_running() {
+            w.set_status(m.invoke_update_job_running());
+            return;
+        }
+        let (Some((helper, inline)), Some(asset), Ok(relaunch)) =
+            (helper(), release.asset.clone(), std::env::current_exe())
+        else {
+            let _ = open::that_detached(platform::update_url());
+            return;
+        };
+        if self.update_busy.get() {
+            return;
+        }
+        self.update_busy.set(true);
+        self.update_installing.set(true);
+        w.set_working(true);
+        w.set_status(m.invoke_update_downloading(0));
+        let seen = self.settings.borrow().update_seen;
+        let progress = move |done: u64, total: u64| {
+            let percent = i32::try_from(done * 100 / total.max(1)).unwrap_or(100);
+            let show = move || {
+                with_app(|app| {
+                    if let Some(w) = app.update_window.borrow().as_ref() {
+                        let ui = app.ui();
+                        let m = ui.global::<Messages>();
+                        w.set_status(m.invoke_update_downloading(percent));
+                    }
+                });
+            };
+            if inline {
+                show();
+            } else {
+                let _ = slint::invoke_from_event_loop(show);
+            }
+        };
+        background(
+            inline,
+            move || updater::install(&*helper, &release, &asset, seen, &relaunch, progress),
+            |end| with_app(|app| app.installed(end)),
+        );
+    }
+
+    fn installed(&self, end: updater::Install) {
+        self.update_busy.set(false);
+        self.update_installing.set(false);
+        // A manual check asked for during the download has had its answer.
+        self.update_manual_pending.set(false);
+        let Some(w) = self
+            .update_window
+            .borrow()
+            .as_ref()
+            .map(|w| w.clone_strong())
+        else {
+            return;
+        };
+        w.set_working(false);
+        let ui = self.ui();
+        let m = ui.global::<Messages>();
+        match end {
+            updater::Install::Ready => {
+                // Once more: quitting now would interrupt a job, and the
+                // helper gives up by itself when the app doesn't quit.
+                if self.jobs_running() {
+                    let _ = w.show();
+                    w.set_status(m.invoke_update_job_running());
+                    return;
+                }
+                // The helper installs once this process is gone.
+                let _ = w.hide();
+                self.close_previews();
+                let _ = slint::quit_event_loop();
+                return;
+            }
+            updater::Install::Busy(programs) => {
+                w.set_status(m.invoke_update_busy(programs.join(", ").into()));
+            }
+            updater::Install::Disabled => {
+                w.set_installs(false);
+                w.set_status(Default::default());
+            }
+            updater::Install::Failed(reason) => {
+                // Update now becomes Download, so the person can still get it.
+                w.set_installs(false);
+                w.set_status(m.invoke_update_failed(reason.into()));
+            }
+        }
+        // Closed during the download, it comes back with how it ended.
+        let _ = w.show();
     }
 
     /// The language's font and the chosen appearance, for a window opened
@@ -3138,6 +3731,11 @@ fn wire_settings(w: &SettingsWindow) {
             app.change_settings(|s| s.whats_new = on);
             app.show_choices();
         });
+    });
+    let weak = w.as_weak();
+    w.on_check_updates_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_check_updates());
+        with_app(|app| app.set_check_updates(on));
     });
     let weak = w.as_weak();
     w.on_old_version_reminder_toggled(move || {

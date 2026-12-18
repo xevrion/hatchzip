@@ -1097,3 +1097,60 @@ msgstr "Этот пароль слишком длинный для сохран�
 
 msgid "The system's password store could not be opened. On Linux, saved passwords need a Secret Service such as GNOME Keyring or KWallet."
 msgstr "Не удалось открыть системное хранилище паролей. В Linux для сохранённых паролей нужна служба Secret Service, например GNOME Keyring или KWallet."
+
+msgid "Check for updates automatically?"
+msgstr "Проверять обновления автоматически?"
+
+msgid "Once a day, a separate program, hatchzip-updater, downloads one signed file from GitHub to see whether a newer version exists. Nothing about you or your files is sent. When there is one, HatchZip asks before installing it. You can change this in Settings."
+msgstr "Раз в день отдельная программа hatchzip-updater загружает с GitHub один подписанный файл, чтобы узнать, есть ли новая версия. Ничего о вас и ваших файлах не отправляется. Если новая версия есть, HatchZip спросит перед установкой. Это можно изменить в настройках."
+
+msgid "Don't check"
+msgstr "Не проверять"
+
+msgid "Check automatically"
+msgstr "Проверять автоматически"
+
+msgid "HatchZip {} is available"
+msgstr "Доступна версия HatchZip {}"
+
+msgid "Skip this version"
+msgstr "Пропустить эту версию"
+
+msgid "Later"
+msgstr "Позже"
+
+msgid "Update now"
+msgstr "Обновить сейчас"
+
+msgid "Download"
+msgstr "Скачать"
+
+msgid "Downloading the update: {}%"
+msgstr "Загрузка обновления: {}%"
+
+msgid "Close the other HatchZip windows and programs first, then try again: {}"
+msgstr "Сначала закройте другие окна и программы HatchZip, затем повторите попытку: {}"
+
+msgid "An extraction or a pack is running. Update once it is done."
+msgstr "Идёт извлечение или упаковка. Обновите после завершения."
+
+msgid "The update could not be installed: {}"
+msgstr "Не удалось установить обновление: {}"
+
+msgid "HatchZip is up to date"
+msgstr "Установлена последняя версия HatchZip"
+
+msgid "The update to HatchZip {} did not finish"
+msgstr "Обновление до HatchZip {} не завершено"
+
+msgid "The installer was still running. If HatchZip does not open on its own, start it again once the installer is done."
+msgstr "Установщик ещё работал. Если HatchZip не откроется сам, запустите его снова после завершения установщика."
+
+msgid "Could not check for updates: {}"
+msgstr "Не удалось проверить обновления: {}"
+
+msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
+msgstr "Раз в день отдельная программа hatchzip-updater загружает с GitHub один подписанный файл. Ничего о вас не отправляется. Обновление устанавливается, только когда вы нажмёте «Обновить сейчас»."
+
+msgid "Check for updates automatically"
+msgstr "Проверять обновления автоматически"
