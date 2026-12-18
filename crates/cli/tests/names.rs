@@ -810,6 +810,7 @@ fn resume_preserves_detected_vs_explicit_name_encoding() {
     );
     assert!(!crashed.status.success());
     let journal = journal_of(&archive);
+    assert_eq!(journal["version"], 19);
     assert_eq!(journal["names"], "gbk");
     assert_eq!(journal["names_explicit"], true);
 
@@ -864,6 +865,7 @@ fn resume_preserves_detected_vs_explicit_name_encoding() {
     );
     assert!(!crashed.status.success());
     let journal = journal_of(&archive);
+    assert_eq!(journal["version"], 19);
     assert_eq!(journal["names"], "cp437");
     assert_eq!(journal["names_explicit"], true);
 

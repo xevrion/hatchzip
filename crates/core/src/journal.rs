@@ -1371,10 +1371,10 @@ impl Journal {
         // A kept archive is never emptied and a pack's restore deletes its
         // own. A front end that deletes the archive holds one file, so a set
         // of volumes is never left to it.
-        if plan.leave_archive && (plan.keep || plan.shared || parts.len() > 1) {
+        if plan.leave_archive && (plan.keep || plan.shared || parts.len() > 1 || names_explicit) {
             bail!(
-                "only a whole archive in one file, extracted in place, can be left for the \
-                 caller to delete. Nothing was modified"
+                "only a whole archive in one file, extracted in place without explicit name \
+                 decoding, can be left for the caller to delete. Nothing was modified"
             );
         }
         let version = if storage.selected_volumes() {
@@ -1555,7 +1555,11 @@ impl Journal {
         // entry is out.
         if journal.leave_archive != leaves
             || (journal.emptied && (!leaves || !journal.done || sevenz_point))
-            || (leaves && (journal.keep || journal.shared || journal.parts.len() > 1))
+            || (leaves
+                && (journal.keep
+                    || journal.shared
+                    || journal.parts.len() > 1
+                    || journal.names_explicit))
         {
             bail!("{} is damaged", paths.journal.display());
         }
