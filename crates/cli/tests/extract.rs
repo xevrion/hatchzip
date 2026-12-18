@@ -999,3 +999,50 @@ fn reads_the_dos_time_in_the_local_zone() {
         );
     }
 }
+
+#[test]
+fn joined_tar_refuses_in_place_and_extracts_first_part_with_keep_archive() {
+    let build_tar = |entries: &[(&str, &[u8])]| {
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            tar.append_data(&mut h, name, *data).unwrap();
+        }
+        tar.into_inner().unwrap()
+    };
+    let mut combined = build_tar(&[("a.txt", b"one"), ("b.txt", b"two")]);
+    combined.extend_from_slice(&build_tar(&[("c.txt", b"three")]));
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("joined.tar");
+    fs::write(&archive, &combined).unwrap();
+    let before = snapshot(&archive);
+    let out = tmp.path().join("out");
+
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "in-place extract should fail");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("second tar may be joined on"), "{stderr}");
+    assert!(stderr.contains("--keep-archive"), "{stderr}");
+    assert_unchanged(&before);
+
+    let kept = hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--keep-archive",
+        ],
+        &[],
+    );
+    assert_ok(&kept);
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"one");
+    assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"two");
+    assert!(!out.join("c.txt").exists());
+    assert_unchanged(&before);
+}

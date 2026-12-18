@@ -36,6 +36,7 @@ struct Entry {
 struct Tar {
     storage: Arc<Storage>,
     entries: Vec<Entry>,
+    in_place: Option<String>,
 }
 
 pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
@@ -97,16 +98,19 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             .context("reading the tar headers")?;
     }
     super::size_links(units.iter_mut().flat_map(|u: &mut Unit| &mut u.items));
-    if resuming.is_none() {
+    let in_place = if resuming.is_none() {
         refuse_parts_after_the_end(storage, end)?;
-        refuse_data_after_the_end(storage, end)?;
-    }
+        check_data_after_the_end(storage, end)?
+    } else {
+        None
+    };
 
     Ok(Opened {
         name: "tar",
         format: Box::new(Tar {
             storage: storage.clone(),
             entries,
+            in_place,
         }),
         units,
         tail_start: resuming.unwrap_or(end),
@@ -143,20 +147,30 @@ fn refuse_parts_after_the_end(storage: &Storage, end: u64) -> Result<()> {
     Ok(())
 }
 
-fn refuse_data_after_the_end(storage: &Storage, end: u64) -> Result<()> {
+fn check_data_after_the_end(storage: &Storage, end: u64) -> Result<Option<String>> {
     let mut reader = storage.reader(None);
     reader
         .seek(SeekFrom::Start(end))
         .with_context(|| format!("reading {}", storage.primary().display()))?;
-    if !only_zeros(reader).with_context(|| format!("reading {}", storage.primary().display()))? {
-        bail!(
-            "{} holds more data after its end marker (such as another tar joined onto it). \
-             Extracting it would delete that data; GNU tar with --ignore-zeros can read it. \
-             Nothing was modified",
-            storage.primary().display()
-        );
+    let next_part = storage
+        .parts()
+        .iter()
+        .skip(1)
+        .find(|p| p.start >= end)
+        .map(|p| p.start);
+    let zeros = match next_part {
+        Some(start) => only_zeros(reader.take(start - end)),
+        None => only_zeros(reader),
     }
-    Ok(())
+    .with_context(|| format!("reading {}", storage.primary().display()))?;
+    Ok((!zeros).then(|| {
+        format!(
+            "{} holds more data after its end marker (a second tar may be joined on). \
+             Extracting in place would delete that data; use --keep-archive to extract the \
+             first part only",
+            storage.primary().display()
+        )
+    }))
 }
 
 fn only_zeros(mut r: impl Read) -> std::io::Result<bool> {
@@ -335,6 +349,10 @@ fn pax_fields<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<(Option<i64>, bool
 }
 
 impl Format for Tar {
+    fn refuses_in_place(&self) -> Option<String> {
+        self.in_place.clone()
+    }
+
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
         Ok(Box::new(TarWorker {
             fmt: self,
@@ -557,14 +575,105 @@ mod tests {
     }
 
     #[test]
-    fn concatenated_tars_are_refused() {
+    fn joined_tars_are_refused_in_place_and_unchanged() -> Result<()> {
         let mut combined = two_files();
         combined.extend_from_slice(&two_files());
-        let error = open_error(&combined);
-        assert!(
-            error.contains("holds more data after its end marker"),
-            "{error}"
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("joined.tar");
+        std::fs::write(&path, &combined)?;
+
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None)?;
+        let why = opened
+            .format
+            .refuses_in_place()
+            .expect("joined tar must be refused in place");
+        assert!(why.contains("second tar may be joined on"), "{why}");
+        assert!(why.contains("--keep-archive"), "{why}");
+        assert_eq!(std::fs::read(&path)?, combined);
+        Ok(())
+    }
+
+    #[test]
+    fn keep_archive_extracts_the_first_joined_tar() -> Result<()> {
+        let first = two_files();
+        let mut second = ::tar::Builder::new(Vec::new());
+        let mut header = ::tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(5);
+        second.append_data(&mut header, "c.txt", b"world".as_slice())?;
+        let mut combined = first;
+        combined.extend_from_slice(&second.into_inner()?);
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("joined.tar");
+        std::fs::write(&path, &combined)?;
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out)?;
+
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None)?;
+        assert!(opened.format.refuses_in_place().is_some());
+        assert_eq!(opened.units.len(), 2);
+
+        struct Collect(Vec<(std::path::PathBuf, Vec<u8>)>);
+        impl Sink for Collect {
+            fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+                let mut buf = Vec::new();
+                data.read_to_end(&mut buf)?;
+                self.0.push((item.path.clone(), buf));
+                Ok(())
+            }
+        }
+        let mut sink = Collect(Vec::new());
+        let mut worker = opened.format.worker(1)?;
+        for unit in &opened.units {
+            worker.extract(unit, &mut sink)?;
+        }
+        assert_eq!(
+            sink.0,
+            vec![
+                (std::path::PathBuf::from("a.txt"), b"hello".to_vec()),
+                (std::path::PathBuf::from("b.txt"), b"hello".to_vec()),
+            ]
         );
-        assert!(error.contains("Nothing was modified"), "{error}");
+        assert_eq!(std::fs::read(&path)?, combined);
+        Ok(())
+    }
+
+    #[test]
+    fn tar_with_one_mib_zero_padding_is_allowed_in_place() -> Result<()> {
+        let mut padded = two_files();
+        padded.resize(padded.len() + (1 << 20), 0);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("padded.tar");
+        std::fs::write(&path, &padded)?;
+
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None)?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        assert_eq!(opened.units.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn stray_zero_block_followed_by_headers_is_refused_in_place() -> Result<()> {
+        let mut first = two_files();
+        // Keep one zero block before the second tar's headers.
+        first.truncate(first.len() - 512);
+        first.extend_from_slice(&two_files());
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stray-zero.tar");
+        std::fs::write(&path, &first)?;
+
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None)?;
+        let why = opened
+            .format
+            .refuses_in_place()
+            .expect("stray zero block before headers must be refused in place");
+        assert!(why.contains("second tar may be joined on"), "{why}");
+        assert_eq!(std::fs::read(&path)?, first);
+        Ok(())
     }
 }
