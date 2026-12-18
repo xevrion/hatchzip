@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256, Sha512};
 
-use crate::archive::storage::{Storage, split_suffix};
+use crate::archive::storage::{Storage, split_suffix, split_zip_last};
 use crate::fsutil::text_of;
 
 /// A SHA-256 digest, written as 64 hex digits in either case.
@@ -447,12 +447,20 @@ impl Candidates {
             .flatten()
             .map(|(base, ..)| file_name(&base));
 
+        let last = (parts.len() > 1)
+            .then(|| split_zip_last(primary))
+            .flatten()
+            .map(|p| file_name(&p));
+
         // A hash alone on a line names no file, so it is only taken from
         // the file named after the one it is of.
         let mut files = Vec::new();
         for ext in ["sha256", "sha512"] {
             let name = format!("{}.{ext}", file_name(primary));
             files.push((dir.join(name), parts.first().cloned()));
+            if let Some(last) = &last {
+                files.push((dir.join(format!("{last}.{ext}")), Some(last.clone())));
+            }
             if let Some(joined) = &joined {
                 files.push((dir.join(format!("{joined}.{ext}")), Some(joined.clone())));
             }
@@ -513,7 +521,10 @@ fn parse_lines(content: &str, bare: Option<&str>) -> (Vec<(String, Checksum)>, b
         };
         // Written by hand, the second character is often left out.
         let name = rest.strip_prefix([' ', '*']).unwrap_or(rest);
-        let name = name.strip_prefix("./").unwrap_or(name);
+        let name = name
+            .strip_prefix("./")
+            .or_else(|| name.strip_prefix(".\\"))
+            .unwrap_or(name);
         if name.is_empty() {
             continue;
         }
@@ -944,5 +955,25 @@ mod tests {
             error.contains("the SHA-512 of game.7z.002 does not match"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn split_zip_finds_last_segment_checksum_and_dot_backslash_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let z01 = dir.path().join("game.z01");
+        let zip = dir.path().join("game.zip");
+        fs::write(&z01, b"part1").unwrap();
+        fs::write(&zip, b"index").unwrap();
+        let storage = Storage::open(&z01, false).unwrap();
+
+        let sums = dir.path().join("game.zip.sha256");
+        fs::write(&sums, format!("{}\n", sum_of(b"index"))).unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        assert_eq!(file.path, sums);
+        file.check(&storage, &|| false).unwrap();
+
+        fs::write(&sums, format!("{}  .\\game.z01\n", sum_of(b"part1"))).unwrap();
+        let file = ChecksumFile::find(&storage).unwrap();
+        file.check(&storage, &|| false).unwrap();
     }
 }
