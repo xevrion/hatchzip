@@ -2,7 +2,6 @@
 //! next to the archive before extraction starts, and stop before modifying
 //! anything if a volume is missing or damaged.
 
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -112,18 +111,14 @@ pub(crate) fn find_sfv(storage: &Storage) -> Option<(PathBuf, Vec<SfvEntry>)> {
 
     if let Some(stem) = primary.file_name().and_then(|n| n.to_str())
         && let Some((base, _)) = stem.rsplit_once('.')
+        && let Some((root, _)) = base.rsplit_once('.')
     {
-        candidates.push(dir.join(format!("{base}.sfv")));
-        if let Some((root, _)) = base.rsplit_once('.') {
-            candidates.push(dir.join(format!("{root}.sfv")));
-        }
+        candidates.push(dir.join(format!("{root}.sfv")));
     }
 
     // Try explicit candidates first.
     for path in &candidates {
-        if path.is_file()
-            && let Ok(bytes) = fs::read(path)
-        {
+        if let Some(Ok(bytes)) = crate::sha256::read_small(path) {
             let content = text_of(&bytes);
             let entries = parse_sfv(&content);
             if entries_match_archive(&entries, parts) {
@@ -333,6 +328,8 @@ fn is_split_zip_part(ext: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use std::sync::atomic::Ordering;
 
@@ -868,5 +865,18 @@ valid.zip 0A1B2C3D
                 entry("b.zip", 0x22222222),
             ]
         );
+    }
+
+    #[test]
+    fn oversized_sfv_file_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("game.zip");
+        fs::write(&archive, b"data").unwrap();
+        let sfv = dir.path().join("game.sfv");
+        let f = fs::File::create(&sfv).unwrap();
+        f.set_len((4 << 20) + 1).unwrap();
+        drop(f);
+        let storage = Storage::open(&archive, false).unwrap();
+        assert_eq!(find_sfv(&storage), None);
     }
 }
