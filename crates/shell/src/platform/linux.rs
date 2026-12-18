@@ -631,18 +631,27 @@ fn remove_mark(mark: &Path) -> Result<()> {
     }
 }
 
-/// Desktop entry `Exec` keys want the program quoted, with `"`, `` ` ``, `$`
-/// and `\` escaped.
+/// Desktop entry `Exec` keys want the program quoted with `"`, `` ` ``, `$`
+/// and `\` escaped, literal `%` doubled, and the result escaped for the
+/// key file reader (GKeyFile / KConfig) that unescapes it first.
 fn exec_quote(path: &Path) -> String {
-    let mut out = String::from("\"");
+    let mut quoted = String::from("\"");
     for c in path.to_string_lossy().chars() {
-        if matches!(c, '"' | '`' | '$' | '\\') {
-            out.push('\\');
+        match c {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(c),
         }
-        out.push(c);
     }
-    out.push('"');
-    out
+    quoted.push('"');
+    quoted
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }
 
 fn sh_quote(path: &Path) -> String {
@@ -1234,5 +1243,19 @@ mod tests {
             mine
         );
         assert!(!is_registered(&dirs) && !crate::is_outdated(&dirs));
+    }
+
+    #[test]
+    fn exec_quote_escapes_for_key_file_and_exec() {
+        assert_eq!(
+            exec_quote(Path::new("/usr/bin/hatchzip-gui")),
+            "\"/usr/bin/hatchzip-gui\""
+        );
+        let weird = Path::new("/opt/a\\b\"c$d`e 100%\nf\tg/hatchzip-gui");
+        let raw = format!("Exec={} %F\n", exec_quote(weird));
+        assert_eq!(
+            key_file_value(&raw, "Exec"),
+            "\"/opt/a\\\\b\\\"c\\$d\\`e 100%%\nf\tg/hatchzip-gui\" %F"
+        );
     }
 }
