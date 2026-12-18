@@ -154,7 +154,7 @@ fn fresh_checks<R: Read + Seek>(
              cannot handle safely"
         );
     }
-    let duplicate = check_records(records, zip.central_directory_start())?;
+    let duplicate = check_records(records, zip.central_directory_start(), zip.len())?;
     let mut end = 0;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i)?;
@@ -653,22 +653,24 @@ fn right_password<R: Read + Seek>(
 /// on another disk than the first: a ZIP that is one file has only that
 /// one, and a split ZIP's records reach the crate rewritten to it (see
 /// [`open_split`]).
-fn check_records(reader: Reader, dir_start: u64) -> Result<Option<String>> {
+fn check_records(reader: Reader, dir_start: u64, expected: usize) -> Result<Option<String>> {
     let mut r = BufReader::with_capacity(1 << 20, reader);
     r.seek(SeekFrom::Start(dir_start))?;
     let mut seen = std::collections::HashSet::new();
     let mut duplicate = None;
+    let mut count = 0usize;
     let mut fixed = [0u8; 46];
     loop {
         // The records end where the end records begin, or with the file.
         match r.read_exact(&mut fixed) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(duplicate),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(e).context("reading the ZIP central directory"),
         }
         if u32_at(&fixed, 0) != Some(CDFH) {
-            return Ok(duplicate);
+            break;
         }
+        count += 1;
         let len = |at| u16_at(&fixed, at).map_or(0, usize::from);
         let mut name = vec![0; len(28)];
         r.read_exact(&mut name)
@@ -704,6 +706,13 @@ fn check_records(reader: Reader, dir_start: u64) -> Result<Option<String>> {
             );
         }
     }
+    if count != expected {
+        bail!(
+            "this ZIP's central directory holds {count} entries, but its end record lists \
+             {expected}, so extracting it would lose the unlisted entries. Nothing was modified"
+        );
+    }
+    Ok(duplicate)
 }
 
 /// The end records of a ZIP that is one file must say so. The last segment
@@ -2880,5 +2889,33 @@ mod tests {
         t[0..4].copy_from_slice(&ZIP64_EOCD.to_le_bytes());
         t[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(zip64_end_in(&t, 60), None);
+    }
+
+    #[test]
+    fn refuses_zip_whose_central_directory_holds_more_entries_than_eocd() {
+        let mut buf = Vec::new();
+        {
+            let mut w = ::zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = ::zip::write::SimpleFileOptions::default()
+                .compression_method(::zip::CompressionMethod::Stored);
+            w.start_file("a.txt", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"one").unwrap();
+            w.start_file("b.txt", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"two").unwrap();
+            w.finish().unwrap();
+        }
+        // Patch the EOCD entry counts (this disk & total) from 2 down to 1.
+        let eocd = buf.len() - 22;
+        assert_eq!(u32_at(&buf, eocd), Some(EOCD));
+        buf[eocd + 8..eocd + 10].copy_from_slice(&1u16.to_le_bytes());
+        buf[eocd + 10..eocd + 12].copy_from_slice(&1u16.to_le_bytes());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("short-count.zip");
+        std::fs::write(&path, buf).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let err = open(&storage, None, None, None).err().unwrap().to_string();
+        assert!(err.contains("holds 2 entries"), "{err}");
+        assert!(err.contains("lists 1"), "{err}");
     }
 }
