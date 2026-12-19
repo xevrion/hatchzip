@@ -718,9 +718,24 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
         } => {
             let done = s.tar_pos.checked_sub(*data_start);
             let safe = safe_path(&path.to_string_lossy()).as_ref() == Some(path);
-            let span = size.checked_next_multiple_of(512);
-            let valid_span = span.is_some_and(|sp| data_start.checked_add(sp).is_some());
-            if done != Some(written) || written > *size || !safe || !valid_span {
+            if done != Some(written) || written > *size || !safe {
+                bail!(
+                    "the journal's resume point is inconsistent; the archive will not be modified"
+                );
+            }
+            if size.checked_next_multiple_of(4096).is_none() {
+                bail!(
+                    "the journal's resume point names a file too large to pad; the \
+                         archive will not be modified"
+                );
+            }
+            let span = size.checked_next_multiple_of(512).ok_or_else(|| {
+                anyhow!(
+                    "the journal's resume point names a file too large to pad; the \
+                         archive will not be modified"
+                )
+            })?;
+            if data_start.checked_add(span).is_none() {
                 bail!(
                     "the journal's resume point is inconsistent; the archive will not be modified"
                 );
@@ -732,22 +747,11 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
                 mode: *mode,
                 mtime: mtime.and_then(fsutil::from_epoch_secs),
             };
-            if size.checked_next_multiple_of(4096).is_none() {
-                bail!(
-                    "the journal's resume point names a file too large to pad; the \
-                         archive will not be modified"
-                );
-            }
             let state = State::File {
                 item: item.clone(),
                 data_start: *data_start,
                 left: size - written,
-                pad: size.checked_next_multiple_of(512).ok_or_else(|| {
-                    anyhow!(
-                        "the journal's resume point names a file too large to pad; the \
-                             archive will not be modified"
-                    )
-                })? - size,
+                pad: span - size,
             };
             (state, Some((item, written)))
         }
