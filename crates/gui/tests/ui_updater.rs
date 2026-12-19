@@ -8,7 +8,7 @@ use hatchzip_gui::backend::Drops;
 use hatchzip_gui::settings::Settings;
 use hatchzip_gui::updater::Helper;
 use hatchzip_gui::{MainWindow, main_window};
-use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use slint::ComponentHandle;
 
 const DAY: u64 = 24 * 60 * 60;
@@ -313,8 +313,20 @@ fn update_checks() {
     main_window::check_for_updates();
     assert_eq!(offer.get_version(), "9.9.9");
     assert!(!offer.get_message_only());
+    // The same window keeps its height when the release notes disappear.
+    // Render each state so the button's size reflects the new layout.
+    let button_height = |label: &str| {
+        offer.window().take_snapshot().unwrap();
+        ElementHandle::find_by_accessible_label(&offer, label)
+            .next()
+            .expect(label)
+            .size()
+            .height
+    };
+    let later_height = button_height("Later");
     offer.invoke_later();
     assert!(offer.get_message_only(), "the queued message after Later");
+    assert_eq!(button_height("Close"), later_height);
     offer.invoke_later();
     ui6.hide().unwrap();
 
