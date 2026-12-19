@@ -2,6 +2,7 @@
 //! next to the archive before extraction starts, and stop before modifying
 //! anything if a volume is missing or damaged.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -86,8 +87,15 @@ fn file_crc32(
     Ok(hasher.finalize())
 }
 
+pub(crate) struct Manifest {
+    path: PathBuf,
+    checksums: HashMap<String, Option<u32>>,
+    // The first volume outside the open set may be on disk after a gap.
+    unopened: Option<String>,
+}
+
 /// Locates a matching `.sfv` file next to the archive, if one exists.
-pub(crate) fn find_sfv(storage: &Storage) -> Option<(PathBuf, Vec<SfvEntry>)> {
+pub(crate) fn find_sfv(storage: &Storage) -> Option<Manifest> {
     // An archive handed over open has a name, not a folder to look in.
     if storage.is_held() {
         return None;
@@ -116,29 +124,36 @@ pub(crate) fn find_sfv(storage: &Storage) -> Option<(PathBuf, Vec<SfvEntry>)> {
         candidates.push(dir.join(format!("{root}.sfv")));
     }
 
-    // Try explicit candidates first.
-    for path in &candidates {
-        if let Some(Ok(bytes)) = crate::sha256::read_small(path) {
-            let content = text_of(&bytes);
-            let entries = parse_sfv(&content);
-            if entries_match_archive(&entries, parts) {
-                return Some((path.clone(), entries));
+    for path in candidates {
+        let Some(Ok(bytes)) = crate::sha256::read_small(&path) else {
+            continue;
+        };
+        // Index just the open volumes. An SFV can list many other files,
+        // and scanning it again for each part makes large sets quadratic.
+        let mut checksums: HashMap<_, _> = parts
+            .iter()
+            .filter_map(|part| part.path.file_name())
+            .map(|name| (name.to_string_lossy().to_ascii_lowercase(), None))
+            .collect();
+        let primary_name = primary.file_name().unwrap_or_default().to_string_lossy();
+        let mut unopened = None;
+        for entry in parse_sfv(&text_of(&bytes)) {
+            if let Some(slot) = checksums.get_mut(&entry.file_name.to_ascii_lowercase()) {
+                // Keep the first checksum, even when the case changes.
+                slot.get_or_insert(entry.crc32);
+            } else if unopened.is_none() && same_volume_set(&primary_name, &entry.file_name) {
+                unopened = Some(entry.file_name);
             }
         }
+        if checksums.values().any(Option::is_some) {
+            return Some(Manifest {
+                path,
+                checksums,
+                unopened,
+            });
+        }
     }
-
     None
-}
-
-fn entries_match_archive(entries: &[SfvEntry], parts: &[crate::archive::storage::Part]) -> bool {
-    entries.iter().any(|entry| {
-        parts.iter().any(|part| {
-            part.path.file_name().is_some_and(|name| {
-                name.to_string_lossy()
-                    .eq_ignore_ascii_case(&entry.file_name)
-            })
-        })
-    })
 }
 
 /// Checks the archive's volumes against an `.sfv` file next to it, if present.
@@ -159,10 +174,11 @@ pub(crate) fn check_volumes_cancellable(
         return Ok(None);
     }
 
-    let Some((sfv_path, entries)) = find_sfv(storage) else {
+    let Some(sfv) = find_sfv(storage) else {
         return Ok(None);
     };
 
+    let sfv_path = sfv.path;
     let dir = storage.primary().parent().unwrap_or(Path::new("."));
     let sfv_display = sfv_path
         .file_name()
@@ -170,95 +186,67 @@ pub(crate) fn check_volumes_cancellable(
         .to_string_lossy();
 
     // Check if any volume listed in the SFV for this set is missing on disk.
-    let primary_name = storage
-        .primary()
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-
-    for entry in &entries {
-        if same_volume_set(&primary_name, &entry.file_name)
-            && !storage.parts().iter().any(|part| {
-                part.path
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&entry.file_name))
-            })
-        {
-            let volume_path = dir.join(&entry.file_name);
-            if !volume_path.exists() {
-                bail!(
-                    "{} listed in {} is missing. Nothing was modified",
-                    entry.file_name,
-                    sfv_display
-                );
-            }
-            // On disk but out of reach: a volume before it is gone, since
-            // discovery stops at the first gap. Going on would claim every
-            // checksum matched without reading this one.
-            let missing =
-                crate::archive::storage::missing_volume(storage.primary(), storage.parts().len())
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-            match missing {
-                Some(missing) => bail!(
-                    "{} listed in {} comes after {}, which is missing. Nothing was modified",
-                    entry.file_name,
-                    sfv_display,
-                    missing
-                ),
-                None => bail!(
-                    "{} listed in {} comes after a missing volume. Nothing was modified",
-                    entry.file_name,
-                    sfv_display
-                ),
-            }
+    if let Some(name) = sfv.unopened {
+        let volume_path = dir.join(&name);
+        if !volume_path.exists() {
+            bail!(
+                "{} listed in {} is missing. Nothing was modified",
+                name,
+                sfv_display
+            );
+        }
+        // On disk but out of reach: a volume before it is gone, since
+        // discovery stops at the first gap. Going on would claim every
+        // checksum matched without reading this one.
+        let missing =
+            crate::archive::storage::missing_volume(storage.primary(), storage.parts().len())
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+        match missing {
+            Some(missing) => bail!(
+                "{} listed in {} comes after {}, which is missing. Nothing was modified",
+                name,
+                sfv_display,
+                missing
+            ),
+            None => bail!(
+                "{} listed in {} comes after a missing volume. Nothing was modified",
+                name,
+                sfv_display
+            ),
         }
     }
 
+    // Check coverage before reading any bytes, in archive order.
+    let mut expected = Vec::with_capacity(storage.parts().len());
     for part in storage.parts() {
         let name = part.path.file_name().unwrap_or_default().to_string_lossy();
-        if !entries
-            .iter()
-            .any(|entry| entry.file_name.eq_ignore_ascii_case(&name))
-        {
-            bail!(
-                "{name} has no checksum in {sfv_display}. Nothing was modified. {}",
-                NEXT_STEP
-            );
-        }
+        let Some(&Some(crc32)) = sfv.checksums.get(&name.to_ascii_lowercase()) else {
+            bail!("{name} has no checksum in {sfv_display}. Nothing was modified. {NEXT_STEP}");
+        };
+        expected.push(crc32);
     }
     let total = storage.parts().iter().map(|part| part.len).sum();
     storage.expect_reads(total);
     let reads = storage.reads();
 
     // Verify CRC-32 for each volume that was found when the archive opened.
-    for (i, part) in storage.parts().iter().enumerate() {
-        let part_name = part
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
-
-        if let Some(entry) = entries
-            .iter()
-            .find(|e| e.file_name.eq_ignore_ascii_case(&part_name))
-        {
-            let file = storage.checksum_reader(i).with_context(|| {
-                format!(
-                    "opening {} to verify CRC-32. Nothing was modified",
-                    part.path.display()
-                )
-            })?;
-            let computed = file_crc32(file, &part.path, &reads, cancelled)?;
-            if computed != entry.crc32 {
-                bail!(
-                    "{} does not match its CRC-32 in {} (expected {:08x}, computed {:08x}). Nothing was modified. {}",
-                    part_name,
-                    sfv_display,
-                    entry.crc32,
-                    computed,
-                    NEXT_STEP
-                );
-            }
+    for (i, (part, crc32)) in storage.parts().iter().zip(expected).enumerate() {
+        let file = storage.checksum_reader(i).with_context(|| {
+            format!(
+                "opening {} to verify CRC-32. Nothing was modified",
+                part.path.display()
+            )
+        })?;
+        let computed = file_crc32(file, &part.path, &reads, cancelled)?;
+        if computed != crc32 {
+            bail!(
+                "{} does not match its CRC-32 in {} (expected {:08x}, computed {:08x}). Nothing was modified. {}",
+                part.path.file_name().unwrap_or_default().to_string_lossy(),
+                sfv_display,
+                crc32,
+                computed,
+                NEXT_STEP
+            );
         }
     }
 
@@ -483,6 +471,30 @@ game.7z.002 4F3D612A
         let storage = Storage::open(&archive, false).unwrap();
 
         assert!(find_sfv(&storage).is_none());
+    }
+
+    #[test]
+    fn only_a_manifest_listing_an_open_volume_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.7z.001");
+        fs::write(&first, b"one").unwrap();
+        fs::write(dir.path().join("game.7z.002"), b"two").unwrap();
+        // The first candidate names the same set but none of its open parts.
+        fs::write(dir.path().join("game.7z.001.sfv"), "game.7z.003 00000000\n").unwrap();
+        let sfv = dir.path().join("game.7z.sfv");
+        fs::write(
+            &sfv,
+            format!(
+                "notes.txt 00000000\nGAME.7Z.002 {:08X}\ngame.7z.002 00000000\ngame.7z.001 {:08X}\n",
+                crc32fast::hash(b"two"),
+                crc32fast::hash(b"one"),
+            ),
+        )
+        .unwrap();
+
+        let storage = Storage::open(&first, false).unwrap();
+        assert_eq!(check_volumes(&storage).unwrap(), Some(sfv));
+        assert_eq!(storage.reads().done.load(Ordering::Relaxed), 6);
     }
 
     #[test]
@@ -877,6 +889,6 @@ valid.zip 0A1B2C3D
         f.set_len((4 << 20) + 1).unwrap();
         drop(f);
         let storage = Storage::open(&archive, false).unwrap();
-        assert_eq!(find_sfv(&storage), None);
+        assert!(find_sfv(&storage).is_none());
     }
 }
