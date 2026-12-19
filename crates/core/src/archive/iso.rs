@@ -116,6 +116,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         found,
         mut metadata_end,
         unlisted,
+        other_extents,
         ..
     } = scan;
     metadata_end = metadata_end.next_multiple_of(SECTOR);
@@ -148,14 +149,21 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     });
     let starts: Vec<u64> = by_start.keys().copied().collect();
     if let Some(&first) = starts.first()
-        && first < metadata_end
         && in_place.is_none()
     {
-        in_place = Some(
-            "the image keeps folder records or its UDF anchor after the start of file data, so \
-             its files can't be cut from the end one by one"
-                .to_string(),
-        );
+        if first < metadata_end {
+            in_place = Some(
+                "the image keeps folder records or its UDF anchor after the start of file data, so \
+                 its files can't be cut from the end one by one"
+                    .to_string(),
+            );
+        } else if has_unlisted_tree_extent(&other_extents, &found, first) {
+            in_place = Some(
+                "a file listed only by another directory tree sits inside the image's file data, so \
+                 extracting it in place would delete it unseen"
+                    .to_string(),
+            );
+        }
     }
     for (n, (&start, members)) in by_start.iter().enumerate() {
         let next = starts.get(n + 1).copied().unwrap_or(len);
@@ -272,6 +280,8 @@ struct Scan {
     /// Bytes no file lists, which a cut would free unseen: a boot image,
     /// a partition table, data past the volume or an associated file.
     unlisted: Option<&'static str>,
+    /// File extents found only in directory trees not used for naming.
+    other_extents: Vec<(u64, u64)>,
     udf: bool,
     /// The UDF tree's folders, for restore.
     udf_folders: super::udf::Folders,
@@ -380,6 +390,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut udf_folders = Default::default();
     let mut names_from = None;
     let mut associated = false;
+    let mut other_extents = Vec::new();
     // UDF gives the names where the image has it: on a Windows image the
     // ISO 9660 side holds only a note saying so.
     if udf {
@@ -402,6 +413,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             len,
             &mut budget,
             Some(&mut found),
+            &mut other_extents,
             &mut folders,
             &mut metadata_end,
             &mut associated,
@@ -419,6 +431,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 len,
                 &mut budget,
                 Some(&mut found),
+                &mut other_extents,
                 &mut folders,
                 &mut metadata_end,
                 &mut associated,
@@ -438,6 +451,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 len,
                 &mut budget,
                 None,
+                &mut other_extents,
                 &mut folders,
                 &mut metadata_end,
                 &mut associated,
@@ -453,9 +467,38 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         folders,
         descriptors,
         unlisted,
+        other_extents,
         udf,
         udf_folders,
     })
+}
+
+fn has_unlisted_tree_extent(other: &[(u64, u64)], found: &[Found], first: u64) -> bool {
+    let mut ranges: Vec<(u64, u64)> = found
+        .iter()
+        .filter(|f| has_data(f))
+        .flat_map(|f| f.extents.iter().copied())
+        .filter(|&(at, n)| n > 0 && at != ZEROS)
+        .filter_map(|(at, n)| at.checked_add(n).map(|end| (at, end)))
+        .collect();
+    ranges.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    other
+        .iter()
+        .filter(|&&(at, n)| n > 0 && at != ZEROS && at >= first)
+        .any(|&(at, n)| {
+            let Some(end) = at.checked_add(n) else {
+                return true;
+            };
+            let i = merged.partition_point(|&(s, _)| s <= at);
+            i == 0 || merged[i - 1].1 < end
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -467,6 +510,7 @@ fn walk(
     len: u64,
     budget: &mut u64,
     mut found: Option<&mut Vec<Found>>,
+    other_extents: &mut Vec<(u64, u64)>,
     folders: &mut Vec<(u64, u64)>,
     metadata_end: &mut u64,
     associated: &mut bool,
@@ -566,6 +610,7 @@ fn walk(
                 );
             }
             let Some(found) = found.as_deref_mut() else {
+                other_extents.extend(extents.into_iter().filter(|&(at, n)| n > 0 && at != ZEROS));
                 continue;
             };
             let (kind, size, target) = match rr.link {
@@ -1074,5 +1119,181 @@ mod tests {
             .flat_map(|u| u.to_be_bytes())
             .collect();
         assert_eq!(joliet_name(&j), "caf\u{e9}.txt");
+    }
+
+    fn both32(v: u32) -> [u8; 8] {
+        let mut b = [0u8; 8];
+        b[..4].copy_from_slice(&v.to_le_bytes());
+        b[4..].copy_from_slice(&v.to_be_bytes());
+        b
+    }
+
+    fn dir_record(extent: u32, size: u32, flags: u8, name: &[u8], su: &[u8]) -> Vec<u8> {
+        let mut r = vec![0u8; 33];
+        r.extend_from_slice(name);
+        if name.len().is_multiple_of(2) {
+            r.push(0);
+        }
+        r.extend_from_slice(su);
+        if !r.len().is_multiple_of(2) {
+            r.push(0);
+        }
+        r[0] = r.len() as u8;
+        r[2..10].copy_from_slice(&both32(extent));
+        r[10..18].copy_from_slice(&both32(size));
+        r[18..25].copy_from_slice(&[124, 3, 1, 12, 0, 0, 0]);
+        r[25] = flags;
+        r[32] = name.len() as u8;
+        r
+    }
+
+    fn two_tree_iso(
+        primary: &[(&str, u32, &[u8], Vec<u8>)],
+        joliet: &[(&str, u32, &[u8])],
+        rock_ridge: bool,
+    ) -> Vec<u8> {
+        let sec = SECTOR as usize;
+        let mut img = vec![0u8; 26 * sec];
+        let desc = |kind: u8, root: u32, is_joliet: bool| {
+            let mut s = vec![0u8; sec];
+            s[0] = kind;
+            s[1..6].copy_from_slice(b"CD001");
+            s[6] = 1;
+            if kind != 255 {
+                s[80..88].copy_from_slice(&both32(26));
+                if is_joliet {
+                    s[88..91].copy_from_slice(b"%/E");
+                }
+                s[128..130].copy_from_slice(&(SECTOR as u16).to_le_bytes());
+                s[130..132].copy_from_slice(&(SECTOR as u16).to_be_bytes());
+                let r = dir_record(root, SECTOR as u32, DIR, &[0], &[]);
+                s[156..156 + r.len()].copy_from_slice(&r);
+            }
+            s
+        };
+        img[16 * sec..17 * sec].copy_from_slice(&desc(1, 20, false));
+        img[17 * sec..18 * sec].copy_from_slice(&desc(2, 21, true));
+        img[18 * sec..19 * sec].copy_from_slice(&desc(255, 0, false));
+
+        let dot_su: &[u8] = if rock_ridge {
+            &[b'S', b'P', 7, 1, 0xBE, 0xEF, 0]
+        } else {
+            &[]
+        };
+        let mut pd = [
+            dir_record(20, SECTOR as u32, DIR, &[0], dot_su),
+            dir_record(20, SECTOR as u32, DIR, &[1], &[]),
+        ]
+        .concat();
+        for &(name, sector, data, ref su) in primary {
+            pd.extend(dir_record(
+                sector,
+                data.len() as u32,
+                0,
+                name.as_bytes(),
+                su,
+            ));
+            let at = sector as usize * sec;
+            img[at..at + data.len()].copy_from_slice(data);
+        }
+        img[20 * sec..20 * sec + pd.len()].copy_from_slice(&pd);
+
+        let mut jd = [
+            dir_record(21, SECTOR as u32, DIR, &[0], &[]),
+            dir_record(21, SECTOR as u32, DIR, &[1], &[]),
+        ]
+        .concat();
+        for &(name, sector, data) in joliet {
+            let enc: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            jd.extend(dir_record(sector, data.len() as u32, 0, &enc, &[]));
+            let at = sector as usize * sec;
+            img[at..at + data.len()].copy_from_slice(data);
+        }
+        img[21 * sec..21 * sec + jd.len()].copy_from_slice(&jd);
+        img
+    }
+
+    fn rr_nm(name: &str) -> Vec<u8> {
+        let mut su = vec![b'N', b'M', (5 + name.len()) as u8, 1, 0];
+        su.extend_from_slice(name.as_bytes());
+        su
+    }
+
+    fn open_iso(bytes: &[u8]) -> Result<(Opened, PathBuf, tempfile::TempDir)> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.iso");
+        std::fs::write(&path, bytes)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None)?;
+        Ok((opened, path, dir))
+    }
+
+    #[test]
+    fn file_only_in_secondary_tree_is_refused_in_place() -> Result<()> {
+        let cases = [
+            two_tree_iso(
+                &[
+                    ("A.TXT;1", 23, b"shared", Vec::new()),
+                    ("ONLY.TXT;1", 24, b"hidden", Vec::new()),
+                ],
+                &[("a.txt;1", 23, b"shared")],
+                false,
+            ),
+            two_tree_iso(
+                &[("A.TXT;1", 23, b"shared", rr_nm("a.txt"))],
+                &[("a.txt;1", 23, b"shared"), ("only.txt;1", 24, b"hidden")],
+                true,
+            ),
+        ];
+        for bytes in cases {
+            let (opened, path, _dir) = open_iso(&bytes)?;
+            let why = opened
+                .format
+                .refuses_in_place()
+                .expect("unlisted tree file must be refused in place");
+            assert!(why.contains("another directory tree"), "{why}");
+            assert_eq!(std::fs::read(&path)?, bytes);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_extents_and_files_below_first_data_are_allowed() -> Result<()> {
+        let cases = [
+            two_tree_iso(
+                &[("A.TXT;1", 23, b"shared", rr_nm("a.txt"))],
+                &[("a.txt;1", 23, b"shared")],
+                true,
+            ),
+            two_tree_iso(
+                &[("A.TXT;1", 24, b"shared", rr_nm("a.txt"))],
+                &[("readme.txt;1", 23, b"note"), ("a.txt;1", 24, b"shared")],
+                true,
+            ),
+        ];
+        for bytes in cases {
+            let (opened, _path, _dir) = open_iso(&bytes)?;
+            assert_eq!(opened.format.refuses_in_place(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unlisted_tree_extent_merges_and_checks_bounds() {
+        let file = |at, n| Found {
+            path: PathBuf::from("f"),
+            kind: Kind::File,
+            extents: vec![(at, n)],
+            size: n,
+            mode: None,
+            mtime: None,
+            target: None,
+            fid: None,
+        };
+        let found = [file(100, 50), file(150, 50)];
+        assert!(!has_unlisted_tree_extent(&[(120, 60)], &found, 100));
+        assert!(!has_unlisted_tree_extent(&[(50, 10)], &found, 100));
+        assert!(has_unlisted_tree_extent(&[(180, 40)], &found, 100));
+        assert!(has_unlisted_tree_extent(&[(u64::MAX - 5, 10)], &found, 100));
     }
 }
