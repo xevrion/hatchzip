@@ -2647,13 +2647,17 @@ impl Job {
         // entry under its `.damaged` name; in any other, a file there is not
         // the run's.
         let damaged = self.skipped.then(|| damaged_path(&dest));
-        let kept = r.written.next_multiple_of(4096);
+        let kept = r.written.checked_next_multiple_of(4096).unwrap_or(u64::MAX);
         [Some(part_path(&dest)), damaged, Some(dest)]
             .iter()
             .flatten()
             .find_map(|p| Some((p, fs::metadata(p).ok()?)))
             .map_or(0, |(p, m)| {
-                let past = m.len().next_multiple_of(4096).saturating_sub(kept);
+                let past = m
+                    .len()
+                    .checked_next_multiple_of(4096)
+                    .unwrap_or(u64::MAX)
+                    .saturating_sub(kept);
                 // Only what the file occupies is given back when it is cut:
                 // a tail with holes in it holds less than its length says.
                 let occupied = platform::allocated_bytes(p).map_or(0, |a| a.saturating_sub(kept));
@@ -4463,7 +4467,7 @@ impl Run<'_> {
             self.journal.done = before.done;
             self.job.resume = before.job_resume;
             let what = describe(batch);
-            let more = more.next_multiple_of(4096);
+            let more = more.checked_next_multiple_of(4096).unwrap_or(u64::MAX);
             crash_point("journal-not-saved");
             return Err(e.context(NoRoom {
                 message: format!(
@@ -5470,7 +5474,9 @@ impl Run<'_> {
             .saturating_add(credit)
             .saturating_sub(self.keep_free)
             .saturating_sub(self.journal_room(out));
-        let left = left.next_multiple_of(fsutil::allocation_unit(out));
+        let left = left
+            .checked_next_multiple_of(fsutil::allocation_unit(out))
+            .unwrap_or(u64::MAX);
         // `kept` is what a punch may leave allocated, `None` when nothing
         // is punched.
         let need = match kept {
