@@ -941,6 +941,28 @@ fn remove_leftover(temp: &Path) -> Result<()> {
     removed
 }
 
+fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result<()> {
+    let m = src.metadata().with_context(|| {
+        format!(
+            "'{}' could not be checked. Try again once it is available",
+            e.name
+        )
+    })?;
+    if !m.is_file() {
+        bail!(
+            "'{}' is not a regular file. Try again once it is available",
+            e.name
+        );
+    }
+    if m.len() != size || m.modified().ok() != e.mtime {
+        bail!(
+            "'{}' changed {when}. Try again once nothing is writing to it",
+            e.name
+        );
+    }
+    Ok(())
+}
+
 fn write(
     plan: &Plan,
     file: fs::File,
@@ -970,11 +992,19 @@ fn write(
                 ..meta
             }),
             Kind::Link(target) => w.add_link(&meta, target),
-            Kind::File(_) => {
-                let mut src = platform::open_read_no_follow(&e.path)
-                    .with_context(|| format!("opening {}", platform::shown_path(&e.path)))?;
-                let size = src.metadata()?.len();
-                w.add_file(&meta, &mut src, size, method, stop, read)
+            Kind::File(size) => {
+                let mut src = platform::open_read_no_follow(&e.path).with_context(|| {
+                    format!(
+                        "'{}' could not be opened as a file. Try again once it is available",
+                        e.name
+                    )
+                })?;
+                check_source_meta(e, &src, *size, "since the folder was listed")?;
+                let added = w.add_file(&meta, &mut src, *size, method, stop, read);
+                if added.is_ok() {
+                    check_source_meta(e, &src, *size, "while it was read")?;
+                }
+                added
             }
         };
         done.with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
@@ -1127,6 +1157,146 @@ mod tests {
         let source = root.join("site");
         fs::create_dir(&source).unwrap();
         (tmp, root, source)
+    }
+
+    fn keep_source_change(change: impl Fn(&Path)) {
+        for method in [Method::Store, Method::Deflate(6)] {
+            for encrypted in [false, true] {
+                let (_tmp, root, source) = place();
+                let path = source.join("data");
+                fs::write(&path, b"original").unwrap();
+                let plan = plan(&source, &root.join("site.zip"), method, encrypted).unwrap();
+                change(&path);
+                let bytes = fs::read(&path).unwrap();
+                let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+                let password = encrypted.then(|| Password::new("test password").unwrap());
+                let mut read = 0;
+                let err = pack(
+                    &plan,
+                    method,
+                    password.as_ref(),
+                    &AtomicBool::new(false),
+                    &mut |n| read += n,
+                )
+                .unwrap_err();
+                let text = format!("{err:#}");
+                assert_eq!(read, 0);
+                assert!(
+                    text.contains("data") && text.contains("changed since the folder was listed"),
+                    "{text}"
+                );
+                assert!(!plan.archive.exists() && !plan.temp.exists());
+                assert_eq!(fs::read(&path).unwrap(), bytes);
+                assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+            }
+        }
+    }
+
+    #[test]
+    fn keep_source_refuses_growth() {
+        keep_source_change(|p| fs::write(p, b"original plus more").unwrap());
+    }
+
+    #[test]
+    fn keep_source_refuses_shrinkage() {
+        keep_source_change(|p| fs::write(p, b"less").unwrap());
+    }
+
+    fn set_old_mtime(path: &Path) {
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    fn overwrite(path: &Path) {
+        fs::write(path, b"modified").unwrap();
+        set_old_mtime(path);
+    }
+
+    #[test]
+    fn keep_source_refuses_a_same_size_edit() {
+        keep_source_change(overwrite);
+    }
+
+    #[test]
+    fn keep_source_refuses_a_replacement() {
+        keep_source_change(|p| {
+            let old = p.with_extension("old");
+            fs::rename(p, &old).unwrap();
+            fs::copy(old, p).unwrap();
+            set_old_mtime(p);
+        });
+    }
+
+    #[test]
+    fn keep_source_refuses_a_folder_in_place_of_a_file() {
+        let (_tmp, root, source) = place();
+        let path = source.join("data");
+        fs::write(&path, b"original").unwrap();
+        let plan = plan(&source, &root.join("site.zip"), Method::Store, false).unwrap();
+        fs::rename(&path, root.join("original")).unwrap();
+        fs::create_dir(&path).unwrap();
+        let err = pack(
+            &plan,
+            Method::Store,
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains("'data' could not be opened as a file"),
+            "{text}"
+        );
+        assert!(path.is_dir());
+        assert!(!plan.archive.exists() && !plan.temp.exists());
+    }
+
+    #[test]
+    fn keep_source_checks_the_file_after_reading() {
+        let (_tmp, root, source) = place();
+        let path = source.join("data");
+        fs::write(&path, b"original").unwrap();
+        let plan = plan(&source, &root.join("site.zip"), Method::Store, false).unwrap();
+        let err = pack(
+            &plan,
+            Method::Store,
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {
+                overwrite(&path);
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("changed while it was read"));
+        assert_eq!(fs::read(path).unwrap(), b"modified");
+        assert!(!plan.archive.exists() && !plan.temp.exists());
+    }
+
+    #[test]
+    fn keep_source_packs_an_unchanged_file() {
+        use std::io::Read;
+        let (_tmp, root, source) = place();
+        let path = source.join("data");
+        let data = b"unchanged".repeat(100);
+        fs::write(&path, &data).unwrap();
+        let method = Method::Deflate(6);
+        let plan = plan(&source, &root.join("site.zip"), method, false).unwrap();
+        pack(&plan, method, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let mut zip = zip::ZipArchive::new(fs::File::open(plan.archive).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        zip.by_name("data")
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, data);
+        assert_eq!(fs::read(path).unwrap(), data);
+        assert!(!plan.temp.exists());
     }
 
     fn with_separator(p: &Path) -> PathBuf {
