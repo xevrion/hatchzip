@@ -28,8 +28,25 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
 }
 
 /// In a session of its own, so neither the app quitting nor its terminal
-/// closing ends it.
+/// closing ends it, and with nothing open but its standard streams: a
+/// descriptor the app inherited without close-on-exec, such as an AppImage
+/// runtime's, would otherwise keep what it belongs to alive as long as
+/// `apply` runs.
 pub fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
+    // SAFETY: sysconf before the fork; after it, only close, which is
+    // async-signal-safe, on numbers this process may not even have open.
+    let max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+    let max = libc::c_int::try_from(max)
+        .unwrap_or(65_536)
+        .clamp(256, 65_536);
+    unsafe {
+        command.pre_exec(move || {
+            for fd in 3..max {
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
     command.process_group(0).spawn()
 }
 
@@ -43,4 +60,41 @@ pub fn open_unwritable(path: &Path) -> std::io::Result<std::fs::File> {
 /// Only Windows has it.
 pub fn msiexec() -> PathBuf {
     PathBuf::from("msiexec")
+}
+
+#[cfg(test)]
+mod tests {
+    /// A descriptor open without close-on-exec stays out of the child,
+    /// where a plain start would pass it on.
+    #[test]
+    fn a_detached_program_gets_only_its_standard_streams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(tmp.path().join("held")).unwrap();
+        // dup gives a copy without close-on-exec, as a runtime's pipe has.
+        let fd = unsafe { libc::dup(std::os::fd::AsRawFd::as_raw_fd(&file)) };
+        assert!(fd > 2);
+        let open_in_child = |detached: bool, name: &str| {
+            let out = tmp.path().join(name);
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg(format!("ls /dev/fd > {}", out.display()));
+            let mut child = if detached {
+                super::spawn_detached(&mut command).unwrap()
+            } else {
+                command.spawn().unwrap()
+            };
+            child.wait().unwrap();
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .lines()
+                .filter_map(|l| l.trim().parse::<i32>().ok())
+                .collect::<Vec<_>>()
+        };
+        let plain = open_in_child(false, "plain");
+        let detached = open_in_child(true, "detached");
+        unsafe { libc::close(fd) };
+        assert!(plain.contains(&fd), "the test's descriptor: {plain:?}");
+        assert!(!detached.contains(&fd), "{detached:?}");
+    }
 }
