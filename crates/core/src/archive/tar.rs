@@ -152,25 +152,55 @@ fn check_data_after_the_end(storage: &Storage, end: u64) -> Result<Option<String
     reader
         .seek(SeekFrom::Start(end))
         .with_context(|| format!("reading {}", storage.primary().display()))?;
-    let next_part = storage
+    let max_tail = crate::engine::max_tail();
+    let limit = storage
         .parts()
         .iter()
         .skip(1)
         .find(|p| p.start >= end)
-        .map(|p| p.start);
-    let zeros = match next_part {
-        Some(start) => only_zeros(reader.take(start - end)),
-        None => only_zeros(reader),
-    }
-    .with_context(|| format!("reading {}", storage.primary().display()))?;
-    Ok((!zeros).then(|| {
+        .map_or(max_tail, |p| (p.start - end).min(max_tail));
+    let found = has_tar_header(reader.take(limit))
+        .with_context(|| format!("reading {}", storage.primary().display()))?;
+    Ok(found.then(|| {
         format!(
-            "{} holds more data after its end marker (a second tar may be joined on). \
-             Extracting in place would delete that data; use --keep-archive to extract the \
-             first part only",
+            "{} holds another tar after its end marker, which extracting in place would delete",
             storage.primary().display()
         )
     }))
+}
+
+fn has_tar_header(mut r: impl Read) -> std::io::Result<bool> {
+    let mut block = [0u8; 512];
+    loop {
+        let mut filled = 0;
+        while filled < block.len() {
+            match r.read(&mut block[filled..])? {
+                0 => return Ok(false),
+                n => filled += n,
+            }
+        }
+        if block.iter().all(|&b| b == 0) {
+            continue;
+        }
+        if has_valid_tar_checksum(&block) {
+            return Ok(true);
+        }
+    }
+}
+
+fn has_valid_tar_checksum(block: &[u8; 512]) -> bool {
+    let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
+        return false;
+    };
+    let mut unsigned = 0u64;
+    let mut signed = 0i64;
+    for (i, &b) in block.iter().enumerate() {
+        let v = if (148..156).contains(&i) { b' ' } else { b };
+        unsigned += u64::from(v);
+        signed += i64::from(v as i8);
+    }
+    let stored = u64::from(stored);
+    stored == unsigned || (signed >= 0 && stored == signed as u64)
 }
 
 fn only_zeros(mut r: impl Read) -> std::io::Result<bool> {
@@ -588,8 +618,10 @@ mod tests {
             .format
             .refuses_in_place()
             .expect("joined tar must be refused in place");
-        assert!(why.contains("second tar may be joined on"), "{why}");
-        assert!(why.contains("--keep-archive"), "{why}");
+        assert!(
+            why.contains("holds another tar after its end marker"),
+            "{why}"
+        );
         assert_eq!(std::fs::read(&path)?, combined);
         Ok(())
     }
@@ -672,8 +704,29 @@ mod tests {
             .format
             .refuses_in_place()
             .expect("stray zero block before headers must be refused in place");
-        assert!(why.contains("second tar may be joined on"), "{why}");
+        assert!(
+            why.contains("holds another tar after its end marker"),
+            "{why}"
+        );
         assert_eq!(std::fs::read(&path)?, first);
+        Ok(())
+    }
+
+    #[test]
+    fn nonzero_junk_in_final_record_is_allowed_in_place() -> Result<()> {
+        let mut with_junk = two_files();
+        // Two zero end blocks followed by non-zero buffer junk in the last record.
+        let mut junk = [0xABu8; 512];
+        junk[..16].copy_from_slice(b"trailing junk...");
+        with_junk.extend_from_slice(&junk);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("junk.tar");
+        std::fs::write(&path, &with_junk)?;
+
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None)?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        assert_eq!(opened.units.len(), 2);
         Ok(())
     }
 }

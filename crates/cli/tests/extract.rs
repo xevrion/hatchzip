@@ -1024,8 +1024,14 @@ fn joined_tar_refuses_in_place_and_extracts_first_part_with_keep_archive() {
     let refused = extract(&archive, &out, &[]);
     assert!(!refused.status.success(), "in-place extract should fail");
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("second tar may be joined on"), "{stderr}");
-    assert!(stderr.contains("--keep-archive"), "{stderr}");
+    assert!(
+        stderr.contains("holds another tar after its end marker"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Run the command again with --keep-archive"),
+        "{stderr}"
+    );
     assert_unchanged(&before);
 
     let kept = hatchzip(
