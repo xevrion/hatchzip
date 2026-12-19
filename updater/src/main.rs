@@ -313,6 +313,9 @@ fn install(flags: &Flags) -> Result<Value, String> {
         .arg("--relaunch")
         .arg(&relaunch)
         .current_dir(&work)
+        // Not a program of the AppImage: it runs from the work folder.
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

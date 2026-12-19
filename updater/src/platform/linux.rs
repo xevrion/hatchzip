@@ -6,6 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,7 @@ pub fn preflight(_kind: Kind, relaunch: &Path) -> Result<(), String> {
     let parent = relaunch
         .parent()
         .ok_or_else(|| format!("{} is not in a folder", relaunch.display()))?;
+    remove_stale_copies(parent);
     tempfile::Builder::new()
         .prefix(".hatchzip-update-check-")
         .tempdir_in(parent)
@@ -46,6 +48,21 @@ pub fn preflight(_kind: Kind, relaunch: &Path) -> Result<(), String> {
                 parent.display()
             )
         })
+}
+
+/// Copies an earlier install left next to the AppImage when it stopped
+/// before the rename (a power cut, a killed helper).
+fn remove_stale_copies(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".HatchZip-update-") && name.ends_with(".AppImage") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// An AppImage of type 2: an ELF program with `AI` and 2 at byte 8.
@@ -83,7 +100,13 @@ pub fn prepare(
         .ok_or_else(|| format!("{} is not in a folder", relaunch.display()))?;
     let incoming = parent.join(format!(".HatchZip-update-{}.AppImage", std::process::id()));
     let _ = fs::remove_file(&incoming);
-    let checked = copy_executable(staged, &incoming).and_then(|()| {
+    // The installed file's permissions, which the person may have set; at
+    // least executable.
+    let mode = fs::metadata(relaunch)
+        .map(|m| m.permissions().mode() & 0o7777)
+        .unwrap_or(0o755)
+        | 0o100;
+    let checked = copy_executable(staged, &incoming, mode).and_then(|()| {
         let bytes = fs::read(&incoming)
             .map_err(|e| format!("could not read {}: {e}", incoming.display()))?;
         if crate::fetch::sha256_hex(&bytes) != sha256 {
@@ -98,7 +121,7 @@ pub fn prepare(
     Ok(incoming)
 }
 
-fn copy_executable(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_executable(from: &Path, to: &Path, mode: u32) -> Result<(), String> {
     let mut source =
         File::open(from).map_err(|e| format!("could not read {}: {e}", from.display()))?;
     let mut target = File::options()
@@ -107,7 +130,7 @@ fn copy_executable(from: &Path, to: &Path) -> Result<(), String> {
         .open(to)
         .map_err(|e| format!("could not create {}: {e}", to.display()))?;
     std::io::copy(&mut source, &mut target)
-        .and_then(|_| target.set_permissions(fs::Permissions::from_mode(0o755)))
+        .and_then(|_| target.set_permissions(fs::Permissions::from_mode(mode)))
         .and_then(|()| target.sync_all())
         .map_err(|e| format!("could not write {}: {e}", to.display()))
 }
@@ -130,6 +153,10 @@ pub fn put_in_place(
             relaunch.display()
         )
     })?;
+    // The rename is in the folder's entries; flushed, it survives a crash.
+    if let Some(dir) = relaunch.parent() {
+        let _ = File::open(dir).and_then(|d| d.sync_all());
+    }
     Ok(None)
 }
 
@@ -146,29 +173,23 @@ pub fn relaunch(program: &Path) {
     let _ = app.process_group(0).spawn();
 }
 
-/// The processes of this AppImage, other than `except`: its runtime, whose
-/// program is the AppImage file itself, and everything started from its
-/// mount, which the runtime gives the file's path in `APPIMAGE`. The
-/// runtime of a process in `except` is left out too: it lives as long as
-/// the app it started. Only this user's processes can be read, which is
-/// all an AppImage of this user's runs as.
+/// The processes of this AppImage, other than `except`: every program
+/// running from its mount. The AppImage runtime gives a program it starts
+/// two variables, `APPIMAGE` (the AppImage file) and `APPDIR` (the mount,
+/// or the folder it was extracted to), and such a program's own file lies
+/// under `APPDIR`. Both are checked, as other programs the app started,
+/// such as the browser, inherit the variables but run from elsewhere.
+///
+/// The runtime itself is not counted. In FUSE mode it forks a process
+/// that serves the mount and outlives the app by a moment, with neither
+/// variable, while the original process becomes the app; extracted, it
+/// waits for the app to end and then removes the folder. Either way the
+/// app is what holds the install, and only this user's processes, which
+/// an AppImage of this user's runs as, can be read.
 pub fn running_from_install(program: &Path, except: &[u32]) -> Vec<PathBuf> {
     let target = program
         .canonicalize()
         .unwrap_or_else(|_| program.to_owned());
-    let mut skip: Vec<u32> = except.to_vec();
-    for &pid in except {
-        if let Some(parent) = parent_of(pid)
-            && exe_of(parent).as_deref() == Some(target.as_path())
-        {
-            skip.push(parent);
-        }
-    }
-    let wanted = {
-        let mut v = b"APPIMAGE=".to_vec();
-        v.extend_from_slice(target.as_os_str().as_encoded_bytes());
-        v
-    };
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {
         return found;
@@ -181,29 +202,37 @@ pub fn running_from_install(program: &Path, except: &[u32]) -> Vec<PathBuf> {
         else {
             continue;
         };
-        if skip.contains(&pid) {
+        if except.contains(&pid) {
             continue;
         }
         let Some(exe) = exe_of(pid) else { continue };
-        let from_mount = fs::read(entry.path().join("environ"))
-            .is_ok_and(|env| env.split(|&b| b == 0).any(|var| var == wanted.as_slice()));
-        if exe == target || from_mount {
+        let Ok(env) = fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if from_mount_of(&target, &exe, &env) {
             found.push(exe);
         }
     }
     found
 }
 
-fn exe_of(pid: u32) -> Option<PathBuf> {
-    fs::read_link(format!("/proc/{pid}/exe")).ok()
+/// Whether a process with program `exe` and environment `env` (as
+/// `/proc/<pid>/environ` holds it) runs from the mount of `target`.
+fn from_mount_of(target: &Path, exe: &Path, env: &[u8]) -> bool {
+    let var = |name: &[u8]| {
+        env.split(|&b| b == 0)
+            .find_map(|v| v.strip_prefix(name)?.strip_prefix(b"="))
+            .map(|v| PathBuf::from(std::ffi::OsStr::from_bytes(v)))
+    };
+    let (Some(appimage), Some(appdir)) = (var(b"APPIMAGE"), var(b"APPDIR")) else {
+        return false;
+    };
+    let appimage = appimage.canonicalize().unwrap_or(appimage);
+    appimage == target && appdir.is_absolute() && exe.starts_with(&appdir)
 }
 
-/// The parent process, from `/proc/<pid>/stat`: the field after the
-/// command name, which is in parentheses and may hold anything.
-fn parent_of(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after = &stat[stat.rfind(')')? + 1..];
-    after.split_whitespace().nth(1)?.parse().ok()
+fn exe_of(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
 /// `$XDG_STATE_HOME/hatchzip/updater`, or `~/.local/state/hatchzip/updater`.
@@ -254,6 +283,12 @@ mod tests {
         // The person's own name for the file is kept.
         let installed = apps.join("HatchZip-0.2.0.AppImage");
         fake_appimage(&installed, b"0.2.0");
+        // The person's permissions are kept: here, executable by the owner
+        // only.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A copy an earlier install left behind is cleared up.
+        std::fs::write(apps.join(".HatchZip-update-1.AppImage"), b"old").unwrap();
         super::preflight(Kind::AppImage, &installed).unwrap();
 
         // A copy that doesn't match the signed hash is refused and removed.
@@ -268,10 +303,9 @@ mod tests {
             std::fs::read(&installed).unwrap(),
             std::fs::read(&staged).unwrap()
         );
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777,
-            0o755
+            0o700
         );
         assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1);
     }
@@ -284,59 +318,105 @@ mod tests {
         assert!(super::preflight(Kind::AppImage, &gui).is_err());
     }
 
-    /// The AppImage's runtime (its program is the AppImage), a program
-    /// started from its mount (it has `APPIMAGE`), and the runtime of the
-    /// app that asked, which is left out with it.
+    #[test]
+    fn what_counts_as_running_from_the_mount() {
+        let target = Path::new("/home/a/Applications/HatchZip.AppImage");
+        let env = |appimage: &str, appdir: &str| {
+            format!("HOME=/home/a\0APPIMAGE={appimage}\0APPDIR={appdir}\0").into_bytes()
+        };
+        let mount = "/tmp/.mount_HatchZabc";
+        let app = Path::new("/tmp/.mount_HatchZabc/usr/bin/hatchzip-gui");
+        assert!(super::from_mount_of(
+            target,
+            app,
+            &env(target.to_str().unwrap(), mount)
+        ));
+        // The browser the app opened: same variables, its own program.
+        let browser = Path::new("/usr/lib/firefox/firefox");
+        assert!(!super::from_mount_of(
+            target,
+            browser,
+            &env(target.to_str().unwrap(), mount)
+        ));
+        // Another AppImage's app, and a process with no variables at all,
+        // such as the runtime's mount process.
+        assert!(!super::from_mount_of(
+            target,
+            app,
+            &env("/home/a/Other.AppImage", mount)
+        ));
+        assert!(!super::from_mount_of(target, target, b"HOME=/home/a\0"));
+    }
+
+    /// Processes as the runtime leaves them: the app, under the mount with
+    /// both variables; a program it started elsewhere with them inherited;
+    /// and the mount process, whose program is the AppImage, with neither.
     #[test]
     fn finds_what_runs_from_the_appimage() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let appimage = dir.join("HatchZip.AppImage");
         std::fs::copy("/bin/sleep", &appimage).unwrap();
-        let elsewhere = dir.join("hatchzip-gui");
+        let mount = dir.join(".mount_HatchZ");
+        std::fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        let gui = mount.join("usr/bin/hatchzip-gui");
+        std::fs::copy("/bin/sleep", &gui).unwrap();
+        let elsewhere = dir.join("browser");
         std::fs::copy("/bin/sleep", &elsewhere).unwrap();
         let me = std::process::id();
-        assert!(super::running_from_install(&appimage, &[me]).is_empty());
 
-        let mut runtime = Command::new(&appimage).arg("30").spawn().unwrap();
-        let mut gui = Command::new(&elsewhere)
-            .arg("30")
-            .env("APPIMAGE", &appimage)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut found = super::running_from_install(&appimage, &[me]);
-        found.sort();
-        assert_eq!(found, [appimage.clone(), elsewhere.clone()]);
+        let spawn = |program: &Path, vars: bool| {
+            let mut c = Command::new(program);
+            c.arg("30").stdout(Stdio::null());
+            if vars {
+                c.env("APPIMAGE", &appimage).env("APPDIR", &mount);
+            }
+            c.spawn().unwrap()
+        };
+        let mut daemon = spawn(&appimage, false);
+        let mut browser = spawn(&elsewhere, true);
+        assert!(super::running_from_install(&appimage, &[me]).is_empty());
+        let mut app = spawn(&gui, true);
         assert_eq!(
-            super::running_from_install(&appimage, &[me, gui.id()]),
-            std::slice::from_ref(&appimage)
+            super::running_from_install(&appimage, &[me]),
+            std::slice::from_ref(&gui)
         );
-        runtime.kill().unwrap();
-        runtime.wait().unwrap();
-        gui.kill().unwrap();
-        gui.wait().unwrap();
-        assert!(super::running_from_install(&appimage, &[me]).is_empty());
+        assert!(super::running_from_install(&appimage, &[me, app.id()]).is_empty());
+        for child in [&mut daemon, &mut browser, &mut app] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
 
-        // An app whose parent is the AppImage's runtime: excluding the app
-        // excludes its runtime too.
-        let shell = dir.join("Shell.AppImage");
-        std::fs::copy("/bin/sh", &shell).unwrap();
-        let mut parent = Command::new(&shell)
-            .args(["-c", "sleep 30 & echo $!; wait"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(parent.stdout.as_mut().unwrap()),
-            &mut line,
+    /// With a real AppImage made with the release's runtime, which CI builds
+    /// and names in HATCHZIP_TEST_APPIMAGE: its AppRun runs `sleep`. In
+    /// FUSE mode the runtime's mount process must not count, and the app
+    /// must, until it ends.
+    #[test]
+    #[ignore = "needs an AppImage built with the release runtime; CI provides one"]
+    fn a_real_appimage() {
+        let appimage = std::path::PathBuf::from(
+            std::env::var_os("HATCHZIP_TEST_APPIMAGE").expect("HATCHZIP_TEST_APPIMAGE"),
         )
+        .canonicalize()
         .unwrap();
-        let child: u32 = line.trim().parse().unwrap();
-        assert!(super::running_from_install(&shell, &[me, child]).is_empty());
-        assert_eq!(super::running_from_install(&shell, &[me]).len(), 1);
-        let _ = Command::new("kill").arg(child.to_string()).status();
-        parent.wait().unwrap();
+        let me = std::process::id();
+        let mut app = Command::new(&appimage).arg("30").spawn().unwrap();
+        // The runtime mounts, then becomes the app.
+        let start = std::time::Instant::now();
+        let mut found = Vec::new();
+        while found.is_empty() && start.elapsed() < std::time::Duration::from_secs(20) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            found = super::running_from_install(&appimage, &[me]);
+        }
+        eprintln!("running from {}: {found:?}", appimage.display());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            super::running_from_install(&appimage, &[me, app.id()]).is_empty(),
+            "something but the app counted"
+        );
+        app.kill().unwrap();
+        app.wait().unwrap();
+        assert!(super::running_from_install(&appimage, &[me]).is_empty());
     }
 }

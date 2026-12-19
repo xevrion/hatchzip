@@ -130,16 +130,27 @@ resumes the journals older versions wrote.
   program inside the AppImage's temporary mount, which disappears when the
   app quits. `install` refuses anything else, and a folder this user can't
   write to.
-- "Programs running from the install" are the AppImage's runtime, whose
-  program is the AppImage file itself, and every process started from its
-  mount, which the runtime gives the file's path in `APPIMAGE` (read from
-  `/proc/<pid>/environ`, this user's processes only). The runtime of the
-  app asking is left out with the app.
+- "Programs running from the install" are the processes started from the
+  AppImage's mount: the runtime gives them the file's path in `APPIMAGE`
+  and the mount in `APPDIR`, and their own program lies under `APPDIR`
+  (read from `/proc/<pid>/environ` and `/proc/<pid>/exe`, this user's
+  processes only). Programs the app started elsewhere, such as the
+  browser, inherit both variables but don't count. The runtime itself
+  doesn't either: in FUSE mode it forks a process that serves the mount
+  and outlives the app by a moment, while the original process becomes
+  the app; extracted, it waits for the app and then removes the folder.
+- `apply` is started with nothing open but its standard streams, and
+  without `APPIMAGE` and `APPDIR`: the runtime leaves descriptors open
+  across exec that would keep the old mount alive.
+- Copies an earlier install left next to the AppImage
+  (`.HatchZip-update-*.AppImage`) are removed before a new one starts.
 - After the download, the file must be a type 2 AppImage (`AI` and 2 at
   byte 8 of an ELF file). `apply` copies it next to the installed one,
-  executable, checks the copy's SHA-256 against the one the release key
+  with the installed file's permissions (at least executable by its
+  owner), checks the copy's SHA-256 against the one the release key
   signed, waits as on Windows, and renames it over the installed file, so
-  the file is the old version or the new one. The person's own file name
+  the file is the old version or the new one; the folder is flushed after
+  the rename. The person's own file name
   is kept. It then starts the new AppImage without the old run's
   `APPDIR`, `APPIMAGE`, `ARGV0` and `OWD`.
 - The deb, the rpm, Flatpak, Snap and the AUR carry no helper; their
