@@ -700,7 +700,14 @@ pub(super) fn end_state(state: &State) -> Result<Event<'static>> {
 pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Option<(Item, u64)>)> {
     Ok(match &s.at {
         TarAt::Boundary => (State::Header(Vec::new()), None),
-        TarAt::Skip { left } => (State::Skip(*left), None),
+        TarAt::Skip { left } => {
+            if s.tar_pos.checked_add(*left).is_none() {
+                bail!(
+                    "the journal's resume point is inconsistent; the archive will not be modified"
+                );
+            }
+            (State::Skip(*left), None)
+        }
         TarAt::End => (State::Trailer, None),
         TarAt::File {
             path,
@@ -716,6 +723,23 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
                     "the journal's resume point is inconsistent; the archive will not be modified"
                 );
             }
+            if size.checked_next_multiple_of(4096).is_none() {
+                bail!(
+                    "the journal's resume point names a file too large to pad; the \
+                         archive will not be modified"
+                );
+            }
+            let span = size.checked_next_multiple_of(512).ok_or_else(|| {
+                anyhow!(
+                    "the journal's resume point names a file too large to pad; the \
+                         archive will not be modified"
+                )
+            })?;
+            if data_start.checked_add(span).is_none() {
+                bail!(
+                    "the journal's resume point is inconsistent; the archive will not be modified"
+                );
+            }
             let item = Item {
                 path: path.clone(),
                 size: *size,
@@ -723,22 +747,11 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
                 mode: *mode,
                 mtime: mtime.and_then(fsutil::from_epoch_secs),
             };
-            if size.checked_next_multiple_of(4096).is_none() {
-                bail!(
-                    "the journal's resume point names a file too large to pad; the \
-                         archive will not be modified"
-                );
-            }
             let state = State::File {
                 item: item.clone(),
                 data_start: *data_start,
                 left: size - written,
-                pad: size.checked_next_multiple_of(512).ok_or_else(|| {
-                    anyhow!(
-                        "the journal's resume point names a file too large to pad; the \
-                             archive will not be modified"
-                    )
-                })? - size,
+                pad: span - size,
             };
             (state, Some((item, written)))
         }
@@ -1263,5 +1276,27 @@ mod tests {
             ..point
         };
         assert!(resumed_state(&valid_point, max_valid).is_ok());
+
+        // `data_start + span` overflows even when `size` fits 4096-byte rounding.
+        let shifted = StreamPoint {
+            tar_pos: 4096,
+            at: TarAt::File {
+                path: PathBuf::from("shifted.bin"),
+                size: max_valid,
+                mode: None,
+                mtime: None,
+                data_start: 4096,
+            },
+            ..valid_point
+        };
+        assert!(resumed_state(&shifted, 0).is_err());
+
+        // `TarAt::Skip` whose remaining bytes overflow `tar_pos`.
+        let skip_overflow = StreamPoint {
+            tar_pos: u64::MAX - 10,
+            at: TarAt::Skip { left: 100 },
+            ..shifted
+        };
+        assert!(resumed_state(&skip_overflow, 0).is_err());
     }
 }
