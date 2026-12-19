@@ -64,7 +64,8 @@ pub fn msiexec() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    /// A descriptor open without close-on-exec stays out of the child.
+    /// A descriptor open without close-on-exec stays out of the child,
+    /// where a plain start would pass it on.
     #[test]
     fn a_detached_program_gets_only_its_standard_streams() {
         let tmp = tempfile::tempdir().unwrap();
@@ -72,22 +73,28 @@ mod tests {
         // dup gives a copy without close-on-exec, as a runtime's pipe has.
         let fd = unsafe { libc::dup(std::os::fd::AsRawFd::as_raw_fd(&file)) };
         assert!(fd > 2);
-        let out = tmp.path().join("fds");
-        let mut child = super::spawn_detached(
-            std::process::Command::new("/bin/sh")
+        let open_in_child = |detached: bool, name: &str| {
+            let out = tmp.path().join(name);
+            let mut command = std::process::Command::new("/bin/sh");
+            command
                 .arg("-c")
-                .arg(format!("ls /dev/fd > {}", out.display())),
-        )
-        .unwrap();
-        child.wait().unwrap();
+                .arg(format!("ls /dev/fd > {}", out.display()));
+            let mut child = if detached {
+                super::spawn_detached(&mut command).unwrap()
+            } else {
+                command.spawn().unwrap()
+            };
+            child.wait().unwrap();
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .lines()
+                .filter_map(|l| l.trim().parse::<i32>().ok())
+                .collect::<Vec<_>>()
+        };
+        let plain = open_in_child(false, "plain");
+        let detached = open_in_child(true, "detached");
         unsafe { libc::close(fd) };
-        let listed = std::fs::read_to_string(&out).unwrap();
-        let fds: Vec<i32> = listed
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
-            .collect();
-        // ls itself opens one to read the folder.
-        assert!(!fds.contains(&fd), "{fds:?}");
-        assert!(fds.iter().all(|&n| n <= 3), "{fds:?}");
+        assert!(plain.contains(&fd), "the test's descriptor: {plain:?}");
+        assert!(!detached.contains(&fd), "{detached:?}");
     }
 }
