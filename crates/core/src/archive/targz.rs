@@ -700,7 +700,14 @@ pub(super) fn end_state(state: &State) -> Result<Event<'static>> {
 pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Option<(Item, u64)>)> {
     Ok(match &s.at {
         TarAt::Boundary => (State::Header(Vec::new()), None),
-        TarAt::Skip { left } => (State::Skip(*left), None),
+        TarAt::Skip { left } => {
+            if s.tar_pos.checked_add(*left).is_none() {
+                bail!(
+                    "the journal's resume point is inconsistent; the archive will not be modified"
+                );
+            }
+            (State::Skip(*left), None)
+        }
         TarAt::End => (State::Trailer, None),
         TarAt::File {
             path,
@@ -711,7 +718,9 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
         } => {
             let done = s.tar_pos.checked_sub(*data_start);
             let safe = safe_path(&path.to_string_lossy()).as_ref() == Some(path);
-            if done != Some(written) || written > *size || !safe {
+            let span = size.checked_next_multiple_of(512);
+            let valid_span = span.is_some_and(|sp| data_start.checked_add(sp).is_some());
+            if done != Some(written) || written > *size || !safe || !valid_span {
                 bail!(
                     "the journal's resume point is inconsistent; the archive will not be modified"
                 );
@@ -1263,5 +1272,27 @@ mod tests {
             ..point
         };
         assert!(resumed_state(&valid_point, max_valid).is_ok());
+
+        // `data_start + span` overflows even when `size` fits 4096-byte rounding.
+        let shifted = StreamPoint {
+            tar_pos: 4096,
+            at: TarAt::File {
+                path: PathBuf::from("shifted.bin"),
+                size: max_valid,
+                mode: None,
+                mtime: None,
+                data_start: 4096,
+            },
+            ..valid_point
+        };
+        assert!(resumed_state(&shifted, 0).is_err());
+
+        // `TarAt::Skip` whose remaining bytes overflow `tar_pos`.
+        let skip_overflow = StreamPoint {
+            tar_pos: u64::MAX - 10,
+            at: TarAt::Skip { left: 100 },
+            ..shifted
+        };
+        assert!(resumed_state(&skip_overflow, 0).is_err());
     }
 }
