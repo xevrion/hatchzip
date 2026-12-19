@@ -481,7 +481,7 @@ impl Candidates {
 /// The bytes of `path` if it is a file small enough to be a list of hashes:
 /// not a folder, a pipe that would never end, or something too large. Only
 /// for such a file is a failed read given back.
-fn read_small(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
+pub(crate) fn read_small(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
     let small_file =
         fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST_CHECKSUM_FILE);
     small_file.then(|| fs::read(path))
