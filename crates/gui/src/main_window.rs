@@ -2790,7 +2790,7 @@ impl App {
             archive,
             password: self.password.borrow().clone(),
             keep_free: self.keep_free.get(),
-            names: self.shown_names.get(),
+            names: self.names.get(),
         };
         let cached = self
             .open_copies

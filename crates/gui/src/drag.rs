@@ -729,6 +729,60 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_with_no_pick_keeps_valid_utf8_in_a_detected_zip() {
+        state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        // \xD6\xD0\xCE\xC4 is GBK for 中文 (triggers GBK detection).
+        // \xC4\xBF\xC2\xBC is both valid UTF-8 ("Ŀ¼") and GBK ("目录").
+        let gbk_dir: &[u8] = b"\xd6\xd0\xce\xc4/b.txt";
+        let ambiguous: &[u8] = b"\xc4\xbf\xc2\xbc/a.txt";
+        // Build with exact matching lengths (10 bytes each) so offsets stay intact.
+        let mut raw = Vec::new();
+        {
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut raw));
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            w.start_file("0123456789", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"gbk").unwrap();
+            w.start_file("abcdefghij", opts).unwrap();
+            std::io::Write::write_all(&mut w, b"amb").unwrap();
+            w.finish().unwrap();
+        }
+        assert_eq!(gbk_dir.len(), 10);
+        assert_eq!(ambiguous.len(), 10);
+        for (old, new) in [(b"0123456789", gbk_dir), (b"abcdefghij", ambiguous)] {
+            let mut replaced = 0;
+            for i in 0..=raw.len() - old.len() {
+                if &raw[i..i + old.len()] == old {
+                    raw[i..i + old.len()].copy_from_slice(new);
+                    replaced += 1;
+                }
+            }
+            assert_eq!(replaced, 2);
+        }
+        let archive = dir.path().join("detected-gbk.zip");
+        fs::write(&archive, raw).unwrap();
+
+        let work = dir.path().join(format!("{PREFIX}auto"));
+        extract(&source(&archive), &["Ŀ¼/a.txt".into()], &work).unwrap();
+        assert_eq!(
+            fs::read(extracted(&work, Path::new("Ŀ¼/a.txt"))).unwrap(),
+            b"amb"
+        );
+
+        let explicit = Source {
+            names: Some(NameEncoding::Gbk),
+            ..source(&archive)
+        };
+        let work = dir.path().join(format!("{PREFIX}explicit"));
+        extract(&explicit, &["目录/a.txt".into()], &work).unwrap();
+        assert_eq!(
+            fs::read(extracted(&work, Path::new("目录/a.txt"))).unwrap(),
+            b"amb"
+        );
+    }
+
+    #[test]
     fn a_journal_left_in_the_work_folder_is_not_resumed() {
         state_dir();
         let dir = tempfile::tempdir().unwrap();
