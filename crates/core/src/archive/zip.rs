@@ -113,8 +113,8 @@ pub fn open(
     } else {
         open_archive(move || storage.reader(tail.clone()))?
     };
-    let ((tail_start, duplicate), refusal) = match resuming {
-        Some(t) => ((t.start, None), None),
+    let ((tail_start, refusals), doubt) = match resuming {
+        Some(t) => ((t.start, Refusals::default()), None),
         None => {
             // A `.zip.001` set ends with its end record; a part after it
             // has the set's name and nothing else of it.
@@ -129,7 +129,10 @@ pub fn open(
             )
         }
     };
-    let refusals = Refusals { refusal, duplicate };
+    let refusals = Refusals {
+        refusal: refusals.refusal.or(doubt),
+        duplicate: refusals.duplicate,
+    };
     listing("zip", storage, zip, tail_start, password, refusals, names)
 }
 
@@ -147,20 +150,28 @@ struct Refusals {
 fn fresh_checks<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     records: Reader,
-) -> Result<(u64, Option<String>)> {
+) -> Result<(u64, Refusals)> {
     if zip.has_overlapping_entries()? {
         bail!(
             "entries in this archive overlap, which in-place extraction \
              cannot handle safely"
         );
     }
-    let duplicate = check_records(records, zip.central_directory_start(), zip.len())?;
+    let (duplicate, walked) = check_records(records, zip.central_directory_start())?;
+    let refusal = (walked != zip.len() && duplicate.is_none()).then(|| {
+        format!(
+            "this ZIP's central directory holds {walked} entries, but its end record lists {}, \
+             so extracting in place would lose the unlisted entries. Extract with --keep-archive \
+             to read the listed entries only",
+            zip.len()
+        )
+    });
     let mut end = 0;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i)?;
         end = end.max(f.data_start().unwrap_or(f.header_start()) + f.compressed_size());
     }
-    Ok((end, duplicate))
+    Ok((end, Refusals { refusal, duplicate }))
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
@@ -653,7 +664,7 @@ fn right_password<R: Read + Seek>(
 /// on another disk than the first: a ZIP that is one file has only that
 /// one, and a split ZIP's records reach the crate rewritten to it (see
 /// [`open_split`]).
-fn check_records(reader: Reader, dir_start: u64, expected: usize) -> Result<Option<String>> {
+fn check_records(reader: Reader, dir_start: u64) -> Result<(Option<String>, usize)> {
     let mut r = BufReader::with_capacity(1 << 20, reader);
     r.seek(SeekFrom::Start(dir_start))?;
     let mut seen = std::collections::HashSet::new();
@@ -706,13 +717,7 @@ fn check_records(reader: Reader, dir_start: u64, expected: usize) -> Result<Opti
             );
         }
     }
-    if count != expected {
-        bail!(
-            "this ZIP's central directory holds {count} entries, but its end record lists \
-             {expected}, so extracting it would lose the unlisted entries. Nothing was modified"
-        );
-    }
-    Ok(duplicate)
+    Ok((duplicate, count))
 }
 
 /// The end records of a ZIP that is one file must say so. The last segment
@@ -1690,12 +1695,12 @@ pub fn open_split(
     let (tail_start, duplicate) = match &saved {
         Some(t) => (t.start, None),
         None => {
-            let (end, duplicate) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
+            let (end, refusals) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
             if end > index.cd_start {
                 return Err(damaged("an entry's data runs into the central directory"));
             }
             check_local_headers(storage, &index)?;
-            (end, duplicate)
+            (end, refusals.duplicate)
         }
     };
     // What the crate reads must be the index checked above.
@@ -2892,17 +2897,17 @@ mod tests {
     }
 
     #[test]
-    fn refuses_zip_whose_central_directory_holds_more_entries_than_eocd() {
+    fn refuses_zip_whose_central_directory_holds_more_entries_than_eocd() -> Result<()> {
         let mut buf = Vec::new();
         {
             let mut w = ::zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
             let opts = ::zip::write::SimpleFileOptions::default()
                 .compression_method(::zip::CompressionMethod::Stored);
-            w.start_file("a.txt", opts).unwrap();
-            std::io::Write::write_all(&mut w, b"one").unwrap();
-            w.start_file("b.txt", opts).unwrap();
-            std::io::Write::write_all(&mut w, b"two").unwrap();
-            w.finish().unwrap();
+            w.start_file("a.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"one")?;
+            w.start_file("b.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"two")?;
+            w.finish()?;
         }
         // Patch the EOCD entry counts (this disk & total) from 2 down to 1.
         let eocd = buf.len() - 22;
@@ -2910,12 +2915,113 @@ mod tests {
         buf[eocd + 8..eocd + 10].copy_from_slice(&1u16.to_le_bytes());
         buf[eocd + 10..eocd + 12].copy_from_slice(&1u16.to_le_bytes());
 
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir()?;
         let path = tmp.path().join("short-count.zip");
-        std::fs::write(&path, buf).unwrap();
-        let storage = Arc::new(Storage::open(&path, false).unwrap());
-        let err = open(&storage, None, None, None).err().unwrap().to_string();
-        assert!(err.contains("holds 2 entries"), "{err}");
-        assert!(err.contains("lists 1"), "{err}");
+        std::fs::write(&path, &buf)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None, None, None)?;
+        let why = opened
+            .format
+            .refuses_in_place()
+            .expect("undercounted EOCD must be refused in place");
+        assert!(why.contains("holds 2 entries"), "{why}");
+        assert!(why.contains("lists 1"), "{why}");
+        assert!(why.contains("--keep-archive"), "{why}");
+        assert_eq!(std::fs::read(&path)?, buf);
+        Ok(())
+    }
+
+    #[test]
+    fn normal_zip_with_matching_eocd_count_is_allowed_in_place() -> Result<()> {
+        let mut buf = Vec::new();
+        {
+            let mut w = ::zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = ::zip::write::SimpleFileOptions::default()
+                .compression_method(::zip::CompressionMethod::Stored);
+            w.start_file("a.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"one")?;
+            w.start_file("b.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"two")?;
+            w.finish()?;
+        }
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("normal.zip");
+        std::fs::write(&path, &buf)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None, None, None)?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        assert_eq!(opened.units.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore]
+    fn refuses_65538_entry_zip_with_wrapped_eocd_count() -> Result<()> {
+        let count = 65_538u32;
+        let mut local = Vec::new();
+        let mut cd = Vec::new();
+        for i in 0..count {
+            let name = format!("f{i}");
+            let nb = name.as_bytes();
+            let offset = local.len() as u32;
+            local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            local.extend_from_slice(&10u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(nb);
+
+            cd.extend_from_slice(&CDFH.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&10u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_offset = local.len() as u32;
+        let cd_size = cd.len() as u32;
+        let mut buf = local;
+        buf.extend_from_slice(&cd);
+        let wrapped = (count & 0xFFFF) as u16;
+        buf.extend_from_slice(&EOCD.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&wrapped.to_le_bytes());
+        buf.extend_from_slice(&wrapped.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("wrapped.zip");
+        std::fs::write(&path, &buf)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None, None, None)?;
+        let why = opened
+            .format
+            .refuses_in_place()
+            .expect("wrapped EOCD count must be refused in place");
+        assert!(why.contains("holds 65538 entries"), "{why}");
+        assert!(why.contains("lists 2"), "{why}");
+        assert_eq!(std::fs::read(&path)?, buf);
+        Ok(())
     }
 }
