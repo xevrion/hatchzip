@@ -54,6 +54,7 @@ use crate::archive::names::NameEncoding;
 use crate::archive::resumable::{self, Decoder};
 use crate::archive::storage::{Reads, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
+use crate::archive::zip_zstd;
 use crate::archive::{
     self, BlockRestarts, Codec, DamagedData, Fault, Format, Item, Kind, PasswordCheck, Proof, Sink,
     SolidStream, SolidWalker, Stream, Unit, Worker, lzma2,
@@ -88,7 +89,7 @@ const MAX_SYMLINK: u64 = 64 * 1024;
 /// most a streamed unit holds that its archive bytes don't offset.
 const STREAM_STEP: u64 = 256 * 1024 * 1024;
 
-fn stream_step() -> u64 {
+pub(crate) fn stream_step() -> u64 {
     test_knob("HATCHZIP_STREAM_STEP").map_or(STREAM_STEP, u64::from)
 }
 
@@ -311,6 +312,8 @@ pub struct Job {
     punch: OnceLock<Option<Punch>>,
     /// [`Job::journal_bound`], worked out once.
     journal_bound: OnceLock<u64>,
+    /// Keyed by the local header offset, stable across batches.
+    zip_plans: OnceLock<HashMap<u64, zip_zstd::Plan>>,
     /// How long a resumed run's journal is as it was loaded: its lists of
     /// files set aside and folders made are fixed by then.
     journal_len: Option<u64>,
@@ -1356,6 +1359,23 @@ impl Job {
                     job.storage.primary().display()
                 );
             }
+            if job.format_name == "zip" {
+                let stream = job.stream_of(0);
+                if let Some(plan) = r.zstd.as_deref() {
+                    let s = stream
+                        .filter(|s| s.codec == Codec::ZipZstd)
+                        .context("the entry no longer matches its Zstandard resume point")?;
+                    if s.data_start
+                        .checked_add(s.packed)
+                        .is_none_or(|end| end > job.top.min(job.tail_start))
+                    {
+                        bail!("Zstandard entry extends past the archive");
+                    }
+                    plan.validate(&s, job.units[0].size(), r)?;
+                } else if stream.is_some_and(|s| s.codec == Codec::ZipZstd) {
+                    bail!("missing Zstandard resume data");
+                }
+            }
             job.resume = Some(r.clone());
             // A 7z block half streamed is continued only as a stream, and
             // making it one follows its chunks from the point to the
@@ -1413,6 +1433,7 @@ impl Job {
             top,
             punch: OnceLock::new(),
             journal_bound: OnceLock::new(),
+            zip_plans: OnceLock::new(),
             journal_len: None,
             skip_planned: false,
             punch_probe: None,
@@ -1825,7 +1846,16 @@ impl Job {
     /// [`journal_bound_of`] and [`journal_bound_in`], with the selection,
     /// the entries renamed, and every volume of the archive.
     pub(crate) fn journal_bound(&self, out: &Path) -> u64 {
-        *self.journal_bound.get_or_init(|| {
+        let plan = self
+            .zip_plans
+            .get()
+            .into_iter()
+            .flat_map(|plans| plans.values())
+            .chain(self.resume.iter().filter_map(|r| r.zstd.as_deref()))
+            .map(zip_zstd::Plan::journal_bytes)
+            .max()
+            .unwrap_or(0);
+        let base = *self.journal_bound.get_or_init(|| {
             let skip = self.skip || self.skip_planned;
             // Each damaged entry also lists the volumes its data lay in.
             let parts: u64 = self
@@ -1870,7 +1900,8 @@ impl Job {
             }
             bytes = bytes.saturating_add(self.renamed.json_len());
             bytes
-        })
+        });
+        base.saturating_add(plan)
     }
 
     /// What the run's own files take on the output's disk ([`side_files`]),
@@ -2249,6 +2280,64 @@ impl Job {
         }
     }
 
+    /// Only try a full trial decode when the ordinary plan does not fit.
+    /// The test knob forces the same path for small fixtures.
+    pub(crate) fn try_zip_zstd(&self, fits: bool) -> bool {
+        if self.format_name != "zip"
+            || self.storage.parts().len() != 1
+            || self.storage.is_held()
+            || crate::session::deletes_archives()
+            || self.shared
+            || self.only.is_some()
+            || self.skip
+            || self.skipped
+            || self.skip_planned
+            || no_read_back()
+            || (fits && !always_stream())
+        {
+            return false;
+        }
+        let plans = self.zip_plans.get_or_init(|| {
+            let mut plans = HashMap::new();
+            let mut remaining = zip_zstd::LIMIT;
+            for (i, unit) in self.units.iter().enumerate() {
+                if remaining < 2 {
+                    break;
+                }
+                if unit.size() < stream_threshold() || self.resumed(i).is_some() {
+                    continue;
+                }
+                let Some(s) = self.stream_of(i) else { continue };
+                if s.codec != Codec::ZipZstd
+                    || s.packed < stream_step()
+                    || s.data_start
+                        .checked_add(s.packed)
+                        .is_none_or(|end| end > self.unit_end(i).min(self.tail_start))
+                    || self.punch_support().is_none()
+                {
+                    continue;
+                }
+                if let Ok(plan) =
+                    zip_zstd::prove(self.storage.reader(None), &s, unit.size(), stream_step())
+                    && plan.cut_count() <= remaining
+                {
+                    remaining -= plan.cut_count();
+                    plans.insert(unit.start, plan);
+                }
+            }
+            plans
+        });
+        !plans.is_empty()
+    }
+
+    fn zip_plan(&self, unit: u64) -> Option<&zip_zstd::Plan> {
+        self.resume
+            .as_ref()
+            .filter(|r| r.unit == unit)
+            .and_then(|r| r.zstd.as_deref())
+            .or_else(|| self.zip_plans.get()?.get(&unit))
+    }
+
     /// Whether `units[i]` may free its own archive bytes while it is
     /// extracted. A half-streamed unit always continues streaming: the bytes
     /// before its resume point may be gone.
@@ -2261,6 +2350,7 @@ impl Job {
         }
         self.punch_support()?;
         self.stream_of(i)
+            .filter(|s| s.codec != Codec::ZipZstd || self.zip_plan(self.units[i].start).is_some())
     }
 
     /// The largest single file, when it alone needs more than `free` and
@@ -2411,6 +2501,17 @@ impl Job {
         let rise = match self.punch_support() {
             Some(punch) if reclaims => {
                 let slack = match s.codec {
+                    Codec::ZipZstd => {
+                        let plan = self
+                            .zip_plan(self.units[i].start)
+                            .expect("checked before streaming");
+                        let need = plan
+                            .rise(read_to, done, alloc)
+                            // The live guard leaves room for one read buffer.
+                            .saturating_add(BUF_SIZE as u64)
+                            .saturating_add(2 * punch.margin);
+                        return ((need as i128).min(out_left), net);
+                    }
                     Codec::Stored => 0,
                     Codec::Deflate => out_left / 1024,
                 };
@@ -4685,6 +4786,7 @@ impl Run<'_> {
             written: 0,
             bit: stream.data_start * 8,
             crc: 0,
+            zstd: None,
             stream: None,
         });
         let started_here = at.written == 0;
@@ -4702,7 +4804,7 @@ impl Run<'_> {
             resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
             // the run's own file from one the person put there.
-            head: (self.reads_back() || self.job.shared).then_some(at.crc),
+            head: (self.reads_back() || self.job.shared || at.zstd.is_some()).then_some(at.crc),
             size: item.size,
             crc: stream.crc,
             shared: self.job.shared,
@@ -4736,14 +4838,28 @@ impl Run<'_> {
         out: &Path,
         stretch: &mut Stretch,
     ) -> Result<Option<Extracted>> {
-        let reads_back = self.reads_back();
+        let reads_back = self.reads_back() || stream.codec == Codec::ZipZstd;
         let flush_names = names_need_flush(&self.paths, out);
         *stretch = Stretch::after(&at);
-        let window = match stream.codec {
-            Codec::Stored => Vec::new(),
-            Codec::Deflate => read_window(&mut file, at.written)?,
+        let reader = self.job.storage.reader(None);
+        let mut decoder = match stream.codec {
+            Codec::ZipZstd => {
+                let plan = self
+                    .job
+                    .zip_plan(at.unit)
+                    .context("missing Zstandard restart plan")?;
+                match Decoder::zstd(reader, stream, item.size, &at, plan, &mut file, self.stop) {
+                    Err(e) if self.stop.load(Ordering::Relaxed) && is_interrupt(&e) => {
+                        return Ok(None);
+                    }
+                    result => result?,
+                }
+            }
+            Codec::Stored => Decoder::new(reader, stream, at.bit, &[])?,
+            Codec::Deflate => {
+                Decoder::new(reader, stream, at.bit, &read_window(&mut file, at.written)?)?
+            }
         };
-        let mut decoder = Decoder::new(self.job.storage.reader(None), stream, at.bit, &window)?;
         let mut crc = crc32fast::Hasher::new_with_initial(at.crc);
         let mut written = at.written;
         let mut since_point = 0;
@@ -4758,6 +4874,9 @@ impl Run<'_> {
             )
         })?;
         self.ensure_room(out, &what, left, punching.map(|p| 2 * p.margin), 0)?;
+        if let Some(end) = decoder.next_output() {
+            platform::reserve_segment(&file, end);
+        }
 
         let mut buf = vec![0; BUF_SIZE];
         loop {
@@ -4785,7 +4904,9 @@ impl Run<'_> {
                 ));
             }
 
-            if since_point < step || written == item.size {
+            // Zstandard checkpoints follow the recorded cuts even when
+            // a test resumes with a different interval.
+            if written == item.size || (since_point < step && stream.codec != Codec::ZipZstd) {
                 continue;
             }
             match decoder.restart_point() {
@@ -4795,6 +4916,7 @@ impl Run<'_> {
                         written,
                         bit,
                         crc: crc.clone().finalize(),
+                        zstd: decoder.zstd_plan(),
                         stream: None,
                     };
                     let since = std::mem::replace(stretch, Stretch::after(&point));
@@ -4815,7 +4937,11 @@ impl Run<'_> {
                         punching.map(|p| 2 * p.margin),
                         0,
                     )?;
+                    if let Some(end) = decoder.next_output() {
+                        platform::reserve_segment(&file, end);
+                    }
                 }
+                None if stream.codec == Codec::ZipZstd => continue,
                 // A deflate block runs as long as its encoder likes; zlib-ng
                 // and zlib-rs write level 1 as a single block. Until it ends
                 // there is nowhere to resume from, so nothing can be freed,
@@ -4886,6 +5012,7 @@ impl Run<'_> {
         punching: Option<Punch>,
         stretch: Option<Written>,
     ) -> Result<Option<Punch>> {
+        crash_point("stream-before-sync");
         file.sync_all()
             .context("flushing the extracted file to disk")?;
         // The part file and the folders above it may be new; a point that
@@ -4905,12 +5032,14 @@ impl Run<'_> {
             w.read_back(&self.checking(out), &mut vec![0; BUF_SIZE])?;
         }
 
+        crash_point("stream-before-journal");
         self.journal.resume = Some(point.clone());
         self.note_held()?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
 
+        crash_point("stream-before-punch");
         // Decoding restarts inside the byte holding `point.bit`, so that byte
         // and everything after it must stay.
         if punching.is_some()
@@ -8747,6 +8876,7 @@ mod tests {
             written: 3,
             bit,
             crc: 0,
+            zstd: None,
             stream: None,
         }
     }
@@ -9857,6 +9987,7 @@ mod tests {
             written: u64::MAX,
             bit: u64::MAX,
             crc: u32::MAX,
+            zstd: None,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::Gzip,
                 member_start: true,

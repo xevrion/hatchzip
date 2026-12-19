@@ -1275,6 +1275,7 @@ impl<R: Read + Seek> Walker<R> {
             written,
             bit,
             crc,
+            zstd: None,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::SevenZ,
                 member_start: false,

@@ -56,6 +56,7 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+pub(crate) mod zip_zstd;
 #[cfg(all(test, zstd_snapshot))]
 mod zstd_snapshot_tests;
 
@@ -885,6 +886,8 @@ pub enum Unmapped {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Stored,
+    /// ZIP method 93, only with a verified restart plan.
+    ZipZstd,
     /// Raw deflate, as ZIP stores it.
     Deflate,
 }

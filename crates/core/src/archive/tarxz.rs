@@ -1310,6 +1310,7 @@ impl Feed for XzFeed {
             // whole bytes.
             bit: byte * 8,
             crc: 0,
+            zstd: None,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::Xz,
                 member_start: false,

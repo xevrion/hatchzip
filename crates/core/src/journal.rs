@@ -108,7 +108,10 @@ pub(crate) const INSIDE_POINT_VERSION: u32 = 17;
 /// while the point is in force. 0.2.0 reads version 16, and would take such
 /// a point for a block or frame header; it refuses 18 as newer.
 pub(crate) const LEAVE_INSIDE_VERSION: u32 = 18;
-const READABLE: [u32; 17] = [
+// Earlier versions must refuse a half-punched ZIP method 93 entry.
+// The run returns to its usual version when this entry commits.
+const ZIP_ZSTD_VERSION: u32 = 19;
+const READABLE: [u32; 18] = [
     2,
     3,
     4,
@@ -126,6 +129,7 @@ const READABLE: [u32; 17] = [
     LEAVE_ARCHIVE_VERSION,
     INSIDE_POINT_VERSION,
     LEAVE_INSIDE_VERSION,
+    ZIP_ZSTD_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -165,6 +169,9 @@ pub struct Resume {
     /// journal before reading this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<Box<StreamPoint>>,
+    /// Only for a verified restart inside a ZIP method 93 entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) zstd: Option<Box<crate::archive::zip_zstd::Plan>>,
 }
 
 /// An entry the run could not decode and did not stop at: see
@@ -1509,6 +1516,21 @@ impl Journal {
         // the point.
         // Nor does the version of a run left to its front end, which takes
         // over the 7z point's.
+        let zstd = journal.resume.as_ref().is_some_and(|r| r.zstd.is_some());
+        if zstd != (version == ZIP_ZSTD_VERSION)
+            || (zstd
+                && (journal.format != "zip"
+                    || journal.parts.len() != 1
+                    || journal.keep
+                    || journal.shared
+                    || journal.done
+                    || journal
+                        .resume
+                        .as_ref()
+                        .is_some_and(|r| r.stream.is_some() || r.written == 0)))
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
         let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
         let sevenz_point = journal.sevenz_point();
         if sevenz_point != (version == SEVENZ_POINT_VERSION || (leaves && sevenz_point))
@@ -1538,7 +1560,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || leaves {
+        let version = if zstd || sevenz_point || inside_point || leaves {
             journal.version_now()
         } else {
             version
@@ -1659,7 +1681,9 @@ impl Journal {
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.leave_archive && self.inside_point() {
+        let version = if self.resume.as_ref().is_some_and(|r| r.zstd.is_some()) {
+            ZIP_ZSTD_VERSION
+        } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
         } else if self.leave_archive {
             LEAVE_ARCHIVE_VERSION
@@ -2645,7 +2669,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, LEAVE_INSIDE_VERSION + 1))
+        let err = Journal::load(&write(&dir, ZIP_ZSTD_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
