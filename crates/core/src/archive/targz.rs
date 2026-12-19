@@ -723,6 +723,12 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
                 mode: *mode,
                 mtime: mtime.and_then(fsutil::from_epoch_secs),
             };
+            if size.checked_next_multiple_of(4096).is_none() {
+                bail!(
+                    "the journal's resume point names a file too large to pad; the \
+                         archive will not be modified"
+                );
+            }
             let state = State::File {
                 item: item.clone(),
                 data_start: *data_start,
@@ -1214,5 +1220,48 @@ mod tests {
             json.get("combined_crc").is_none(),
             "combined_crc is new and stays out"
         );
+    }
+
+    #[test]
+    fn resumed_file_size_overflowing_4096_rounding_returns_error() {
+        let overflow_size = u64::MAX - 511;
+        let point = StreamPoint {
+            kind: CodecKind::Gzip,
+            member_start: true,
+            member_crc: 0,
+            member_len: 0,
+            window: Vec::new(),
+            block: 0,
+            level: None,
+            combined_crc: None,
+            tar_pos: overflow_size,
+            at: TarAt::File {
+                path: PathBuf::from("huge.bin"),
+                size: overflow_size,
+                mode: None,
+                mtime: None,
+                data_start: 0,
+            },
+            inside: None,
+        };
+        let err = match resumed_state(&point, overflow_size) {
+            Ok(_) => panic!("expected error for size = u64::MAX - 511"),
+            Err(e) => e,
+        };
+        assert!(format!("{err:#}").contains("too large to pad"), "{err:#}");
+
+        let max_valid = u64::MAX - 4095;
+        let valid_point = StreamPoint {
+            tar_pos: max_valid,
+            at: TarAt::File {
+                path: PathBuf::from("max_aligned.bin"),
+                size: max_valid,
+                mode: None,
+                mtime: None,
+                data_start: 0,
+            },
+            ..point
+        };
+        assert!(resumed_state(&valid_point, max_valid).is_ok());
     }
 }

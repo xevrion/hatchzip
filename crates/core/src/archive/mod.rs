@@ -1078,14 +1078,15 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
                 items.push(item);
             }
             Event::Data(d) => {
-                out += d.len() as u64;
-                seen += d.len() as u64;
+                out = out.saturating_add(d.len() as u64);
+                seen = seen.saturating_add(d.len() as u64);
             }
             Event::FileEnd => {
                 if let Some(file) = items.last_mut() {
                     file.size = seen;
                 }
-                out += seen.next_multiple_of(4096) - seen;
+                let pad = seen.checked_next_multiple_of(4096).unwrap_or(u64::MAX) - seen;
+                out = out.saturating_add(pad);
             }
             Event::Point => {
                 let consumed = w
@@ -1093,13 +1094,13 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
                     .unwrap_or(from_byte)
                     .saturating_sub(from_byte);
                 p.lead = p.lead.max(out as i128 - consumed as i128);
-                p.gap = p.gap.max(out - last);
+                p.gap = p.gap.max(out.saturating_sub(last));
                 last = out;
             }
             Event::End => break,
         }
     }
-    p.gap = p.gap.max(out - last);
+    p.gap = p.gap.max(out.saturating_sub(last));
     p.files = out;
     size_links(&mut items);
     p.links = items

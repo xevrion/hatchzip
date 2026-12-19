@@ -239,7 +239,7 @@ impl Parsed {
                     v,
                     format!(
                         "volume {} {} encrypted file names, and the first volume {}",
-                        v + 1,
+                        v.saturating_add(1),
                         if encrypted { "has" } else { "does not have" },
                         if first { "does" } else { "does not" }
                     ),
@@ -788,7 +788,7 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
                     format!(
                         "volume {} starts with the rest of '{}', but the volume before it does \
                          not end with its start",
-                        h.volume + 1,
+                        h.volume.saturating_add(1),
                         h.name
                     ),
                 ));
@@ -1079,7 +1079,7 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
                         format!(
                             "this is volume {} of its set, found in position {}",
                             u128::from(number) + 1,
-                            v + 1
+                            v.saturating_add(1)
                         ),
                     ));
                 }
