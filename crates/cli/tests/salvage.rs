@@ -994,6 +994,53 @@ fn push_unsigned_descriptor_entry(
 }
 
 #[test]
+fn unsigned_empty_files_need_the_first_matching_index_record() {
+    let tmp = TempDir::new().unwrap();
+    let mut local = Vec::new();
+    push_unsigned_descriptor_entry(&mut local, "a", 0, &[], 0, 0);
+    let second = local.len() as u32;
+    push_unsigned_descriptor_entry(&mut local, "b", 0, &[], 0, 0);
+
+    // Out of order, including a different name at the same offset and
+    // two conflicting records for b. Only the first matching one counts.
+    for (tag, first_size) in [("empty", 0u32), ("nonempty", 1)] {
+        let mut bytes = local.clone();
+        for (offset, name, size) in [
+            (second, b'x', 1),
+            (second, b'b', first_size),
+            (0, b'a', 0),
+            (second, b'b', 1 - first_size),
+        ] {
+            let mut record = [0u8; 46];
+            record[..4].copy_from_slice(b"PK\x01\x02");
+            record[8] = 8;
+            record[24..28].copy_from_slice(&size.to_le_bytes());
+            record[28] = 1;
+            record[42..].copy_from_slice(&offset.to_le_bytes());
+            bytes.extend(record);
+            bytes.push(name);
+        }
+        let mut end = [0u8; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8] = 4;
+        end[10] = 4;
+        end[12..16].copy_from_slice(&((bytes.len() - local.len()) as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&(local.len() as u32).to_le_bytes());
+        bytes.extend(end);
+
+        let (o, out) = run(tmp.path(), &format!("{tag}.zip"), &bytes);
+        assert_eq!(fs::read(out.join("a")).unwrap(), b"");
+        if first_size == 0 {
+            assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+            assert_eq!(fs::read(out.join("b")).unwrap(), b"");
+        } else {
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert!(!out.join("b").exists());
+        }
+    }
+}
+
+#[test]
 fn signatureless_descriptors_and_cut_empty_zip64_descriptors() {
     use flate2::Compression;
     use flate2::write::DeflateEncoder;
