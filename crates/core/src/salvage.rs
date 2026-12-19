@@ -8,6 +8,7 @@
 //! matches. The archive is only ever read: nothing is truncated, so nothing
 //! of it is lost by trying.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -270,6 +271,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         }
     }
 
+    drop(index_cache);
     if let Some(index) = index_at {
         let records = central_records(&mut src, index)?;
         apply_records(&records, written, &mut done)?;
@@ -534,6 +536,12 @@ struct Record {
     mode: Option<u32>,
 }
 
+impl Record {
+    fn location(&self) -> (u64, &str) {
+        (self.offset, &self.name)
+    }
+}
+
 struct IndexCache {
     first: u64,
     records: Option<Vec<Record>>,
@@ -550,11 +558,20 @@ impl IndexCache {
     fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
         let records = match &self.records {
             Some(r) => r,
-            None => self.records.insert(reachable_index(src, self.first)?),
+            None => {
+                let mut records = reachable_index(src, self.first)?;
+                // Keep the first record for a repeated offset and name, even
+                // when it contradicts an empty descriptor. Most indexes are
+                // already in local header order.
+                records.sort_by(|a, b| a.location().cmp(&b.location()));
+                self.records.insert(records)
+            }
         };
+        let key = (h.at, h.name.as_str());
+        let i = records.partition_point(|r| r.location() < key);
         Ok(records
-            .iter()
-            .find(|r| r.offset == h.at && r.name == h.name)
+            .get(i)
+            .filter(|r| r.location() == key)
             .map(|r| r.csize == 0 && r.size == 0 && r.crc == 0))
     }
 }
@@ -703,16 +720,28 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
     }
 }
 
+fn records_by_file(records: &[Record]) -> HashMap<(&str, u32, u64), &Record> {
+    let mut by_file = HashMap::with_capacity(records.len());
+    for r in records {
+        // A later duplicate must not supply a mode the first record lacked.
+        by_file.entry((r.name.as_str(), r.crc, r.size)).or_insert(r);
+    }
+    by_file
+}
+
 /// Gives the files this run wrote what the central directory records of
 /// them: a symbolic link is made in place of the file that holds its
 /// target, under the rules extraction follows, and a regular file gets its
 /// permission bits. A record applies to a file only with the same name,
 /// CRC-32 and size, so a damaged or foreign record changes nothing.
 fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged) -> Result<()> {
+    if written.is_empty() || records.is_empty() {
+        return Ok(());
+    }
+    let by_file = records_by_file(records);
     for w in written {
-        let Some(mode) = records
-            .iter()
-            .find(|r| r.name == w.name && r.crc == w.crc && r.size == w.size)
+        let Some(mode) = by_file
+            .get(&(w.name.as_str(), w.crc, w.size))
             .and_then(|r| r.mode)
         else {
             continue;
@@ -1654,6 +1683,47 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let src = Source::open(&path).unwrap();
         (dir, src)
+    }
+
+    #[test]
+    fn file_index_matches_the_first_record_even_in_a_partial_directory() {
+        let mut bytes = Vec::new();
+        for (name, crc, size, mode) in [
+            ("a", 1u32, 2u32, 0u32),
+            ("a", 1, 2, 0o755),
+            ("a", 3, 2, 0o600),
+            ("a", 1, 4, 0o644),
+            ("b", 1, 2, 0o700),
+            ("b", 1, 2, 0o777),
+        ] {
+            let mut fixed = [0; 46];
+            fixed[..4].copy_from_slice(&CENTRAL);
+            fixed[5] = 3;
+            fixed[16..20].copy_from_slice(&crc.to_le_bytes());
+            fixed[24..28].copy_from_slice(&size.to_le_bytes());
+            fixed[28] = 1;
+            fixed[38..42].copy_from_slice(&(mode << 16).to_le_bytes());
+            bytes.extend(fixed);
+            bytes.extend(name.as_bytes());
+        }
+        // Cut both inside the fixed fields and just before the name.
+        for end in [0, 47 + 10, 3 * 47 - 1, bytes.len()] {
+            let (_dir, mut src) = source(&bytes[..end]);
+            let records = central_records(&mut src, 0).unwrap();
+            assert_eq!(records.len(), end / 47);
+            let index = records_by_file(&records);
+            for name in ["a", "b", "missing"] {
+                for crc in [1, 3, 9] {
+                    for size in [2, 4, 8] {
+                        let first = records
+                            .iter()
+                            .find(|r| r.name == name && r.crc == crc && r.size == size);
+                        let found = index.get(&(name, crc, size));
+                        assert_eq!(found.map(|r| r.mode), first.map(|r| r.mode));
+                    }
+                }
+            }
+        }
     }
 
     fn with_header_at(len: usize, at: usize) -> Vec<u8> {
