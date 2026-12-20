@@ -57,6 +57,43 @@ fn deflate_round_trip_is_byte_identical() {
 }
 
 #[test]
+fn keep_source_reports_skipped_files_after_pack() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("site");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("changed"), b"original").unwrap();
+    fs::write(src.join("sibling"), b"unchanged").unwrap();
+    let archive = tmp.path().join("site.zip");
+    let out = pack(
+        &[s(&src), "-o", s(&archive), "--store"],
+        &[("HATCHZIP_PACK_TOUCH", "listed:grow:changed")],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Packed 1 file"),
+        "{out:?}"
+    );
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        warning.contains("were not packed and are still in the folder"),
+        "{out:?}"
+    );
+    assert!(
+        warning.contains("changed: it changed since the folder was listed"),
+        "{out:?}"
+    );
+    assert_eq!(
+        fs::read(src.join("changed")).unwrap(),
+        b"originalgrown while packing"
+    );
+    assert_eq!(fs::read(src.join("sibling")).unwrap(), b"unchanged");
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&archive, &back, &[]));
+    assert_eq!(fs::read(back.join("sibling")).unwrap(), b"unchanged");
+    assert!(!back.join("changed").exists());
+}
+
+#[test]
 fn stored_round_trip_is_byte_identical() {
     let bytes = round_trip(&["--store"], &[]);
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();

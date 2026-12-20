@@ -178,7 +178,7 @@ pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Plan
 /// How a run ended, short of an error.
 pub enum Ran {
     /// The archive is complete and the folder was not changed.
-    Kept,
+    Kept { left: u64 },
     /// Every file that could go is in the archive and out of the folder;
     /// these many are still in the folder.
     Removed { left: u64 },
@@ -343,7 +343,9 @@ pub fn run(
     counters.total.store(plan.bytes, Ordering::Relaxed);
     let mut read = read;
     match pack::pack(&plan, METHOD, password.as_ref(), &counters.stop, &mut read) {
-        Ok(_) => Ok(Ran::Kept),
+        Ok(report) => Ok(Ran::Kept {
+            left: report.left.len() as u64,
+        }),
         Err(e) if e.is::<Stopped>() => Ok(Ran::Stopped),
         Err(e) => Err(e),
     }

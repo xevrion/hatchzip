@@ -794,19 +794,26 @@ fn knob(name: &str) -> Option<String> {
     }
 }
 
+/// What a finished pack that keeps its sources wrote and left out.
+#[derive(Debug)]
+pub struct Report {
+    pub size: u64,
+    pub left: Vec<(String, String)>,
+}
+
 /// Writes the archive the plan describes: under [`Plan::temp`], then
 /// flushed, read back and renamed to [`Plan::archive`], every file
 /// encrypted with `password` for a plan made to be encrypted. `read` hears
 /// how many bytes of the files each read took. On any failure the
-/// temporary file is removed; the source folder is never changed. Returns
-/// the archive's size.
+/// temporary file is removed; the source folder is never changed. Files
+/// that changed or could not be read are listed in the report.
 pub fn pack(
     plan: &Plan,
     method: Method,
     password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
-) -> Result<u64> {
+) -> Result<Report> {
     if password.is_some() != plan.encrypted {
         bail!("the plan and the password disagree on whether to encrypt. Nothing was written");
     }
@@ -830,7 +837,7 @@ pub fn pack(
             return Err(e).with_context(|| format!("locking {}", platform::shown_path(&plan.temp)));
         }
     }
-    let (file, size) = match write(plan, file, method, password, stop, read) {
+    let (file, report) = match write(plan, file, method, password, stop, read) {
         Ok(written) => written,
         Err(e) => {
             let _ = fs::remove_file(&plan.temp);
@@ -861,7 +868,7 @@ pub fn pack(
     }
     fsutil::sync_dir(plan.archive.parent().unwrap_or(Path::new(".")))?;
     drop(file);
-    Ok(size)
+    Ok(report)
 }
 
 /// [`left_by_pack`] for a file no lock is held on yet. A run still writing
@@ -941,26 +948,48 @@ fn remove_leftover(temp: &Path) -> Result<()> {
     removed
 }
 
-fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result<()> {
-    let m = src.metadata().with_context(|| {
-        format!(
-            "'{}' could not be checked. Try again once it is available",
-            e.name
-        )
-    })?;
-    if !m.is_file() {
-        bail!(
-            "'{}' is not a regular file. Try again once it is available",
-            e.name
-        );
-    }
+fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result<(), String> {
+    let m = src
+        .metadata()
+        .map_err(|err| format!("checking the file: {err}"))?;
     if m.len() != size || m.modified().ok() != e.mtime {
-        bail!(
-            "'{}' changed {when}. Try again once nothing is writing to it",
-            e.name
-        );
+        return Err(format!("it changed {when}"));
     }
     Ok(())
+}
+
+/// Writes a regular file, or rolls back its entry if the source could not be packed.
+fn add_source(
+    w: &mut Writer,
+    e: &Entry,
+    meta: &Meta,
+    size: u64,
+    method: Method,
+    stop: &AtomicBool,
+    read: &mut dyn FnMut(u64),
+) -> io::Result<Result<(), String>> {
+    let mut src = match platform::open_read_no_follow(&e.path) {
+        Ok(src) => src,
+        Err(err) => return Ok(Err(format!("it could not be opened: {err}"))),
+    };
+    if let Err(why) = check_source_meta(e, &src, size, "since the folder was listed") {
+        return Ok(Err(why));
+    }
+    let mark = w.mark();
+    let added = match w.add_file(meta, &mut src, size, method, stop, read) {
+        Ok(()) => check_source_meta(e, &src, size, "while it was read"),
+        Err(err) if err.get_ref().is_some_and(|e| e.is::<writer::Changed>()) => {
+            Err("it changed while it was read".into())
+        }
+        Err(err) if err.get_ref().is_some_and(|e| e.is::<writer::SourceRead>()) => {
+            Err(format!("it could not be read: {err}"))
+        }
+        Err(err) => return Err(err),
+    };
+    if added.is_err() {
+        w.rewind(mark)?;
+    }
+    Ok(added)
 }
 
 fn write(
@@ -970,10 +999,12 @@ fn write(
     password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
-) -> Result<(fs::File, u64)> {
+) -> Result<(fs::File, Report)> {
     let crash_after: Option<usize> = knob("HATCHZIP_PACK_CRASH_AFTER").and_then(|v| v.parse().ok());
     let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
     w.protect(password.cloned());
+    let mut expected = Vec::with_capacity(plan.entries.len());
+    let mut left = Vec::new();
     for (i, e) in plan.entries.iter().enumerate() {
         if crash_after == Some(i) {
             std::process::abort();
@@ -986,58 +1017,45 @@ fn write(
             mode: e.mode,
             mtime: e.mtime,
         };
-        let done = match &e.kind {
-            Kind::Dir => w.add_dir(&Meta {
-                name: &format!("{}/", e.name),
-                ..meta
-            }),
-            Kind::Link(target) => w.add_link(&meta, target),
+        let adding = || format!("adding {}", platform::shown_path(&e.path));
+        let kind = match &e.kind {
+            Kind::Dir => {
+                w.add_dir(&Meta {
+                    name: &format!("{}/", e.name),
+                    ..meta
+                })
+                .with_context(adding)?;
+                ArchiveKind::Dir
+            }
+            Kind::Link(target) => {
+                w.add_link(&meta, target).with_context(adding)?;
+                ArchiveKind::Symlink
+            }
             Kind::File(size) => {
-                let mut src = platform::open_read_no_follow(&e.path).with_context(|| {
-                    format!(
-                        "'{}' could not be opened as a file. Try again once it is available",
-                        e.name
-                    )
-                })?;
-                check_source_meta(e, &src, *size, "since the folder was listed")?;
-                let added = w.add_file(&meta, &mut src, *size, method, stop, read);
-                if added.is_ok() {
-                    check_source_meta(e, &src, *size, "while it was read")?;
+                remove::touch("listed", &plan.source, Some(&e.name));
+                if let Err(why) =
+                    add_source(&mut w, e, &meta, *size, method, stop, read).with_context(adding)?
+                {
+                    left.push((e.name.clone(), why));
+                    continue;
                 }
-                added
+                ArchiveKind::File
             }
         };
-        done.with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
+        expected.push((e.name.as_str(), kind));
     }
     let file = w.finish().context("writing the archive's index")?;
     file.sync_all().context("flushing the archive to disk")?;
-    verify(&file, plan)?;
+    verify_index(&file, &expected)?;
     let size = file.metadata()?.len();
-    Ok((file, size))
+    Ok((file, Report { size, left }))
 }
 
 /// Reads the index back through the zip crate, a reader that is not this
 /// writer, and checks it lists every entry under its name. Then reads it
 /// as extraction would and checks each entry comes back at the path and
-/// as the kind it was packed from.
-fn verify(file: &fs::File, plan: &Plan) -> Result<()> {
-    let expected: Vec<(&str, ArchiveKind)> = plan
-        .entries
-        .iter()
-        .map(|e| {
-            let kind = match e.kind {
-                Kind::Dir => ArchiveKind::Dir,
-                Kind::File(_) => ArchiveKind::File,
-                Kind::Link(_) => ArchiveKind::Symlink,
-            };
-            (e.name.as_str(), kind)
-        })
-        .collect();
-    verify_index(file, &expected)
-}
-
-/// [`verify`] for any list of entries, each by its name without a folder's
-/// trailing `/`, in the order they were written.
+/// as the kind it was packed from. Expected names omit a folder's trailing
+/// slash and appear in the order they were written.
 fn verify_index(file: &fs::File, expected: &[(&str, ArchiveKind)]) -> Result<()> {
     let bad = |e: anyhow::Error| anyhow!("the archive written does not read back: {e:#}");
     let mut zip = zip::ZipArchive::new(file).map_err(|e| bad(e.into()))?;
@@ -1159,33 +1177,54 @@ mod tests {
         (tmp, root, source)
     }
 
+    const SIBLING: &[u8] = b"unchanged sibling";
+
+    fn check_archive(plan: &Plan, password: Option<&Password>, files: &[(&str, &[u8])]) {
+        use std::io::Read;
+        assert!(!plan.temp.exists());
+        let mut zip = zip::ZipArchive::new(fs::File::open(&plan.archive).unwrap()).unwrap();
+        assert_eq!(zip.len(), files.len());
+        for (name, expected) in files {
+            let mut file = match password {
+                Some(password) => zip.by_name_decrypt(name, password.as_bytes()).unwrap(),
+                None => zip.by_name(name).unwrap(),
+            };
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert_eq!(&bytes, expected);
+        }
+    }
+
     fn keep_source_change(change: impl Fn(&Path)) {
         for method in [Method::Store, Method::Deflate(6)] {
             for encrypted in [false, true] {
                 let (_tmp, root, source) = place();
                 let path = source.join("data");
                 fs::write(&path, b"original").unwrap();
+                fs::write(source.join("sibling"), SIBLING).unwrap();
                 let plan = plan(&source, &root.join("site.zip"), method, encrypted).unwrap();
                 change(&path);
                 let bytes = fs::read(&path).unwrap();
                 let mtime = fs::metadata(&path).unwrap().modified().unwrap();
                 let password = encrypted.then(|| Password::new("test password").unwrap());
                 let mut read = 0;
-                let err = pack(
+                let report = pack(
                     &plan,
                     method,
                     password.as_ref(),
                     &AtomicBool::new(false),
                     &mut |n| read += n,
                 )
-                .unwrap_err();
-                let text = format!("{err:#}");
-                assert_eq!(read, 0);
-                assert!(
-                    text.contains("data") && text.contains("changed since the folder was listed"),
-                    "{text}"
+                .unwrap();
+                assert_eq!(read, SIBLING.len() as u64);
+                assert_eq!(
+                    report.left,
+                    [(
+                        "data".into(),
+                        "it changed since the folder was listed".into()
+                    )]
                 );
-                assert!(!plan.archive.exists() && !plan.temp.exists());
+                check_archive(&plan, password.as_ref(), &[("sibling", SIBLING)]);
                 assert_eq!(fs::read(&path).unwrap(), bytes);
                 assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
             }
@@ -1193,12 +1232,12 @@ mod tests {
     }
 
     #[test]
-    fn keep_source_refuses_growth() {
+    fn keep_source_skips_growth() {
         keep_source_change(|p| fs::write(p, b"original plus more").unwrap());
     }
 
     #[test]
-    fn keep_source_refuses_shrinkage() {
+    fn keep_source_skips_shrinkage() {
         keep_source_change(|p| fs::write(p, b"less").unwrap());
     }
 
@@ -1218,12 +1257,12 @@ mod tests {
     }
 
     #[test]
-    fn keep_source_refuses_a_same_size_edit() {
+    fn keep_source_skips_a_same_size_edit() {
         keep_source_change(overwrite);
     }
 
     #[test]
-    fn keep_source_refuses_a_replacement() {
+    fn keep_source_skips_a_replacement() {
         keep_source_change(|p| {
             let old = p.with_extension("old");
             fs::rename(p, &old).unwrap();
@@ -1233,70 +1272,132 @@ mod tests {
     }
 
     #[test]
-    fn keep_source_refuses_a_folder_in_place_of_a_file() {
+    fn keep_source_skips_a_folder_in_place_of_a_file() {
         let (_tmp, root, source) = place();
         let path = source.join("data");
         fs::write(&path, b"original").unwrap();
+        fs::write(source.join("sibling"), SIBLING).unwrap();
         let plan = plan(&source, &root.join("site.zip"), Method::Store, false).unwrap();
         fs::rename(&path, root.join("original")).unwrap();
         fs::create_dir(&path).unwrap();
-        let err = pack(
+        let report = pack(
             &plan,
             Method::Store,
             None,
             &AtomicBool::new(false),
             &mut |_| {},
         )
-        .unwrap_err();
-        let text = format!("{err:#}");
-        assert!(
-            text.contains("'data' could not be opened as a file"),
-            "{text}"
-        );
+        .unwrap();
+        let [(name, why)] = report.left.as_slice() else {
+            panic!("{report:?}");
+        };
+        assert_eq!(name, "data");
+        assert!(why.starts_with("it could not be opened: "), "{why}");
         assert!(path.is_dir());
-        assert!(!plan.archive.exists() && !plan.temp.exists());
+        assert_eq!(fs::read(root.join("original")).unwrap(), b"original");
+        check_archive(&plan, None, &[("sibling", SIBLING)]);
     }
 
-    #[test]
-    fn keep_source_checks_the_file_after_reading() {
+    fn change_during_read(change: impl FnOnce(&Path), bytes: &[u8], sibling: bool) {
         let (_tmp, root, source) = place();
         let path = source.join("data");
         fs::write(&path, b"original").unwrap();
+        if sibling {
+            fs::write(source.join("sibling"), SIBLING).unwrap();
+        }
         let plan = plan(&source, &root.join("site.zip"), Method::Store, false).unwrap();
-        let err = pack(
+        let mut change = Some(change);
+        let mut mtime = None;
+        let mut read = 0;
+        let report = pack(
             &plan,
             Method::Store,
             None,
             &AtomicBool::new(false),
-            &mut |_| {
-                overwrite(&path);
+            &mut |n| {
+                read += n;
+                if let Some(change) = change.take() {
+                    change(&path);
+                    mtime = Some(fs::metadata(&path).unwrap().modified().unwrap());
+                }
             },
         )
-        .unwrap_err();
-        assert!(format!("{err:#}").contains("changed while it was read"));
-        assert_eq!(fs::read(path).unwrap(), b"modified");
-        assert!(!plan.archive.exists() && !plan.temp.exists());
+        .unwrap();
+        assert_eq!(
+            report.left,
+            [("data".into(), "it changed while it was read".into())]
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(fs::metadata(&path).unwrap().modified().ok(), mtime);
+        assert_eq!(
+            read,
+            (bytes.len() + if sibling { SIBLING.len() } else { 0 }) as u64
+        );
+        if sibling {
+            check_archive(&plan, None, &[("sibling", SIBLING)]);
+        } else {
+            check_archive(&plan, None, &[]);
+            assert_eq!(
+                fs::read(&plan.archive).unwrap(),
+                b"PK\x05\x06"
+                    .iter()
+                    .copied()
+                    .chain([0; 18])
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn keep_source_checks_the_file_after_reading() {
+        change_during_read(overwrite, b"modified", true);
+    }
+
+    #[test]
+    fn keep_source_rewinds_when_the_writer_reads_extra_bytes() {
+        use std::io::Write;
+        change_during_read(
+            |p| {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(p)
+                    .unwrap()
+                    .write_all(b" plus more")
+                    .unwrap();
+            },
+            b"original plus more",
+            true,
+        );
+    }
+
+    #[test]
+    fn keep_source_writes_an_empty_zip_if_all_files_are_skipped() {
+        change_during_read(overwrite, b"modified", false);
     }
 
     #[test]
     fn keep_source_packs_an_unchanged_file() {
-        use std::io::Read;
-        let (_tmp, root, source) = place();
-        let path = source.join("data");
-        let data = b"unchanged".repeat(100);
-        fs::write(&path, &data).unwrap();
-        let method = Method::Deflate(6);
-        let plan = plan(&source, &root.join("site.zip"), method, false).unwrap();
-        pack(&plan, method, None, &AtomicBool::new(false), &mut |_| {}).unwrap();
-        let mut zip = zip::ZipArchive::new(fs::File::open(plan.archive).unwrap()).unwrap();
-        let mut bytes = Vec::new();
-        zip.by_name("data")
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert_eq!(bytes, data);
-        assert_eq!(fs::read(path).unwrap(), data);
-        assert!(!plan.temp.exists());
+        for method in [Method::Store, Method::Deflate(6)] {
+            for encrypted in [false, true] {
+                let (_tmp, root, source) = place();
+                let path = source.join("data");
+                let data = b"unchanged".repeat(100);
+                fs::write(&path, &data).unwrap();
+                let plan = plan(&source, &root.join("site.zip"), method, encrypted).unwrap();
+                let password = encrypted.then(|| Password::new("test password").unwrap());
+                let report = pack(
+                    &plan,
+                    method,
+                    password.as_ref(),
+                    &AtomicBool::new(false),
+                    &mut |_| {},
+                )
+                .unwrap();
+                assert!(report.left.is_empty());
+                check_archive(&plan, password.as_ref(), &[("data", &data)]);
+                assert_eq!(fs::read(path).unwrap(), data);
+            }
+        }
     }
 
     fn with_separator(p: &Path) -> PathBuf {

@@ -2325,11 +2325,7 @@ impl App {
         let p = &self.packing;
         p.timer.stop();
         match ran {
-            Ok(pack::Ran::Kept) | Ok(pack::Ran::Removed { left: 0 }) => {
-                p.left.set(0);
-                p.phase.set(PackPhase::Done);
-            }
-            Ok(pack::Ran::Removed { left }) => {
+            Ok(pack::Ran::Kept { left } | pack::Ran::Removed { left }) => {
                 p.left.set(left);
                 p.phase.set(PackPhase::Done);
             }
