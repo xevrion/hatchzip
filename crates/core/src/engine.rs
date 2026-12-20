@@ -50,7 +50,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 
-use crate::archive::names::NameEncoding;
+use crate::archive::names::{NameEncoding, NameMode};
 use crate::archive::resumable::{self, Decoder};
 use crate::archive::storage::{Reads, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
@@ -1189,7 +1189,8 @@ impl Job {
     ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let opened = archive::open(&storage, None, password, names)?;
+        let opened =
+            archive::open_with_names(&storage, None, password, NameMode::from_explicit(names))?;
         let top = storage.original_len();
         // The tail is read into memory when the extraction begins and stays
         // there until it ends. An index is nowhere near this big. A run
@@ -1309,12 +1310,17 @@ impl Job {
         // wrote but never committed, must be the ones it used. A journal
         // without a record read them as CP437, which every build before
         // detection did.
-        let names = Some(journal.names.unwrap_or(NameEncoding::Cp437));
+        let recorded = journal.names.unwrap_or(NameEncoding::Cp437);
+        let names = if journal.names_explicit {
+            NameMode::Explicit(recorded)
+        } else {
+            NameMode::Detected(recorded)
+        };
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open(&storage, None, password, names)?
+            archive::open_with_names(&storage, None, password, names)?
         } else {
-            archive::open(
+            archive::open_with_names(
                 &storage,
                 Some((&journal.format, tail, point)),
                 password,
@@ -1978,6 +1984,10 @@ impl Job {
     /// What names a ZIP does not mark as UTF-8 were read as, if it has any.
     pub fn name_encoding(&self) -> Option<NameEncoding> {
         self.format.name_encoding()
+    }
+
+    pub(crate) fn names_explicit(&self) -> bool {
+        self.format.names_explicit()
     }
 
     /// Why the archive can't be extracted at all, if it can't, though it
