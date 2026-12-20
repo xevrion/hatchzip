@@ -128,12 +128,14 @@ impl Kind {
 const WORK_PREFIX: &str = "hatchzip-update-";
 
 /// A new folder for one install's download, log and running copy of the
-/// helper, under this user's temporary folder, with a random name so no
+/// helper, under `platform::work_parent` (this user's temporary folder, or
+/// on Linux the updater's state folder), with a random name so no
 /// path in it can be prepared beforehand. Folders of earlier installs are
 /// removed first once a day old, long after any `apply` that ran from one
 /// has given up (its waits add up to well under an hour).
 pub fn new_work_dir() -> std::io::Result<PathBuf> {
-    let temp = std::env::temp_dir();
+    let temp = platform::work_parent();
+    fs::create_dir_all(&temp)?;
     let day_ago = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
     if let Ok(entries) = fs::read_dir(&temp) {
         for entry in entries.flatten() {

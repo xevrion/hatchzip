@@ -319,6 +319,11 @@ pub fn running_from_install(program: &Path, except: &[u32]) -> Vec<PathBuf> {
 }
 
 /// ~/Library/Application Support/HatchZip/updater.
+/// Where the work folders go: this user's own temporary folder.
+pub fn work_parent() -> PathBuf {
+    std::env::temp_dir()
+}
+
 pub fn state_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
