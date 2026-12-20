@@ -43,6 +43,8 @@ pub enum Kind {
     Msi,
     /// The macOS disk image, `HatchZip-aarch64.dmg`, holding HatchZip.app.
     Dmg,
+    /// The Linux AppImage, `HatchZip-x86_64.AppImage`, a program in one file.
+    AppImage,
 }
 
 impl Kind {
@@ -55,6 +57,8 @@ impl Kind {
             Some(Kind::Msi)
         } else if name.ends_with(".dmg") {
             Some(Kind::Dmg)
+        } else if name.ends_with(".AppImage") {
+            Some(Kind::AppImage)
         } else {
             None
         }
@@ -71,6 +75,7 @@ impl Kind {
             Kind::Setup => "setup",
             Kind::Msi => "msi",
             Kind::Dmg => "dmg",
+            Kind::AppImage => "appimage",
         }
     }
 
@@ -105,7 +110,7 @@ impl Kind {
                     log.as_os_str().to_owned(),
                 ],
             ),
-            Kind::Dmg => return None,
+            Kind::Dmg | Kind::AppImage => return None,
         })
     }
 
@@ -115,7 +120,7 @@ impl Kind {
         match self {
             Kind::Setup => code == Some(0),
             Kind::Msi => matches!(code, Some(0 | 1641 | 3010)),
-            Kind::Dmg => false,
+            Kind::Dmg | Kind::AppImage => false,
         }
     }
 }
@@ -188,9 +193,10 @@ pub enum Outcome {
     },
 }
 
-/// The HatchZip programs other than `except` running from `dir`, as names.
-pub fn busy(dir: &Path, except: &[u32]) -> Vec<String> {
-    platform::running_from(dir, except)
+/// The HatchZip programs other than `except` running from the install
+/// `program` (the app the helper starts again) belongs to, as names.
+pub fn busy(program: &Path, except: &[u32]) -> Vec<String> {
+    platform::running_from_install(program, except)
         .iter()
         .map(|p| {
             p.file_name().map_or_else(
@@ -201,12 +207,12 @@ pub fn busy(dir: &Path, except: &[u32]) -> Vec<String> {
         .collect()
 }
 
-/// Waits until nothing but `except` runs from `dir`, or `timeout` passes.
-/// Returns what was still running then, or nothing.
-pub fn wait_until_idle(dir: &Path, except: &[u32], timeout: Duration) -> Vec<String> {
+/// Waits until nothing but `except` runs from the install, or `timeout`
+/// passes. Returns what was still running then, or nothing.
+pub fn wait_until_idle(program: &Path, except: &[u32], timeout: Duration) -> Vec<String> {
     let start = Instant::now();
     loop {
-        let running = busy(dir, except);
+        let running = busy(program, except);
         if running.is_empty() || start.elapsed() >= timeout {
             return running;
         }
@@ -271,24 +277,24 @@ fn apply_inner(job: &Apply) -> (Outcome, bool) {
 }
 
 fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
-    let Some(dir) = job.relaunch.parent() else {
-        return failed(format!("{} is not in a folder", job.relaunch.display()));
-    };
+    let program = job.relaunch.as_path();
     let busy = |programs| Outcome::Busy {
         version: job.version.clone(),
         programs,
     };
-    let Some(sha256) = job.sha256.as_deref() else {
-        // A dmg: the app copied out of it is copied next to the old one and
-        // checked, then, once nothing runs from the old one, swapped in.
-        let prepared = match platform::prepare(job.kind, &job.file, &job.relaunch) {
-            Ok(prepared) => prepared,
-            Err(message) => return failed(message),
-        };
-        let mut still = wait_until_idle(dir, &[std::process::id()], job.busy_timeout);
+    if !job.kind.runs_installer() {
+        // A dmg's app or an AppImage: copied next to the old one and
+        // checked there, then, once nothing runs from the old one, put in
+        // its place in one rename.
+        let prepared =
+            match platform::prepare(job.kind, &job.file, &job.relaunch, job.sha256.as_deref()) {
+                Ok(prepared) => prepared,
+                Err(message) => return failed(message),
+            };
+        let mut still = wait_until_idle(program, &[std::process::id()], job.busy_timeout);
         if still.is_empty() {
             // Once more right before the swap, which is a single rename.
-            still = self::busy(dir, &[std::process::id()]);
+            still = self::busy(program, &[std::process::id()]);
         }
         if !still.is_empty() {
             platform::discard(&prepared);
@@ -301,8 +307,11 @@ fn installed(job: &Apply, failed: impl Fn(String) -> Outcome) -> Outcome {
             },
             Err(message) => failed(message),
         };
+    }
+    let Some(sha256) = job.sha256.as_deref() else {
+        return failed(format!("{} has no SHA-256 to check", job.file.display()));
     };
-    let still = wait_until_idle(dir, &[std::process::id()], job.busy_timeout);
+    let still = wait_until_idle(program, &[std::process::id()], job.busy_timeout);
     if !still.is_empty() {
         return busy(still);
     }
@@ -424,7 +433,10 @@ mod tests {
         assert_eq!(Kind::of_asset("HatchZip-x64.msi"), Some(Kind::Msi));
         assert_eq!(Kind::of_asset("HatchZip-x64-portable.zip"), None);
         assert_eq!(Kind::of_asset("HatchZip-aarch64.dmg"), Some(Kind::Dmg));
-        assert_eq!(Kind::of_asset("HatchZip-x86_64.AppImage"), None);
+        assert_eq!(
+            Kind::of_asset("HatchZip-x86_64.AppImage"),
+            Some(Kind::AppImage)
+        );
     }
 
     /// The whole second half with stand-ins: a copy of whoami.exe as the
@@ -518,7 +530,7 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(
-            super::busy(&app_dir, &[std::process::id(), open_app.id()]),
+            super::busy(&app, &[std::process::id(), open_app.id()]),
             Vec::<String>::new(),
             "the app was started again"
         );

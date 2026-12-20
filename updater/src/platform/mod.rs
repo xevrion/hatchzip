@@ -1,8 +1,8 @@
 //! What differs per system. Each system's file provides the same items:
 //! which downloads it installs, the checks before and after the download,
 //! putting the new version in place, and the process handling `apply`
-//! needs. Windows installs the setup and the MSI, macOS the dmg; the others
-//! install nothing yet, and the app opens the release page there.
+//! needs. Windows installs the setup and the MSI, macOS the dmg, Linux the
+//! AppImage.
 
 #[cfg(unix)]
 mod unix;
@@ -18,9 +18,9 @@ mod macos;
 pub use macos::*;
 
 #[cfg(all(unix, not(target_os = "macos")))]
-mod other;
+mod linux;
 #[cfg(all(unix, not(target_os = "macos")))]
-pub use other::*;
+pub use linux::*;
 
 /// A file's Authenticode signature, where the system has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -246,13 +246,10 @@ fn install(flags: &Flags) -> Result<Value, String> {
     let relaunch = flags.path("relaunch")?;
     let seen = flags.number("seen")?;
     platform::preflight(kind, &relaunch)?;
-    let dir = relaunch
-        .parent()
-        .ok_or_else(|| format!("{} is not in a folder", relaunch.display()))?;
 
     // Refused before anything is downloaded, and checked again before the
     // installer runs.
-    let busy = install::busy(dir, &[std::process::id(), app_pid]);
+    let busy = install::busy(&relaunch, &[std::process::id(), app_pid]);
     if !busy.is_empty() {
         return Ok(json!({"status": "busy", "programs": busy}));
     }
@@ -316,10 +313,15 @@ fn install(flags: &Flags) -> Result<Value, String> {
         .arg("--relaunch")
         .arg(&relaunch)
         .current_dir(&work)
+        // Not a program of the AppImage: it runs from the work folder.
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if kind.runs_installer() {
+    // A dmg's app is a folder, checked again by its code signature; the
+    // others are checked again by their hash.
+    if kind != Kind::Dmg {
         apply.args(["--sha256", &asset.sha256]);
     }
     platform::spawn_detached(&mut apply)
@@ -335,8 +337,9 @@ fn apply(flags: &Flags) -> Result<Value, String> {
         .filter(|&k| platform::supports(k))
         .ok_or_else(|| format!("{asset} is not something HatchZip can install here"))?;
     let sha256 = flags.text("sha256")?.map(str::to_owned);
-    // An installer is run as the file it was downloaded as, with its hash.
-    if kind.runs_installer()
+    // An installer or an AppImage is used as the file it was downloaded as,
+    // with its hash.
+    if kind != Kind::Dmg
         && (sha256.is_none() || file.file_name().and_then(|n| n.to_str()) != Some(asset.as_str()))
     {
         return Err(format!(

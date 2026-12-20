@@ -197,7 +197,12 @@ pub fn stage(_kind: Kind, dmg: &Path, work: &Path) -> Result<(PathBuf, String), 
 /// volumes) and checks the copy there: signature, and with a team built in
 /// Gatekeeper's verdict. Done before waiting for the app's programs to
 /// stop, so the swap follows the last check closely.
-pub fn prepare(_kind: Kind, staged: &Path, relaunch: &Path) -> Result<PathBuf, String> {
+pub fn prepare(
+    _kind: Kind,
+    staged: &Path,
+    relaunch: &Path,
+    _sha256: Option<&str>,
+) -> Result<PathBuf, String> {
     let bundle = bundle_of(relaunch)?;
     let parent = bundle
         .parent()
@@ -302,6 +307,15 @@ pub fn running_from(dir: &Path, except: &[u32]) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// The HatchZip programs running from the install `program` belongs to:
+/// everything in its folder.
+pub fn running_from_install(program: &Path, except: &[u32]) -> Vec<PathBuf> {
+    program
+        .parent()
+        .map(|dir| running_from(dir, except))
+        .unwrap_or_default()
 }
 
 /// ~/Library/Application Support/HatchZip/updater.
@@ -446,7 +460,7 @@ TeamIdentifier=ABCDE12345
         make_app(&installed, "0.2.0");
         let program = installed.join("Contents/MacOS/hatchzip-gui");
         super::preflight(crate::install::Kind::Dmg, &program).unwrap();
-        let prepared = super::prepare(crate::install::Kind::Dmg, &staged, &program).unwrap();
+        let prepared = super::prepare(crate::install::Kind::Dmg, &staged, &program, None).unwrap();
         assert_eq!(
             super::put_in_place(crate::install::Kind::Dmg, &prepared, &program).unwrap(),
             None

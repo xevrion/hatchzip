@@ -860,6 +860,13 @@ pub fn settings_window() -> Option<SettingsWindow> {
     })
 }
 
+/// What the helper starts again after installing, and replaces when the
+/// install is one file: the AppImage the app runs from, not the program
+/// inside its temporary mount; elsewhere the app's own program.
+fn relaunch_target() -> std::io::Result<PathBuf> {
+    platform::appimage().map_or_else(std::env::current_exe, Ok)
+}
+
 /// What the update window shows.
 enum UpdateShown {
     Offer(updater::Release),
@@ -867,10 +874,12 @@ enum UpdateShown {
 }
 
 /// The downloads the helper installs: the setup and the MSI on Windows,
-/// the dmg on macOS. Anything else (the portable zip, the AppImage for now)
-/// is opened in the browser instead.
+/// the dmg on macOS, the AppImage on Linux. Anything else (the portable
+/// zip) is opened in the browser instead.
 fn installs_here(asset: &str) -> bool {
-    asset.ends_with("-setup.exe") || asset.ends_with(".msi") || asset.ends_with(".dmg")
+    ["-setup.exe", ".msi", ".dmg", ".AppImage"]
+        .iter()
+        .any(|end| asset.ends_with(end))
 }
 
 /// Runs `f` with the app, for callbacks of windows the app owns, which
@@ -3566,7 +3575,7 @@ impl App {
             return;
         }
         let (Some((helper, inline)), Some(asset), Ok(relaunch)) =
-            (helper(), release.asset.clone(), std::env::current_exe())
+            (helper(), release.asset.clone(), relaunch_target())
         else {
             let _ = open::that_detached(platform::update_url());
             return;
