@@ -14,7 +14,7 @@ use std::process::Output;
 
 use tempfile::TempDir;
 
-use common::{assert_ok, hatchzip, hatchzip_input, manifest, sample};
+use common::{assert_ok, hatchzip, hatchzip_input, manifest, sample, seven_zip};
 
 /// The passwords the tests use, made when the tests run: each run gets a
 /// fresh random part, so none is written in the source, and a run never
@@ -216,16 +216,6 @@ fn files_of(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     walk(root, root, &mut out);
     out
-}
-
-/// 7-Zip's command, where it is installed.
-fn seven_zip() -> Option<&'static str> {
-    ["7zz", "7z"].into_iter().find(|c| {
-        std::process::Command::new(c)
-            .arg("i")
-            .output()
-            .is_ok_and(|o| o.status.success())
-    })
 }
 
 #[test]

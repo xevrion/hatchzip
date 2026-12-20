@@ -192,6 +192,8 @@ Examples:
 const PACK_EXAMPLES: &str = "\
 Examples:
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
+  hatchzip pack old-site --keep-source --format 7z
+                                       Pack old-site.7z with one block per non-empty file
   hatchzip pack old-site --keep-source --level 9 -o site.zip
                                        Pack it into site.zip, compressing as much as possible
   hatchzip pack old-site --remove-sources --check
@@ -572,11 +574,11 @@ pub enum Command {
         #[arg(long)]
         saved_passwords: bool,
     },
-    /// Pack a folder into a new ZIP archive (--keep-source or --remove-sources)
+    /// Pack a folder into a ZIP or 7z archive (--keep-source or --remove-sources)
     #[command(
         after_long_help = PACK_EXAMPLES,
         group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
-        long_about = "Pack a folder into a new ZIP archive. One of --keep-source and \
+        long_about = "Pack a folder into a new archive (ZIP by default). One of --keep-source and \
             --remove-sources is required.\n\n\
             With --keep-source the folder is kept unchanged, so free space is required for the \
             whole archive. With --remove-sources each file is removed from the folder once it \
@@ -584,7 +586,10 @@ pub enum Command {
             free space is required for the largest file, the archive's index and the journal. \
             Neither is a backup: one archive on the same disk as its files is one copy of \
             them, and with --remove-sources it is the only copy.\n\n\
-            Every file, folder and symbolic link inside the folder becomes an entry, with its \
+            With --format 7z, use --keep-source. Each non-empty file gets its own LZMA2 \
+            block so extraction can free its space as it goes. Empty files and folders are \
+            kept. Links, passwords, --store and --level require ZIP.\n\n\
+            In a ZIP every file, folder and symbolic link becomes an entry, with its \
             path relative to the folder, its modification time and its Unix permissions. Files \
             are compressed with deflate, or stored with --store; a file deflate would make \
             larger is stored. ZIP64 is used where a file, the archive or the number of entries \
@@ -632,8 +637,8 @@ pub enum Command {
             one of them, another drive mounted inside the folder, devices, pipes and sockets, \
             junctions and other reparse points, cloud placeholders, names that are not valid \
             Unicode, names with a backslash or a colon, names extraction would refuse on this \
-            system, and HatchZip's own progress files. A symbolic link is stored as a link, \
-            never followed; links whose targets are outside the folder are stored too and \
+            system, and HatchZip's own progress files. ZIP stores a symbolic link as a link, \
+            without following it. Links outside the folder are stored too and \
             listed. With --keep-source, hard links are packed as separate files.\n\n\
             --remove-sources also refuses, before anything is touched: an archive on another \
             drive than the folder, a folder on a network or FUSE file system, on FAT or exFAT, \
@@ -673,7 +678,10 @@ pub enum Command {
         /// the pack to stop
         #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
-        /// The archive to create [default: the folder's name plus .zip, next to it]
+        /// Archive format. 7z requires --keep-source and uses LZMA2
+        #[arg(long, default_value = "zip", value_parser = ["zip", "7z"])]
+        format: String,
+        /// The archive to create [default: the folder's name plus .zip or .7z, next to it]
         #[arg(short, long, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
@@ -696,9 +704,9 @@ pub enum Command {
         #[arg(short, long)]
         yes: bool,
         /// Disk space left free while packing with --remove-sources, and
-        /// while --restore extracts
-        #[arg(long, value_name = "SIZE", default_value = "2GB", value_parser = parse_size)]
-        keep_free: u64,
+        /// while --restore extracts [default: 2GB]
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        keep_free: Option<u64>,
         // `requires` alone lets these through with --keep-source: clap
         // counts a missing argument as fine when it conflicts with one
         // that is present, and --keep-source conflicts with

@@ -1,4 +1,4 @@
-//! Packing a folder into a new ZIP, the other half of the round trip.
+//! Packing a folder into a new ZIP or 7z archive, the other half of the round trip.
 //!
 //! [`plan`] and [`pack`] never remove or change anything in the source
 //! folder: they write a new archive next to it, and only under a temporary
@@ -10,14 +10,18 @@
 //! [`remove`] packs a folder there is no room to copy, removing each file
 //! once it is safely in the archive, with a journal and a resume.
 //!
-//! Everything either one writes is a ZIP HatchZip extracts in place: one
-//! entry per file, folder and link, sizes in the local headers, the central
-//! directory at the end. With a [`Password`], each file's data is encrypted
-//! as WinZip AES-256 (see `aes.rs`).
+//! ZIP is the default and the only format for [`remove`]. Each file,
+//! folder and link has its own entry, with sizes in the local headers
+//! and the central directory at the end. With a [`Password`], each file's
+//! data is encrypted as WinZip AES-256 (see `aes.rs`).
+//!
+//! Packing as 7z always keeps the source. Each non-empty file gets its
+//! own LZMA2 block so extraction can free it as it goes.
 
 mod aes;
 mod journal;
 pub mod remove;
+mod sevenz;
 mod writer;
 
 use std::fs;
@@ -34,6 +38,36 @@ pub use writer::{Method, Stopped};
 
 use crate::archive::Kind as ArchiveKind;
 use crate::{fsutil, platform};
+
+/// A pack that keeps its source can also write 7z. The ZIP methods used
+/// by a pack that removes its sources stay separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Zip(Method),
+    SevenZ,
+}
+
+impl From<Method> for Format {
+    fn from(method: Method) -> Self {
+        Self::Zip(method)
+    }
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Zip(_) => "zip",
+            Self::SevenZ => "7z",
+        }
+    }
+
+    fn signature(self) -> &'static [u8] {
+        match self {
+            Self::Zip(_) => b"PK\x03\x04",
+            Self::SevenZ => sevenz::SIGNATURE,
+        }
+    }
+}
 
 /// Added to the archive's name while it is written.
 pub const TEMP_SUFFIX: &str = ".hatchzip-pack-part";
@@ -119,9 +153,10 @@ pub struct Plan {
     /// Where the archive is written until it is complete.
     pub temp: PathBuf,
     /// A file left at [`Plan::temp`] by an earlier run that stopped: empty,
-    /// or starting as a ZIP does. [`pack`] removes it, unless a run is
+    /// or starting with the archive's signature. [`pack`] removes it, unless a run is
     /// still writing it.
     pub leftover: bool,
+    format: Format,
     entries: Vec<Entry>,
     pub files: u64,
     pub folders: u64,
@@ -130,8 +165,7 @@ pub struct Plan {
     pub bytes: u64,
     /// Links stored whose targets are outside the folder.
     pub outside: Vec<Outside>,
-    /// The most space the archive can take with this method: every file
-    /// stored or at deflate's worst, with every header and record.
+    /// The most space the archive can take with this format, including its index.
     pub needed: u64,
     /// Free space where the archive goes.
     pub available: u64,
@@ -150,7 +184,16 @@ impl Plan {
 /// Walks `source` and checks everything that can be checked before writing
 /// `archive`, with every file encrypted when `encrypted`. Nothing is
 /// written.
-pub fn plan(source: &Path, archive: &Path, method: Method, encrypted: bool) -> Result<Plan> {
+pub fn plan(
+    source: &Path,
+    archive: &Path,
+    format: impl Into<Format>,
+    encrypted: bool,
+) -> Result<Plan> {
+    let format = format.into();
+    if format == Format::SevenZ && encrypted {
+        bail!("7z packing does not support encryption. Use ZIP instead. Nothing was written");
+    }
     let source = fs::canonicalize(source)
         .with_context(|| format!("cannot open the folder {}", platform::shown_path(source)))?;
     let meta = fs::metadata(&source)
@@ -162,13 +205,13 @@ pub fn plan(source: &Path, archive: &Path, method: Method, encrypted: bool) -> R
         );
     }
     check_source(&source, &meta)?;
-    let archive = archive_path(archive, &source)?;
+    let archive = archive_path(archive, &source, format.extension())?;
     remove::refuse_if_packing(&archive)?;
     let mut temp = archive.as_os_str().to_owned();
     temp.push(TEMP_SUFFIX);
     let temp = PathBuf::from(temp);
     let leftover = match fs::symlink_metadata(&temp) {
-        Ok(m) if m.is_file() && left_by_another_pack(&temp)? => true,
+        Ok(m) if m.is_file() && left_by_another_pack(&temp, format)? => true,
         Ok(_) => bail!(not_ours(&temp)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(e) => {
@@ -189,36 +232,52 @@ pub fn plan(source: &Path, archive: &Path, method: Method, encrypted: bool) -> R
     walk.refuse("so nothing was written")?;
 
     let (mut files, mut folders, mut links, mut bytes) = (0, 0, 0, 0);
-    let mut needed = writer::END_RECORDS;
+    let mut needed = match format {
+        Format::Zip(_) => writer::END_RECORDS,
+        Format::SevenZ => sevenz::HEADER,
+    };
     for e in &walk.entries {
-        let name = e.name.len() as u64 + 1;
-        let data = match &e.kind {
+        let size = match &e.kind {
             Kind::Dir => {
                 folders += 1;
                 0
             }
             Kind::Link(t) => {
+                if format == Format::SevenZ {
+                    bail!(
+                        "{} is a symbolic link. Use ZIP to pack links. Nothing was written",
+                        e.name
+                    );
+                }
                 links += 1;
                 t.len() as u64
             }
             Kind::File(size) => {
-                let size = *size;
                 files += 1;
                 bytes += size;
-                let data = match method {
-                    Method::Store => size,
-                    Method::Deflate(level) => writer::deflate_bound(size, level),
-                };
-                if encrypted {
-                    // And the AES field in both headers.
-                    data + aes::OVERHEAD + 2 * aes::EXTRA
-                } else {
-                    data
-                }
+                *size
             }
         };
-        needed +=
-            writer::LOCAL_FIXED + writer::CENTRAL_FIXED + 2 * (name + writer::EXTRA_MAX) + data;
+        match format {
+            Format::SevenZ => needed += sevenz::bound(&e.name, size),
+            Format::Zip(method) => {
+                let name = e.name.len() as u64 + 1;
+                let mut data = size;
+                if matches!(e.kind, Kind::File(_)) {
+                    if let Method::Deflate(level) = method {
+                        data = writer::deflate_bound(size, level);
+                    }
+                    if encrypted {
+                        // And the AES field in both headers.
+                        data += aes::OVERHEAD + 2 * aes::EXTRA;
+                    }
+                }
+                needed += writer::LOCAL_FIXED
+                    + writer::CENTRAL_FIXED
+                    + 2 * (name + writer::EXTRA_MAX)
+                    + data;
+            }
+        }
     }
     let folder = archive.parent().unwrap_or(Path::new("."));
     Ok(Plan {
@@ -228,6 +287,7 @@ pub fn plan(source: &Path, archive: &Path, method: Method, encrypted: bool) -> R
         archive,
         temp,
         leftover,
+        format,
         entries: walk.entries,
         files,
         folders,
@@ -279,8 +339,8 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
 
 /// The archive's path with its folder canonical, refused when it is inside
 /// the folder being packed or already exists.
-fn archive_path(archive: &Path, source: &Path) -> Result<PathBuf> {
-    let archive = archive_place(archive, source)?;
+fn archive_path(archive: &Path, source: &Path, extension: &str) -> Result<PathBuf> {
+    let archive = archive_place(archive, source, extension)?;
     match fs::symlink_metadata(&archive) {
         Ok(_) => bail!(
             "{} already exists. pack never overwrites a file; choose another name or remove it. \
@@ -293,10 +353,10 @@ fn archive_path(archive: &Path, source: &Path) -> Result<PathBuf> {
 }
 
 /// The archive's path with its folder canonical, refused when it is inside
-/// the folder being packed or not named as a ZIP. An existing folder, or a
+/// the folder being packed or named for another format. An existing folder, or a
 /// path ending in a separator, means the archive goes inside it under the
 /// source folder's name.
-fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
+fn archive_place(archive: &Path, source: &Path, extension: &str) -> Result<PathBuf> {
     // Without its trailing separator, which makes a file's metadata fail as
     // "not a directory" instead of saying it is a file.
     let given: PathBuf = std::path::absolute(archive)
@@ -317,12 +377,13 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
                 );
             };
             let mut name = name.to_os_string();
-            name.push(".zip");
+            name.push(".");
+            name.push(extension);
             (name, given.as_path())
         }
         Ok(_) if ends_in_separator => bail!(
             "{} is a file, not a folder. Give a folder for the archive to go in, or a name \
-             ending in .zip. Nothing was written",
+             ending in .{extension}. Nothing was written",
             platform::shown_path(&given)
         ),
         Err(e) if ends_in_separator && e.kind() == io::ErrorKind::NotFound => {
@@ -354,13 +415,13 @@ fn archive_place(archive: &Path, source: &Path) -> Result<PathBuf> {
     let as_named = Path::new(&name);
     // A pack that removes its sources, started before names were checked,
     // has files only in that archive: it must still resume or restore.
-    if !as_named
+    let matches = as_named
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-        && !removing_into(&archive)
-    {
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension));
+    if !(matches || extension == "zip" && removing_into(&archive)) {
+        let what = if extension == "zip" { "a ZIP" } else { "a 7z" };
         bail!(
-            "pack writes a ZIP archive; name it {}.zip. Nothing was written",
+            "pack writes {what} archive; name it {}.{extension}. Nothing was written",
             as_named.file_stem().unwrap_or(&name).to_string_lossy()
         );
     }
@@ -802,16 +863,19 @@ fn knob(name: &str) -> Option<String> {
 /// the archive's size.
 pub fn pack(
     plan: &Plan,
-    method: Method,
+    format: impl Into<Format>,
     password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<u64> {
+    if format.into() != plan.format {
+        bail!("the archive format changed after planning. Nothing was written");
+    }
     if password.is_some() != plan.encrypted {
         bail!("the plan and the password disagree on whether to encrypt. Nothing was written");
     }
     if plan.leftover {
-        remove_leftover(&plan.temp)?;
+        remove_leftover(&plan.temp, plan.format)?;
     }
     // The lock is held from here until the archive has its name: a second
     // run on the same output finds this file locked and leaves it alone.
@@ -830,7 +894,7 @@ pub fn pack(
             return Err(e).with_context(|| format!("locking {}", platform::shown_path(&plan.temp)));
         }
     }
-    let (file, size) = match write(plan, file, method, password, stop, read) {
+    let (file, size) = match write(plan, file, password, stop, read) {
         Ok(written) => written,
         Err(e) => {
             let _ = fs::remove_file(&plan.temp);
@@ -867,21 +931,22 @@ pub fn pack(
 /// [`left_by_pack`] for a file no lock is held on yet. A run still writing
 /// it holds a lock, which Windows enforces on reads: such a file is pack's,
 /// and [`pack`] then says another run is writing it.
-fn left_by_another_pack(temp: &Path) -> Result<bool> {
+fn left_by_another_pack(temp: &Path, format: Format) -> Result<bool> {
     let f = platform::open_read_no_follow(temp)
         .with_context(|| format!("opening {}", platform::shown_path(temp)))?;
-    match left_by_pack(&f, temp) {
+    match left_by_pack(&f, temp, format) {
         Err(e) if e.downcast_ref().is_some_and(platform::is_locked) => Ok(true),
         r => r,
     }
 }
 
-/// Every file pack writes starts with a local header, unless the run
+/// Every file pack writes starts with its signature, unless the run
 /// stopped before the first one reached the disk. Read through `f`, from
 /// its start: a second handle can't read a file this process has locked
 /// on Windows.
-fn left_by_pack(mut f: &fs::File, temp: &Path) -> Result<bool> {
-    let mut start = [0u8; 4];
+fn left_by_pack(mut f: &fs::File, temp: &Path, format: Format) -> Result<bool> {
+    let mut buf = [0; 6];
+    let start = &mut buf[..format.signature().len()];
     let mut n = 0;
     while n < start.len() {
         match io::Read::read(&mut f, &mut start[n..]) {
@@ -893,7 +958,7 @@ fn left_by_pack(mut f: &fs::File, temp: &Path) -> Result<bool> {
             }
         }
     }
-    Ok(n == 0 || (n == 4 && start == *b"PK\x03\x04"))
+    Ok(n == 0 || (n == start.len() && start == format.signature()))
 }
 
 fn not_ours(temp: &Path) -> String {
@@ -906,7 +971,7 @@ fn not_ours(temp: &Path) -> String {
 
 /// A temporary archive a run that stopped left behind, removed unless a run
 /// still has it open.
-fn remove_leftover(temp: &Path) -> Result<()> {
+fn remove_leftover(temp: &Path, format: Format) -> Result<()> {
     // Held until the file is gone, so no run that starts writing in the
     // meantime has its file removed.
     let lock = match platform::open_existing_no_follow(temp) {
@@ -929,7 +994,7 @@ fn remove_leftover(temp: &Path) -> Result<()> {
         }
     }
     // It may have changed since the plan looked.
-    if !left_by_pack(&lock, temp)? {
+    if !left_by_pack(&lock, temp, format)? {
         bail!(not_ours(temp));
     }
     let removed = match fs::remove_file(temp) {
@@ -944,14 +1009,30 @@ fn remove_leftover(temp: &Path) -> Result<()> {
 fn write(
     plan: &Plan,
     file: fs::File,
-    method: Method,
     password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<(fs::File, u64)> {
+    let file = match plan.format {
+        Format::Zip(method) => write_zip(plan, file, method, password, stop, read)?,
+        Format::SevenZ => sevenz::write(plan, file, stop, read)?,
+    };
+    file.sync_all().context("flushing the archive to disk")?;
+    match plan.format {
+        Format::Zip(_) => verify(&file, plan)?,
+        Format::SevenZ => sevenz::verify(&file, plan, stop)
+            .context("the 7z archive written does not read back")?,
+    }
+    let size = file.metadata()?.len();
+    Ok((file, size))
+}
+
+fn write_entries(
+    plan: &Plan,
+    stop: &AtomicBool,
+    mut add: impl FnMut(&Entry) -> Result<()>,
+) -> Result<()> {
     let crash_after: Option<usize> = knob("HATCHZIP_PACK_CRASH_AFTER").and_then(|v| v.parse().ok());
-    let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
-    w.protect(password.cloned());
     for (i, e) in plan.entries.iter().enumerate() {
         if crash_after == Some(i) {
             std::process::abort();
@@ -959,12 +1040,28 @@ fn write(
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Stopped.into());
         }
+        add(e).with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
+    }
+    Ok(())
+}
+
+fn write_zip(
+    plan: &Plan,
+    file: fs::File,
+    method: Method,
+    password: Option<&Password>,
+    stop: &AtomicBool,
+    read: &mut dyn FnMut(u64),
+) -> Result<fs::File> {
+    let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
+    w.protect(password.cloned());
+    write_entries(plan, stop, |e| {
         let meta = Meta {
             name: &e.name,
             mode: e.mode,
             mtime: e.mtime,
         };
-        let done = match &e.kind {
+        match &e.kind {
             Kind::Dir => w.add_dir(&Meta {
                 name: &format!("{}/", e.name),
                 ..meta
@@ -976,14 +1073,10 @@ fn write(
                 let size = src.metadata()?.len();
                 w.add_file(&meta, &mut src, size, method, stop, read)
             }
-        };
-        done.with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
-    }
-    let file = w.finish().context("writing the archive's index")?;
-    file.sync_all().context("flushing the archive to disk")?;
-    verify(&file, plan)?;
-    let size = file.metadata()?.len();
-    Ok((file, size))
+        }?;
+        Ok(())
+    })?;
+    w.finish().context("writing the archive's index")
 }
 
 /// Reads the index back through the zip crate, a reader that is not this
@@ -1141,10 +1234,13 @@ mod tests {
         let out = root.join("out");
         fs::create_dir(&out).unwrap();
         let want = out.join("site.zip");
-        assert_eq!(archive_path(&out, &source).unwrap(), want);
-        assert_eq!(archive_path(&with_separator(&out), &source).unwrap(), want);
+        assert_eq!(archive_path(&out, &source, "zip").unwrap(), want);
+        assert_eq!(
+            archive_path(&with_separator(&out), &source, "zip").unwrap(),
+            want
+        );
         fs::write(&want, b"").unwrap();
-        let err = format!("{:#}", archive_path(&out, &source).unwrap_err());
+        let err = format!("{:#}", archive_path(&out, &source, "zip").unwrap_err());
         assert!(err.contains("already exists"), "{err}");
     }
 
@@ -1154,7 +1250,7 @@ mod tests {
         let missing = root.join("site2");
         let err = format!(
             "{:#}",
-            archive_path(&with_separator(&missing), &source).unwrap_err()
+            archive_path(&with_separator(&missing), &source, "zip").unwrap_err()
         );
         assert!(err.contains("does not exist. Create it first"), "{err}");
         assert!(!missing.exists());
@@ -1167,16 +1263,19 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         let err = format!(
             "{:#}",
-            archive_path(&with_separator(&file), &source).unwrap_err()
+            archive_path(&with_separator(&file), &source, "zip").unwrap_err()
         );
         assert!(err.contains("is a file, not a folder"), "{err}");
     }
 
     #[test]
-    fn only_zip_names_are_taken() {
+    fn zip_packing_requires_a_zip_name() {
         let (_tmp, root, source) = place();
         for (name, stem) in [("out.7z", "out"), ("out.tar.gz", "out.tar"), ("out", "out")] {
-            let err = format!("{:#}", archive_path(&root.join(name), &source).unwrap_err());
+            let err = format!(
+                "{:#}",
+                archive_path(&root.join(name), &source, "zip").unwrap_err()
+            );
             assert!(
                 err.contains(&format!("pack writes a ZIP archive; name it {stem}.zip")),
                 "{name}: {err}"
@@ -1185,7 +1284,7 @@ mod tests {
         }
         for name in ["out.zip", "OUT.ZIP", "out.Zip"] {
             assert_eq!(
-                archive_path(&root.join(name), &source).unwrap(),
+                archive_path(&root.join(name), &source, "zip").unwrap(),
                 root.join(name)
             );
         }
@@ -1204,7 +1303,7 @@ mod tests {
             let mut left = archive.as_os_str().to_owned();
             left.push(suffix);
             fs::write(PathBuf::from(left), b"left by an interrupted run").unwrap();
-            assert_eq!(archive_place(&archive, &source).unwrap(), archive);
+            assert_eq!(archive_place(&archive, &source, "zip").unwrap(), archive);
             let opts = remove::Options {
                 encrypt: false,
                 method: Method::Store,
@@ -1237,7 +1336,7 @@ mod tests {
         let (_tmp, root, source) = place();
         let err = format!(
             "{:#}",
-            archive_path(&root.join("nodir").join("x.zip"), &source).unwrap_err()
+            archive_path(&root.join("nodir").join("x.zip"), &source, "zip").unwrap_err()
         );
         assert!(err.contains("does not exist. Create it first"), "{err}");
         assert!(!err.contains("os error"), "{err}");
@@ -1247,7 +1346,7 @@ mod tests {
     #[test]
     fn the_source_folder_as_output_is_refused_as_inside_it() {
         let (_tmp, _root, source) = place();
-        let err = format!("{:#}", archive_path(&source, &source).unwrap_err());
+        let err = format!("{:#}", archive_path(&source, &source, "zip").unwrap_err());
         assert!(err.contains("inside the folder being packed"), "{err}");
     }
 

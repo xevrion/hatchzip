@@ -573,6 +573,7 @@ fn run(mut command: Command) -> Result<u8> {
         }
         Command::Pack {
             folder,
+            format,
             output,
             level,
             store,
@@ -607,6 +608,20 @@ fn run(mut command: Command) -> Result<u8> {
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
             // for extraction.
             let encrypt = encrypt || given(&secret);
+            if format == "7z" {
+                if !keep_source || yes || keep_free.is_some() {
+                    bail!(
+                        "7z packing requires --keep-source without removal options. Nothing was written"
+                    );
+                }
+                if encrypt || store || level.is_some() {
+                    bail!(
+                        "passwords, --encrypt, --store and --level require ZIP. Nothing was written"
+                    );
+                }
+                return pack_folder(&folder, output, pack::Format::SevenZ, check, false, secret);
+            }
+            let keep_free = keep_free.unwrap_or(2_000_000_000);
             if given(&secret) {
                 resolve(&mut secret)?;
             }
@@ -642,7 +657,7 @@ fn run(mut command: Command) -> Result<u8> {
                 };
                 pack_remove(&folder, output, &opts, check, yes, secret)
             } else {
-                pack_folder(&folder, output, method, check, encrypt, secret)
+                pack_folder(&folder, output, method.into(), check, encrypt, secret)
             }
         }
         Command::Passwords(action) => passwords(action),
@@ -1733,11 +1748,12 @@ fn skip_sha256_note(opts: &Options, storage: Option<&Storage>) {
     }
 }
 
-/// `old-site` packs into `old-site.zip`, next to it.
-fn default_pack_output(folder: &Path) -> PathBuf {
+/// Put the archive next to the folder, keeping any dots in its name.
+fn default_pack_output(folder: &Path, extension: &str) -> PathBuf {
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     let mut name = folder.file_name().unwrap_or_default().to_os_string();
-    name.push(".zip");
+    name.push(".");
+    name.push(extension);
     folder.with_file_name(name)
 }
 
@@ -1752,13 +1768,13 @@ fn count(n: u64, one: &str, many: &str) -> String {
 fn pack_folder(
     folder: &Path,
     output: Option<PathBuf>,
-    method: pack::Method,
+    format: pack::Format,
     check: bool,
     encrypt: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder));
-    let plan = pack::plan(folder, &archive, method, encrypt)?;
+    let archive = output.unwrap_or_else(|| default_pack_output(folder, format.extension()));
+    let plan = pack::plan(folder, &archive, format, encrypt)?;
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
         shown_path(&plan.source),
@@ -1771,9 +1787,12 @@ fn pack_folder(
         "  archive                      {}",
         shown_path(&plan.archive)
     );
-    match method {
-        pack::Method::Store => say!("  method                       stored"),
-        pack::Method::Deflate(level) => {
+    match format {
+        pack::Format::SevenZ => {
+            say!("  method                       LZMA2, one block per non-empty file")
+        }
+        pack::Format::Zip(pack::Method::Store) => say!("  method                       stored"),
+        pack::Format::Zip(pack::Method::Deflate(level)) => {
             say!("  method                       deflate, level {level}")
         }
     }
@@ -1831,7 +1850,7 @@ fn pack_folder(
     .context("installing Ctrl+C handler")?;
     let bar = progress_bar(plan.bytes, "Packing");
     let b = bar.clone();
-    let result = pack::pack(&plan, method, password.as_ref(), &STOP, &mut |n| b.inc(n));
+    let result = pack::pack(&plan, format, password.as_ref(), &STOP, &mut |n| b.inc(n));
     bar.finish_and_clear();
     let size = match result {
         Ok(size) => size,
@@ -1961,7 +1980,7 @@ fn pack_remove(
     yes: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder));
+    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip"));
     let plan = pack::remove::plan(folder, &archive, opts)?;
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
