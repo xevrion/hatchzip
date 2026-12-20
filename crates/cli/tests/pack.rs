@@ -1,4 +1,4 @@
-//! `hatchzip pack`: a folder into a ZIP that extracts back in place to the
+//! `hatchzip pack`: a folder into an archive that extracts back in place to the
 //! same tree, byte for byte, and refusals that write nothing.
 
 mod common;
@@ -71,6 +71,137 @@ fn stored_round_trip_is_byte_identical() {
 #[test]
 fn level_nine_round_trip_is_byte_identical() {
     round_trip(&["--level", "9"], &[]);
+}
+
+#[test]
+fn seven_z_writes_one_block_per_non_empty_file() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("site.v1");
+    fs::create_dir_all(src.join("nested/empty")).unwrap();
+    fs::write(src.join("empty.txt"), []).unwrap();
+    fs::write(src.join("nested/日本.txt"), b"compress me".repeat(2048)).unwrap();
+    fs::write(src.join("noise"), common::noise(170_000, 619)).unwrap();
+    let before = manifest(&src);
+    let archive = tmp.path().join("site.v1.7z");
+    let out = pack(&[s(&src), "--format", "7z", "--check"], &[]);
+    assert_ok(&out);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("LZMA2"));
+    assert!(!archive.exists());
+    assert_ok(&pack(&[s(&src), "--format", "7z"], &[]));
+    assert_eq!(manifest(&src), before);
+    let index =
+        sevenz_rust2::ArchiveReader::new(fs::File::open(&archive).unwrap(), Default::default())
+            .unwrap();
+    assert!(!index.archive().is_solid);
+    let blocks = &index.archive().blocks;
+    assert_eq!(
+        blocks.len(),
+        index
+            .archive()
+            .files
+            .iter()
+            .filter(|e| e.size() > 0)
+            .count()
+    );
+    for block in blocks {
+        assert_eq!(block.coders.len(), 1);
+        assert_eq!(
+            block.coders[0].encoder_method_id(),
+            sevenz_rust2::EncoderMethod::ID_LZMA2
+        );
+    }
+    drop(index);
+    if let Some(seven) = common::seven_zip() {
+        assert_ok(
+            &std::process::Command::new(seven)
+                .arg("t")
+                .arg(&archive)
+                .output()
+                .unwrap(),
+        );
+    }
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&archive, &back, &[]));
+    assert_eq!(manifest(&back), before);
+    assert!(!archive.exists());
+}
+
+#[test]
+fn seven_z_without_data_streams_round_trips() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("empty");
+    fs::create_dir_all(src.join("folder")).unwrap();
+    fs::write(src.join("zero"), []).unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    assert_ok(&pack(&[s(&src), "--format", "7z", "-o", s(&out)], &[]));
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&out.join("empty.7z"), &back, &[]));
+    assert_eq!(manifest(&back), manifest(&src));
+}
+
+#[test]
+fn seven_z_refuses_unsupported_options_before_reading_a_password_or_writing() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("file"), b"keep").unwrap();
+    for options in [
+        &["--level", "9"][..],
+        &["--store"],
+        &["--encrypt"],
+        &["--password", "test"],
+        &["--password-file", "missing"],
+        &["--password-stdin"],
+    ] {
+        let mut args = vec![s(&src), "--format", "7z"];
+        args.extend_from_slice(options);
+        assert_refused(tmp.path(), &args, &[], "require ZIP");
+    }
+    let before = listing(tmp.path());
+    for option in ["--remove-sources", "--finish", "--restore"] {
+        let out = hatchzip(&["pack", s(&src), "--format", "7z", option, "--yes"], &[]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--keep-source"));
+        assert_eq!(listing(tmp.path()), before);
+    }
+    let wrong = tmp.path().join("wrong.zip");
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "--format", "7z", "-o", s(&wrong)],
+        &[],
+        "wrong.7z",
+    );
+    for option in [&["--yes"][..], &["--keep-free", "0"]] {
+        let mut args = vec![s(&src), "--format", "7z"];
+        args.extend_from_slice(option);
+        assert_refused(tmp.path(), &args, &[], "removal options");
+    }
+}
+
+#[test]
+fn seven_z_retries_an_interrupted_pack_and_never_overwrites() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a"), b"first").unwrap();
+    fs::write(src.join("b"), b"second").unwrap();
+    let before = manifest(&src);
+    let archive = tmp.path().join("output.7z");
+    let temp = tmp.path().join("output.7z.hatchzip-pack-part");
+    let args = [s(&src), "--format", "7z", "-o", s(&archive)];
+    let crash = pack(&args, &[("HATCHZIP_PACK_CRASH_AFTER", "1")]);
+    assert!(common::aborted(&crash));
+    assert!(!archive.exists());
+    assert!(temp.is_file());
+    assert_eq!(manifest(&src), before);
+    assert_ok(&pack(&args, &[]));
+    assert!(!temp.exists());
+    assert_refused(tmp.path(), &args, &[], "already exists");
+    assert_ok(&extract(&archive, &tmp.path().join("back"), &[]));
+    assert_eq!(manifest(&tmp.path().join("back")), before);
+    fs::write(temp, b"some other file").unwrap();
+    assert_refused(tmp.path(), &args, &[], "already exists");
 }
 
 /// ZIP64 records and fields on every entry, forced by a debug knob, still
@@ -257,6 +388,12 @@ fn names_extraction_would_refuse_are_refused() {
 fn links_out_of_the_folder_are_stored_and_listed() {
     let tmp = TempDir::new().unwrap();
     let src = sample(tmp.path());
+    assert_refused(
+        tmp.path(),
+        &[s(&src), "--format", "7z"],
+        &[],
+        "symbolic link",
+    );
     let secret = tmp.path().join("secret.txt");
     fs::write(&secret, b"not in the folder").unwrap();
     std::os::unix::fs::symlink(&secret, src.join("absolute")).unwrap();

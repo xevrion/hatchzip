@@ -181,6 +181,16 @@ pub fn sample(root: &Path) -> PathBuf {
     src
 }
 
+/// 7-Zip's command, where it is installed.
+pub fn seven_zip() -> Option<&'static str> {
+    ["7zz", "7z"].into_iter().find(|c| {
+        std::process::Command::new(c)
+            .arg("i")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
 pub fn hatchzip(args: &[&str], env: &[(&str, &str)]) -> Output {
     command(args, env).output().unwrap()
 }
