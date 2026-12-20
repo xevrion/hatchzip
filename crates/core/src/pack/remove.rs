@@ -3241,7 +3241,7 @@ fn put_back(
                         );
                     }
                     // Its own part files, before the space is counted.
-                    session::clear_uncommitted(&job, &j.output)?;
+                    session::clear_uncommitted(&job, &j.output, None)?;
                     (job, j, false)
                 }
                 State::Fresh(mut job, out) => {

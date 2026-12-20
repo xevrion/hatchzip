@@ -2669,7 +2669,7 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
-        self.compare_with(out, rels, false)
+        self.compare_with(out, rels, false, None)
     }
 
     /// [`Self::compare_existing`] that also counts as the same a file whose
@@ -2677,12 +2677,13 @@ impl Job {
     /// than the entry's: what a power cut leaves of a file written and not
     /// yet flushed. Restore removes such a file as its run's own, and loses
     /// nothing the archive does not hold.
-    pub(crate) fn compare_written(
+    pub(crate) fn compare_written_stopping(
         &self,
         out: &Path,
         rels: &HashSet<PathBuf>,
+        stop: Option<&AtomicBool>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
-        self.compare_with(out, rels, true)
+        self.compare_with(out, rels, true, stop)
     }
 
     fn compare_with(
@@ -2690,11 +2691,14 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
         zeroed: bool,
+        stop: Option<&AtomicBool>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
         let mut sink = CompareSink {
             out,
             renamed: &self.renamed,
             rels,
+            pending: HashSet::new(),
+            stop,
             zeroed,
             same: HashMap::new(),
             starts: None,
@@ -2709,8 +2713,19 @@ impl Job {
             .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
         // From the lowest up, so the archive is read front to back.
         for unit in self.units.iter().rev() {
-            if unit.items.iter().any(|i| rels.contains(&i.path)) {
-                worker.extract(self.decodable(unit), &mut sink)?;
+            let pending: HashSet<PathBuf> = unit
+                .items
+                .iter()
+                .filter(|i| rels.contains(&i.path))
+                .map(|i| i.path.clone())
+                .collect();
+            if !pending.is_empty() {
+                sink.pending = pending;
+                match worker.extract(self.decodable(unit), &mut sink) {
+                    Ok(()) => {}
+                    Err(e) if e.downcast_ref::<AllCompared>().is_some() => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(sink.same)
@@ -6614,8 +6629,8 @@ impl Written {
         let from = self.from;
         if from == 0 {
             bail!(
-                "{what}. The archive still holds it, and nothing more was cut, so run the same \
-                 command again to extract it again{}",
+                "{what}. The archive still holds it, and nothing more was cut. If this \
+                 extraction wrote it, delete or move '{name}' and start the extraction again{}",
                 if_it_persists(checking.restorable)
             );
         }
@@ -6633,20 +6648,22 @@ impl Written {
         match start {
             Some(true) => bail!(
                 "{what}. It differs past byte {from}, which the archive still holds, and the \
-                 {from} bytes before that are as they were written. Nothing more was cut, so \
-                 run the same command again to extract that part again"
+                 {from} bytes before that are as they were written. Nothing more was cut. If \
+                 this extraction wrote it, delete or move '{name}' and start the extraction \
+                 again to extract that part again"
             ),
             Some(false) => bail!(
                 "{what}. The {from} bytes at its start differ as well, and the archive data \
                  behind them is already released, so they cannot be extracted again. Nothing \
-                 more was cut. Put the file back as it was at {}, then run the same command \
+                 more was cut. Put the file back as it was at {}, then start the extraction \
                  again",
                 at.display()
             ),
             None => bail!(
                 "{what}. The archive still holds everything past byte {from} of it, and the \
-                 {from} bytes before that were not compared. Nothing more was cut, so run the \
-                 same command again to extract the part past byte {from} again"
+                 {from} bytes before that were not compared. Nothing more was cut. If this \
+                 extraction wrote it, delete or move '{name}' and start the extraction again \
+                 to extract the part past byte {from} again"
             ),
         }
     }
@@ -7986,10 +8003,23 @@ pub(crate) struct Compared {
 
 /// Compares entries with what is at their paths; see
 /// [`Job::compare_existing`].
+#[derive(Debug)]
+struct AllCompared;
+
+impl std::fmt::Display for AllCompared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("all entries compared")
+    }
+}
+
+impl std::error::Error for AllCompared {}
+
 struct CompareSink<'a> {
     out: &'a Path,
     renamed: &'a Renames,
     rels: &'a HashSet<PathBuf>,
+    pending: HashSet<PathBuf>,
+    stop: Option<&'a AtomicBool>,
     /// See [`Job::compare_written`].
     zeroed: bool,
     same: HashMap<PathBuf, platform::Identity>,
@@ -8060,6 +8090,12 @@ fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 
 impl Sink for CompareSink<'_> {
     fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+        if self.stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        if self.pending.is_empty() {
+            return Err(AllCompared.into());
+        }
         let item = &*renamed_item(self.renamed, item);
         let what = || format!("reading '{}' from the archive", item.path.display());
         let path = self.out.join(&item.path);
@@ -8104,6 +8140,9 @@ impl Sink for CompareSink<'_> {
             _ => {
                 self.file(data, None).with_context(what)?;
             }
+        }
+        if self.pending.remove(&item.path) && self.pending.is_empty() {
+            return Err(AllCompared.into());
         }
         Ok(())
     }
@@ -10340,6 +10379,73 @@ mod gap_tests {
         let job = Job::resume(&saved, tail, true, None, Arc::new(Reads::default()))?;
         assert!(matches!(run_job(job, saved, &p1)?, Outcome::Finished(_)));
         assert_eq!(fs::read(out.join("big.bin"))?, data);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compare_tests {
+    use super::*;
+
+    fn gz_tar_with_tail() -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        {
+            let mut b = tar::Builder::new(&mut encoder);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(5);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, "first.txt", &b"hello"[..]).unwrap();
+
+            // Pseudo-random tail that stays large even after gzip compression.
+            let mut state = 0x1234_5678_9abc_def0u64;
+            let tail: Vec<u8> = (0..3 * 1024 * 1024)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state as u8
+                })
+                .collect();
+            let mut th = tar::Header::new_gnu();
+            th.set_size(tail.len() as u64);
+            th.set_mode(0o644);
+            th.set_cksum();
+            b.append_data(&mut th, "tail.bin", tail.as_slice()).unwrap();
+            b.finish().unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn compare_stops_after_requested_stream_entries_and_honors_cancel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("stream.tar.gz");
+        let bytes = gz_tar_with_tail();
+        fs::write(&archive, &bytes)?;
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("first.txt"), b"hello")?;
+
+        let reads = Arc::new(Reads::default());
+        let job = Job::open(&archive, false, None, reads.clone())?;
+        let before = reads.done.load(Ordering::Relaxed);
+        let rels = HashSet::from([PathBuf::from("first.txt")]);
+        let stop = AtomicBool::new(false);
+        let same = job.compare_written_stopping(&out, &rels, Some(&stop))?;
+        assert!(same.contains_key(Path::new("first.txt")));
+        let read_during_compare = reads.done.load(Ordering::Relaxed) - before;
+        assert!(
+            read_during_compare < bytes.len() as u64 / 2,
+            "compare read {read_during_compare} of {} bytes instead of stopping early",
+            bytes.len()
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let err = job
+            .compare_written_stopping(&out, &rels, Some(&stop))
+            .unwrap_err();
+        assert!(is_interrupt(&err), "{err:#}");
         Ok(())
     }
 }

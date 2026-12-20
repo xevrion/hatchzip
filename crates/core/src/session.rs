@@ -2258,14 +2258,19 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
 /// there if it is still the file `compared` describes.
-fn removed_if_same(out: &Path, rel: &Path, compared: &crate::platform::Identity) -> bool {
+fn removed_if_same(
+    out: &Path,
+    rel: &Path,
+    compared: &crate::platform::Identity,
+) -> std::io::Result<bool> {
     let name: Vec<_> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
     match crate::platform::remove_same(out, &name.join("/"), compared) {
-        Ok(removed) => removed,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(removed) => Ok(removed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
     }
 }
 
@@ -2348,7 +2353,7 @@ pub(crate) fn reconcile(
             continue;
         }
         let single = crate::platform::names(&path, &meta).is_ok_and(|n| n <= 1);
-        if remove_same && single && removed_if_same(&out, &rel, id) {
+        if remove_same && single && removed_if_same(&out, &rel, id).unwrap_or(false) {
             crate::engine::crash_point("reconcile-removed");
             continue;
         }
@@ -2631,8 +2636,12 @@ pub fn find_checksum_file(storage: &Storage) -> Option<crate::sha256::ChecksumFi
 
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
-pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, false, None).map(drop)
+pub fn clear_uncommitted(
+    job: &Job,
+    out: &Path,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<()> {
+    clear_output(job, out, false, None, stop).map(drop)
 }
 
 /// For a restore, what [`clear_uncommitted`] deletes, or for a kept run
@@ -2653,7 +2662,7 @@ pub(crate) fn clear_for_restore(
     out: &Path,
     discard: bool,
 ) -> Result<Left> {
-    clear_output(job, out, discard, Some(compare))
+    clear_output(job, out, discard, Some(compare), None)
 }
 
 /// The files at entries' own paths that [`clear_for_restore`] compares
@@ -2691,7 +2700,13 @@ pub(crate) struct Left {
     pub unchecked: Vec<PathBuf>,
 }
 
-fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> Result<Left> {
+fn clear_output(
+    job: &Job,
+    out: &Path,
+    discard: bool,
+    compare: Option<&Job>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Left> {
     check_no_links_on_the_way(job, out)?;
     let mut found = if discard {
         job.discarded_output(out)
@@ -2713,7 +2728,7 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
                 && crate::engine::empty_name_left(&path, &meta, item.size)
                 && let Ok(id) = crate::platform::meta_identity(&path, &meta)
             {
-                removed_if_same(out, &item.path, &id);
+                let _ = removed_if_same(out, &item.path, &id);
             }
         }
     }
@@ -2730,7 +2745,7 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
     }
     let checker = compare.unwrap_or(job);
     let (same, unchecked) = if compare.is_some() || !discard {
-        same_as_entries(checker, out, &named, true)
+        same_as_entries_stopping(checker, out, &named, true, stop)?
     } else {
         (HashMap::new(), Vec::new())
     };
@@ -2739,8 +2754,9 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
             if !same.contains_key(rel) && !unchecked.contains(rel) {
                 bail!(
                     "'{}' does not match what this extraction wrote there, so resuming would \
-                     delete it. Move it out of the way and run the command again. Nothing was \
-                     removed",
+                     delete it. Move it out of the way (or delete it if this extraction wrote it) \
+                     and start the extraction again, or use Restore to keep changed files. \
+                     Nothing was removed",
                     out.join(rel).display()
                 );
             }
@@ -2753,7 +2769,7 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
     if compare.is_some() {
         for rel in named {
             match same.get(&rel) {
-                Some(id) if removed_if_same(out, &rel, id) => {}
+                Some(id) if removed_if_same(out, &rel, id).unwrap_or(false) => {}
                 _ if unchecked.contains(&rel) => left.unchecked.push(rel),
                 _ => left.changed.push(rel),
             }
@@ -2763,11 +2779,14 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
     for rel in named {
         match same.get(&rel) {
             Some(id) => {
-                if !removed_if_same(out, &rel, id) {
+                let p = out.join(&rel);
+                if !removed_if_same(out, &rel, id)
+                    .with_context(|| format!("removing stale {}", p.display()))?
+                {
                     bail!(
-                        "'{}' changed before it could be removed. Move it out of the way and run \
-                         the command again",
-                        out.join(&rel).display()
+                        "'{}' changed before it could be removed. Move it out of the way (or \
+                         delete it if this extraction wrote it) and start the extraction again",
+                        p.display()
                     );
                 }
             }
@@ -2792,25 +2811,46 @@ pub(crate) fn same_as_entries(
     rels: &[PathBuf],
     zeroed: bool,
 ) -> (HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>) {
+    same_as_entries_stopping(job, out, rels, zeroed, None).unwrap_or_default()
+}
+
+fn same_as_entries_stopping(
+    job: &Job,
+    out: &Path,
+    rels: &[PathBuf],
+    zeroed: bool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>)> {
     let compare = |rels: &HashSet<PathBuf>| match zeroed {
-        true => job.compare_written(out, rels),
+        true => job.compare_written_stopping(out, rels, stop),
         false => job.compare_existing(out, rels),
     };
     if rels.is_empty() {
-        return (HashMap::new(), Vec::new());
+        return Ok((HashMap::new(), Vec::new()));
     }
-    if let Ok(same) = compare(&rels.iter().cloned().collect()) {
-        return (same, Vec::new());
+    let all: HashSet<PathBuf> = rels.iter().cloned().collect();
+    match compare(&all) {
+        Ok(same) => return Ok((same, Vec::new())),
+        Err(e) if crate::engine::is_interrupt(&e) => return Err(e),
+        Err(_) => {}
+    }
+    let mut matching_units = job
+        .units
+        .iter()
+        .filter(|u| u.items.iter().any(|i| all.contains(&i.path)));
+    if matching_units.next().is_some() && matching_units.next().is_none() {
+        return Ok((HashMap::new(), rels.to_vec()));
     }
     let mut same = HashMap::new();
     let mut unchecked = Vec::new();
     for rel in rels {
         match compare(&HashSet::from([rel.clone()])) {
             Ok(one) => same.extend(one),
+            Err(e) if crate::engine::is_interrupt(&e) => return Err(e),
             Err(_) => unchecked.push(rel.clone()),
         }
     }
-    (same, unchecked)
+    Ok((same, unchecked))
 }
 
 /// Refuses to delete `path` unless every name from `out` down to it is

@@ -629,7 +629,7 @@ fn extract(
             if skip_damaged {
                 session::skip_damaged(&mut job, &mut journal, &paths)?;
             }
-            session::clear_uncommitted(&job, &journal.output)?;
+            session::clear_uncommitted(&job, &journal.output, Some(&counters.stop))?;
             (job, journal)
         }
         State::Fresh(job, out) => {

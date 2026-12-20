@@ -1134,4 +1134,26 @@ fn shared_file_from_another_extraction_survives_resume() {
     assert_ok(&extract(&a2, &out2, &[]));
     assert_eq!(fs::read(out2.join("zzz.txt")).unwrap(), b"last");
     assert_eq!(fs::read(out2.join("shared.txt")).unwrap(), b"from-a");
+
+    // A power-cut-shaped file (short or zero-filled prefix) resumes without refusal.
+    let tmp3 = TempDir::new().unwrap();
+    let a3 = zip_of(
+        tmp3.path(),
+        "a.zip",
+        &[("shared.txt", b"from-a-full"), ("zzz.txt", b"last")],
+    );
+    let out3 = tmp3.path().join("out");
+    let crashed3 = extract(
+        &a3,
+        &out3,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed3.status.success(), "expected simulated crash");
+    fs::write(out3.join("shared.txt"), b"from\0\0").unwrap();
+    assert_ok(&extract(&a3, &out3, &[]));
+    assert_eq!(fs::read(out3.join("shared.txt")).unwrap(), b"from-a-full");
 }

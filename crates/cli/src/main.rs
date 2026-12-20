@@ -3707,7 +3707,7 @@ fn extract(
                      at one unless --skip-damaged is given again."
                 );
             }
-            session::clear_uncommitted(&job, &journal.output)?;
+            session::clear_uncommitted(&job, &journal.output, Some(&STOP))?;
             (job, journal)
         }
         State::Fresh(mut job, out) => {

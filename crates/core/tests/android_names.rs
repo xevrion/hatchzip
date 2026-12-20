@@ -400,7 +400,7 @@ fn child() {
             (job, journal.unwrap_or_else(|e| refused(e)))
         }
         State::Resume(job, journal) => {
-            session::clear_uncommitted(&job, &journal.output).unwrap();
+            session::clear_uncommitted(&job, &journal.output, None).unwrap();
             (job, journal)
         }
         State::Orphan(mut journal) => {
