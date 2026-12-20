@@ -3551,7 +3551,9 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
     wait_until("the names read as GBK", move || {
         let ui = w.unwrap();
         !ui.get_notice().is_empty()
-            || (ui.get_screen() == Screen::Opened && ui.get_names_index() == 2)
+            || (ui.get_screen() == Screen::Opened
+                && ui.get_names_index() == 2
+                && ui.get_plan().ready)
     });
     assert_eq!(ui.get_notice(), "", "the names could not be read as GBK");
     let gbk = encoding_rs::GBK
