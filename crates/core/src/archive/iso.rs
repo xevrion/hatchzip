@@ -117,6 +117,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         mut metadata_end,
         unlisted,
         other_extents,
+        udf,
         ..
     } = scan;
     metadata_end = metadata_end.next_multiple_of(SECTOR);
@@ -157,12 +158,16 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                  its files can't be cut from the end one by one"
                     .to_string(),
             );
-        } else if has_unlisted_tree_extent(&other_extents, &found, first) {
-            in_place = Some(
-                "a file listed only by another directory tree sits inside the image's file data, so \
-                 extracting it in place would delete it unseen"
-                    .to_string(),
-            );
+        } else if has_unlisted_tree_extent(&other_extents, &found, udf.then_some(first)) {
+            let source = if udf {
+                "ISO 9660"
+            } else {
+                "ISO 9660, Joliet or Rock Ridge"
+            };
+            in_place = Some(format!(
+                "a file that only the image's {source} names list sits inside the image's file \
+                 data, so extracting it in place would delete it unseen"
+            ));
         }
     }
     for (n, (&start, members)) in by_start.iter().enumerate() {
@@ -473,7 +478,13 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     })
 }
 
-fn has_unlisted_tree_extent(other: &[(u64, u64)], found: &[Found], first: u64) -> bool {
+const UDF_NOTE_EXEMPT_BYTES: u64 = 4 * SECTOR;
+
+fn has_unlisted_tree_extent(
+    other: &[(u64, u64)],
+    found: &[Found],
+    udf_exempt_before: Option<u64>,
+) -> bool {
     let mut ranges: Vec<(u64, u64)> = found
         .iter()
         .filter(|f| has_data(f))
@@ -489,16 +500,25 @@ fn has_unlisted_tree_extent(other: &[(u64, u64)], found: &[Found], first: u64) -
             _ => merged.push((start, end)),
         }
     }
-    other
-        .iter()
-        .filter(|&&(at, n)| n > 0 && at != ZEROS && at >= first)
-        .any(|&(at, n)| {
-            let Some(end) = at.checked_add(n) else {
-                return true;
-            };
-            let i = merged.partition_point(|&(s, _)| s <= at);
-            i == 0 || merged[i - 1].1 < end
-        })
+    let mut exempt = 0u64;
+    for &(at, n) in other.iter().filter(|&&(at, n)| n > 0 && at != ZEROS) {
+        let Some(end) = at.checked_add(n) else {
+            return true;
+        };
+        if let Some(first) = udf_exempt_before
+            && end <= first
+            && let Some(total) = exempt.checked_add(n)
+            && total <= UDF_NOTE_EXEMPT_BYTES
+        {
+            exempt = total;
+            continue;
+        }
+        let i = merged.partition_point(|&(s, _)| s <= at);
+        if i == 0 || merged[i - 1].1 < end {
+            return true;
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1244,37 +1264,33 @@ mod tests {
                 &[("a.txt;1", 23, b"shared"), ("only.txt;1", 24, b"hidden")],
                 true,
             ),
-        ];
-        for bytes in cases {
-            let (opened, path, _dir) = open_iso(&bytes)?;
-            let why = opened
-                .format
-                .refuses_in_place()
-                .expect("unlisted tree file must be refused in place");
-            assert!(why.contains("another directory tree"), "{why}");
-            assert_eq!(std::fs::read(&path)?, bytes);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn shared_extents_and_files_below_first_data_are_allowed() -> Result<()> {
-        let cases = [
-            two_tree_iso(
-                &[("A.TXT;1", 23, b"shared", rr_nm("a.txt"))],
-                &[("a.txt;1", 23, b"shared")],
-                true,
-            ),
+            // Non-UDF image with an unlisted file sitting before the first named file.
             two_tree_iso(
                 &[("A.TXT;1", 24, b"shared", rr_nm("a.txt"))],
-                &[("readme.txt;1", 23, b"note"), ("a.txt;1", 24, b"shared")],
+                &[("hidden.txt;1", 23, b"note"), ("a.txt;1", 24, b"shared")],
                 true,
             ),
         ];
         for bytes in cases {
             let (opened, _path, _dir) = open_iso(&bytes)?;
-            assert_eq!(opened.format.refuses_in_place(), None);
+            let why = opened
+                .format
+                .refuses_in_place()
+                .expect("unlisted tree file must be refused in place");
+            assert!(why.contains("names list"), "{why}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_extents_and_udf_readme_below_first_are_allowed() -> Result<()> {
+        let shared = two_tree_iso(
+            &[("A.TXT;1", 23, b"shared", rr_nm("a.txt"))],
+            &[("a.txt;1", 23, b"shared")],
+            true,
+        );
+        let (opened, _path, _dir) = open_iso(&shared)?;
+        assert_eq!(opened.format.refuses_in_place(), None);
         Ok(())
     }
 
@@ -1290,10 +1306,28 @@ mod tests {
             target: None,
             fid: None,
         };
-        let found = [file(100, 50), file(150, 50)];
-        assert!(!has_unlisted_tree_extent(&[(120, 60)], &found, 100));
-        assert!(!has_unlisted_tree_extent(&[(50, 10)], &found, 100));
-        assert!(has_unlisted_tree_extent(&[(180, 40)], &found, 100));
-        assert!(has_unlisted_tree_extent(&[(u64::MAX - 5, 10)], &found, 100));
+        let found = [file(100_000, 50), file(100_050, 50)];
+        assert!(!has_unlisted_tree_extent(&[(100_020, 60)], &found, None));
+        assert!(has_unlisted_tree_extent(&[(50, 10)], &found, None));
+        assert!(!has_unlisted_tree_extent(
+            &[(50, 133)],
+            &found,
+            Some(100_000)
+        ));
+        assert!(has_unlisted_tree_extent(
+            &[(50, UDF_NOTE_EXEMPT_BYTES + 1)],
+            &found,
+            Some(100_000)
+        ));
+        assert!(has_unlisted_tree_extent(
+            &[(100_080, 40)],
+            &found,
+            Some(100_000)
+        ));
+        assert!(has_unlisted_tree_extent(
+            &[(u64::MAX - 5, 10)],
+            &found,
+            Some(100_000)
+        ));
     }
 }

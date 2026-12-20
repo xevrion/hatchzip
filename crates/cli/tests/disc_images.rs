@@ -1597,3 +1597,67 @@ fn a_udf_partition_around_the_anchor_is_refused_in_place() {
     ));
     assert_eq!(files_in(&out), files);
 }
+
+#[test]
+fn a_file_only_in_joliet_is_refused_in_place() {
+    let sec = 2048usize;
+    let mut bytes = vec![0u8; 26 * sec];
+    let desc = |kind: u8, root: u32, joliet: bool| {
+        let mut s = vec![0u8; sec];
+        s[0] = kind;
+        s[1..6].copy_from_slice(b"CD001");
+        s[6] = 1;
+        if kind != 255 {
+            put(&mut s, 80, &both32(26));
+            if joliet {
+                s[88..91].copy_from_slice(b"%/E");
+            }
+            s[128..130].copy_from_slice(&le16(sec as u16));
+            s[130..132].copy_from_slice(&(sec as u16).to_be_bytes());
+            let r = record(root as usize, sec, 2, &[0], &[]);
+            put(&mut s, 156, &r);
+        }
+        s
+    };
+    put(&mut bytes, 16 * sec, &desc(1, 20, false));
+    put(&mut bytes, 17 * sec, &desc(2, 21, true));
+    put(&mut bytes, 18 * sec, &desc(255, 0, false));
+
+    let dot_su = [b'S', b'P', 7, 1, 0xBE, 0xEF, 0];
+    let mut nm = vec![b'N', b'M', 10, 1, 0];
+    nm.extend_from_slice(b"a.txt");
+    let mut pd = record(20, sec, 2, &[0], &dot_su);
+    pd.extend(record(20, sec, 2, &[1], &[]));
+    pd.extend(record(24, 6, 0, b"A.TXT;1", &nm));
+    put(&mut bytes, 20 * sec, &pd);
+    put(&mut bytes, 24 * sec, b"shared");
+
+    let mut jd = record(21, sec, 2, &[0], &[]);
+    jd.extend(record(21, sec, 2, &[1], &[]));
+    for (name, sector, data) in [
+        ("hidden.txt;1", 23usize, &b"note"[..]),
+        ("a.txt;1", 24, b"shared"),
+    ] {
+        let enc: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        jd.extend(record(sector, data.len(), 0, &enc, &[]));
+        put(&mut bytes, sector * sec, data);
+    }
+    put(&mut bytes, 21 * sec, &jd);
+
+    let tmp = TempDir::new().unwrap();
+    let archive = write(tmp.path(), "two-tree.iso", &bytes);
+    let out = tmp.path().join("out");
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "extracted in place");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("names list"), "{stderr}");
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+        &[],
+    ));
+    assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"shared");
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+}
