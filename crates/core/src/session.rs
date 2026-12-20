@@ -2718,7 +2718,7 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
         }
     }
     let mut named = Vec::new();
-    if compare.is_some() {
+    if compare.is_some() || !discard {
         let entries = file_entries(job);
         found.retain(|(p, _)| match p.strip_prefix(out) {
             Ok(rel) if entries.contains(rel) => {
@@ -2728,19 +2728,53 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
             _ => true,
         });
     }
+    let checker = compare.unwrap_or(job);
+    let (same, unchecked) = if compare.is_some() || !discard {
+        same_as_entries(checker, out, &named, true)
+    } else {
+        (HashMap::new(), Vec::new())
+    };
+    if compare.is_none() && !discard {
+        for rel in &named {
+            if !same.contains_key(rel) && !unchecked.contains(rel) {
+                bail!(
+                    "'{}' does not match what this extraction wrote there, so resuming would \
+                     delete it. Move it out of the way and run the command again. Nothing was \
+                     removed",
+                    out.join(rel).display()
+                );
+            }
+        }
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
     let mut left = Left::default();
-    let Some(compare) = compare else {
+    if compare.is_some() {
+        for rel in named {
+            match same.get(&rel) {
+                Some(id) if removed_if_same(out, &rel, id) => {}
+                _ if unchecked.contains(&rel) => left.unchecked.push(rel),
+                _ => left.changed.push(rel),
+            }
+        }
         return Ok(left);
-    };
-    let (same, unchecked) = same_as_entries(compare, out, &named, true);
+    }
     for rel in named {
         match same.get(&rel) {
-            Some(id) if removed_if_same(out, &rel, id) => {}
-            _ if unchecked.contains(&rel) => left.unchecked.push(rel),
-            _ => left.changed.push(rel),
+            Some(id) => {
+                if !removed_if_same(out, &rel, id) {
+                    bail!(
+                        "'{}' changed before it could be removed. Move it out of the way and run \
+                         the command again",
+                        out.join(&rel).display()
+                    );
+                }
+            }
+            None => {
+                let p = out.join(&rel);
+                fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
+            }
         }
     }
     Ok(left)

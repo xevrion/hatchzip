@@ -332,6 +332,14 @@ fn a_file_changed_before_its_bytes_are_cut_stops_the_run_and_is_extracted_again(
                     assert_eq!(left.len(), original.len(), "{what}: the archive was cut");
                 }
 
+                if knob == "HATCHZIP_REPLACE_AFTER_EXTRACT" {
+                    let refused = extract(&archive, &out, &[]);
+                    assert!(!refused.status.success(), "{what}: should refuse on resume");
+                    let err = String::from_utf8_lossy(&refused.stderr).replace('\\', "/");
+                    assert!(err.contains(name), "{what}: {err}");
+                    assert!(err.contains("does not match"), "{what}: {err}");
+                    fs::remove_file(out.join(name)).unwrap();
+                }
                 assert_ok(&extract(&archive, &out, &[]));
                 assert_tree(&out, &files);
                 assert_consumed(&archive);
@@ -1051,4 +1059,79 @@ fn joined_tar_refuses_in_place_and_extracts_first_part_with_keep_archive() {
     assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"two");
     assert!(!out.join("c.txt").exists());
     assert_unchanged(&before);
+}
+
+#[test]
+fn shared_file_from_another_extraction_survives_resume() {
+    let zip_of = |dir: &Path, name: &str, entries: &[(&str, &[u8])]| {
+        let path = dir.join(name);
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for &(entry, bytes) in entries {
+            w.start_file(entry, opts).unwrap();
+            w.write_all(bytes).unwrap();
+        }
+        w.finish().unwrap();
+        path
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let a = zip_of(
+        tmp.path(),
+        "a.zip",
+        &[("shared.txt", b"from-a"), ("zzz.txt", b"last")],
+    );
+    let b = zip_of(tmp.path(), "b.zip", &[("shared.txt", b"from-b")]);
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &a,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    assert!(
+        !out.join("shared.txt").exists(),
+        "shared.txt should still be uncommitted"
+    );
+    assert_ok(&extract(&b, &out, &[]));
+    assert_eq!(fs::read(out.join("shared.txt")).unwrap(), b"from-b");
+
+    let refused = extract(&a, &out, &[]);
+    assert!(!refused.status.success(), "must refuse to delete B's file");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("shared.txt"), "{stderr}");
+    assert_eq!(fs::read(out.join("shared.txt")).unwrap(), b"from-b");
+
+    fs::rename(out.join("shared.txt"), tmp.path().join("kept-b.txt")).unwrap();
+    assert_ok(&extract(&a, &out, &[]));
+    assert_eq!(fs::read(out.join("shared.txt")).unwrap(), b"from-a");
+    assert_eq!(fs::read(tmp.path().join("kept-b.txt")).unwrap(), b"from-b");
+
+    // A crashed run's own extracted file matches its entry and resumes cleanly.
+    let tmp2 = TempDir::new().unwrap();
+    let a2 = zip_of(
+        tmp2.path(),
+        "a.zip",
+        &[("shared.txt", b"from-a"), ("zzz.txt", b"last")],
+    );
+    let out2 = tmp2.path().join("out");
+    let crashed2 = extract(
+        &a2,
+        &out2,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed2.status.success(), "expected simulated crash");
+    assert_ok(&extract(&a2, &out2, &[]));
+    assert_eq!(fs::read(out2.join("zzz.txt")).unwrap(), b"last");
+    assert_eq!(fs::read(out2.join("shared.txt")).unwrap(), b"from-a");
 }
