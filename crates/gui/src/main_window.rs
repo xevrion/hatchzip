@@ -1445,7 +1445,7 @@ impl App {
             ui.set_names_index(names_index(self.names.get()));
             return;
         }
-        if self.names.get().or(self.shown_names.get()) == Some(names) {
+        if self.names.get() == Some(names) {
             return;
         }
         self.names.set(Some(names));
