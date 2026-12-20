@@ -320,6 +320,22 @@ mod tests {
         assert!(super::preflight(Kind::AppImage, &gui).is_err());
     }
 
+    /// Starts a program this test just copied. While another test thread
+    /// forks, the child holds the copy's write handle until its exec, and
+    /// Linux refuses to run a file open for writing (ETXTBSY); it passes
+    /// in a moment.
+    fn spawn_copy(command: &mut Command) -> std::process::Child {
+        for _ in 0..50 {
+            match command.spawn() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result.unwrap(),
+            }
+        }
+        panic!("the copied program stayed busy");
+    }
+
     #[test]
     fn what_counts_as_running_from_the_mount() {
         let target = Path::new("/home/a/Applications/HatchZip.AppImage");
@@ -373,7 +389,7 @@ mod tests {
             if vars {
                 c.env("APPIMAGE", &appimage).env("APPDIR", &mount);
             }
-            c.spawn().unwrap()
+            spawn_copy(&mut c)
         };
         let mut daemon = spawn(&appimage, false);
         let mut browser = spawn(&elsewhere, true);

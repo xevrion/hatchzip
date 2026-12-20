@@ -75,9 +75,11 @@ mod tests {
     fn a_detached_program_gets_only_its_standard_streams() {
         let tmp = tempfile::tempdir().unwrap();
         let file = std::fs::File::create(tmp.path().join("held")).unwrap();
-        // dup gives a copy without close-on-exec, as a runtime's pipe has.
-        let fd = unsafe { libc::dup(std::os::fd::AsRawFd::as_raw_fd(&file)) };
-        assert!(fd > 2);
+        // A copy without close-on-exec, as a runtime's pipe has, at a number
+        // well above any the shell or ls open for themselves (a runtime's
+        // is 1023), so a number they reuse can't be mistaken for it.
+        let fd = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&file), libc::F_DUPFD, 200) };
+        assert!(fd >= 200);
         let open_in_child = |detached: bool, name: &str| {
             let out = tmp.path().join(name);
             let mut command = std::process::Command::new("/bin/sh");
