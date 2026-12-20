@@ -1675,7 +1675,7 @@ impl Job {
         if self.gaps() != self.batch_gaps {
             bail!(
                 "part of the archive could not be read (was a volume moved or unplugged?). \
-                 Put it back and run the command again. Nothing was cut"
+                 Put it back and extract it again. The archive was not cut any further"
             );
         }
         Ok(())
