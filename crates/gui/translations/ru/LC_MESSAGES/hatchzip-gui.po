@@ -921,6 +921,12 @@ msgstr[0] "{} в {} файле"
 msgstr[1] "{} в {} файлах"
 msgstr[2] "{} в {} файлах"
 
+msgid "{} file could not be added to the archive."
+msgid_plural "{} files could not be added to the archive."
+msgstr[0] "Не удалось добавить в архив {} файл."
+msgstr[1] "Не удалось добавить в архив {} файла."
+msgstr[2] "Не удалось добавить в архив {} файлов."
+
 msgid "{} file is still in the folder."
 msgid_plural "{} files are still in the folder."
 msgstr[0] "{} файл всё ещё в папке."

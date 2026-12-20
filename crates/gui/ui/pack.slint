@@ -1,7 +1,7 @@
 // Packing a folder into a ZIP: the screen the main window shows for a
 // folder, and the prompt that stands between the person and a pack that
 // removes the folder's files.
-import { Button, CheckBox, LineEdit, Spinner, Palette } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, Spinner, Palette, ScrollView } from "std-widgets.slint";
 import { Theme, Line, VLine, Meter, PathLine, FolderIcon } from "theme.slint";
 import { PlanView, SpaceVerdict } from "parts.slint";
 
@@ -52,9 +52,10 @@ export struct PackView {
     message: string,
     // A failed or paused pack left its journal, so it can go on.
     resumable: bool,
-    // Packed but still in the folder, after a pack that removes its files.
+    // Files left in the folder in remove mode, or omitted from the ZIP in keep mode.
     left: int,
     left-text: string,
+    skipped-names: string,
     // Files that had changed after they were packed, so both copies are in
     // the folder after putting them back.
     both: int,
@@ -409,6 +410,17 @@ export component PackScreen inherits VerticalLayout {
                     text: root.pack.left-text;
                     wrap: word-wrap;
                     color: Theme.muted;
+                }
+                if root.pack.skipped-names != "": ScrollView {
+                    height: min(skipped-lines.preferred-height, 110px);
+                    content-height: skipped-lines.preferred-height;
+                    skipped-lines := Text {
+                        horizontal-alignment: Theme.text-lead;
+                        width: parent.width - 14px;
+                        text: root.pack.skipped-names;
+                        wrap: word-wrap;
+                        font-size: Theme.small-size;
+                    }
                 }
                 if root.pack.phase == PackPhase.restored && root.pack.both > 0: Text {
                     horizontal-alignment: Theme.text-lead;

@@ -75,7 +75,7 @@ fn keep_source_reports_skipped_files_after_pack() {
     );
     let warning = String::from_utf8_lossy(&out.stderr);
     assert!(
-        warning.contains("were not packed and are still in the folder"),
+        warning.contains("1 file was not packed and is still in the folder"),
         "{out:?}"
     );
     assert!(

@@ -901,6 +901,11 @@ msgid_plural "{} in {} files"
 msgstr[0] "{} en {} fichero"
 msgstr[1] "{} en {} ficheros"
 
+msgid "{} file could not be added to the archive."
+msgid_plural "{} files could not be added to the archive."
+msgstr[0] "No se pudo añadir {} fichero al archivo."
+msgstr[1] "No se pudieron añadir {} ficheros al archivo."
+
 msgid "{} file is still in the folder."
 msgid_plural "{} files are still in the folder."
 msgstr[0] "{} fichero sigue en la carpeta."

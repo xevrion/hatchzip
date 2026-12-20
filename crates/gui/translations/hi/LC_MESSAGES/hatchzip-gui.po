@@ -901,6 +901,11 @@ msgid_plural "{} in {} files"
 msgstr[0] "{1} फ़ाइल में {0}"
 msgstr[1] "{1} फ़ाइलों में {0}"
 
+msgid "{} file could not be added to the archive."
+msgid_plural "{} files could not be added to the archive."
+msgstr[0] "{} फ़ाइल को आर्काइव में नहीं जोड़ा जा सका।"
+msgstr[1] "{} फ़ाइलों को आर्काइव में नहीं जोड़ा जा सका।"
+
 msgid "{} file is still in the folder."
 msgid_plural "{} files are still in the folder."
 msgstr[0] "{} फ़ाइल अभी भी फ़ोल्डर में है।"

@@ -609,6 +609,8 @@ In the desktop app, **File**, **Pack a folder…** opens a pack screen that show
 
 Every file, folder (empty ones included) and symbolic link inside the folder becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. Before the archive gets its name, it is read back with the reader extraction uses, and every entry must come back at the path it was packed from, so HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
 
+With `--keep-source`, a file that changes while it is packed or cannot be read is left out of the ZIP. HatchZip packs the rest, lists the skipped files at the end and exits with status 1.
+
 The archive is written as `old-site.zip.hatchzip-pack-part`, locked, flushed to disk, its index read back, and only then renamed to `old-site.zip` with a rename that never replaces a file, so an interrupted run or a crash never leaves a partial archive under the name given. The next run removes the leftover file, if it is empty or starts as a ZIP does and no other run holds it; any other file at that name is left alone and the run refused. An existing file is never overwritten. `Ctrl+C` stops the run and removes the partial archive.
 
 Refused before anything is written:

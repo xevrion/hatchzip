@@ -881,6 +881,10 @@ msgid "{} in {} file"
 msgid_plural "{} in {} files"
 msgstr[0] "{1} 个文件，共 {0}"
 
+msgid "{} file could not be added to the archive."
+msgid_plural "{} files could not be added to the archive."
+msgstr[0] "有 {} 个文件未能添加到压缩包中。"
+
 msgid "{} file is still in the folder."
 msgid_plural "{} files are still in the folder."
 msgstr[0] "仍有 {} 个文件在文件夹中。"

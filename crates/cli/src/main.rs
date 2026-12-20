@@ -1864,7 +1864,12 @@ fn pack_folder(
         shown_path(&plan.archive),
         human(size),
     );
-    list_files("were not packed and are still in the folder", &report.left);
+    let heading = if report.left.len() == 1 {
+        "was not packed and is still in the folder"
+    } else {
+        "were not packed and are still in the folder"
+    };
+    list_files(heading, &report.left);
     Ok(if report.left.is_empty() {
         0
     } else {
