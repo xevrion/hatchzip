@@ -103,7 +103,7 @@ pub fn prepare(
     // The installed file's permissions, which the person may have set; at
     // least executable.
     let mode = fs::metadata(relaunch)
-        .map(|m| m.permissions().mode() & 0o7777)
+        .map(|m| m.permissions().mode() & 0o777)
         .unwrap_or(0o755)
         | 0o100;
     let checked = copy_executable(staged, &incoming, mode).and_then(|()| {
@@ -228,6 +228,8 @@ fn from_mount_of(target: &Path, exe: &Path, env: &[u8]) -> bool {
         return false;
     };
     let appimage = appimage.canonicalize().unwrap_or(appimage);
+    // The kernel reports the program's resolved path.
+    let appdir = appdir.canonicalize().unwrap_or(appdir);
     appimage == target && appdir.is_absolute() && exe.starts_with(&appdir)
 }
 
@@ -390,8 +392,8 @@ mod tests {
 
     /// With a real AppImage made with the release's runtime, which CI builds
     /// and names in HATCHZIP_TEST_APPIMAGE: its AppRun runs `sleep`. In
-    /// FUSE mode the runtime's mount process must not count, and the app
-    /// must, until it ends.
+    /// FUSE mode, the only one CI runs, the original process becomes the
+    /// app and the runtime's mount process must not count.
     #[test]
     #[ignore = "needs an AppImage built with the release runtime; CI provides one"]
     fn a_real_appimage() {

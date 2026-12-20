@@ -449,12 +449,15 @@ jobs:
       - run: cargo test --manifest-path updater/Cargo.toml --locked
       # A real AppImage made with the runtime the release pins
       # (packaging/linux/build-appimage.sh), its AppRun running sleep, to
-      # check which processes count as running from it. FUSE mode is what
-      # people get; without /dev/fuse the runtime extracts instead, which
-      # the log says.
+      # check which processes count as running from it, in FUSE mode, which
+      # is what people get. A runner without FUSE fails the step rather than
+      # test another mode.
       - if: runner.os == 'Linux'
         name: updater against a real AppImage
         run: |
+          # Without the Microsoft package source, as above.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends squashfs-tools fuse3
           url=$(sed -n 's/^RUNTIME_URL=//p' packaging/linux/build-appimage.sh)
           sha=$(sed -n 's/^RUNTIME_SHA256=//p' packaging/linux/build-appimage.sh)
@@ -468,11 +471,9 @@ jobs:
           mksquashfs "$dir/AppDir" "$dir/app.squashfs" -root-owned -noappend -quiet
           cat "$dir/runtime" "$dir/app.squashfs" > "$dir/Test.AppImage"
           chmod +x "$dir/Test.AppImage"
-          if timeout 20 "$dir/Test.AppImage" 0; then
-            echo "the runtime mounts with FUSE"
-          else
-            echo "::warning::FUSE is not available on this runner; testing the runtime's extract-and-run mode"
-            export APPIMAGE_EXTRACT_AND_RUN=1
+          if ! timeout 20 "$dir/Test.AppImage" 0; then
+            echo "::error::the AppImage runtime could not mount with FUSE on this runner"
+            exit 1
           fi
           HATCHZIP_TEST_APPIMAGE="$dir/Test.AppImage" \
             cargo test --manifest-path updater/Cargo.toml --locked --lib a_real_appimage -- --ignored --nocapture

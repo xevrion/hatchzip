@@ -31,9 +31,11 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
 /// closing ends it, and with nothing open but its standard streams: a
 /// descriptor the app inherited without close-on-exec, such as an AppImage
 /// runtime's, would otherwise keep what it belongs to alive as long as
-/// `apply` runs.
+/// `apply` runs. They are marked close-on-exec rather than closed, so the
+/// pipe std reports a failed exec through stays open until the exec, and a
+/// program that can't start is an error here, not a silent exit.
 pub fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Child> {
-    // SAFETY: sysconf before the fork; after it, only close, which is
+    // SAFETY: sysconf before the fork; after it, only fcntl, which is
     // async-signal-safe, on numbers this process may not even have open.
     let max = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
     let max = libc::c_int::try_from(max)
@@ -42,7 +44,10 @@ pub fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Ch
     unsafe {
         command.pre_exec(move || {
             for fd in 3..max {
-                libc::close(fd);
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
             }
             Ok(())
         });
@@ -96,5 +101,18 @@ mod tests {
         unsafe { libc::close(fd) };
         assert!(plain.contains(&fd), "the test's descriptor: {plain:?}");
         assert!(!detached.contains(&fd), "{detached:?}");
+    }
+
+    /// A program that can't be started is an error, as with a plain start:
+    /// missing, or not executable (a temporary folder mounted noexec looks
+    /// the same to exec).
+    #[test]
+    fn a_program_that_cannot_start_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing");
+        assert!(super::spawn_detached(&mut std::process::Command::new(&missing)).is_err());
+        let plain_file = tmp.path().join("not-a-program");
+        std::fs::write(&plain_file, b"#!/bin/sh\nexit 0\n").unwrap();
+        assert!(super::spawn_detached(&mut std::process::Command::new(&plain_file)).is_err());
     }
 }
