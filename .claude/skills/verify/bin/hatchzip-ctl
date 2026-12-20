@@ -13,6 +13,7 @@ JSON object on stdout and takes --help. Progress goes to stderr.
 import argparse
 import datetime
 import filecmp
+import getpass
 import hashlib
 import json
 import os
@@ -59,7 +60,8 @@ def scratch_root() -> Path:
     env = os.environ.get("HATCHZIP_VERIFY_SCRATCH")
     if env:
         return Path(env).resolve()
-    return Path(tempfile.gettempdir()) / f"hatchzip-verify-{os.getuid()}"
+    user = getpass.getuser() if os.name == "nt" else os.getuid()
+    return Path(tempfile.gettempdir()) / f"hatchzip-verify-{user}"
 
 
 def target_dir() -> Path:
@@ -67,14 +69,22 @@ def target_dir() -> Path:
     return Path(env).resolve() if env else scratch_root() / "target"
 
 
+def debug_dir() -> Path:
+    # With an explicit target, Cargo puts even native builds under the triple.
+    target = os.environ.get("CARGO_BUILD_TARGET", "")
+    if target.endswith(".json"):
+        target = Path(target).stem
+    return target_dir() / target / "debug"
+
+
 def binary() -> Path:
-    return target_dir() / "debug" / "hatchzip"
+    return debug_dir() / ("hatchzip.exe" if os.name == "nt" else "hatchzip")
 
 
 def gui_driver(example: str = "pack_drive") -> Path:
     """crates/gui/examples/<example>.rs: the main window on Slint's testing backend."""
     name = f"{example}.exe" if os.name == "nt" else example
-    return target_dir() / "debug" / "examples" / name
+    return debug_dir() / "examples" / name
 
 
 # Every headless driver `launch --gui` builds, by the feature it serves.
@@ -88,7 +98,7 @@ GUI_DRIVERS = {
 def held_driver() -> Path:
     """crates/core/examples/held_drive.rs: extracts an archive it holds open after renaming it away."""
     name = "held_drive.exe" if os.name == "nt" else "held_drive"
-    return target_dir() / "debug" / "examples" / name
+    return debug_dir() / "examples" / name
 
 
 def emit(obj: dict, code: int = 0) -> None:
@@ -124,6 +134,8 @@ def newest_source_mtime() -> float:
 
 
 def load_average() -> list:
+    if not hasattr(os, "getloadavg"):
+        return []
     try:
         return [round(x, 2) for x in os.getloadavg()]
     except OSError:
@@ -140,7 +152,11 @@ def pinned_env() -> dict:
     try:
         out = subprocess.run(["rustup", "which", "cargo"], capture_output=True, text=True, timeout=30, cwd=REPO)
         if out.returncode == 0 and out.stdout.strip():
-            env["PATH"] = str(Path(out.stdout.strip()).parent) + os.pathsep + env.get("PATH", "")
+            tools = Path(out.stdout.strip()).parent
+            # Moving an already selected toolchain ahead of MinGW can make
+            # gcc load Rust's copy of its runtime DLLs and break windres.
+            if not all(Path(shutil.which(tool) or "").parent == tools for tool in ("cargo", "rustc")):
+                env["PATH"] = str(tools) + os.pathsep + env.get("PATH", "")
     except (OSError, subprocess.TimeoutExpired):
         pass
     return env
