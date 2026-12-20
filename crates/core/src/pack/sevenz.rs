@@ -3,12 +3,14 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, encoder_options::Lzma2Options};
 
 use super::{Entry, Kind, Plan, Stopped};
+use crate::archive::{self, storage::Storage};
 use crate::platform;
 
 pub(super) const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
@@ -90,6 +92,9 @@ fn add(
     entry.has_windows_attributes = true;
     entry.windows_attributes =
         (e.mode << 16) | 0x8000 | if entry.is_directory { 0x10 } else { 0x20 };
+    if e.mode & 0o222 == 0 {
+        entry.windows_attributes |= 0x01;
+    }
     writer.push_archive_entry(entry, source).map_err(error)?;
     Ok(())
 }
@@ -113,6 +118,11 @@ pub(super) fn verify(file: &File, plan: &Plan, stop: &AtomicBool) -> Result<()> 
     if stop.load(Ordering::Relaxed) {
         return Err(Stopped.into());
     }
+    // A valid 7z can still have a layout that cannot be freed in place.
+    // Use the locked file itself, then drop the extraction index before
+    // reading the blocks back with sevenz-rust2.
+    let storage = Arc::new(Storage::open_held(file, &plan.temp, false)?);
+    archive::open(&storage, None, None, None)?;
     let mut reader = ArchiveReader::new(file, Default::default()).map_err(error)?;
     // The index keeps insertion order. The decoder visits entries without
     // streams last, so compare names and kinds before decoding any data.
@@ -172,6 +182,28 @@ mod tests {
         assert!(bytes > 0 && bytes < plan.bytes);
         assert!(!plan.temp.exists() && !plan.archive.exists());
         assert_eq!(std::fs::read(src.join("file")).unwrap(), data);
+    }
+
+    #[test]
+    fn read_back_requires_a_layout_that_can_be_extracted_in_place() {
+        use std::io::{Seek, SeekFrom};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("file"), b"some data").unwrap();
+        let plan = pack::plan(&src, &tmp.path().join("out.7z"), Format::SevenZ, false).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut file = write(&plan, tempfile::tempfile().unwrap(), &stop, &mut |_| {}).unwrap();
+
+        // sevenz-rust2 can recover the index by searching the end of the
+        // file. In-place extraction needs to know where that index starts.
+        file.seek(SeekFrom::Start(8)).unwrap();
+        file.write_all(&[0; 24]).unwrap();
+        let reader = ArchiveReader::new(&file, Default::default()).unwrap();
+        assert_eq!(reader.archive().files[0].name(), "file");
+        let err = verify(&file, &plan, &stop).unwrap_err();
+        assert!(err.to_string().contains("start header"), "{err:#}");
     }
 
     #[test]

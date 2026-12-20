@@ -78,9 +78,14 @@ fn seven_z_writes_one_block_per_non_empty_file() {
     let tmp = TempDir::new().unwrap();
     let src = tmp.path().join("site.v1");
     fs::create_dir_all(src.join("nested/empty")).unwrap();
-    fs::write(src.join("empty.txt"), []).unwrap();
+    let empty = src.join("empty.txt");
+    fs::write(&empty, []).unwrap();
     fs::write(src.join("nested/日本.txt"), b"compress me".repeat(2048)).unwrap();
     fs::write(src.join("noise"), common::noise(170_000, 619)).unwrap();
+    let original = fs::metadata(&empty).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&empty, readonly).unwrap();
     let before = manifest(&src);
     let archive = tmp.path().join("site.v1.7z");
     let out = pack(&[s(&src), "--format", "7z", "--check"], &[]);
@@ -92,6 +97,14 @@ fn seven_z_writes_one_block_per_non_empty_file() {
     let index =
         sevenz_rust2::ArchiveReader::new(fs::File::open(&archive).unwrap(), Default::default())
             .unwrap();
+    for entry in &index.archive().files {
+        assert_eq!(
+            entry.windows_attributes() & 1 != 0,
+            entry.name() == "empty.txt",
+            "{}",
+            entry.name()
+        );
+    }
     assert!(!index.archive().is_solid);
     let blocks = &index.archive().blocks;
     assert_eq!(
@@ -119,11 +132,28 @@ fn seven_z_writes_one_block_per_non_empty_file() {
                 .output()
                 .unwrap(),
         );
+    } else {
+        eprintln!("SKIPPED 7z t: neither 7zz nor 7z is available");
     }
     let back = tmp.path().join("back");
     assert_ok(&extract(&archive, &back, &[]));
     assert_eq!(manifest(&back), before);
     assert!(!archive.exists());
+    fs::set_permissions(&empty, original).unwrap();
+}
+
+#[test]
+fn seven_z_with_no_entries_round_trips() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("empty");
+    fs::create_dir(&src).unwrap();
+    assert_ok(&pack(&[s(&src), "--format", "7z"], &[]));
+    let archive = tmp.path().join("empty.7z");
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&archive, &back, &[]));
+    assert!(manifest(&back).is_empty());
+    assert!(manifest(&src).is_empty());
+    common::assert_consumed(&archive);
 }
 
 #[test]

@@ -10,11 +10,13 @@
 //! [`remove`] packs a folder there is no room to copy, removing each file
 //! once it is safely in the archive, with a journal and a resume.
 //!
-//! A 7z archive keeps the source and gives each non-empty file its own
-//! block so extraction can free it as it goes. Both modes write ZIP: one
-//! entry per file, folder and link, sizes in the local headers, the central
-//! directory at the end. With a [`Password`], each file's data is encrypted
-//! as WinZip AES-256 (see `aes.rs`).
+//! ZIP is the default and the only format for [`remove`]. Each file,
+//! folder and link has its own entry, with sizes in the local headers
+//! and the central directory at the end. With a [`Password`], each file's
+//! data is encrypted as WinZip AES-256 (see `aes.rs`).
+//!
+//! Packing as 7z always keeps the source. Each non-empty file gets its
+//! own LZMA2 block so extraction can free it as it goes.
 
 mod aes;
 mod journal;
