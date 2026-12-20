@@ -238,6 +238,8 @@ export component UpdateWindow inherits Window {
     callback later();
     callback skip();
 
+    property <bool> show-notes: !root.message-only && root.notes != "";
+
     title: root.message-only ? root.message-title : @tr("HatchZip {} is available", root.version);
     preferred-width: 520px;
     min-width: 400px;
@@ -271,7 +273,7 @@ export component UpdateWindow inherits Window {
                 wrap: word-wrap;
                 height: self.preferred-height;
             }
-            if !root.message-only && root.notes != "": notes-view := ScrollView {
+            if root.show-notes: notes-view := ScrollView {
                 min-height: 120px;
                 preferred-height: 220px;
                 content-width: self.visible-width;
@@ -293,6 +295,11 @@ export component UpdateWindow inherits Window {
                 color: Theme.muted;
                 wrap: word-wrap;
                 height: self.preferred-height;
+            }
+            // A reused window can still be as tall as the offer. Give the
+            // spare height to a spacer so the buttons keep their usual size.
+            if !root.show-notes: Rectangle {
+                vertical-stretch: 1;
             }
             HorizontalLayout {
                 alignment: Theme.trail;
