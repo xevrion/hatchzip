@@ -12,7 +12,7 @@ use ::zip::result::ZipError;
 use ::zip::{CompressionMethod, ZipArchive};
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::names::NameEncoding;
+use super::names::{NameEncoding, NameMode};
 use super::storage::{self, Part, Reader, Storage, Tail};
 use super::{
     Codec, Damaged, Format, Item, Kind, Opened, PasswordNeeded, Proof, Sink, Stream, Unit,
@@ -34,6 +34,9 @@ struct Zip {
     duplicate: Option<String>,
     /// What names that are not UTF-8 were read as, if there are any.
     names: Option<NameEncoding>,
+    /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII names
+    /// whose bytes were valid UTF-8.
+    names_explicit: bool,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -97,12 +100,12 @@ fn open_index<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<ZipArchive<
     Ok(unsafe { ZipArchive::unsafe_new_with_metadata(reader, meta) })
 }
 
-/// `names` is how names that are not UTF-8 are read: detected when `None`.
-pub fn open(
+/// `names` is how unflagged names are read: detected when [`NameMode::Auto`].
+pub(crate) fn open(
     storage: &Arc<Storage>,
     tail: Option<Arc<Tail>>,
     password: Option<&str>,
-    names: Option<NameEncoding>,
+    names: NameMode,
 ) -> Result<Opened> {
     if tail.is_none() {
         refuse_lone_segment(storage)?;
@@ -113,8 +116,8 @@ pub fn open(
     } else {
         open_archive(move || storage.reader(tail.clone()))?
     };
-    let ((tail_start, duplicate), refusal) = match resuming {
-        Some(t) => ((t.start, None), None),
+    let ((tail_start, refusals), doubt) = match resuming {
+        Some(t) => ((t.start, Refusals::default()), None),
         None => {
             // A `.zip.001` set ends with its end record; a part after it
             // has the set's name and nothing else of it.
@@ -129,7 +132,10 @@ pub fn open(
             )
         }
     };
-    let refusals = Refusals { refusal, duplicate };
+    let refusals = Refusals {
+        refusal: refusals.refusal.or(doubt),
+        duplicate: refusals.duplicate,
+    };
     listing("zip", storage, zip, tail_start, password, refusals, names)
 }
 
@@ -147,20 +153,27 @@ struct Refusals {
 fn fresh_checks<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     records: Reader,
-) -> Result<(u64, Option<String>)> {
+) -> Result<(u64, Refusals)> {
     if zip.has_overlapping_entries()? {
         bail!(
             "entries in this archive overlap, which in-place extraction \
              cannot handle safely"
         );
     }
-    let duplicate = check_records(records, zip.central_directory_start())?;
+    let (duplicate, walked) = check_records(records, zip.central_directory_start())?;
+    let refusal = (walked != zip.len() && duplicate.is_none()).then(|| {
+        format!(
+            "this ZIP's central directory holds {walked} entries, but its end record lists {}, \
+             so extracting in place would lose the unlisted entries",
+            zip.len()
+        )
+    });
     let mut end = 0;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i)?;
         end = end.max(f.data_start().unwrap_or(f.header_start()) + f.compressed_size());
     }
-    Ok((end, duplicate))
+    Ok((end, Refusals { refusal, duplicate }))
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
@@ -171,9 +184,9 @@ fn listing<R: Read + Seek>(
     tail_start: u64,
     password: Option<&str>,
     refusals: Refusals,
-    names: Option<NameEncoding>,
+    names: NameMode,
 ) -> Result<Opened> {
-    let (units, names) = units(&mut zip, names)?;
+    let (units, names, names_explicit) = units(&mut zip, names)?;
     Ok(Opened {
         name,
         format: Box::new(Zip {
@@ -184,6 +197,7 @@ fn listing<R: Read + Seek>(
             refusal: refusals.refusal,
             duplicate: refusals.duplicate,
             names,
+            names_explicit,
         }),
         units,
         tail_start,
@@ -200,15 +214,15 @@ pub(crate) fn read_back<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<V
     if zip.has_overlapping_entries()? {
         bail!("entries in the archive overlap");
     }
-    units(&mut zip, None).map(|(units, _)| units)
+    units(&mut zip, NameMode::Auto).map(|(units, _, _)| units)
 }
 
-/// The units, and the encoding names that are not UTF-8 were read in, if
-/// there are any: `names`, or what [`super::names::detect`] makes of them.
+/// The units, the encoding unflagged names were read in (if any), and whether
+/// an explicit encoding decoded unflagged non-ASCII names that were valid UTF-8.
 fn units<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
-    names: Option<NameEncoding>,
-) -> Result<(Vec<Unit>, Option<NameEncoding>)> {
+    names: NameMode,
+) -> Result<(Vec<Unit>, Option<NameEncoding>, bool)> {
     // The extended timestamp field (written by Info-ZIP zip) and the NTFS
     // field (written by 7-Zip and Windows tools) hold the modification time
     // in UTC; the DOS time beside them has no zone. An entry already
@@ -230,24 +244,38 @@ fn units<R: Read + Seek>(
     let meta = zip.metadata();
     // Names the archive does not say the encoding of; see `names`. A name
     // with a matching Unicode Path field arrives here as UTF-8 and flagged.
+    let (override_enc, explicit) = match names {
+        NameMode::Auto => (None, false),
+        NameMode::Detected(e) => (Some(e), false),
+        NameMode::Explicit(e) => (Some(e), e != NameEncoding::Utf8),
+    };
+    let mut explicit_valid_utf8 = false;
     let legacy: Vec<Option<Vec<u8>>> = (0..meta.len())
         .map(|index| {
             let e = meta.entry(index).ok()?;
             let flagged = e.flags().as_u16() & UTF8_FLAG != 0;
             let raw = e.name_raw();
-            (!flagged && std::str::from_utf8(raw).is_err()).then(|| raw.to_vec())
+            if flagged {
+                return None;
+            }
+            if std::str::from_utf8(raw).is_err() {
+                return Some(raw.to_vec());
+            }
+            if explicit && !raw.is_ascii() {
+                explicit_valid_utf8 = true;
+                return Some(raw.to_vec());
+            }
+            None
         })
         .collect();
     let found: Vec<&[u8]> = legacy.iter().flatten().map(Vec::as_slice).collect();
-    let chosen = (!found.is_empty()).then(|| names.unwrap_or_else(|| super::names::detect(&found)));
-    let decoder = chosen.and_then(NameEncoding::decoder);
+    let chosen =
+        (!found.is_empty()).then(|| override_enc.unwrap_or_else(|| super::names::detect(&found)));
 
     let mut units = Vec::with_capacity(meta.len());
     for (index, raw) in legacy.iter().enumerate() {
         let e = meta.entry(index)?;
-        let decoded = decoder
-            .zip(raw.as_deref())
-            .map(|(d, raw)| d.decode_without_bom_handling(raw).0.into_owned());
+        let decoded = chosen.zip(raw.as_deref()).map(|(enc, raw)| enc.decode(raw));
         let name = match &decoded {
             Some(name) => name.clone(),
             None => e.name().map(|n| n.into_owned()).unwrap_or_default(),
@@ -351,7 +379,7 @@ fn units<R: Read + Seek>(
             encrypted: e.encrypted(),
         });
     }
-    Ok((units, chosen))
+    Ok((units, chosen, explicit_valid_utf8))
 }
 
 /// The language encoding flag, general purpose bit 11: the name is UTF-8.
@@ -404,6 +432,10 @@ impl Format for Zip {
 
     fn name_encoding(&self) -> Option<NameEncoding> {
         self.names
+    }
+
+    fn names_explicit(&self) -> bool {
+        self.names_explicit
     }
 
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
@@ -653,22 +685,24 @@ fn right_password<R: Read + Seek>(
 /// on another disk than the first: a ZIP that is one file has only that
 /// one, and a split ZIP's records reach the crate rewritten to it (see
 /// [`open_split`]).
-fn check_records(reader: Reader, dir_start: u64) -> Result<Option<String>> {
+fn check_records(reader: Reader, dir_start: u64) -> Result<(Option<String>, usize)> {
     let mut r = BufReader::with_capacity(1 << 20, reader);
     r.seek(SeekFrom::Start(dir_start))?;
     let mut seen = std::collections::HashSet::new();
     let mut duplicate = None;
+    let mut count = 0usize;
     let mut fixed = [0u8; 46];
     loop {
         // The records end where the end records begin, or with the file.
         match r.read_exact(&mut fixed) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(duplicate),
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => return Err(e).context("reading the ZIP central directory"),
         }
         if u32_at(&fixed, 0) != Some(CDFH) {
-            return Ok(duplicate);
+            break;
         }
+        count += 1;
         let len = |at| u16_at(&fixed, at).map_or(0, usize::from);
         let mut name = vec![0; len(28)];
         r.read_exact(&mut name)
@@ -704,6 +738,7 @@ fn check_records(reader: Reader, dir_start: u64) -> Result<Option<String>> {
             );
         }
     }
+    Ok((duplicate, count))
 }
 
 /// The end records of a ZIP that is one file must say so. The last segment
@@ -1607,11 +1642,11 @@ fn check_local_headers(storage: &Storage, index: &SplitIndex) -> Result<()> {
 /// were one file; decoding, the CRC checks and streaming stay the crate's
 /// and the engine's, exactly as for a ZIP. `saved` is the tail a resumed
 /// run saved, the index as stored, which is rewritten the same way.
-pub fn open_split(
+pub(crate) fn open_split(
     storage: &Arc<Storage>,
     saved: Option<Arc<Tail>>,
     password: Option<&str>,
-    names: Option<NameEncoding>,
+    names: NameMode,
 ) -> Result<Opened> {
     let parts = storage.parts();
     if let Some(p) = parts.iter().find(|p| p.len == 0) {
@@ -1681,12 +1716,12 @@ pub fn open_split(
     let (tail_start, duplicate) = match &saved {
         Some(t) => (t.start, None),
         None => {
-            let (end, duplicate) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
+            let (end, refusals) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
             if end > index.cd_start {
                 return Err(damaged("an entry's data runs into the central directory"));
             }
             check_local_headers(storage, &index)?;
-            (end, duplicate)
+            (end, refusals.duplicate)
         }
     };
     // What the crate reads must be the index checked above.
@@ -1877,7 +1912,10 @@ mod tests {
         let storage = Arc::new(Storage::open(&path, false).unwrap());
         let zip = open_archive(|| storage.reader(None)).unwrap();
         let meta = zip.metadata();
-        let unit = open(&storage, None, None, None).unwrap().units.remove(0);
+        let unit = open(&storage, None, None, NameMode::Auto)
+            .unwrap()
+            .units
+            .remove(0);
         let format = Zip {
             storage,
             meta,
@@ -1886,6 +1924,7 @@ mod tests {
             refusal: None,
             duplicate: None,
             names: None,
+            names_explicit: false,
         };
         (tmp, format, unit)
     }
@@ -2422,7 +2461,7 @@ mod tests {
         let path = dir.path().join("outer.zip");
         std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        let opened = open(&storage, None, None, None).unwrap();
+        let opened = open(&storage, None, None, NameMode::Auto).unwrap();
         assert_eq!(opened.units.len(), parts.len());
     }
 
@@ -2651,7 +2690,7 @@ mod tests {
         let path = tmp.path().join("a.zip");
         std::fs::write(&path, bytes).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        open(&storage, None, None, None)
+        open(&storage, None, None, NameMode::Auto)
             .unwrap()
             .format
             .refuses_in_place()
@@ -2880,5 +2919,203 @@ mod tests {
         t[0..4].copy_from_slice(&ZIP64_EOCD.to_le_bytes());
         t[4..12].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(zip64_end_in(&t, 60), None);
+    }
+
+    #[test]
+    fn explicit_name_encoding_decodes_unflagged_gbk_that_looks_like_utf8() {
+        // GBK bytes for "目录/a.txt" are also valid UTF-8 ("Ŀ¼/a.txt").
+        let raw_name = b"\xC4\xBF\xC2\xBC/a.txt";
+        assert_eq!(std::str::from_utf8(raw_name).unwrap(), "Ŀ¼/a.txt");
+
+        let mut buf = Vec::new();
+        let lfh_off = 0u32;
+        buf.extend_from_slice(&LOCAL.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags (no UTF-8 bit)
+        buf.extend_from_slice(&0u16.to_le_bytes()); // stored
+        buf.extend_from_slice(&[0u8; 4]); // time + date
+        buf.extend_from_slice(&crc32fast::hash(b"hi").to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(raw_name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(raw_name);
+        buf.extend_from_slice(b"hi");
+
+        let cd_off = buf.len() as u32;
+        buf.extend_from_slice(&CDFH.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 4]);
+        buf.extend_from_slice(&crc32fast::hash(b"hi").to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(raw_name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&[0u8; 12]);
+        buf.extend_from_slice(&lfh_off.to_le_bytes());
+        buf.extend_from_slice(raw_name);
+
+        let cd_size = buf.len() as u32 - cd_off;
+        buf.extend_from_slice(&EOCD.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 4]);
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_off.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut zip = ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
+        let (auto_units, auto_enc, auto_exp) = units(&mut zip, NameMode::Auto).unwrap();
+        assert_eq!(auto_enc, None);
+        assert!(!auto_exp);
+        assert_eq!(auto_units[0].items[0].path, PathBuf::from("Ŀ¼/a.txt"));
+
+        // Resuming an auto-detected GBK run must keep valid-UTF-8 unflagged names as UTF-8.
+        let (det_units, det_enc, det_exp) =
+            units(&mut zip, NameMode::Detected(NameEncoding::Gbk)).unwrap();
+        assert_eq!(det_enc, None);
+        assert!(!det_exp);
+        assert_eq!(det_units[0].items[0].path, PathBuf::from("Ŀ¼/a.txt"));
+
+        let (gbk_units, gbk_enc, gbk_exp) =
+            units(&mut zip, NameMode::Explicit(NameEncoding::Gbk)).unwrap();
+        assert_eq!(gbk_enc, Some(NameEncoding::Gbk));
+        assert!(gbk_exp);
+        assert_eq!(gbk_units[0].items[0].path, PathBuf::from("目录/a.txt"));
+
+        let (cp437_units, cp437_enc, cp437_exp) =
+            units(&mut zip, NameMode::Explicit(NameEncoding::Cp437)).unwrap();
+        assert_eq!(cp437_enc, Some(NameEncoding::Cp437));
+        assert!(cp437_exp);
+        assert_eq!(cp437_units[0].items[0].path, PathBuf::from("─┐┬╝/a.txt"));
+    }
+
+    #[test]
+    fn refuses_zip_whose_central_directory_holds_more_entries_than_eocd() -> Result<()> {
+        let mut buf = Vec::new();
+        {
+            let mut w = ::zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = ::zip::write::SimpleFileOptions::default()
+                .compression_method(::zip::CompressionMethod::Stored);
+            w.start_file("a.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"one")?;
+            w.start_file("b.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"two")?;
+            w.finish()?;
+        }
+        // Patch the EOCD entry counts (this disk & total) from 2 down to 1.
+        let eocd = buf.len() - 22;
+        assert_eq!(u32_at(&buf, eocd), Some(EOCD));
+        buf[eocd + 8..eocd + 10].copy_from_slice(&1u16.to_le_bytes());
+        buf[eocd + 10..eocd + 12].copy_from_slice(&1u16.to_le_bytes());
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("short-count.zip");
+        std::fs::write(&path, &buf)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None, None, NameMode::Auto)?;
+        let why = opened
+            .format
+            .refuses_in_place()
+            .expect("undercounted EOCD must be refused in place");
+        assert!(why.contains("holds 2 entries"), "{why}");
+        assert!(why.contains("lists 1"), "{why}");
+        assert_eq!(std::fs::read(&path)?, buf);
+        Ok(())
+    }
+
+    #[test]
+    fn normal_zip_with_matching_eocd_count_is_allowed_in_place() -> Result<()> {
+        let mut buf = Vec::new();
+        {
+            let mut w = ::zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = ::zip::write::SimpleFileOptions::default()
+                .compression_method(::zip::CompressionMethod::Stored);
+            w.start_file("a.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"one")?;
+            w.start_file("b.txt", opts)?;
+            std::io::Write::write_all(&mut w, b"two")?;
+            w.finish()?;
+        }
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("normal.zip");
+        std::fs::write(&path, &buf)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None, None, NameMode::Auto)?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        assert_eq!(opened.units.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_65538_entry_zip_with_wrapped_eocd_count() -> Result<()> {
+        let count = 65_538u32;
+        let mut local = Vec::new();
+        let mut cd = Vec::new();
+        for i in 0..count {
+            let name = format!("f{i}");
+            let nb = name.as_bytes();
+            let offset = local.len() as u32;
+            local.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            local.extend_from_slice(&10u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&0u32.to_le_bytes());
+            local.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            local.extend_from_slice(&0u16.to_le_bytes());
+            local.extend_from_slice(nb);
+
+            cd.extend_from_slice(&CDFH.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&10u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_offset = local.len() as u32;
+        let cd_size = cd.len() as u32;
+        let mut buf = local;
+        buf.extend_from_slice(&cd);
+        let wrapped = (count & 0xFFFF) as u16;
+        buf.extend_from_slice(&EOCD.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&wrapped.to_le_bytes());
+        buf.extend_from_slice(&wrapped.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("wrapped.zip");
+        std::fs::write(&path, &buf)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = open(&storage, None, None, NameMode::Auto)?;
+        let why = opened
+            .format
+            .refuses_in_place()
+            .expect("wrapped EOCD count must be refused in place");
+        assert!(why.contains("holds 65538 entries"), "{why}");
+        assert!(why.contains("lists 2"), "{why}");
+        assert_eq!(std::fs::read(&path)?, buf);
+        Ok(())
     }
 }

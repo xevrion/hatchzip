@@ -3006,6 +3006,7 @@ fn windows_end_to_end() {
         main_window_flow(scheme, tag);
         names_flow(scheme, tag);
         names_guards_flow();
+        names_detected_pick_flow();
         names_refused_flow(scheme, tag);
         tree_accessibility_edges(scheme);
         entry_list_keys_flow(scheme);
@@ -3551,7 +3552,9 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
     wait_until("the names read as GBK", move || {
         let ui = w.unwrap();
         !ui.get_notice().is_empty()
-            || (ui.get_screen() == Screen::Opened && ui.get_names_index() == 2)
+            || (ui.get_screen() == Screen::Opened
+                && ui.get_names_index() == 2
+                && ui.get_plan().ready)
     });
     assert_eq!(ui.get_notice(), "", "the names could not be read as GBK");
     let gbk = encoding_rs::GBK
@@ -3921,6 +3924,36 @@ fn choose_row(ui: &MainWindow, label: &str) {
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Space.into(),
     });
+}
+
+/// Picking the auto-detected encoding directly in the dropdown makes it
+/// explicit, so valid UTF-8 names in that archive are decoded with it.
+fn names_detected_pick_flow() {
+    slint::select_bundled_translation("en").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("detected-gbk.zip");
+    legacy_zip(
+        &archive,
+        &[
+            b"\xd6\xd0\xce\xc4/b.txt".to_vec(),
+            b"\xc4\xbf\xc2\xbc/a.txt".to_vec(),
+        ],
+    );
+    let ui = open_in_window(&archive);
+    assert_eq!(ui.get_names_index(), 2);
+    let rows = row_names(&ui);
+    assert!(rows.contains(&"Ŀ¼".to_string()), "{rows:?}");
+
+    pick_encoding(&ui, "Chinese Simplified (GBK)");
+    let w = ui.as_weak();
+    wait_until("the names read explicitly as GBK", move || {
+        let ui = w.unwrap();
+        ui.get_plan().ready && row_names(&ui).contains(&"目录".to_string())
+    });
+    assert_eq!(ui.get_names_index(), 2);
+    let rows = row_names(&ui);
+    assert!(!rows.contains(&"Ŀ¼".to_string()), "{rows:?}");
+    ui.hide().unwrap();
 }
 
 /// Starts reading the names again as the list's `index` entry, without

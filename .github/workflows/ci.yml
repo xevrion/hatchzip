@@ -447,6 +447,36 @@ jobs:
       - run: cargo fmt --manifest-path updater/Cargo.toml --check
       - run: cargo clippy --manifest-path updater/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path updater/Cargo.toml --locked
+      # A real AppImage made with the runtime the release pins
+      # (packaging/linux/build-appimage.sh), its AppRun running sleep, to
+      # check which processes count as running from it, in FUSE mode, which
+      # is what people get. A runner without FUSE fails the step rather than
+      # test another mode.
+      - if: runner.os == 'Linux'
+        name: updater against a real AppImage
+        run: |
+          # Without the Microsoft package source, as above.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools fuse3
+          url=$(sed -n 's/^RUNTIME_URL=//p' packaging/linux/build-appimage.sh)
+          sha=$(sed -n 's/^RUNTIME_SHA256=//p' packaging/linux/build-appimage.sh)
+          dir="$RUNNER_TEMP/appimage"
+          mkdir -p "$dir/AppDir/usr/bin"
+          curl -fsSL --proto '=https' -o "$dir/runtime" "$url"
+          echo "$sha  $dir/runtime" | sha256sum -c -
+          cp /bin/sleep "$dir/AppDir/usr/bin/sleep"
+          printf '#!/bin/sh\nexec "$APPDIR/usr/bin/sleep" "$@"\n' > "$dir/AppDir/AppRun"
+          chmod +x "$dir/AppDir/AppRun"
+          mksquashfs "$dir/AppDir" "$dir/app.squashfs" -root-owned -noappend -quiet
+          cat "$dir/runtime" "$dir/app.squashfs" > "$dir/Test.AppImage"
+          chmod +x "$dir/Test.AppImage"
+          if ! timeout 20 "$dir/Test.AppImage" 0; then
+            echo "::error::the AppImage runtime could not mount with FUSE on this runner"
+            exit 1
+          fi
+          HATCHZIP_TEST_APPIMAGE="$dir/Test.AppImage" \
+            cargo test --manifest-path updater/Cargo.toml --locked --lib a_real_appimage -- --ignored --nocapture
       - if: runner.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:

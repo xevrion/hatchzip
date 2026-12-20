@@ -2454,6 +2454,7 @@ fn begin_with(
         only: job.selection().map(<[PathBuf]>::to_vec),
         shared,
         names: job.name_encoding(),
+        names_explicit: job.names_explicit(),
         leave_archive,
         renamed: job.renamed.pairs(),
         made,

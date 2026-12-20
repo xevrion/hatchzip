@@ -519,6 +519,13 @@ impl Solid {
                     .context("reading the zstd stream's structure")?,
             }
         };
+        if from_index
+            .checked_add(frames.len() as u64)
+            .and_then(|n| n.checked_add(1))
+            .is_none()
+        {
+            bail!("the journal's resume point is inconsistent; the archive will not be modified");
+        }
         // A resume reads the same container, so it meets the same refusals;
         // a journal that names a frame this build cannot decode fails here
         // rather than halfway into the stream.
@@ -715,7 +722,7 @@ impl Format for TarZst {
         let frames = &self.solid.frames;
         // On a resume, frames before the point were punched away, but the
         // count they contributed is in the journal.
-        let whole = self.solid.from_index + (frames.len() as u64) < 2;
+        let whole = self.solid.from_index.saturating_add(frames.len() as u64) < 2;
         let unchecked = frames.iter().any(|f| !f.checksum);
         let what = if self.solid.raw.is_some() {
             "file"
@@ -871,7 +878,10 @@ impl ZstdFeed {
                 None => inside::Inner::fresh(&self.storage, f.start, f.end, f.window)?,
             }),
         };
-        let frame = self.base + self.frame as u64 + 1;
+        let frame = self
+            .base
+            .saturating_add(self.frame as u64)
+            .saturating_add(1);
         let n = unpanicked(frame, || inner.fill(buf))
             .with_context(|| format!("decoding zstd frame {frame}; the archive is damaged"))?;
         if n == 0 {
@@ -884,9 +894,14 @@ impl ZstdFeed {
     fn build(&self) -> Result<zstd::stream::read::Decoder<'static, BufReader<Bytes>>> {
         let f = &self.frames[self.frame];
         let mut reader = self.storage.reader(None);
-        reader
-            .seek(SeekFrom::Start(f.start))
-            .with_context(|| format!("reading zstd frame {}", self.base + self.frame as u64 + 1))?;
+        reader.seek(SeekFrom::Start(f.start)).with_context(|| {
+            format!(
+                "reading zstd frame {}",
+                self.base
+                    .saturating_add(self.frame as u64)
+                    .saturating_add(1)
+            )
+        })?;
         let bytes = Bytes {
             reader,
             left: f.end - f.start,
@@ -894,7 +909,9 @@ impl ZstdFeed {
         let mut decoder = zstd::stream::read::Decoder::new(bytes).with_context(|| {
             format!(
                 "starting the decoder for zstd frame {}",
-                self.base + self.frame as u64 + 1
+                self.base
+                    .saturating_add(self.frame as u64)
+                    .saturating_add(1)
             )
         })?;
         decoder
@@ -902,7 +919,9 @@ impl ZstdFeed {
             .with_context(|| {
                 format!(
                     "setting the window limit for zstd frame {}",
-                    self.base + self.frame as u64 + 1
+                    self.base
+                        .saturating_add(self.frame as u64)
+                        .saturating_add(1)
                 )
             })?;
         Ok(decoder.single_frame())
@@ -916,7 +935,9 @@ impl ZstdFeed {
             decoder.finish_frame().with_context(|| {
                 format!(
                     "the archive's zstd frame {} is damaged or fails its checksum",
-                    self.base + self.frame as u64 + 1
+                    self.base
+                        .saturating_add(self.frame as u64)
+                        .saturating_add(1)
                 )
             })?;
         }
@@ -958,7 +979,9 @@ impl Feed for ZstdFeed {
                 .with_context(|| {
                     format!(
                         "decoding zstd frame {}; the archive is damaged",
-                        self.base + self.frame as u64 + 1
+                        self.base
+                            .saturating_add(self.frame as u64)
+                            .saturating_add(1)
                     )
                 })?;
             if n == 0 {
@@ -982,7 +1005,9 @@ impl Feed for ZstdFeed {
                 .with_context(|| {
                     format!(
                         "reading the end of zstd frame {}; the archive is damaged",
-                        self.base + self.frame as u64 + 1
+                        self.base
+                            .saturating_add(self.frame as u64)
+                            .saturating_add(1)
                     )
                 })?;
             if more == 0 {
@@ -1006,7 +1031,10 @@ impl Feed for ZstdFeed {
     }
 
     fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
-        let frame = self.base + self.frame as u64 + 1;
+        let frame = self
+            .base
+            .saturating_add(self.frame as u64)
+            .saturating_add(1);
         match &mut self.inner {
             Some(inner) => unpanicked(frame, || inner.keep_state(keep)),
             None => Ok(true),
@@ -1025,11 +1053,18 @@ impl Feed for ZstdFeed {
             }
             None => (f.start, None),
         };
+        let bit = byte
+            .checked_mul(8)
+            .ok_or_else(|| anyhow!("the zstd frame offset overflows"))?;
+        let block = self
+            .base
+            .checked_add(self.frame as u64)
+            .ok_or_else(|| anyhow!("the zstd frame index overflows"))?;
         Ok(Resume {
             unit: 0,
             written,
             // Frame starts and block headers are whole bytes.
-            bit: byte * 8,
+            bit,
             crc: 0,
             stream: Some(Box::new(StreamPoint {
                 kind: CodecKind::Zstd,
@@ -1037,7 +1072,7 @@ impl Feed for ZstdFeed {
                 member_crc: 0,
                 member_len: 0,
                 window: Vec::new(),
-                block: self.base + self.frame as u64,
+                block,
                 level: None,
                 combined_crc: None,
                 tar_pos,

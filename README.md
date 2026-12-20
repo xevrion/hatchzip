@@ -206,7 +206,7 @@ winget and Chocolatey install the same setup as a manual install. The app recogn
 
 After an update, the first start shows a short **What's new** window with the main changes of the new version, from the release notes built into the app, and a button for the full release notes. It does not appear on a first install. When the version running is 60 days old or more, the start screen shows one line saying how old it is, with **Check for updates**, at most once every 14 days. Installs from the Microsoft Store, Flatpak and Snap update themselves and never show it. Both are worked out from the version and the date of the source built into the app; nothing is fetched. Settings > General turns each off.
 
-**Automatic update checks** are off unless you turn them on. The setup, the MSI, the portable zip, the dmg and the AppImage come with a small separate program, `hatchzip-updater`; on its first start the desktop app asks once whether to check for updates automatically, and Settings > General changes the answer. When on, the helper downloads one file from GitHub at most once a day, never while an extraction or a pack runs, signed with HatchZip's release key, and the app shows **HatchZip X is available** with the release notes as plain text and **Update now**, **Later** and **Skip this version**. On Windows and macOS, **Update now** downloads the setup, the MSI or the dmg for the install and checks its signature (on macOS also the app's Developer ID signature and Gatekeeper's verdict), waits for the app to quit and for no other HatchZip program to run (so an extraction is never interrupted), installs it (the dmg's app replaces the old one in a single rename) and opens the app again. No extraction or pack can start while the update downloads. The portable zip and the AppImage open the download for now. Installs from a store or a package manager leave updates to it, and the app shows none of this. With checks on, the 60-day reminder is not shown. [updater/README.md](updater/README.md) lists exactly what the helper sends and checks.
+**Automatic update checks** are off unless you turn them on. The setup, the MSI, the portable zip, the dmg and the AppImage come with a small separate program, `hatchzip-updater`; on its first start the desktop app asks once whether to check for updates automatically, and Settings > General changes the answer. When on, the helper downloads one file from GitHub at most once a day, never while an extraction or a pack runs, signed with HatchZip's release key, and the app shows **HatchZip X is available** with the release notes as plain text and **Update now**, **Later** and **Skip this version**. On Windows, macOS and Linux, **Update now** downloads the setup, the MSI, the dmg or the AppImage for the install and checks its signature (on macOS also the app's Developer ID signature and Gatekeeper's verdict), waits for the app to quit and for no other HatchZip program to run (so an extraction is never interrupted), installs it (the dmg's app and the AppImage replace the old ones in a single rename, keeping the AppImage's file name) and opens the app again. No extraction or pack can start while the update downloads. The portable zip opens the download. Installs from a store or a package manager leave updates to it, and the app shows none of this. With checks on, the 60-day reminder is not shown. [updater/README.md](updater/README.md) lists exactly what the helper sends and checks.
 
 ### With Cargo
 
@@ -590,28 +590,33 @@ hatchzip list old.zip --name-encoding cp932
 hatchzip extract old.zip --name-encoding gbk
 ```
 
-`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251` and `utf-8`. An interrupted extraction resumes with the encoding it started with, and refuses a different one.
+`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251` and `utf-8`. When given, it applies to every unflagged non-ASCII name, including ones whose bytes happen to be valid UTF-8. An interrupted extraction resumes with the encoding it started with, and refuses a different one.
 
 The desktop app detects the encoding the same way. For a ZIP with such names, the contents view shows **File name encoding** under the archive's name, set to the encoding the names were read in, such as "Japanese (Shift JIS / CP932)". Choosing another one reads the names again, so the list shows them as they will be extracted, and the extraction, **Extract selected…** and dragging rows out use that choice. After a run that leaves the archive without progress files, such as one that keeps it, Back shows it again in the encoding picked for it, and then also keeps a destination folder chosen with Browse. A partially extracted archive keeps the encoding its extraction began with, and the list cannot be changed. Archives whose names are marked as UTF-8 show no list.
 
-### Pack a folder into a ZIP
+### Pack a folder into a ZIP or 7z archive
 
-`pack` writes a new ZIP from a folder. Every run names one of two modes. `--keep-source` keeps the folder unchanged, so free space is required for the whole archive. `--remove-sources` removes each file once it is safely in the archive, for a folder there is no room to copy; see [Pack a folder there is no room to copy](#pack-a-folder-there-is-no-room-to-copy). Neither is a backup: an archive on the same disk as its files is one copy of them, and after `--remove-sources` it is the only copy.
+`pack` writes a ZIP by default. Every run names one of two modes. `--keep-source` keeps the folder unchanged, so free space is required for the whole archive. `--remove-sources` removes each file once it is safely in the archive, for a folder there is no room to copy; see [Pack a folder there is no room to copy](#pack-a-folder-there-is-no-room-to-copy). Neither is a backup: an archive on the same disk as its files is one copy of them, and after `--remove-sources` it is the only copy.
 
 ```sh
 hatchzip pack old-site --keep-source --check            # what would be packed, and the space it needs
 hatchzip pack old-site --keep-source -o old-site.zip    # pack it; old-site is kept unchanged
+hatchzip pack old-site --keep-source --format 7z        # write old-site.7z and keep the folder
 hatchzip pack old-site --keep-source --store            # store files without compressing them
 hatchzip pack old-site --keep-source --level 9          # deflate level, 1 (fastest) to 9 (smallest)
 ```
 
+On the command line, `--format 7z` with `--keep-source` packs regular files and folders, including empty ones. Each non-empty file gets its own LZMA2 block so in-place extraction can free the space for that file as soon as it finishes. HatchZip also decodes each block to check its CRC before giving the archive its final name. Use ZIP for symbolic links, passwords, `--level`, `--store` or `--remove-sources`.
+
 In the desktop app, **File**, **Pack a folder…** opens a pack screen that shows the space each mode needs. Right-clicking a folder and choosing **Pack with HatchZip** opens the same screen for that folder, once the right-click menu is on (under **Show more options** on Windows 11, under **Quick Actions** on macOS). The folder is kept unless **Remove files from the folder as they are packed** is ticked and the folder's name typed to confirm.
 
-Every file, folder (empty ones included) and symbolic link inside the folder becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. Before the archive gets its name, it is read back with the reader extraction uses, and every entry must come back at the path it was packed from, so HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
+In a ZIP, every file, folder (empty ones included) and symbolic link inside the folder becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. Before the archive gets its name, it is read back with the reader extraction uses, and every entry must come back at the path it was packed from, so HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
 
-With `--keep-source`, a file that changes while it is packed or cannot be read is left out of the ZIP. HatchZip packs the rest, lists the skipped files at the end and exits with status 1.
+When writing a ZIP with `--keep-source`, HatchZip skips files that change while they are packed or cannot be read. It packs the rest, lists the skipped files at the end and exits with status 1.
 
-The archive is written as `old-site.zip.hatchzip-pack-part`, locked, flushed to disk, its index read back, and only then renamed to `old-site.zip` with a rename that never replaces a file, so an interrupted run or a crash never leaves a partial archive under the name given. The next run removes the leftover file, if it is empty or starts as a ZIP does and no other run holds it; any other file at that name is left alone and the run refused. An existing file is never overwritten. `Ctrl+C` stops the run and removes the partial archive.
+With `--keep-source`, HatchZip writes to a locked temporary file such as `old-site.zip.hatchzip-pack-part` or `old-site.7z.hatchzip-pack-part`. It flushes the file to disk and checks that its own reader can open the archive for in-place extraction before renaming it to `old-site.zip` or `old-site.7z`. The rename never replaces an existing file. `Ctrl+C` stops the run and removes the partial archive.
+
+After a crash, the next run removes the temporary file only if no other run holds it and it is empty or starts with the signature of the requested format. Otherwise HatchZip leaves the file alone and refuses to start.
 
 Refused before anything is written:
 
@@ -622,9 +627,9 @@ Refused before anything is written:
 - devices, pipes and sockets, names that are not valid Unicode, and files named like HatchZip's progress files;
 - names that would not come back under the same name: a backslash, which ZIP readers take for a folder separator, a colon (a `/` in a Finder name), which they take for a drive, and names extraction refuses on this system.
 
-A symbolic link is stored as a link and never followed. Links whose targets are outside the folder, such as `/etc/hosts` or `../../elsewhere`, are stored as they are and listed, since the archive does not hold what they point to. With `--keep-source`, hard links are packed as separate files.
+In ZIP, a symbolic link is stored as a link and never followed. Links whose targets are outside the folder, such as `/etc/hosts` or `../../elsewhere`, are stored as they are and listed, since the archive does not hold what they point to. With `--keep-source`, hard links are packed as separate files.
 
-`--check` lists the counts, the free space, and the most space the archive can take, which is the files' total size plus headers, since files that are already compressed don't shrink (at level 1, up to an eighth more, the most its fast encoder can grow incompressible data). It writes nothing, and exits with status 3 when that most does not fit.
+`--check` lists the counts, free space and an upper bound on the archive size. For ZIP this includes headers and the most that deflate can expand the data (up to an eighth more at level 1). For 7z it allows for the files stored uncompressed, LZMA2 chunk headers, file names and the archive index. It writes nothing and exits with status 3 when the upper bound exceeds the free space.
 
 ### Pack a folder there is no room to copy
 
@@ -678,7 +683,7 @@ What it cannot guarantee:
 
 ### Pack with a password
 
-`--encrypt` protects every file with a password, with either mode. Each file becomes a WinZip AES-256 entry (AE-2), the encryption 7-Zip and WinZip write for ZIP. The password is taken the way `extract` takes one: asked twice with hidden input on a terminal, or given with `--password-file`, `--password-stdin` or `--password`, any of which implies `--encrypt`. `HATCHZIP_PASSWORD` is read only with `--encrypt`, so a variable set for extraction never encrypts a pack by itself.
+`--encrypt` protects every file in a ZIP with a password, with either mode. Each file becomes a WinZip AES-256 entry (AE-2), the encryption 7-Zip and WinZip write for ZIP. The password is taken the way `extract` takes one: asked twice with hidden input on a terminal, or given with `--password-file`, `--password-stdin` or `--password`, any of which implies `--encrypt`. `HATCHZIP_PASSWORD` is read only with `--encrypt`, so a variable set for extraction never encrypts a pack by itself.
 
 ```sh
 hatchzip pack old-site --keep-source --encrypt                         # asks for the password twice

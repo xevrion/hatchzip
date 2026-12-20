@@ -487,7 +487,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     }
     super::check_source(&source, &meta)?;
     let source_id = FolderId::of(&source)?;
-    let archive = super::archive_place(archive, &source)?;
+    let archive = super::archive_place(archive, &source, "zip")?;
     let places = Places::of(&source, &archive);
     let resume = open_journal(&places)?;
     match &resume {
