@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/android"]
+members = ["crates/core", "crates/cli", "crates/shell", "crates/gui", "crates/android", "crates/quicklook"]
 # The fuzz targets are their own workspace, built with nightly and cargo-fuzz.
 # So is the Android storage probe, a measuring tool that needs the NDK.
 # Vendored crates are dependencies, not members: nothing of the workspace

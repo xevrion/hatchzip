@@ -1,0 +1,66 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ru\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "Места на диске достаточно"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "Недостаточно места на диске. Требуется ещё {}."
+
+msgid "Required: {}. Available: {}."
+msgstr "Требуется: {}. Доступно: {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Места также хватит, чтобы сохранить архив."
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} элемент"
+msgstr[1] "{} элемента"
+msgstr[2] "{} элементов"
+
+msgid "Name"
+msgstr "Имя"
+
+msgid "Size"
+msgstr "Размер"
+
+msgid "{} once extracted"
+msgstr "{} после извлечения"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "Извлечение на месте в папку рядом с архивом. Резерв места из настроек HatchZip не учитывается."
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "Этот архив можно извлечь, только сохранив его, поэтому требуется место для всех его файлов."
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "Некоторые элементы зашифрованы. Для их извлечения нужен пароль."
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "HatchZip не может извлечь этот архив. Откройте его в HatchZip, чтобы узнать причину."
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "Имена в этом архиве зашифрованы. Откройте его в HatchZip и введите пароль, чтобы увидеть содержимое."
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "Это часть многотомного архива. Откройте её в HatchZip, чтобы увидеть содержимое всех частей."
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "Этот архив частично извлечён. Откройте его в HatchZip, чтобы завершить извлечение или восстановить архив."
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "Этот архив слишком велик, чтобы показать его содержимое здесь. Откройте его в HatchZip."
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "HatchZip не может прочитать этот архив. Возможно, он повреждён или его формат не поддерживается HatchZip."
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "Ещё {} элемент не показан"
+msgstr[1] "Ещё {} элемента не показаны"
+msgstr[2] "Ещё {} элементов не показаны"

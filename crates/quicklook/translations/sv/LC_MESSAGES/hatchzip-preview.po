@@ -1,0 +1,64 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: sv\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "Diskutrymmet räcker"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "För lite ledigt diskutrymme. Det behövs ytterligare {}."
+
+msgid "Required: {}. Available: {}."
+msgstr "Utrymme som behövs: {}. Tillgängligt: {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Utrymmet räcker också för att behålla arkivet."
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} post"
+msgstr[1] "{} poster"
+
+msgid "Name"
+msgstr "Namn"
+
+msgid "Size"
+msgstr "Storlek"
+
+msgid "{} once extracted"
+msgstr "{} uppackat"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "Packas upp på plats i en mapp bredvid arkivet. Utrymme i reserv från HatchZips inställningar räknas inte med."
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "Arkivet kan bara packas upp om det behålls, så det behövs utrymme för alla dess filer."
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "Vissa poster är krypterade. Lösenordet behövs för att packa upp dem."
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "HatchZip kan inte packa upp arkivet. Öppna det i HatchZip för att se varför."
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "Namnen i arkivet är krypterade. Öppna det i HatchZip och ange lösenordet för att se innehållet."
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "Det här är en del av ett delat arkiv. Öppna det i HatchZip för att se innehållet i alla delar."
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "Arkivet har delvis packats upp. Öppna det i HatchZip för att slutföra eller återställa det."
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "Arkivet är för stort för att listas här. Öppna det i HatchZip för att se innehållet."
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "HatchZip kan inte läsa arkivet. Det kan vara skadat eller i ett format som HatchZip inte stöder."
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "{} post till visas inte"
+msgstr[1] "{} poster till visas inte"

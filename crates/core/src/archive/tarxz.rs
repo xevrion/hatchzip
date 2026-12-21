@@ -464,7 +464,7 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
             {
                 e
             } else {
-                anyhow::Error::new(super::Damaged(e))
+                super::Damaged::unless_over_budget(e)
             }
         })
         .with_context(|| format!("checking {name} (nothing was changed)"))?;

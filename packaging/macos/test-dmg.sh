@@ -50,6 +50,17 @@ for f in hatchzip.bash _hatchzip hatchzip.fish hz.bash _hz hz.fish; do
     [ -s "$app/Contents/Resources/completions/$f" ] || { echo "no completions/$f in the app" >&2; exit 1; }
 done
 
+# The Quick Look preview: an app extension in the App Sandbox with nothing
+# added to it, so it can only read the file it previews.
+appex="$app/Contents/PlugIns/HatchZipPreview.appex"
+[ -x "$appex/Contents/MacOS/hatchzip-preview" ] || { echo "no Quick Look preview in the app" >&2; exit 1; }
+plutil -lint "$appex/Contents/Info.plist"
+[ "$(defaults read "$appex/Contents/Info" CFBundleIdentifier)" = io.github.xevrion.hatchzip.preview ]
+codesign --verify --strict --verbose=2 "$appex"
+entitlements=$(codesign -d --entitlements - --xml "$appex" 2>/dev/null | plutil -convert json -o - -)
+[ "$entitlements" = '{"com.apple.security.app-sandbox":true}' ] || { echo "the preview's entitlements are $entitlements" >&2; exit 1; }
+python3 .github/scripts/no-network.py "$appex/Contents/MacOS/hatchzip-preview"
+
 "$app/Contents/MacOS/hatchzip" --version
 python3 .github/scripts/smoke.py "$app/Contents/MacOS/hatchzip"
 "$app/Contents/MacOS/hatchzip-gui" --help >/dev/null

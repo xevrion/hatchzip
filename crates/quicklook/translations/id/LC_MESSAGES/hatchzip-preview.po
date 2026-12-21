@@ -1,0 +1,62 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: id\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "Ruang disk cukup"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "Ruang disk tidak cukup. Diperlukan {} lagi."
+
+msgid "Required: {}. Available: {}."
+msgstr "Diperlukan: {}. Tersedia: {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Ruang juga cukup untuk mempertahankan arsip."
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} entri"
+
+msgid "Name"
+msgstr "Nama"
+
+msgid "Size"
+msgstr "Ukuran"
+
+msgid "{} once extracted"
+msgstr "{} setelah diekstrak"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "Diekstrak di tempat ke folder di sebelah arsip. Ruang cadangan di pengaturan HatchZip tidak dihitung."
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "Arsip ini hanya dapat diekstrak jika arsip dipertahankan, sehingga diperlukan ruang untuk semua berkasnya."
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "Beberapa entri dienkripsi. Untuk mengekstraknya diperlukan kata sandi."
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "HatchZip tidak dapat mengekstrak arsip ini. Buka di HatchZip untuk melihat alasannya."
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "Nama-nama dalam arsip ini dienkripsi. Buka di HatchZip dan masukkan kata sandi untuk melihat isinya."
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "Ini adalah bagian dari arsip terpisah. Buka di HatchZip untuk melihat isi semua bagiannya."
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "Arsip ini sudah diekstrak sebagian. Buka di HatchZip untuk menyelesaikan atau memulihkannya."
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "Arsip ini terlalu besar untuk dicantumkan di sini. Buka di HatchZip untuk melihat isinya."
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "HatchZip tidak dapat membaca arsip ini. Arsip mungkin rusak atau dalam format yang tidak didukung HatchZip."
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "{} entri lainnya tidak ditampilkan"

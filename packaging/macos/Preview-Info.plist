@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- HatchZip.app/Contents/PlugIns/HatchZipPreview.appex/Contents/Info.plist,
+     the Quick Look preview (crates/quicklook). build-dmg.sh fills in
+     @VERSION@. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>hatchzip-preview</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.xevrion.hatchzip.preview</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>HatchZip Preview</string>
+	<key>CFBundleDisplayName</key>
+	<string>HatchZip</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<!-- QLPreviewProvider and QLPreviewReply are macOS 12 and later. The
+	     app runs on 11, where the system just doesn't load the extension. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT OR Apache-2.0</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.quicklook.preview</string>
+		<!-- The class crates/quicklook/src/platform/macos.rs registers. -->
+		<key>NSExtensionPrincipalClass</key>
+		<string>HatchZipPreviewProvider</string>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<!-- A page of HTML, built from the archive, rather than a view. -->
+			<key>QLIsDataBasedPreview</key>
+			<true/>
+			<key>QLSupportsSearchableItems</key>
+			<false/>
+			<!-- The types HatchZip.app opens (its CFBundleDocumentTypes). -->
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>public.zip-archive</string>
+				<string>org.7-zip.7-zip-archive</string>
+				<string>public.tar-archive</string>
+				<string>org.gnu.gnu-zip-archive</string>
+				<string>org.gnu.gnu-zip-tar-archive</string>
+				<string>public.bzip2-archive</string>
+				<string>public.tar-bzip2-archive</string>
+				<string>org.tukaani.xz-archive</string>
+				<string>org.tukaani.tar-xz-archive</string>
+				<string>com.facebook.zstandard-archive</string>
+				<string>com.facebook.zstandard-tar-archive</string>
+				<string>io.github.xevrion.hatchzip.split-part</string>
+				<string>com.rarlab.rar-archive</string>
+			</array>
+		</dict>
+	</dict>
+</dict>
+</plist>

@@ -1,0 +1,64 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: es\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "Espacio en disco suficiente"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "Espacio en disco insuficiente. Faltan {}."
+
+msgid "Required: {}. Available: {}."
+msgstr "Necesario: {}. Disponible: {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "También hay espacio suficiente para conservar el archivo."
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} entrada"
+msgstr[1] "{} entradas"
+
+msgid "Name"
+msgstr "Nombre"
+
+msgid "Size"
+msgstr "Tamaño"
+
+msgid "{} once extracted"
+msgstr "{} una vez extraído"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "Se extrae en el sitio, en una carpeta junto al archivo. No se cuenta el espacio reservado en los ajustes de HatchZip."
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "Este archivo solo se puede extraer conservándolo, así que necesita espacio para todos sus ficheros."
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "Algunas entradas están cifradas. Para extraerlas se necesita la contraseña."
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "HatchZip no puede extraer este archivo. Ábrelo en HatchZip para ver por qué."
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "Los nombres de este archivo están cifrados. Ábrelo en HatchZip e introduce la contraseña para ver su contenido."
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "Esta es una parte de un archivo dividido. Ábrela en HatchZip para ver el contenido de todas sus partes."
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "Este archivo se ha extraído parcialmente. Ábrelo en HatchZip para terminar o restaurarlo."
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "Este archivo es demasiado grande para listarlo aquí. Ábrelo en HatchZip para ver su contenido."
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "HatchZip no puede leer este archivo. Puede estar dañado o en un formato que HatchZip no admite."
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "{} entrada más sin mostrar"
+msgstr[1] "{} entradas más sin mostrar"

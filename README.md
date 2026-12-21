@@ -148,6 +148,16 @@ If the entries do not appear, check that they are turned on:
 
 Services can also be turned off in System Settings (System Preferences on macOS 11 and 12), Keyboard, Keyboard Shortcuts, Services, Files and Folders.
 
+### Quick Look preview on macOS
+
+On macOS 12 and later, select an archive in Finder and press Space. Quick Look shows its files as a folder tree with their sizes, and whether extracting it in place, into a folder next to the archive, fits on its disk: the space needed and the space available, as `hatchzip check` counts them, without the reserved space from the app's settings. macOS tells the preview a little less free space than `hatchzip check` sees, so it errs towards not fitting. It covers the types the app opens. For a part of a split archive, an archive whose names are encrypted, one that is partly extracted, a compressed tar or compressed file larger than 512 MB, or an archive with more than 100,000 entries, it says to open the archive in HatchZip instead. It also stops reading a compressed tar after 10 seconds or 4 GiB of decoded data. Up to 2,000 rows are listed.
+
+The preview is an app extension inside HatchZip.app, found once the app is in Applications; if Space still shows only an icon, open HatchZip once. It runs in the App Sandbox with nothing added: it reads the archive Quick Look hands it and nothing else, writes nowhere, and has no network access. It follows the system language. It can be turned off with the other Quick Look extensions:
+
+- macOS 12: System Preferences, Extensions, Quick Look.
+- macOS 13 and 14: System Settings, Privacy & Security, Extensions, Quick Look.
+- macOS 15 and later: System Settings, General, Login Items & Extensions, Extensions, Quick Look.
+
 ### Command line only
 
 Linux and macOS:

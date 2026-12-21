@@ -400,7 +400,7 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           for arch in aarch64 x86_64; do
-            cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar --target "$arch-apple-darwin"
+            cargo build --release --locked -p hatchzip -p hatchzip-gui -p hatchzip-quicklook --features rar --target "$arch-apple-darwin"
             # The update helper, a workspace of its own (updater/README.md),
             # copied next to the others.
             HATCHZIP_TEAM_ID="$TEAM_ID" cargo build --release --locked --manifest-path updater/Cargo.toml --target "$arch-apple-darwin"
@@ -409,6 +409,7 @@ jobs:
           file target/x86_64-apple-darwin/release/hatchzip | grep -q x86_64
           file target/x86_64-apple-darwin/release/hatchzip-gui | grep -q x86_64
           file target/x86_64-apple-darwin/release/hatchzip-updater | grep -q x86_64
+          file target/x86_64-apple-darwin/release/hatchzip-preview | grep -q x86_64
       - name: signing
         run: |
           if [ "$MACOS_SIGNING" = true ]; then
@@ -469,7 +470,7 @@ jobs:
       - name: smoke test
         run: python3 .github/scripts/smoke.py target/aarch64-apple-darwin/release/hatchzip
       - name: no networking
-        run: python3 .github/scripts/no-network.py target/*-apple-darwin/release/hatchzip target/*-apple-darwin/release/hatchzip-gui
+        run: python3 .github/scripts/no-network.py target/*-apple-darwin/release/hatchzip target/*-apple-darwin/release/hatchzip-gui target/*-apple-darwin/release/hatchzip-preview
       - name: package
         run: |
           native=target/aarch64-apple-darwin/release/hatchzip
@@ -502,7 +503,7 @@ jobs:
           export DMGBUILD="$RUNNER_TEMP/dmgbuild/bin/dmgbuild"
           for arch in aarch64 x86_64; do
             sh packaging/macos/build-dmg.sh "$arch" "target/$arch-apple-darwin/release/hatchzip-gui" "dist/hatchzip-$arch-macos" \
-              "target/$arch-apple-darwin/release/hatchzip-updater"
+              "target/$arch-apple-darwin/release/hatchzip-updater" "target/$arch-apple-darwin/release/hatchzip-preview"
           done
 
       # The dmg is the outermost container, so it's what is notarized: the

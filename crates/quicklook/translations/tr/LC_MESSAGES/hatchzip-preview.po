@@ -1,0 +1,64 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: tr\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "Yeterli disk alanı"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "Yetersiz disk alanı. {} daha gerekli."
+
+msgid "Required: {}. Available: {}."
+msgstr "Gerekli: {}. Kullanılabilir: {}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "Arşivi tutmak için de yeterli alan var."
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} öğe"
+msgstr[1] "{} öğe"
+
+msgid "Name"
+msgstr "İsim"
+
+msgid "Size"
+msgstr "Boyut"
+
+msgid "{} once extracted"
+msgstr "Çıkarıldığında {}"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "Arşivin yanındaki bir klasöre yerinde çıkarılır. HatchZip ayarlarındaki ayrılmış alan hesaba katılmaz."
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "Bu arşiv yalnızca arşiv korunarak çıkarılabilir, bu nedenle tüm dosyaları için alan gerekir."
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "Bazı öğeler şifreli. Bunları çıkarmak için şifre gerekir."
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "HatchZip bu arşivi çıkaramıyor. Nedenini görmek için HatchZip'te açın."
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "Bu arşivdeki adlar şifreli. İçeriğini görmek için HatchZip'te açıp şifreyi girin."
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "Bu, bölünmüş bir arşivin parçası. Tüm parçaların içeriğini görmek için HatchZip'te açın."
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "Bu arşiv kısmen çıkarıldı. Tamamlamak veya geri yüklemek için HatchZip'te açın."
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "Bu arşiv burada listelenemeyecek kadar büyük. İçeriğini görmek için HatchZip'te açın."
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "HatchZip bu arşivi okuyamıyor. Arşiv hasarlı olabilir veya HatchZip'in desteklemediği bir biçimde olabilir."
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "Gösterilmeyen {} öğe daha"
+msgstr[1] "Gösterilmeyen {} öğe daha"

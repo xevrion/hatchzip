@@ -267,7 +267,7 @@ fn open_as(storage: &Arc<Storage>, from: Option<&Resume>, is_raw: bool) -> Resul
         Ok(scanned)
     })();
     let (items, profile) = read
-        .map_err(|e| anyhow::Error::new(super::Damaged(e)))
+        .map_err(super::Damaged::unless_over_budget)
         .with_context(|| format!("checking {name} (nothing was changed)"))?;
     solid.profile = profile;
     Ok(Opened {
