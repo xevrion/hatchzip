@@ -1133,3 +1133,15 @@ msgstr "Una vez al día, el programa aparte hatchzip-updater descarga un archivo
 
 msgid "Check for updates automatically"
 msgstr "Buscar actualizaciones automáticamente"
+
+msgid "Archive format"
+msgstr "Formato del archivo"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "7z conserva los ficheros originales y no admite contraseñas."
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

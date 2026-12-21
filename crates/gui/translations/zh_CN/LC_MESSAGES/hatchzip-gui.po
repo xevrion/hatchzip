@@ -1106,3 +1106,15 @@ msgstr "每天一次，独立程序 hatchzip-updater 会从 GitHub 下载一个�
 
 msgid "Check for updates automatically"
 msgstr "自动检查更新"
+
+msgid "Archive format"
+msgstr "压缩包格式"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "7z 会保留源文件，且不支持密码。"
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

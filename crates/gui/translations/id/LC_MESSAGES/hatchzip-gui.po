@@ -1101,3 +1101,15 @@ msgstr "Sekali sehari, program terpisah hatchzip-updater mengunduh satu berkas b
 
 msgid "Check for updates automatically"
 msgstr "Periksa pembaruan secara otomatis"
+
+msgid "Archive format"
+msgstr "Format arsip"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "7z menyimpan berkas sumber dan tidak mendukung kata sandi."
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

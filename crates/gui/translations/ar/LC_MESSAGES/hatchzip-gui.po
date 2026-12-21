@@ -1241,3 +1241,15 @@ msgstr "مرة واحدة يوميًا، ينزّل البرنامج المنف�
 
 msgid "Check for updates automatically"
 msgstr "التحقق من وجود تحديثات تلقائيًا"
+
+msgid "Archive format"
+msgstr "تنسيق الأرشيف"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "يحتفظ تنسيق 7z بالملفات الأصلية ولا يدعم كلمات المرور."
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

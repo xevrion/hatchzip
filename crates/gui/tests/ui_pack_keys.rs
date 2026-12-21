@@ -198,6 +198,8 @@ fn the_keyboard_packs_a_folder() {
     open_plan(&ui, &drops, &folder);
 
     let plan_stops = [
+        "ZIP",
+        "7z",
         "Browse…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
@@ -235,6 +237,7 @@ fn the_keyboard_packs_a_folder() {
     assert!(ui.get_pack_protect());
     drawn(&ui);
     let protected = [
+        "ZIP",
         "Browse…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
@@ -294,6 +297,60 @@ fn the_keyboard_packs_a_folder() {
     ui.invoke_keep_free_edited("0".into());
     open_plan(&ui, &drops, &folder);
     assert!(ui.get_pack().keep_plan.fits);
+
+    // Changing the format replans the destination. The 7z path cannot
+    // enter the ZIP-only removal or password flows.
+    tab_to(&ui, "7z");
+    press(&ui, Key::Return);
+    let w = ui.as_weak();
+    wait_until("7z plan", move || {
+        w.unwrap().get_pack().phase == PackPhase::Idle
+    });
+    assert!(ui.get_pack().seven);
+    assert!(ui.get_pack().archive.ends_with("Photos.7z"));
+    assert_eq!(
+        tab_cycle(&ui, false),
+        ["ZIP", "7z", "Browse…", "Back", "Pack"]
+    );
+    tab_to(&ui, "Pack");
+    press(&ui, Key::Return);
+    let w = ui.as_weak();
+    wait_until("7z pack", move || {
+        matches!(
+            w.unwrap().get_pack().phase,
+            PackPhase::Done | PackPhase::Failed
+        )
+    });
+    assert_eq!(
+        ui.get_pack().phase,
+        PackPhase::Done,
+        "{}",
+        ui.get_pack().message
+    );
+    let seven = archive.with_extension("7z");
+    let mut index =
+        sevenz_rust2::ArchiveReader::new(std::fs::File::open(&seven).unwrap(), Default::default())
+            .unwrap();
+    let mut read = 0;
+    index
+        .for_each_entries(|entry, data| {
+            if !entry.is_directory() {
+                let mut bytes = Vec::new();
+                data.read_to_end(&mut bytes)?;
+                assert_eq!(bytes, std::fs::read(folder.join(entry.name())).unwrap());
+                read += 1;
+            }
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(read, 5);
+    assert_eq!(files_in(&folder), 5);
+    assert!(!archive.exists());
+    drop(index);
+    std::fs::remove_file(seven).unwrap();
+    press(&ui, Key::Escape);
+    open_plan(&ui, &drops, &folder);
+    assert!(!ui.get_pack().seven);
 
     // Return on Pack with a plan that fits packs, and keeps the folder.
     tab_to(&ui, "Pack");

@@ -1133,3 +1133,15 @@ msgstr "Günde bir kez, ayrı hatchzip-updater programı GitHub'dan imzalı tek 
 
 msgid "Check for updates automatically"
 msgstr "Güncellemeleri otomatik olarak kontrol et"
+
+msgid "Archive format"
+msgstr "Arşiv biçimi"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "7z kaynak dosyaları korur ve parola desteği sunmaz."
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

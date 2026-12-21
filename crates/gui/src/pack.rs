@@ -1,4 +1,4 @@
-//! Packing a folder into a ZIP, as the main window does it: the plan both
+//! Packing a folder into a ZIP or 7z archive, as the main window does it: the plan both
 //! ways, the run and putting the files back. Everything here runs on a
 //! worker thread and returns plain values; the window words them.
 //!
@@ -13,12 +13,12 @@ use anyhow::{Context, Result};
 use hatchzip_core::archive::WrongPassword;
 use hatchzip_core::human;
 use hatchzip_core::pack::remove::{self, FolderId};
-use hatchzip_core::pack::{self, Method, Password, Stopped};
+use hatchzip_core::pack::{self, Format, Method, Password, Stopped};
 
 use crate::PlanView;
 
 /// The command line's default, `pack` without `--store` or `--level`.
-const METHOD: Method = Method::Deflate(6);
+pub const METHOD: Method = Method::Deflate(6);
 
 /// What a folder needs, both ways, worked out before anything is written.
 pub struct Planned {
@@ -112,10 +112,30 @@ fn why(e: anyhow::Error) -> String {
 
 /// Plans `folder` both ways into `chosen`, or into the archive an
 /// interrupted pack of it was going into, or into the default name.
-pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64) -> Result<Planned> {
+pub fn plan(folder: &Path, chosen: Option<&Path>, keep_free: u64, seven: bool) -> Result<Planned> {
     let canonical = std::fs::canonicalize(folder)
         .with_context(|| format!("cannot open the folder {}", folder.display()))?;
     let id = FolderId::of(&canonical)?;
+    // Source removal, continuation and restoration are ZIP-only. Never
+    // inspect a removal journal as a possible action on a 7z destination.
+    if seven {
+        let archive = chosen
+            .map(Path::to_owned)
+            .unwrap_or_else(|| default_archive(folder).with_extension("7z"));
+        let plan = pack::plan(folder, &archive, Format::SevenZ, false)?;
+        return Ok(Planned {
+            archive: plan.archive,
+            files: plan.files,
+            bytes: plan.bytes,
+            free: plan.available,
+            keep_free,
+            keep: Ok(plan.needed),
+            remove: Err(String::new()),
+            resuming: false,
+            restoring: false,
+            folder: id,
+        });
+    }
     let archive = match chosen {
         Some(a) => a.to_path_buf(),
         None => remove::interrupted(folder).unwrap_or_else(|| default_archive(folder)),
@@ -213,7 +233,7 @@ pub enum Ran {
 /// never starts one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum How {
-    Keep,
+    Keep(Format),
     Remove,
     Continue,
 }
@@ -280,7 +300,7 @@ pub fn run(
     let read = |n: u64| {
         counters.done.fetch_add(n, Ordering::Relaxed);
     };
-    if how != How::Keep {
+    let How::Keep(format) = how else {
         let plan = remove::plan(folder, archive, &options(keep_free, password.is_some()))?;
         if plan.source_id != shown {
             return Ok(Ran::FolderChanged);
@@ -296,6 +316,7 @@ pub fn run(
                 folder,
                 Some(archive),
                 keep_free,
+                false,
             )?)));
         }
         // Going on asks for the password it began with, checked against
@@ -328,8 +349,8 @@ pub fn run(
             Ok(remove::Outcome::Paused) => Ok(Ran::Paused),
             Err(e) => Err(e),
         };
-    }
-    let plan = pack::plan(folder, archive, METHOD, password.is_some())?;
+    };
+    let plan = pack::plan(folder, archive, format, password.is_some())?;
     if FolderId::of(&plan.source)? != shown {
         return Ok(Ran::FolderChanged);
     }
@@ -338,11 +359,12 @@ pub fn run(
             folder,
             Some(archive),
             keep_free,
+            format == Format::SevenZ,
         )?)));
     }
     counters.total.store(plan.bytes, Ordering::Relaxed);
     let mut read = read;
-    match pack::pack(&plan, METHOD, password.as_ref(), &counters.stop, &mut read) {
+    match pack::pack(&plan, format, password.as_ref(), &counters.stop, &mut read) {
         Ok(report) => Ok(Ran::Kept {
             skipped: report.left.into_iter().map(|(name, _)| name).collect(),
         }),

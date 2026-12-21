@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon } from "theme.slint";
+import { Theme, Surface, Line, PathLine, FolderIcon, FileIcon } from "theme.slint";
 import { DropPanel } from "start.slint";
 import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
@@ -79,7 +79,7 @@ component EntryList inherits VerticalLayout {
     // What the filter box above the rows says; the rows come filtered.
     in-out property <string> filter-text;
     property <int> selected: 0;
-    property <length> row-height: 26px;
+    property <length> row-height: self.width >= 480px ? 34px : 27px;
     // How the click being made changes the selection: 0 only moves the
     // cursor there, 1 adds or removes the row (Ctrl or Cmd), 2 selects the
     // range from the last row clicked (Shift). Read from the press, which
@@ -124,8 +124,8 @@ component EntryList inherits VerticalLayout {
     // The filter sits in the column header, between its labels, so it
     // costs the list almost no height in a small window.
     Rectangle {
-        height: 40px;
-        background: Theme.panel;
+        height: 44px;
+        background: Theme.surface;
         FlexboxLayout {
             flex-direction: Theme.flow;
             flex-wrap: no-wrap;
@@ -177,6 +177,7 @@ component EntryList inherits VerticalLayout {
     }
     Line { }
     area := Rectangle {
+        background: Theme.surface;
         // Where the last row ends, in the list's coordinates.
         property <length> rows-bottom: list.content-y + root.entries.length * root.row-height;
         if root.entries.length == 0: Text {
@@ -235,10 +236,11 @@ component EntryList inherits VerticalLayout {
                     fill: transparent;
                     commands: !row.dir ? "" : row.expanded ? "M 3 5 L 7 9 L 11 5" : Theme.rtl ? "M 9 3 L 5 7 L 9 11" : "M 5 3 L 9 7 L 5 11";
                 }
-                if row.dir: FolderIcon { }
-                if !row.dir: FileIcon { }
+                if row.dir: FolderIcon { stroke: row.selected ? Palette.selection-foreground : Theme.accent; }
+                if !row.dir: FileIcon { stroke: row.selected ? Palette.selection-foreground : Theme.muted; }
                 Text {
                     text: row.name;
+                    font-weight: row.dir ? 600 : 400;
                     color: row.selected ? Palette.selection-foreground : Palette.foreground;
                     overflow: elide;
                     vertical-alignment: center;
@@ -492,6 +494,7 @@ export component MainWindow inherits Window {
     callback quit();
     callback pack-folder();
     callback pack-change-output();
+    callback pack-format(bool);
     callback pack-remove-toggled();
     callback pack-start();
     callback pack-confirmed(string);
@@ -878,6 +881,7 @@ export component MainWindow inherits Window {
 
             GridLayout {
                 vertical-stretch: 1;
+                padding: root.width >= 820px && root.height >= 560px ? 16px : 0px;
                 // Where the footer starts, for the notice. The footer grows and
                 // shrinks with the run, and the screen is out of the notice's
                 // reach behind its `if`.
@@ -907,19 +911,25 @@ export component MainWindow inherits Window {
                     open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                     open-entry(row) => { root.open-entry(row); }
                 }
-                VLine {
+                Rectangle {
                     row: 0;
                     col: 1;
+                    width: root.width >= 820px && root.height >= 560px ? 16px : 1px;
+                    background: self.width > 1px ? transparent : Theme.line;
                 }
                 // The plan can outgrow a small window; its content must not
                 // push the footer's controls below the window.
                 space-scroll := ScrollView {
                     row: 0;
                     col: Theme.rtl ? 0 : 2;
-                    width: 260px;
+                    width: clamp(root.width * 0.35, 252px, 356px);
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
-                    content-height: plan-panel.preferred-height;
+                    content-height: max(self.visible-height, plan-panel.preferred-height);
+                    Surface {
+                        width: space-scroll.visible-width;
+                        height: space-scroll.content-height;
+                    }
                     plan-panel := SpacePanel {
                         width: space-scroll.visible-width;
                         plan: root.plan;
@@ -940,7 +950,7 @@ export component MainWindow inherits Window {
                         height: min(36px, space-scroll.visible-height / 6);
                         // Solid for the last third, so a row the panel cuts is hidden,
                         // not drawn as faint half glyphs.
-                        background: @linear-gradient(180deg, Palette.background.transparentize(100%) 0%, Palette.background.transparentize(35%) 40%, Palette.background 65%);
+                        background: @linear-gradient(180deg, Theme.surface.transparentize(100%) 0%, Theme.surface.transparentize(35%) 40%, Theme.surface 65%);
                     }
                 }
             }
@@ -1133,6 +1143,8 @@ export component MainWindow inherits Window {
                             // screen, never the rows it hides.
                             property <bool> only-shown: root.mode == Mode.fresh && root.filtering;
                             // With rows chosen, say that this one still takes everything.
+                            min-height: root.height >= 560px ? 34px : 22px;
+                            min-width: root.width >= 820px ? 112px : 0px;
                             text: self.only-shown ? @tr("Extract selected…") : root.mode == Mode.fresh ? (root.selection-count > 0 ? @tr("Extract all") : @tr("Extract")) : (root.mode == Mode.resume ? @tr("Resume extraction") : @tr("Finish"));
                             primary: true;
                             enabled: !root.open-entry-preparing && (self.only-shown ? root.selection-count > 0 && root.keep-free-valid && root.plan.ready : (root.mode == Mode.orphan || (root.plan.ready && root.plan.fits && root.keep-free-valid)));
@@ -1272,6 +1284,7 @@ export component MainWindow inherits Window {
         PackScreen {
             pack: root.pack;
             remove <=> root.pack-remove;
+            format(seven) => { root.pack-format(seven); }
             protect <=> root.pack-protect;
             password <=> root.pack-password;
             password-again <=> root.pack-password-again;
