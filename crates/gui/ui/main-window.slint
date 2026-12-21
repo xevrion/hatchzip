@@ -397,7 +397,7 @@ export component MainWindow inherits Window {
     // warning. Grow the four margins and three footer gaps back together
     // as the window gets taller, so the list never shrinks on resize.
     private property <length> vertical-gap: root.names-index < 0 ? Theme.gutter
-        : 5px + max(0px, root.height - root.min-height) / 7;
+        : 4px + max(0px, root.height - root.min-height) / 7;
     // The descriptive part is translated; the code page names are what
     // people search for, so they stay as they are.
     out property <[string]> name-encodings: [
@@ -816,7 +816,7 @@ export component MainWindow inherits Window {
                     Text {
                         horizontal-alignment: Theme.text-lead;
                         text: root.archive-name;
-                        font-size: Theme.title-size;
+                        font-size: root.height < 560px ? 18px : Theme.title-size;
                         font-weight: 600;
                         overflow: elide;
                     }
