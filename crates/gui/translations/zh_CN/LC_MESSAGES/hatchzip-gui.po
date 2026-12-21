@@ -1118,3 +1118,21 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "已释放 {0}，共 {1}"
+
+msgid "Extracted files"
+msgstr "已解压文件"
+
+msgid "Archive remaining"
+msgstr "压缩包剩余大小"
+
+msgid "Free at destination"
+msgstr "目标位置可用空间"
+
+msgid "{}% extracted"
+msgstr "已解压 {}%"
+
+msgid "{} of archive space freed"
+msgstr "已释放 {} 压缩包空间"

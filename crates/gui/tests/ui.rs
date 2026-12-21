@@ -347,6 +347,7 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(ui.get_task().phase, Phase::Idle);
     inside_window(&ui, "Don't show this again");
     shot(ui.window(), &format!("{tag}-4-safety-note"));
+    let size = hatchzip_core::human(archive.metadata().unwrap().len());
     ui.invoke_safety_extract(true);
     assert!(!ui.get_safety_shown());
     let w = ui.as_weak();
@@ -364,6 +365,11 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
         "All entries were extracted. The archive was removed."
     );
     assert_eq!(ui.get_task().heading, "Extraction complete");
+    let result = ui.get_task();
+    assert_eq!(result.completed_space, size);
+    assert_eq!(result.released, size);
+    assert_eq!(result.archive_share, 0.0);
+    assert!(!result.available.is_empty());
     assert_eq!(
         ui.get_task().detail,
         format!("Destination: {}", out.display())

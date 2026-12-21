@@ -1253,3 +1253,21 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "تم تحرير {0} من {1}"
+
+msgid "Extracted files"
+msgstr "الملفات المستخرجة"
+
+msgid "Archive remaining"
+msgstr "الأرشيف المتبقي"
+
+msgid "Free at destination"
+msgstr "المساحة المتاحة في الوجهة"
+
+msgid "{}% extracted"
+msgstr "تم استخراج {}٪"
+
+msgid "{} of archive space freed"
+msgstr "تم تحرير {} من مساحة الأرشيف"

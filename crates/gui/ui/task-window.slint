@@ -1,7 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Messages } from "messages.slint";
 import { Theme } from "theme.slint";
-import { Phase, PlanView, TaskView, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SpaceVerdict, SpaceNotes } from "parts.slint";
+import { Phase, PlanView, TaskView, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SpaceVerdict, SpaceNotes } from "parts.slint";
 
 // The small window a right-click opens. It does one thing and closes.
 export component TaskWindow inherits Window {
@@ -36,7 +36,7 @@ export component TaskWindow inherits Window {
     // Tall enough for the longest state and the password prompt, so the
     // window never has to grow while it is on screen. The extra line for
     // several archives ("Archive 2 of 3") is counted.
-    preferred-height: 270px;
+    preferred-height: 320px;
     min-width: 420px;
     background: Palette.background;
     default-font-family: Theme.font-family;
@@ -86,6 +86,10 @@ export component TaskWindow inherits Window {
             }
         }
 
+        if root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.completed-space != ""): Transfer {
+            task: root.task;
+            compact: true;
+        }
         if root.task.phase == Phase.checking: Busy {
             text: root.task.busy;
         }

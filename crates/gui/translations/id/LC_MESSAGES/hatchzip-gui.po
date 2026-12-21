@@ -1113,3 +1113,21 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "{0} dari {1} dibebaskan"
+
+msgid "Extracted files"
+msgstr "Berkas yang diekstrak"
+
+msgid "Archive remaining"
+msgstr "Sisa arsip"
+
+msgid "Free at destination"
+msgstr "Ruang kosong di tujuan"
+
+msgid "{}% extracted"
+msgstr "{}% diekstrak"
+
+msgid "{} of archive space freed"
+msgstr "{} ruang arsip dibebaskan"

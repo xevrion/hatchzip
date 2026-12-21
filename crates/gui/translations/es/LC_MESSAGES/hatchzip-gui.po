@@ -1145,3 +1145,21 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "Se han liberado {0} de {1}"
+
+msgid "Extracted files"
+msgstr "Ficheros extraídos"
+
+msgid "Archive remaining"
+msgstr "Archivo restante"
+
+msgid "Free at destination"
+msgstr "Espacio libre en el destino"
+
+msgid "{}% extracted"
+msgstr "{} % extraído"
+
+msgid "{} of archive space freed"
+msgstr "Se han liberado {} de espacio del archivo"

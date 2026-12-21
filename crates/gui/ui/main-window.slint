@@ -2,7 +2,7 @@ import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } f
 import { Theme, Surface, Line, PathLine, FolderIcon, FileIcon } from "theme.slint";
 import { DropPanel } from "start.slint";
 import { Messages } from "messages.slint";
-import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
+import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
 
 export enum Screen { empty, loading, opened, error, pack }
@@ -413,6 +413,8 @@ export component MainWindow inherits Window {
         @tr("Unicode (UTF-8)"),
     ];
     in property <TaskView> task;
+    private property <bool> show-transfer: root.task.completed-space != "" || root.task.phase == Phase.failed
+        || (root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.paused || root.task.phase == Phase.pausing));
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
     // is replaced on every progress tick.
@@ -795,7 +797,7 @@ export component MainWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            if event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F") {
+            if !root.show-transfer && event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F") {
                 entry-list.focus-filter();
                 return accept;
             }
@@ -879,9 +881,8 @@ export component MainWindow inherits Window {
             }
             Line { }
 
-            GridLayout {
+            Rectangle {
                 vertical-stretch: 1;
-                padding: root.width >= 820px && root.height >= 560px ? 16px : 0px;
                 // Where the footer starts, for the notice. The footer grows and
                 // shrinks with the run, and the screen is out of the notice's
                 // reach behind its `if`.
@@ -891,66 +892,80 @@ export component MainWindow inherits Window {
                 changed height => {
                     root.footer-top = self.y + self.height;
                 }
-                entry-list := EntryList {
-                    row: 0;
-                    col: Theme.rtl ? 2 : 0;
-                    horizontal-stretch: 1;
-                    entries: root.entries;
-                    filter-text <=> root.filter-text;
-                    empty-text: root.filter-text != "" ? @tr("No entries match the filter.") : root.mode == Mode.orphan ? @tr("All entries have been extracted.") : @tr("This archive is empty.");
-                    filter(text) => { root.filter-entries(text); }
-                    toggle(row, action) => { root.toggle-entry(row, action); }
-                    navigate(row, right) => { return root.navigate-entry(row, right); }
-                    choose(row, mode) => { root.choose-entry(row, mode); }
-                    // Like "Extract selected…": only before anything was
-                    // extracted, while nothing runs.
-                    drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
-                    drag-row: root.drag-row;
-                    drag-chosen: root.drag-chosen;
-                    drag(row) => { root.drag-entries(row); }
-                    open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
-                    open-entry(row) => { root.open-entry(row); }
-                }
-                Rectangle {
-                    row: 0;
-                    col: 1;
-                    width: root.width >= 820px && root.height >= 560px ? 16px : 1px;
-                    background: self.width > 1px ? transparent : Theme.line;
-                }
-                // The plan can outgrow a small window; its content must not
-                // push the footer's controls below the window.
-                space-scroll := ScrollView {
-                    row: 0;
-                    col: Theme.rtl ? 0 : 2;
-                    width: clamp(root.width * 0.35, 252px, 356px);
+                if root.show-transfer: meter := ScrollView {
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
-                    content-height: max(self.visible-height, plan-panel.preferred-height);
-                    Surface {
-                        width: space-scroll.visible-width;
-                        height: space-scroll.content-height;
+                    content-height: max(self.visible-height, transfer.preferred-height);
+                    transfer := Transfer {
+                        width: meter.visible-width;
+                        height: meter.content-height;
+                        task: root.task;
                     }
-                    plan-panel := SpacePanel {
-                        width: space-scroll.visible-width;
-                        plan: root.plan;
-                        stale: root.task.phase == Phase.done
-                            || root.task.phase == Phase.failed
-                            || root.task.phase == Phase.no_space;
+                }
+                GridLayout {
+                    visible: !root.show-transfer;
+                    padding: root.width >= 820px && root.height >= 560px ? 16px : 0px;
+                    entry-list := EntryList {
+                        row: 0;
+                        col: Theme.rtl ? 2 : 0;
+                        horizontal-stretch: 1;
+                        entries: root.entries;
+                        filter-text <=> root.filter-text;
+                        empty-text: root.filter-text != "" ? @tr("No entries match the filter.") : root.mode == Mode.orphan ? @tr("All entries have been extracted.") : @tr("This archive is empty.");
+                        filter(text) => { root.filter-entries(text); }
+                        toggle(row, action) => { root.toggle-entry(row, action); }
+                        navigate(row, right) => { return root.navigate-entry(row, right); }
+                        choose(row, mode) => { root.choose-entry(row, mode); }
+                        // Like "Extract selected…": only before anything was
+                        // extracted, while nothing runs.
+                        drag-out: root.drag-out-available && root.mode == Mode.fresh && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                        drag-row: root.drag-row;
+                        drag-chosen: root.drag-chosen;
+                        drag(row) => { root.drag-entries(row); }
+                        open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                        open-entry(row) => { root.open-entry(row); }
                     }
-                    // While there is more below, the last visible row fades out
-                    // instead of ending cut through the middle of a line. It
-                    // stays at the bottom of the visible part as the panel
-                    // scrolls, and sits outside the content size, so nothing
-                    // moves.
-                    if plan-panel.preferred-height > space-scroll.visible-height + 1px && space-scroll.content-y > space-scroll.visible-height - space-scroll.content-height + 1px: Rectangle {
-                        x: 0;
-                        y: -space-scroll.content-y + space-scroll.visible-height - self.height;
-                        width: space-scroll.visible-width;
-                        // In a short panel a full-size fade would cover the verdict.
-                        height: min(36px, space-scroll.visible-height / 6);
-                        // Solid for the last third, so a row the panel cuts is hidden,
-                        // not drawn as faint half glyphs.
-                        background: @linear-gradient(180deg, Theme.surface.transparentize(100%) 0%, Theme.surface.transparentize(35%) 40%, Theme.surface 65%);
+                    Rectangle {
+                        row: 0;
+                        col: 1;
+                        width: root.width >= 820px && root.height >= 560px ? 16px : 1px;
+                        background: self.width > 1px ? transparent : Theme.line;
+                    }
+                    // The plan can outgrow a small window; its content must not
+                    // push the footer's controls below the window.
+                    space-scroll := ScrollView {
+                        row: 0;
+                        col: Theme.rtl ? 0 : 2;
+                        width: clamp(root.width * 0.35, 252px, 356px);
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, plan-panel.preferred-height);
+                        Surface {
+                            width: space-scroll.visible-width;
+                            height: space-scroll.content-height;
+                        }
+                        plan-panel := SpacePanel {
+                            width: space-scroll.visible-width;
+                            plan: root.plan;
+                            stale: root.task.phase == Phase.done
+                                || root.task.phase == Phase.failed
+                                || root.task.phase == Phase.no_space;
+                        }
+                        // While there is more below, the last visible row fades out
+                        // instead of ending cut through the middle of a line. It
+                        // stays at the bottom of the visible part as the panel
+                        // scrolls, and sits outside the content size, so nothing
+                        // moves.
+                        if plan-panel.preferred-height > space-scroll.visible-height + 1px && space-scroll.content-y > space-scroll.visible-height - space-scroll.content-height + 1px: Rectangle {
+                            x: 0;
+                            y: -space-scroll.content-y + space-scroll.visible-height - self.height;
+                            width: space-scroll.visible-width;
+                            // In a short panel a full-size fade would cover the verdict.
+                            height: min(36px, space-scroll.visible-height / 6);
+                            // Solid for the last third, so a row the panel cuts is hidden,
+                            // not drawn as faint half glyphs.
+                            background: @linear-gradient(180deg, Theme.surface.transparentize(100%) 0%, Theme.surface.transparentize(35%) 40%, Theme.surface 65%);
+                        }
                     }
                 }
             }
@@ -1164,7 +1179,7 @@ export component MainWindow inherits Window {
                 padding: Theme.gutter;
                 padding-top: 12px;
                 spacing: 10px;
-                Text {
+                if root.task.phase != Phase.failed: Text {
                     horizontal-alignment: Theme.text-lead;
                     text: root.task.heading;
                     font-weight: 600;

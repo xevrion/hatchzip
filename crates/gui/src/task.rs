@@ -66,6 +66,9 @@ pub struct Task {
     pub output: Option<PathBuf>,
     pub progress_bytes: Option<(u64, u64)>,
     pub remaining_archive_bytes: Option<u64>,
+    pub original: u64,
+    pub available: Option<u64>,
+    pub combine_space: bool,
     pub reading_percent: Option<i32>,
     pub tested_entries: Option<usize>,
     pub rate_estimate: Option<(u64, u64)>,
@@ -184,6 +187,9 @@ impl Task {
             output: None,
             progress_bytes: None,
             remaining_archive_bytes: None,
+            original: 0,
+            available: None,
+            combine_space: false,
             reading_percent: None,
             tested_entries: None,
             rate_estimate: None,
@@ -315,6 +321,9 @@ impl Task {
                 self.checking_since = None;
                 self.progress_bytes = None;
                 self.remaining_archive_bytes = None;
+                self.original = 0;
+                self.available = None;
+                self.combine_space = false;
                 self.reading_percent = None;
                 self.tested_entries = None;
                 self.rate_estimate = None;
@@ -340,6 +349,7 @@ impl Task {
             // The runner keeps the password; nothing to show.
             Update::Unlocked(_) => {}
             Update::Planned(plan) => {
+                self.combine_space = plan.reclaims;
                 self.plan = plan_view(&plan);
                 self.space = Some((self.plan.needed.to_string(), self.plan.free.to_string()));
             }
@@ -575,6 +585,9 @@ impl Task {
         if !self.is_test && !self.keep && v.phase != Phase::Verifying {
             let left = counters.archive.load(Ordering::Relaxed);
             self.remaining_archive_bytes = Some(left);
+            self.original = counters.original.load(Ordering::Relaxed);
+            self.available = counters.available.load(Ordering::Relaxed).checked_sub(1);
+            self.combine_space &= !counters.split.load(Ordering::Relaxed);
             v.archive_left = format!("Archive remaining: {}", human(left)).into();
         }
     }
@@ -664,11 +677,18 @@ mod tests {
         let counters = Counters::default();
         counters.total.store(4_000_000_000, Ordering::Relaxed);
         counters.archive.store(3_000_000_000, Ordering::Relaxed);
+        counters.original.store(5_000_000_000, Ordering::Relaxed);
+        counters.available.store(1, Ordering::Relaxed);
         let start = Instant::now();
         t.tick(start, &counters);
         counters.done.store(1_000_000_000, Ordering::Relaxed);
         t.tick(start + Duration::from_secs(10), &counters);
         assert_eq!(t.view.fraction, 0.25);
+        assert_eq!(
+            t.original - t.remaining_archive_bytes.unwrap(),
+            2_000_000_000
+        );
+        assert_eq!(t.available, Some(0));
         assert_eq!(t.view.amounts, "1.0 GB of 4.0 GB");
         assert_eq!(t.view.rate, "100.0 MB/s, 30 seconds remaining");
         assert_eq!(t.view.archive_left, "Archive remaining: 3.0 GB");

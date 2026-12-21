@@ -1113,3 +1113,21 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "{1} 중 {0} 확보"
+
+msgid "Extracted files"
+msgstr "압축을 푼 파일"
+
+msgid "Archive remaining"
+msgstr "남은 압축 파일"
+
+msgid "Free at destination"
+msgstr "대상의 여유 공간"
+
+msgid "{}% extracted"
+msgstr "{}% 압축 해제됨"
+
+msgid "{} of archive space freed"
+msgstr "압축 파일 공간 {} 확보"

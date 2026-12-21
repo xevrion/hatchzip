@@ -498,6 +498,32 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     {
         view.archive_left = messages.invoke_task_archive_left(human(left).into());
     }
+    if task.original > 0
+        && !task.keeps_archive()
+        && !task.is_restoring()
+        && let Some(left) = task.remaining_archive_bytes
+        && let Some((done, _)) = task.progress_bytes
+    {
+        view.original = human(task.original).into();
+        view.released = human(task.original.saturating_sub(left)).into();
+        view.written = human(done).into();
+        view.remaining = human(left).into();
+        if let Some(free) = task.available {
+            view.available = human(free).into();
+        }
+        // A different drive or a split set cannot share a disk scale.
+        // On a roomy drive the archive would disappear into a subpixel.
+        let combined = task
+            .available
+            .filter(|&free| task.combine_space && free <= task.original.saturating_mul(4));
+        let scale = (done as f64 + left as f64 + combined.unwrap_or(0) as f64).max(1.0);
+        view.output_share = (done as f64 / scale) as f32;
+        view.archive_share = (left as f64 / scale) as f32;
+        view.combined = combined.is_some();
+    }
+    if task.extracted() && task.freed > 0 && task.warning.is_none() && task.damaged.is_empty() {
+        view.completed_space = human(task.freed).into();
+    }
     if !view.rate.is_empty()
         && let Some((speed, seconds)) = task.rate_estimate
     {
