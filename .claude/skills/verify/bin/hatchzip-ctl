@@ -1196,7 +1196,8 @@ def drive_gui_pack(r: Run) -> dict:
     r.check("the journal and the archive being written survive the crash", "tofu.zip.hatchzip-pack" in side and "tofu.zip.hatchzip-packing" in side, side)
     journal = r.work / "tofu.zip.hatchzip-pack"
     if journal.exists():
-        r.save("journal-after-crash.json", journal.read_text())
+        # Pack appends binary records after the JSON snapshot. Keep the log intact.
+        shutil.copyfile(journal, r.evidence / "journal-after-crash.bin")
     r.save("folder-after-crash.txt", "\n".join(left) + "\n")
     second = r.run("app: open the folder again, Continue packing", [drv, folder, "continue"], env_extra={"HATCHZIP_BATCH_ENTRIES": "2"})
     try:
