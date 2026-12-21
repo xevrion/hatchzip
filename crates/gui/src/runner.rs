@@ -500,7 +500,7 @@ impl Runner {
         self.tick();
         self.update(|t| t.apply(u));
         if !self.running() {
-            if self.next_in_queue() {
+            if !self.quit_when_stopped.get() && self.next_in_queue() {
                 return;
             }
             self.timer.stop();
@@ -707,5 +707,32 @@ mod tests {
         a.view.phase = crate::Phase::Working;
         assert_eq!(runner.counts(&a), (2, 2, 0));
         assert_eq!(runner.step(&a), Queue::Of { at: 2, of: 2 });
+    }
+
+    #[test]
+    fn closing_during_a_queue_does_not_start_the_next_archive() {
+        for update in [
+            Update::Tested(1),
+            Update::Failed(crate::work::Failure {
+                message: "boom".into(),
+                resumable: false,
+                cancelled: false,
+                appeared: false,
+                damaged: false,
+                damaged_part: None,
+            }),
+        ] {
+            let runner = Runner::install(|_| {});
+            runner.go_on_after_failure();
+            let mut a = Task::test("a.zip");
+            a.view.phase = crate::Phase::Working;
+            *runner.task.borrow_mut() = Some(a);
+            runner.queue.borrow_mut().push_back(test_job("b.zip"));
+            assert!(!runner.may_close());
+            runner.on_update(update);
+            assert_eq!(runner.queue.borrow().len(), 1);
+            assert!(!runner.running());
+            assert!(!runner.quit_when_stopped.get());
+        }
     }
 }
