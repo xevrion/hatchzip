@@ -8,8 +8,12 @@ export global Theme {
     // the palette resolves against the system without saying which it got,
     // so its background tells.
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme == ColorScheme.unknown && Palette.background.to-hsv().value < 0.5);
+    out property <color> canvas: dark ? #181c20 : #f5f7f8;
+    out property <color> surface: dark ? #21262b : #ffffff;
+    out property <color> accent: dark ? #68dfbf : #006e5b;
+    out property <color> on-accent: dark ? #102e29 : #ffffff;
     out property <brush> line: dark ? #ffffff1f : #0000001a;
-    out property <brush> muted: dark ? #ffffffa6 : #000000a0;
+    out property <brush> muted: dark ? #b6c0ca : #52606e;
     out property <brush> faint: dark ? #ffffff66 : #00000066;
     out property <brush> danger: dark ? #ff99a4 : #c42b1c;
     out property <brush> panel: dark ? #ffffff08 : #00000005;
@@ -24,22 +28,22 @@ export global Theme {
     // Line icons that are controls, such as the gear: stronger than muted
     // text, so a thin outline still reads at 1x.
     out property <brush> icon: dark ? #ffffffcc : #000000b8;
-    out property <brush> success: dark ? #6ccb5f : #0f7b0f;
+    out property <brush> success: accent;
     // The selected tree row: a tint of the accent while the list has the
     // keyboard, the track's gray once it doesn't.
-    out property <brush> selected: dark ? #60cdff29 : #005fb81f;
+    out property <brush> selected: dark ? #54d6b62e : #13ac8c24;
     // The empty window while an archive is dragged over it, lighter than a
     // selected row so the drop target's outline carries the signal.
     out property <brush> drop-tint: dark ? #60cdff14 : #005fb80f;
     // Under the cards of prompts, so they lift off the dimmed window.
     out property <color> shadow: dark ? #00000080 : #00000040;
-    out property <length> card-radius: 10px;
+    out property <length> card-radius: 12px;
     // Behind a prompt, so the window reads as paused.
     out property <brush> scrim: dark ? #000000a0 : #00000059;
     out property <length> gutter: 20px;
-    out property <length> title-size: 18px;
+    out property <length> title-size: 21px;
     // Headings inside a window: prompts, the plan's answer, a failed open.
-    out property <length> heading-size: 15px;
+    out property <length> heading-size: 16px;
     // Set from Rust for the language on screen (`locale::style`). A family
     // the system has for the script, since the fallback some systems pick
     // lacks glyphs (Simplified Chinese on Windows) or a bold weight. Empty
@@ -66,6 +70,13 @@ export global Theme {
     out property <TextHorizontalAlignment> text-trail: rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
 }
 
+export component Surface inherits Rectangle {
+    background: Theme.surface;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: Theme.card-radius;
+}
+
 export component Line inherits Rectangle {
     height: 1px;
     background: Theme.line;
@@ -82,16 +93,16 @@ export component Meter inherits Rectangle {
     in property <bool> bad;
     // A Rectangle stretches by default; a layout holding the bar would then
     // take spare height from the window and spread it under the bar.
-    height: 6px;
+    height: 8px;
     vertical-stretch: 0;
     border-radius: 3px;
     background: Theme.track;
     Rectangle {
-        x: 0;
+        x: Theme.rtl ? parent.width - self.width : 0px;
         // A sliver stays visible for runs too small to show at scale.
         width: root.value > 0 ? max(root.height, parent.width * clamp(root.value, 0, 1)) : 0;
         border-radius: 3px;
-        background: root.bad ? Theme.danger : Palette.accent-background;
+        background: root.bad ? Theme.danger : Theme.accent;
     }
 }
 
@@ -104,7 +115,7 @@ export component PathLine inherits Rectangle {
     property <bool> long: line.preferred-width > self.width - 16px;
     min-width: 120px;
     min-height: line.preferred-height + 8px;
-    border-radius: 4px;
+    border-radius: 7px;
     border-width: 1px;
     border-color: Theme.field-edge;
     background: Theme.field;
@@ -144,7 +155,7 @@ export component PathBlock inherits Rectangle {
     in property <string> label;
     min-width: 120px;
     min-height: max(28px, body.preferred-height + 12px);
-    border-radius: 4px;
+    border-radius: 7px;
     border-width: 1px;
     border-color: Theme.field-edge;
     background: Theme.field;
@@ -170,7 +181,7 @@ export component FolderIcon inherits Path {
     height: 16px;
     viewbox-width: 16;
     viewbox-height: 16;
-    stroke: Theme.muted;
+    stroke: Theme.accent;
     stroke-width: 1.1px;
     fill: transparent;
     commands: "M 1.5 3.5 L 6 3.5 L 7.5 5 L 14.5 5 L 14.5 13 L 1.5 13 Z";
@@ -185,16 +196,4 @@ export component FileIcon inherits Path {
     stroke-width: 1.1px;
     fill: transparent;
     commands: "M 3.5 1.5 L 9.5 1.5 L 12.5 4.5 L 12.5 14.5 L 3.5 14.5 Z M 9.5 1.5 L 9.5 4.5 L 12.5 4.5";
-}
-
-// A tray with a downward arrow: the empty state's drop target.
-export component DropIcon inherits Path {
-    width: 40px;
-    height: 40px;
-    viewbox-width: 40;
-    viewbox-height: 40;
-    stroke: Theme.faint;
-    stroke-width: 1.5px;
-    fill: transparent;
-    commands: "M 20 6 L 20 24 M 13 17 L 20 24 L 27 17 M 6 24 L 6 33 L 34 33 L 34 24";
 }

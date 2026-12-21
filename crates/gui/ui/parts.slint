@@ -257,6 +257,8 @@ export component SpacePanel inherits VerticalLayout {
     if root.plan.ready: VerticalLayout {
         spacing: 6px;
         SpaceVerdict {
+            // Keep a three-line warning above the fade in a narrow panel.
+            font-size: root.width < 260px ? 15px : Theme.heading-size;
             plan: root.plan;
             stale: root.stale;
         }
