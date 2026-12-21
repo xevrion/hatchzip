@@ -378,6 +378,7 @@ component Allocation inherits Rectangle {
 export component Transfer inherits VerticalLayout {
     in property <TaskView> task;
     in property <bool> compact;
+    in property <bool> show-breakdown: true;
     property <bool> failed: task.phase == Phase.failed;
     property <bool> complete: task.completed-space != "";
     alignment: center;
@@ -418,7 +419,7 @@ export component Transfer inherits VerticalLayout {
             accessible-role: none;
         }
     }
-    if !root.failed && root.task.original != "": Surface {
+    if root.show-breakdown && !root.failed && root.task.original != "": Surface {
         height: legend.preferred-height;
         legend := VerticalLayout {
             padding: root.compact ? 8px : 18px;

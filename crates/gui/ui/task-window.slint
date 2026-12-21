@@ -38,8 +38,15 @@ export component TaskWindow inherits Window {
     // several archives ("Archive 2 of 3") is counted.
     preferred-height: 320px;
     min-width: 420px;
+    min-height: 270px;
     background: Palette.background;
     default-font-family: Theme.font-family;
+
+    // Observe resizes separately: the meter contributes to the window's
+    // own layout constraints, so binding it to the height creates a cycle.
+    private property <bool> short;
+    init => { root.short = self.height < self.preferred-height; }
+    changed height => { root.short = self.height < self.preferred-height; }
 
     VerticalLayout {
         padding: Theme.gutter;
@@ -89,6 +96,9 @@ export component TaskWindow inherits Window {
         if root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.completed-space != ""): Transfer {
             task: root.task;
             compact: true;
+            // A short window needs room for the nested archive offer. Keep
+            // the freed total on completion and the live meter while working.
+            show-breakdown: root.task.completed-space == "" || !root.short;
         }
         if root.task.phase == Phase.checking: Busy {
             text: root.task.busy;
@@ -129,6 +139,10 @@ export component TaskWindow inherits Window {
         }
 
         TaskButtons {
+            // The translated actions can be wider than one row on Windows.
+            flex-wrap: wrap;
+            cross-axis-alignment: center;
+            vertical-stretch: 0;
             task: root.task;
             closable: true;
             offer-reserve: true;
