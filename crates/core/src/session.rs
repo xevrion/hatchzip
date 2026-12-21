@@ -2647,7 +2647,7 @@ pub fn clear_uncommitted(
 /// For a restore, what [`clear_uncommitted`] deletes, or for a kept run
 /// also its open file (`discard`), with one difference: a file at an
 /// entry's own path goes only while it holds the entry's bytes, or what a
-/// power cut leaves of them ([`Job::compare_written`]). The run stopped,
+/// power cut leaves of them ([`Job::compare_partial`]). The run stopped,
 /// so the person may have put a file of their own there since, and
 /// nothing but its bytes tells it from the run's. Restore puts
 /// the entry back into the archive either way, so a file left loses
@@ -2751,12 +2751,16 @@ fn clear_output(
     };
     if compare.is_none() && !discard {
         for rel in &named {
-            if !same.contains_key(rel) && !unchecked.contains(rel) {
+            if !same.contains_key(rel) {
+                let why = if unchecked.contains(rel) {
+                    "could not be compared with the archive"
+                } else {
+                    "does not match what this extraction wrote there"
+                };
                 bail!(
-                    "'{}' does not match what this extraction wrote there, so resuming would \
-                     delete it. Move it out of the way (or delete it if this extraction wrote it) \
-                     and start the extraction again, or use Restore to keep changed files. \
-                     Nothing was removed",
+                    "'{}' {why}, so resuming would delete it. Move it out of the way (or delete \
+                     it if this extraction wrote it) and start the extraction again, or use \
+                     Restore to keep changed files. Nothing was removed",
                     out.join(rel).display()
                 );
             }
@@ -2777,34 +2781,27 @@ fn clear_output(
         return Ok(left);
     }
     for rel in named {
-        match same.get(&rel) {
-            Some(id) => {
-                let p = out.join(&rel);
-                if !removed_if_same(out, &rel, id)
-                    .with_context(|| format!("removing stale {}", p.display()))?
-                {
-                    bail!(
-                        "'{}' changed before it could be removed. Move it out of the way (or \
-                         delete it if this extraction wrote it) and start the extraction again",
-                        p.display()
-                    );
-                }
-            }
-            None => {
-                let p = out.join(&rel);
-                fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
+        if let Some(id) = same.get(&rel) {
+            let p = out.join(&rel);
+            if !removed_if_same(out, &rel, id)
+                .with_context(|| format!("removing stale {}", p.display()))?
+            {
+                bail!(
+                    "'{}' changed before it could be removed. Move it out of the way (or \
+                     delete it if this extraction wrote it) and start the extraction again",
+                    p.display()
+                );
             }
         }
     }
     Ok(left)
 }
 
-/// Compares the files at `rels` with their entries: [`Job::compare_written`]
-/// with `zeroed`, otherwise [`Job::compare_existing`]. A unit that can't be
-/// decoded, such as a damaged one or an encrypted one without its
-/// password, puts its files in the second list instead, as not checked.
-/// A file not found the same is never removed or written over, so an error
-/// here costs nothing but a file left where it is.
+/// Compares the files at `rels` with their entries via [`Job::compare_partial`].
+/// A unit that can't be decoded, such as a damaged one or an encrypted one
+/// without its password, puts its unreached files in the second list instead,
+/// as not checked. A file not found the same is never removed or written over,
+/// so an error here costs nothing but a file left where it is.
 pub(crate) fn same_as_entries(
     job: &Job,
     out: &Path,
@@ -2821,36 +2818,11 @@ fn same_as_entries_stopping(
     zeroed: bool,
     stop: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>)> {
-    let compare = |rels: &HashSet<PathBuf>| match zeroed {
-        true => job.compare_written_stopping(out, rels, stop),
-        false => job.compare_existing(out, rels),
-    };
     if rels.is_empty() {
         return Ok((HashMap::new(), Vec::new()));
     }
     let all: HashSet<PathBuf> = rels.iter().cloned().collect();
-    match compare(&all) {
-        Ok(same) => return Ok((same, Vec::new())),
-        Err(e) if crate::engine::is_interrupt(&e) => return Err(e),
-        Err(_) => {}
-    }
-    let mut matching_units = job
-        .units
-        .iter()
-        .filter(|u| u.items.iter().any(|i| all.contains(&i.path)));
-    if matching_units.next().is_some() && matching_units.next().is_none() {
-        return Ok((HashMap::new(), rels.to_vec()));
-    }
-    let mut same = HashMap::new();
-    let mut unchecked = Vec::new();
-    for rel in rels {
-        match compare(&HashSet::from([rel.clone()])) {
-            Ok(one) => same.extend(one),
-            Err(e) if crate::engine::is_interrupt(&e) => return Err(e),
-            Err(_) => unchecked.push(rel.clone()),
-        }
-    }
-    Ok((same, unchecked))
+    job.compare_partial(out, &all, zeroed, stop)
 }
 
 /// Refuses to delete `path` unless every name from `out` down to it is

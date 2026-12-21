@@ -2669,21 +2669,22 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
-        self.compare_with(out, rels, false, None)
+        self.compare_with(out, rels, false, None, false)
+            .map(|(same, _)| same)
     }
 
-    /// [`Self::compare_existing`] that also counts as the same a file whose
-    /// every byte is either the entry's or zero, up to a length no longer
-    /// than the entry's: what a power cut leaves of a file written and not
-    /// yet flushed. Restore removes such a file as its run's own, and loses
-    /// nothing the archive does not hold.
-    pub(crate) fn compare_written_stopping(
+    /// Like [`Self::compare_existing`], keeping matches gathered before any
+    /// non-interrupt decode failure and returning only the unreached or failed
+    /// entries as the second list. With `zeroed`, a file whose every byte is
+    /// either the entry's or zero up to the entry's length counts as the same.
+    pub(crate) fn compare_partial(
         &self,
         out: &Path,
         rels: &HashSet<PathBuf>,
+        zeroed: bool,
         stop: Option<&AtomicBool>,
-    ) -> Result<HashMap<PathBuf, platform::Identity>> {
-        self.compare_with(out, rels, true, stop)
+    ) -> Result<(HashMap<PathBuf, platform::Identity>, Vec<PathBuf>)> {
+        self.compare_with(out, rels, zeroed, stop, true)
     }
 
     fn compare_with(
@@ -2692,25 +2693,28 @@ impl Job {
         rels: &HashSet<PathBuf>,
         zeroed: bool,
         stop: Option<&AtomicBool>,
-    ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        partial: bool,
+    ) -> Result<(HashMap<PathBuf, platform::Identity>, Vec<PathBuf>)> {
         let mut sink = CompareSink {
             out,
             renamed: &self.renamed,
             rels,
-            pending: HashSet::new(),
-            stop,
+            pending: Some(HashSet::new()),
             zeroed,
+            partial,
             same: HashMap::new(),
             starts: None,
             on_bytes: &|_| {},
-            stop: None,
+            stop,
             ours: vec![0; BUF_SIZE],
             theirs: vec![0; BUF_SIZE],
         };
-        let mut worker = self
-            .format
-            .worker(1)
-            .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
+        let mut worker = match self.format.worker(1) {
+            Ok(worker) => worker,
+            Err(_) if partial => return Ok((HashMap::new(), rels.iter().cloned().collect())),
+            Err(e) => return Err(anyhow!("opening the archive: {e:#}")),
+        };
+        let mut unchecked = Vec::new();
         // From the lowest up, so the archive is read front to back.
         for unit in self.units.iter().rev() {
             let pending: HashSet<PathBuf> = unit
@@ -2720,15 +2724,21 @@ impl Job {
                 .map(|i| i.path.clone())
                 .collect();
             if !pending.is_empty() {
-                sink.pending = pending;
+                sink.pending = Some(pending);
                 match worker.extract(self.decodable(unit), &mut sink) {
                     Ok(()) => {}
-                    Err(e) if e.downcast_ref::<AllCompared>().is_some() => {}
+                    Err(e) if is_all_compared(&e) => {}
+                    Err(e) if is_interrupt(&e) => return Err(e),
+                    Err(_) if partial => {
+                        if let Some(pending) = &mut sink.pending {
+                            unchecked.extend(pending.drain());
+                        }
+                    }
                     Err(e) => return Err(e),
                 }
             }
         }
-        Ok(sink.same)
+        Ok((sink.same, unchecked))
     }
 
     /// [`Self::compare_existing`] over the whole archive, on as many threads
@@ -2747,7 +2757,9 @@ impl Job {
             out,
             renamed: &self.renamed,
             rels,
+            pending: None,
             zeroed: false,
+            partial: false,
             same: HashMap::new(),
             starts: Some(HashMap::new()),
             on_bytes,
@@ -8001,8 +8013,6 @@ pub(crate) struct Compared {
     pub starts: HashMap<PathBuf, Vec<u8>>,
 }
 
-/// Compares entries with what is at their paths; see
-/// [`Job::compare_existing`].
 #[derive(Debug)]
 struct AllCompared;
 
@@ -8014,14 +8024,29 @@ impl std::fmt::Display for AllCompared {
 
 impl std::error::Error for AllCompared {}
 
+fn is_all_compared(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<AllCompared>())
+}
+
+fn is_wrong_checksum(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.is::<archive::WrongChecksum>()
+            || c.downcast_ref::<io::Error>()
+                .and_then(|io| io.get_ref())
+                .is_some_and(|i| i.is::<archive::WrongChecksum>())
+    })
+}
+
+/// Compares entries with what is at their paths; see
+/// [`Job::compare_existing`].
 struct CompareSink<'a> {
     out: &'a Path,
     renamed: &'a Renames,
     rels: &'a HashSet<PathBuf>,
-    pending: HashSet<PathBuf>,
-    stop: Option<&'a AtomicBool>,
-    /// See [`Job::compare_written`].
+    pending: Option<HashSet<PathBuf>>,
+    /// See [`Job::compare_partial`].
     zeroed: bool,
+    partial: bool,
     same: HashMap<PathBuf, platform::Identity>,
     /// With a map here, see [`Compared::starts`].
     starts: Option<HashMap<PathBuf, Vec<u8>>>,
@@ -8090,10 +8115,10 @@ fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 
 impl Sink for CompareSink<'_> {
     fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
-        if self.stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+        if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
             return Err(io::Error::from(io::ErrorKind::Interrupted).into());
         }
-        if self.pending.is_empty() {
+        if self.pending.as_ref().is_some_and(HashSet::is_empty) {
             return Err(AllCompared.into());
         }
         let item = &*renamed_item(self.renamed, item);
@@ -8106,7 +8131,11 @@ impl Sink for CompareSink<'_> {
                 starts.insert(item.path.clone(), start[..n].to_vec());
                 (self.on_bytes)(n as u64);
             }
-            self.file(data, None).with_context(what)?;
+            match self.file(data, None).with_context(what) {
+                Ok(_) => {}
+                Err(e) if self.partial && is_wrong_checksum(&e) => {}
+                Err(e) => return Err(e),
+            }
             return Ok(());
         }
         match item.kind {
@@ -8141,7 +8170,10 @@ impl Sink for CompareSink<'_> {
                 self.file(data, None).with_context(what)?;
             }
         }
-        if self.pending.remove(&item.path) && self.pending.is_empty() {
+        if let Some(pending) = &mut self.pending
+            && pending.remove(&item.path)
+            && pending.is_empty()
+        {
             return Err(AllCompared.into());
         }
         Ok(())
@@ -10432,8 +10464,9 @@ mod compare_tests {
         let before = reads.done.load(Ordering::Relaxed);
         let rels = HashSet::from([PathBuf::from("first.txt")]);
         let stop = AtomicBool::new(false);
-        let same = job.compare_written_stopping(&out, &rels, Some(&stop))?;
+        let (same, unchecked) = job.compare_partial(&out, &rels, true, Some(&stop))?;
         assert!(same.contains_key(Path::new("first.txt")));
+        assert!(unchecked.is_empty());
         let read_during_compare = reads.done.load(Ordering::Relaxed) - before;
         assert!(
             read_during_compare < bytes.len() as u64 / 2,
@@ -10443,9 +10476,83 @@ mod compare_tests {
 
         stop.store(true, Ordering::Relaxed);
         let err = job
-            .compare_written_stopping(&out, &rels, Some(&stop))
+            .compare_partial(&out, &rels, true, Some(&stop))
             .unwrap_err();
         assert!(is_interrupt(&err), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn compare_stops_early_and_keeps_earlier_results_in_solid_7z() -> Result<()> {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("solid.7z");
+        let mut state = 0xfeed_face_cafe_beefu64;
+        let tail: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+        {
+            let mut w = ArchiveWriter::create(&archive)?;
+            w.push_archive_entries(
+                vec![
+                    ArchiveEntry::new_file("first.txt"),
+                    ArchiveEntry::new_file("mid.txt"),
+                    ArchiveEntry::new_file("tail.bin"),
+                ],
+                vec![
+                    SourceReader::new(std::io::Cursor::new(&b"hello"[..])),
+                    SourceReader::new(std::io::Cursor::new(&b"original"[..])),
+                    SourceReader::new(std::io::Cursor::new(tail.as_slice())),
+                ],
+            )?;
+            w.finish()?;
+        }
+        let bytes = fs::read(&archive)?;
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("first.txt"), b"hello")?;
+        fs::write(out.join("mid.txt"), b"edited")?;
+        fs::write(out.join("tail.bin"), &tail)?;
+
+        let reads = Arc::new(Reads::default());
+        let job = Job::open(&archive, false, None, reads.clone())?;
+        let before = reads.done.load(Ordering::Relaxed);
+        let only_first = HashSet::from([PathBuf::from("first.txt")]);
+        let (same, unchecked) = job.compare_partial(&out, &only_first, true, None)?;
+        assert!(same.contains_key(Path::new("first.txt")));
+        assert!(unchecked.is_empty());
+        let read_during_compare = reads.done.load(Ordering::Relaxed) - before;
+        assert!(
+            read_during_compare < bytes.len() as u64 / 2,
+            "solid 7z compare read {read_during_compare} of {} bytes instead of stopping early",
+            bytes.len()
+        );
+
+        // Corrupt the tail of the solid block so first.txt and mid.txt decode,
+        // while tail.bin fails. first.txt must stay in `same`, edited mid.txt
+        // must be neither `same` nor `unchecked`, and only tail.bin is unchecked.
+        let damaged = dir.path().join("damaged.7z");
+        let mut corrupt = bytes.clone();
+        let mid_off = corrupt.len() / 2;
+        corrupt[mid_off] ^= 0xff;
+        fs::write(&damaged, &corrupt)?;
+        let job = Job::open(&damaged, false, None, Arc::new(Reads::default()))?;
+        let all = HashSet::from([
+            PathBuf::from("first.txt"),
+            PathBuf::from("mid.txt"),
+            PathBuf::from("tail.bin"),
+        ]);
+        let (same, unchecked) = job.compare_partial(&out, &all, true, None)?;
+        assert!(same.contains_key(Path::new("first.txt")));
+        assert!(!same.contains_key(Path::new("mid.txt")));
+        assert!(!unchecked.contains(&PathBuf::from("mid.txt")));
+        assert_eq!(unchecked, vec![PathBuf::from("tail.bin")]);
         Ok(())
     }
 }
