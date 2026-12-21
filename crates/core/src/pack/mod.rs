@@ -689,10 +689,7 @@ impl Walk {
             ),
             // Keep-source packing also needs the identity: size and mtime
             // alone miss same-size rewrites that preserve the timestamp.
-            None if meta.is_file() => Some(
-                platform::meta_identity(path, &meta)
-                    .with_context(|| format!("reading {}", platform::shown_path(path)))?,
-            ),
+            None if meta.is_file() => platform::meta_identity(path, &meta).ok(),
             None => None,
         };
         let mtime = meta.modified().ok();
