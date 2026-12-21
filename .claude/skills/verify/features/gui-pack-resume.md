@@ -25,7 +25,7 @@ Preconditions:
 
 - **Generate.** Run `hatchzip-ctl drive gui-pack-resume`. The helper builds a folder of 16 files and keeps a pristine copy.
 - **Pack and crash.** `pack_drive <folder> remove` with `HATCHZIP_BATCH_ENTRIES=2 HATCHZIP_CRASH_AT=pack-after-journal HATCHZIP_CRASH_AFTER=2` drops the folder on the window, ticks the box, presses the button, types the name and presses Remove and pack. The engine aborts the process (exit -6, SIGABRT) after the third batch is journaled and before its files go.
-- **Prove the crash state.** Some files are gone and some are still in the folder; `tofu.zip.hatchzip-pack` and `tofu.zip.hatchzip-packing` are next to it. The journal is saved as `journal-after-crash.json`, what is left as `folder-after-crash.txt`.
+- **Prove the crash state.** Some files are gone and some are still in the folder; `tofu.zip.hatchzip-pack` and `tofu.zip.hatchzip-packing` are next to it. The journal is saved as `journal-after-crash.bin`, what is left as `folder-after-crash.txt`.
 - **Continue.** `pack_drive <folder> continue` drops the folder again; its last JSON line has `"resuming": true` and `"phase": "Done"`, exit 0.
 - **Prove the result.** No regular file is left in the folder, no `tofu.zip.*` file is left, `unzip -t` exits 0, `zipfile.testzip()` finds nothing, and every extracted file equals the pristine copy byte for byte.
 
