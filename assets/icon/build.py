@@ -3,10 +3,8 @@
 
     python3 -I assets/icon/build.py
 
-Needs rsvg-convert (librsvg) and nothing outside the Python standard library.
-The .ico and .icns are just PNGs with a header in front, so they are written
-here directly rather than through Pillow or iconutil, which would add a
-dependency or need a Mac.
+Needs rsvg-convert (librsvg) and the Python standard library. The macOS
+icon is rebuilt only when Apple's iconutil is available.
 
 Writes, all committed so packaging never needs librsvg:
     assets/icon/png/hatchzip-<size>.png
@@ -20,6 +18,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -29,19 +28,7 @@ SIZES = [16, 24, 32, 48, 64, 128, 256, 512, 1024]
 ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
 # The hicolor theme has no 1024 folder, and nothing on Linux asks for one.
 HICOLOR_SIZES = [16, 24, 32, 48, 64, 128, 256, 512]
-# Type codes from Apple's icns format, all holding PNG data. These are the
-# ones iconutil writes for a full iconset; 16 px at 1x has no PNG type, and
-# Finder scales the 32 px one down, which this icon's grid keeps sharp.
-ICNS_TYPES = [
-    (b"ic11", 32),  # 16 pt @2x
-    (b"ic12", 64),  # 32 pt @2x
-    (b"ic07", 128),
-    (b"ic13", 256),  # 128 pt @2x
-    (b"ic08", 256),
-    (b"ic14", 512),  # 256 pt @2x
-    (b"ic09", 512),
-    (b"ic10", 1024),  # 512 pt @2x
-]
+ICNS_POINTS = [16, 32, 128, 256, 512]
 
 
 def source_for(size: int) -> Path:
@@ -50,12 +37,11 @@ def source_for(size: int) -> Path:
     return HERE / {16: "hatchzip-16.svg", 24: "hatchzip-24.svg"}.get(size, "hatchzip.svg")
 
 
-def render(size: int, out: Path) -> bytes:
+def render(source: Path, size: int, out: Path) -> None:
     subprocess.run(
-        ["rsvg-convert", "-w", str(size), "-h", str(size), "-o", str(out), str(source_for(size))],
+        ["rsvg-convert", "-w", str(size), "-h", str(size), "-o", str(out), str(source)],
         check=True,
     )
-    return out.read_bytes()
 
 
 def write_ico(pngs: dict[int, bytes], out: Path) -> None:
@@ -73,9 +59,19 @@ def write_ico(pngs: dict[int, bytes], out: Path) -> None:
     out.write_bytes(header + entries + data)
 
 
-def write_icns(pngs: dict[int, bytes], out: Path) -> None:
-    body = b"".join(code + struct.pack(">I", 8 + len(pngs[size])) + pngs[size] for code, size in ICNS_TYPES)
-    out.write_bytes(b"icns" + struct.pack(">I", 8 + len(body)) + body)
+def write_icns(out: Path) -> None:
+    # iconutil encodes the two small 1x slots as ARGB instead of PNG.
+    with tempfile.TemporaryDirectory() as tmp:
+        iconset = Path(tmp) / "HatchZip.iconset"
+        iconset.mkdir()
+        for points in ICNS_POINTS:
+            for scale, suffix in [(1, ""), (2, "@2x")]:
+                size = points * scale
+                # The documents under the lid disappear at Finder list sizes.
+                variant = f"-{size}" if size in (16, 32) else ""
+                source = HERE / "macos" / f"hatchzip-macos{variant}.svg"
+                render(source, size, iconset / f"icon_{points}x{points}{suffix}.png")
+        subprocess.run(["iconutil", "-c", "icns", "-o", str(out), str(iconset)], check=True)
 
 
 def main() -> int:
@@ -84,9 +80,17 @@ def main() -> int:
         return 1
     png_dir = HERE / "png"
     png_dir.mkdir(exist_ok=True)
-    pngs = {size: render(size, png_dir / f"hatchzip-{size}.png") for size in SIZES}
+    pngs = {}
+    for size in SIZES:
+        out = png_dir / f"hatchzip-{size}.png"
+        render(source_for(size), size, out)
+        pngs[size] = out.read_bytes()
     write_ico(pngs, HERE / "hatchzip.ico")
-    write_icns(pngs, HERE / "hatchzip.icns")
+    if shutil.which("iconutil"):
+        write_icns(HERE / "hatchzip.icns")
+        print("wrote hatchzip.icns")
+    else:
+        print("skipped hatchzip.icns (needs iconutil on macOS)")
 
     hicolor = ROOT / "packaging/linux/icons/hicolor"
     for size in HICOLOR_SIZES:
@@ -96,7 +100,7 @@ def main() -> int:
     scalable = hicolor / f"scalable/apps/{APP_ID}.svg"
     scalable.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / "hatchzip.svg", scalable)
-    print(f"wrote {len(SIZES)} PNGs, hatchzip.ico, hatchzip.icns and the hicolor icons")
+    print(f"wrote {len(SIZES)} PNGs, hatchzip.ico and the hicolor icons")
     return 0
 
 

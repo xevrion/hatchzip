@@ -55,17 +55,20 @@ does one thing that's easy to check:
 
 ## Icon
 
-`assets/icon/hatchzip.svg` is the drawing, on a 16 px grid. 16 and 24 px
-have their own pixel-fitted drawings next to it. Everything else is generated
-and committed, so packaging never needs librsvg:
+`assets/icon/hatchzip.svg` uses a 16 px grid, with separate drawings for
+16 and 24 px. The macOS app and disk image share an icon drawn in
+`assets/icon/macos/hatchzip-macos.svg`, with simpler drawings for 16 and
+32 px. The generated files are committed so packaging never needs librsvg.
 
 ```sh
 python3 -I assets/icon/build.py   # needs rsvg-convert
 ```
 
-It writes the PNGs in `assets/icon/png/`, `hatchzip.ico` (16 to 256 px),
-`hatchzip.icns` (32 to 1024 px, covering 16 to 512 pt on normal and Retina screens) and the `hicolor` set in
-`packaging/linux/icons/`. `site/favicon.svg` is a copy of the drawing.
+It writes the PNGs in `assets/icon/png/`, `hatchzip.ico` (16 to 256 px) and
+the `hicolor` set in `packaging/linux/icons/`. On macOS it also runs
+`iconutil` to build `hatchzip.icns` (16 to 512 pt at 1x and 2x). Without
+`iconutil`, it leaves the existing ICNS in place. `site/favicon.svg` is a
+copy of the original drawing.
 
 ## Linux: .deb and .rpm
 

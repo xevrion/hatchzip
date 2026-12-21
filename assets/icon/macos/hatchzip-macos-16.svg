@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>HatchZip</title>
+  <!-- The lid meets the box directly so the open edge stays clear at 16 px. -->
+  <path fill="#1a1a1a" d="M1 6 Q1 1 6 1 H10 Q15 1 15 6 V10 Q15 15 10 15 H6 Q1 15 1 10 Z"/>
+  <path fill="#f2b705" d="M1 6 Q1 1 6 1 H10 Q14 1 14.7 3.5 Z"/>
+  <path fill="#fff" d="M3 7 H4.55 V9 H6.45 V7 H8 V13 H6.45 V10.45 H4.55 V13 H3 Z
+                       M9 7 H13 V9 L10.45 11.75 H13 V13 H9 V11 L11.55 8.25 H9 Z"/>
+</svg>

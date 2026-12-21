@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <title>HatchZip</title>
+  <!-- Both 16 pt at 2x and 32 pt at 1x use this simplified lid. -->
+  <defs>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#ffda49"/>
+      <stop offset="1" stop-color="#f2b705"/>
+    </linearGradient>
+    <linearGradient id="box" x2="0" y2="1">
+      <stop stop-color="#363638"/>
+      <stop offset="1" stop-color="#141416"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#box)" d="M3 13 C3 5 5 3 13 3 H19 C27 3 29 5 29 13 V19
+                             C29 27 27 29 19 29 H13 C5 29 3 27 3 19 Z"/>
+  <path fill="url(#gold)" d="M3 12 C3 5 5 3 13 3 H19 C24.8 3 27.2 4 28.25 7.2 Z"/>
+  <path fill="#fff" d="M7 15 H9.6 V18.75 H12.4 V15 H15 V25 H12.4 V21.25 H9.6 V25 H7 Z
+                       M17 15 H25 V17.4 L20.4 22.6 H25 V25 H17 V22.6 L21.6 17.4 H17 Z"/>
+</svg>
