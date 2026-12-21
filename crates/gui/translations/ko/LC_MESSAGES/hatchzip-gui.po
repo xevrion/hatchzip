@@ -876,6 +876,10 @@ msgid "{} in {} file"
 msgid_plural "{} in {} files"
 msgstr[0] "파일 {1}개, {0}"
 
+msgid "{} file could not be added to the archive."
+msgid_plural "{} files could not be added to the archive."
+msgstr[0] "파일 {}개를 압축 파일에 추가할 수 없습니다."
+
 msgid "{} file is still in the folder."
 msgid_plural "{} files are still in the folder."
 msgstr[0] "파일 {}개가 아직 폴더에 있습니다."

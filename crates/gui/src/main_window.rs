@@ -416,6 +416,8 @@ struct Packing {
     phase: Cell<PackPhase>,
     /// The engine's error after a failed run.
     message: RefCell<String>,
+    /// Names omitted from the archive when keeping the folder.
+    skipped: RefCell<Vec<String>>,
     /// Files still in the folder after a pack that removed the others, and
     /// files both in the folder and beside it after putting them back.
     left: Cell<u64>,
@@ -2233,9 +2235,19 @@ impl App {
         };
         view.amounts =
             messages.invoke_task_amounts(human(done.min(total)).into(), human(total).into());
-        let left = usize::try_from(p.left.get()).unwrap_or(usize::MAX);
-        view.left = plural_count(left);
-        view.left_text = messages.invoke_pack_left(text::count(left).into(), plural_count(left));
+        if view.phase == PackPhase::Done {
+            if p.removing.get() {
+                let left = usize::try_from(p.left.get()).unwrap_or(usize::MAX);
+                view.left = plural_count(left);
+                view.left_text = messages.invoke_pack_left(text::count(left).into(), view.left);
+            } else {
+                let skipped = p.skipped.borrow();
+                view.left = plural_count(skipped.len());
+                view.left_text =
+                    messages.invoke_pack_skipped(text::count(skipped.len()).into(), view.left);
+                view.skipped_names = skipped.join("\n").into();
+            }
+        }
         let both = usize::try_from(p.both.get()).unwrap_or(usize::MAX);
         view.both = plural_count(both);
         view.both_text = messages.invoke_pack_both(text::count(both).into(), plural_count(both));
@@ -2334,8 +2346,8 @@ impl App {
         let p = &self.packing;
         p.timer.stop();
         match ran {
-            Ok(pack::Ran::Kept) | Ok(pack::Ran::Removed { left: 0 }) => {
-                p.left.set(0);
+            Ok(pack::Ran::Kept { skipped }) => {
+                *p.skipped.borrow_mut() = skipped;
                 p.phase.set(PackPhase::Done);
             }
             Ok(pack::Ran::Removed { left }) => {
@@ -2474,6 +2486,7 @@ impl App {
             .set(self.packing.generation.get() + 1);
         *self.packing.folder.borrow_mut() = None;
         *self.packing.planned.borrow_mut() = None;
+        self.packing.skipped.borrow_mut().clear();
         let ui = self.ui();
         ui.set_pack(PackView::default());
         ui.set_screen(Screen::Empty);

@@ -1150,7 +1150,7 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
 /// Lets the test suite change a source at a named moment, as another
 /// program might: `HATCHZIP_PACK_TOUCH=<moment>:<how>:<path in the folder>`.
 /// Debug builds only.
-fn touch(moment: &str, source: &Path, current: Option<&str>) {
+pub(super) fn touch(moment: &str, source: &Path, current: Option<&str>) {
     static DONE: AtomicBool = AtomicBool::new(false);
     let Some(spec) = knob("HATCHZIP_PACK_TOUCH") else {
         return;

@@ -599,7 +599,9 @@ pub enum Command {
             --keep-source writes the archive under its name plus .hatchzip-pack-part, flushes \
             it, reads its index back, and only then renames it, so an interrupted run never \
             leaves a partial archive under the name given; the next run removes the leftover. \
-            An existing file is never overwritten.\n\n\
+            An existing file is never overwritten. When writing a ZIP with --keep-source, \
+            HatchZip skips files that change while they are packed or cannot be read. It \
+            packs the rest, lists the skipped files at the end and exits with status 1.\n\n\
             --remove-sources works in batches sized to the free space. A batch of files is \
             compressed into <archive>.hatchzip-packing and flushed to disk; every entry of it \
             is read back, decoded and compared byte for byte with its file, read again; the \

@@ -1852,8 +1852,8 @@ fn pack_folder(
     let b = bar.clone();
     let result = pack::pack(&plan, format, password.as_ref(), &STOP, &mut |n| b.inc(n));
     bar.finish_and_clear();
-    let size = match result {
-        Ok(size) => size,
+    let report = match result {
+        Ok(report) => report,
         Err(e) if e.is::<pack::Stopped>() => {
             eprintln!("Stopped. The partial archive was removed and the folder is unchanged.");
             return Ok(EXIT_PAUSED);
@@ -1864,7 +1864,8 @@ fn pack_folder(
         }
         Err(e) => return Err(e),
     };
-    let ratio = if plan.bytes == 0 {
+    let size = report.size;
+    let ratio = if plan.bytes == 0 || !report.left.is_empty() {
         String::new()
     } else {
         format!(
@@ -1874,11 +1875,25 @@ fn pack_folder(
     };
     say!(
         "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The folder was not changed.",
-        packed_counts(plan.files, plan.folders, plan.links),
+        packed_counts(
+            plan.files - report.left.len() as u64,
+            plan.folders,
+            plan.links
+        ),
         shown_path(&plan.archive),
         human(size),
     );
-    Ok(0)
+    let heading = if report.left.len() == 1 {
+        "was not packed and is still in the folder"
+    } else {
+        "were not packed and are still in the folder"
+    };
+    list_files(heading, &report.left);
+    Ok(if report.left.is_empty() {
+        0
+    } else {
+        EXIT_FAILURE
+    })
 }
 
 /// What a pack put in the archive, worded the same with and without

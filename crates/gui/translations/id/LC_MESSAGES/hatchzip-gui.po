@@ -876,6 +876,10 @@ msgid "{} in {} file"
 msgid_plural "{} in {} files"
 msgstr[0] "{} dalam {} berkas"
 
+msgid "{} file could not be added to the archive."
+msgid_plural "{} files could not be added to the archive."
+msgstr[0] "{} berkas tidak dapat ditambahkan ke arsip."
+
 msgid "{} file is still in the folder."
 msgid_plural "{} files are still in the folder."
 msgstr[0] "{} berkas masih ada di folder."

@@ -216,8 +216,9 @@ mod tests {
         std::fs::write(src.join("file"), b"some data").unwrap();
         let plan = pack::plan(&src, &tmp.path().join("out.7z"), Format::SevenZ, false).unwrap();
         let stop = AtomicBool::new(false);
-        let size = pack::pack(&plan, Format::SevenZ, None, &stop, &mut |_| {}).unwrap();
-        assert!(size <= plan.needed);
+        let report = pack::pack(&plan, Format::SevenZ, None, &stop, &mut |_| {}).unwrap();
+        assert!(report.size <= plan.needed);
+        assert!(report.left.is_empty());
         let mut file = File::options()
             .read(true)
             .write(true)
