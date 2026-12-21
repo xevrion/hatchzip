@@ -695,10 +695,19 @@ fn a_restore_killed_after_the_rename_says_where_the_files_are() {
     let run = convert(&archive, &["--restore"], &[]);
     assert_ok(&run);
     let folder = tmp.path().join("game");
-    assert!(
-        text(&run).contains("The files are in") && text(&run).contains(s(&folder)),
-        "{}",
-        text(&run)
+    // The message names the folder as convert resolved it, which on
+    // Windows may be the long form of a short (8.3) temp path: compared as
+    // the folders they name, not as text.
+    let out = text(&run);
+    let said = out
+        .lines()
+        .find_map(|l| l.split_once("The files are in ").map(|(_, p)| p))
+        .and_then(|p| p.trim_end().strip_suffix('.'))
+        .unwrap_or_else(|| panic!("no folder named in:\n{out}"));
+    assert_eq!(
+        fs::canonicalize(said).unwrap(),
+        fs::canonicalize(&folder).unwrap(),
+        "{out}"
     );
     assert!(!journal(&zip).exists());
     assert_all_back(&archive, &folder, &files);
