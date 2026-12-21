@@ -66,11 +66,9 @@ fn stop_on_ctrl_c() -> Result<()> {
 /// the space for the busier half is checked, and then the record and the
 /// journal are written and the extraction starts.
 fn start(places: &Places, args: &Args) -> Result<u8> {
-    if fs_exists(&places.work) || fs_exists(&places.out) {
-        // Said by `core::check` with more detail, but the archive need not
-        // be opened, nor its password asked, to say it.
-        core::check_names_free(places)?;
-    }
+    // Said again by `core::check`, but the archive need not be opened, nor
+    // its password asked, to say it.
+    core::check_names_free(places)?;
     let volumes = session::Volumes {
         given: &[],
         keep: false,
@@ -86,8 +84,10 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
     let job = match state {
         State::Fresh(job, _) => job,
         State::Resume(..) | State::Orphan(..) => bail!(
-            "{} is partly extracted already. Finish that extraction with `hatchzip extract`, or \
-             stop it with `hatchzip restore`, then convert it. Nothing was modified",
+            "{} is partly extracted already. If a conversion into another ZIP name started \
+             it, run that same convert command to go on, or add --restore to stop it. If \
+             `hatchzip extract` started it, stop it with `hatchzip restore`, then convert the \
+             archive. Nothing was modified",
             shown_path(&places.archive)
         ),
     };
@@ -240,12 +240,6 @@ fn pack_journal(places: &Places) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// The pack is complete: the ZIP has its name and the pack's journal is
-/// gone.
-fn packed(places: &Places) -> bool {
-    places.out.is_file() && !fs_exists(&pack_journal(places))
-}
-
 /// The extraction `extract -o <work> --yes` runs, with no file given the
 /// archive's download mark.
 fn extract_options(args: &Args) -> Options {
@@ -281,6 +275,9 @@ fn go_on(
 ) -> Result<u8> {
     if journal.phase == Phase::Extracting {
         let (_, paths) = locate(&places.archive)?;
+        // The extraction writes into the work folder only while it is the
+        // one this conversion made.
+        journal.check_work(places)?;
         if fs_exists(&places.archive) || paths.exists() {
             match extract_waiting(
                 &places.archive,
@@ -306,13 +303,23 @@ fn go_on(
         journal.set_packing(places)?;
     }
     let mut code = 0;
-    if !packed(places) {
+    if !journal.packed(places) {
+        if !fs_exists(&pack_journal(places)) {
+            // A pack that starts afresh removes every file in the folder it
+            // is given, so it is given only this conversion's own.
+            journal.start_pack(places)?;
+        }
         let opts = pack::remove::Options {
             method: journal.method(),
             encrypt: journal.encrypt,
             keep_free: args.keep_free,
             keep_hard_links: false,
-            drop_metadata: false,
+            // Extraction writes no extended attributes, access control
+            // lists or flags, so any a file has came from its folder (a
+            // default ACL, an inheritable macOS ACL, btrfs +C/+c) and an
+            // extraction elsewhere gets it again. Refusing them here, with
+            // the archive already gone, would only strand the files.
+            drop_metadata: true,
             // Extraction leaves runs of zeros as holes.
             allow_sparse: true,
         };
@@ -324,7 +331,7 @@ fn go_on(
             true,
             zip_secret(args, zip_password),
         )?;
-        if !packed(places) {
+        if !journal.packed(places) {
             if code != EXIT_PAUSED {
                 eprintln!("The conversion stopped while packing. Run the same command to go on.");
             }
@@ -355,7 +362,7 @@ fn go_on(
 /// in is undone as that half's own restore does it, and the files end in a
 /// folder named after the archive.
 fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8> {
-    let Some(journal) = journal else {
+    let Some(mut journal) = journal else {
         bail!(
             "no conversion of {} into {} is in progress here. Nothing was modified",
             shown_path(&places.archive),
@@ -365,6 +372,9 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
     match journal.phase {
         Phase::Extracting => {
             let (_, paths) = locate(&places.archive)?;
+            if fs_exists(&places.work) {
+                journal.check_work(places)?;
+            }
             if paths.exists() {
                 // Past the point where the archive can be given back (all of
                 // it extracted, or part of a block released), the extraction
@@ -401,29 +411,44 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
                 if code != 0 {
                     return Ok(code);
                 }
-            } else if packed(places) && !fs_exists(&places.work) {
+            } else if journal.packed(places) && !fs_exists(&places.work) {
                 bail!(
                     "the conversion is complete: {} holds every file. Run the command without \
                      --restore to finish it. Nothing was modified",
                     shown_path(&places.out)
                 );
+            } else if fs_exists(&places.work) {
+                journal.check_work(places)?;
             }
         }
     }
-    let to = core::give_back(places)?;
+    let to = journal.give_back(places)?;
+    // Anything at the ZIP's name before the pack started is not the pack's.
+    let zip_holds_some = journal.pack_started && places.out.is_file();
+    let archive_holds_some = fs_exists(&places.archive);
     core::discard(places)?;
-    match to {
-        Some(to) => say!(
-            "{GOOD}Conversion stopped.{GOOD:#} The files extracted so far are in {}.",
-            shown_path(&to)
+    match (&to, archive_holds_some || zip_holds_some) {
+        (Some(to), true) => say!(
+            "{GOOD}Conversion stopped.{GOOD:#} The files taken out so far are in {}.",
+            shown_path(to)
         ),
-        None => say!("{GOOD}Conversion stopped.{GOOD:#} Nothing had been extracted."),
+        (Some(to), false) => say!(
+            "{GOOD}Conversion stopped.{GOOD:#} The files are in {}.",
+            shown_path(to)
+        ),
+        (None, true) => say!("{GOOD}Conversion stopped.{GOOD:#}"),
+        (None, false) => {
+            say!("{GOOD}Conversion stopped.{GOOD:#} There was no work folder to give back.")
+        }
     }
-    if fs_exists(&places.archive) {
+    if archive_holds_some {
         say!(
             "{} holds the entries not extracted yet.",
             shown_path(&places.archive)
         );
+    }
+    if zip_holds_some {
+        say!("{} holds the files packed so far.", shown_path(&places.out));
     }
     Ok(0)
 }

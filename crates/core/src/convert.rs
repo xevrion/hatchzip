@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::archive::Kind;
 use crate::engine::{Job, crash_point};
 use crate::pack::Method;
-use crate::pack::remove::{self, Unsafe};
+use crate::pack::remove::{self, FolderId, Unsafe};
 use crate::session::{self, SpacePlan};
 use crate::{chosen, fsutil, platform};
 
@@ -153,6 +153,19 @@ pub struct Journal {
     /// The ZIP is encrypted.
     pub encrypt: bool,
     pub phase: Phase,
+    /// Which folder the work folder was when it was made, by this run and
+    /// with nothing at its name before. The extraction and a fresh pack go
+    /// on only in that one: anything else at the name may be a link to a
+    /// folder of the user's, which the pack would empty.
+    work_id: FolderId,
+    /// The pack has been started on the work folder, so a ZIP at its name
+    /// is the pack's. Before that, one is someone else's.
+    #[serde(default)]
+    pub pack_started: bool,
+    /// The name `--restore` is giving the work folder, saved before the
+    /// rename so a run after a crash can still say where the files are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given_back: Option<PathBuf>,
     /// The archive's download mark as hex, read before anything was cut,
     /// for the ZIP; see [`crate::download_mark`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,9 +247,59 @@ impl Journal {
         fsutil::write_atomic(&places.journal, &serde_json::to_vec(self)?)
     }
 
+    /// Refuses to go on unless the work folder is still the one this
+    /// conversion made: a real folder, not a link, with the same id.
+    pub fn check_work(&self, places: &Places) -> Result<()> {
+        let ours = fs::symlink_metadata(&places.work).is_ok_and(|m| m.is_dir())
+            && FolderId::of(&places.work).is_ok_and(|id| id == self.work_id);
+        if !ours {
+            bail!(
+                "{} is not the work folder this conversion made: it was replaced, moved or \
+                 linked elsewhere, so nothing is extracted into it or packed from it. Put the \
+                 folder back, or run the command with --restore. Nothing was modified",
+                platform::shown_path(&places.work)
+            );
+        }
+        Ok(())
+    }
+
+    /// The ZIP is the pack's: the pack was started, and so nothing else
+    /// at its name is taken for it.
+    pub fn packed(&self, places: &Places) -> bool {
+        self.pack_started
+            && places.out.is_file()
+            && fs::symlink_metadata(suffixed(&places.out, remove::JOURNAL_SUFFIX)).is_err()
+    }
+
+    fn refuse_out_taken(&self, places: &Places) -> Result<()> {
+        if fs::symlink_metadata(&places.out).is_ok() {
+            bail!(
+                "{} appeared while the archive was being converted into that name, and convert \
+                 never writes over anything. Move it away and run the same command again. \
+                 Nothing was modified",
+                platform::shown_path(&places.out)
+            );
+        }
+        Ok(())
+    }
+
+    /// Before a pack that starts afresh: the work folder is still this
+    /// conversion's, nothing is at the ZIP's name unless this pack put it
+    /// there, and the journal says the pack was started.
+    pub fn start_pack(&mut self, places: &Places) -> Result<()> {
+        self.check_work(places)?;
+        if !self.pack_started {
+            self.refuse_out_taken(places)?;
+            self.pack_started = true;
+            self.save(places)?;
+        }
+        Ok(())
+    }
+
     /// The extraction is complete: from here a run packs.
     pub fn set_packing(&mut self, places: &Places) -> Result<()> {
         crash_point("convert-before-packing");
+        self.refuse_out_taken(places)?;
         self.phase = Phase::Packing;
         self.save(places)?;
         crash_point("convert-after-packing");
@@ -441,10 +504,18 @@ pub fn check(places: &Places, job: &Job, encrypt: Option<bool>) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a new conversion when anything is at the ZIP's name or the work
-/// folder's: neither is ever written over or mixed with.
+/// Refuses a new conversion when anything is at the ZIP's name, the work
+/// folder's or the pack's journal or work file: none is ever written over
+/// or mixed with.
 pub fn check_names_free(places: &Places) -> Result<()> {
-    for (path, what) in [(&places.out, "the ZIP"), (&places.work, "the work folder")] {
+    let pack_journal = suffixed(&places.out, remove::JOURNAL_SUFFIX);
+    let pack_work = suffixed(&places.out, remove::WORK_SUFFIX);
+    for (path, what) in [
+        (&places.out, "the ZIP"),
+        (&places.work, "the work folder"),
+        (&pack_journal, "the pack's journal"),
+        (&pack_work, "the ZIP being written"),
+    ] {
         if fs::symlink_metadata(path).is_ok() {
             bail!(
                 "{} already exists, and convert never writes over anything. It would be {what}; \
@@ -456,12 +527,21 @@ pub fn check_names_free(places: &Places) -> Result<()> {
     Ok(())
 }
 
-/// Starts a conversion: the record, then the journal. Nothing else is
-/// touched.
+/// Starts a conversion: the record, the work folder, then the journal.
+/// Nothing else is touched.
 pub fn begin(places: &Places, job: &Job, method: Method, encrypt: bool) -> Result<Journal> {
     let id = crate::pack::new_id();
     chosen::remember_convert(&places.archive, &places.out, &id)?;
     crash_point("convert-after-record");
+    // Made here, never found: `create_dir` fails on anything already at
+    // the name, a link included, and follows none.
+    fs::create_dir(&places.work).with_context(|| {
+        format!(
+            "making the work folder {}. Nothing was modified",
+            platform::shown_path(&places.work)
+        )
+    })?;
+    let work_id = FolderId::of(&places.work)?;
     // The mark is a courtesy: one that can't be read is left out.
     let mark = platform::download_mark(&places.archive)
         .ok()
@@ -493,6 +573,9 @@ pub fn begin(places: &Places, job: &Job, method: Method, encrypt: bool) -> Resul
         },
         encrypt,
         phase: Phase::Extracting,
+        work_id,
+        pack_started: false,
+        given_back: None,
         mark,
         entries,
     };
@@ -501,44 +584,57 @@ pub fn begin(places: &Places, job: &Job, method: Method, encrypt: bool) -> Resul
     Ok(journal)
 }
 
-/// Gives the work folder the name an extraction of the archive would have
-/// had (`game`, or `game (2)` and on if that is taken), for a conversion
-/// stopped for good. `None` if there is no work folder.
-pub fn give_back(places: &Places) -> Result<Option<PathBuf>> {
-    if fs::symlink_metadata(&places.work).is_err() {
-        return Ok(None);
-    }
-    let base = session::default_output(&places.archive);
-    let folder = places.out.parent().unwrap_or(Path::new("."));
-    let name = base.file_name().unwrap_or_default().to_string_lossy();
-    for n in 1..=1000 {
-        let to = if n == 1 {
-            folder.join(&*name)
-        } else {
-            folder.join(format!("{name} ({n})"))
-        };
-        match platform::rename_no_replace(&places.work, &to) {
-            Ok(()) => {
-                fsutil::sync_dir(folder)?;
-                return Ok(Some(to));
+impl Journal {
+    /// Gives the work folder the name an extraction of the archive would
+    /// have had (`game`, or `game (2)` and on if that is taken), for a
+    /// conversion stopped for good. The name is saved first, so a run after
+    /// a crash here still finds it. `None` if there is no work folder and
+    /// none was given back.
+    pub fn give_back(&mut self, places: &Places) -> Result<Option<PathBuf>> {
+        if fs::symlink_metadata(&places.work).is_err() {
+            return Ok(self
+                .given_back
+                .clone()
+                .filter(|to| fs::symlink_metadata(to).is_ok()));
+        }
+        let base = session::default_output(&places.archive);
+        let folder = places.out.parent().unwrap_or(Path::new("."));
+        let name = base.file_name().unwrap_or_default().to_string_lossy();
+        for n in 1..=1000 {
+            let to = if n == 1 {
+                folder.join(&*name)
+            } else {
+                folder.join(format!("{name} ({n})"))
+            };
+            if fs::symlink_metadata(&to).is_ok() {
+                continue;
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!(
-                        "renaming {} to {}",
-                        platform::shown_path(&places.work),
-                        platform::shown_path(&to)
-                    )
-                });
+            self.given_back = Some(to.clone());
+            self.save(places)?;
+            match platform::rename_no_replace(&places.work, &to) {
+                Ok(()) => {
+                    fsutil::sync_dir(folder)?;
+                    crash_point("convert-after-give-back");
+                    return Ok(Some(to));
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "renaming {} to {}",
+                            platform::shown_path(&places.work),
+                            platform::shown_path(&to)
+                        )
+                    });
+                }
             }
         }
+        bail!(
+            "every name from {name} to {name} (1000) is taken next to {}, so the files stay in {}",
+            platform::shown_path(&places.out),
+            platform::shown_path(&places.work)
+        )
     }
-    bail!(
-        "every name from {name} to {name} (1000) is taken next to {}, so the files stay in {}",
-        platform::shown_path(&places.out),
-        platform::shown_path(&places.work)
-    )
 }
 
 #[cfg(test)]

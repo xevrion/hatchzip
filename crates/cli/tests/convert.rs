@@ -501,6 +501,207 @@ fn an_existing_zip_or_work_folder_is_refused() {
     assert_unchanged(&before);
     assert_eq!(fs::read(work(&zip).join("mine.txt")).unwrap(), b"mine");
     assert!(!zip.exists());
+
+    fs::remove_dir_all(work(&zip)).unwrap();
+
+    // Nor is a pack of that name under way, or its ZIP being written.
+    for suffix in [".hatchzip-pack", ".hatchzip-packing"] {
+        fs::write(suffixed(&zip, suffix), b"mine").unwrap();
+        refused(&archive, &[], &[], "already exists");
+        assert_eq!(fs::read(suffixed(&zip, suffix)).unwrap(), b"mine");
+        fs::remove_file(suffixed(&zip, suffix)).unwrap();
+    }
+}
+
+/// Kills a conversion of `archive` at the `after`th pass of `point`.
+fn crash_at(archive: &Path, point: &str, after: &str) {
+    let crashed = convert(
+        archive,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", after),
+        ],
+    );
+    assert!(aborted(&crashed), "{point}#{after}: {}", text(&crashed));
+}
+
+/// A folder of the user's, which a conversion must never touch.
+#[cfg(unix)]
+fn documents(dir: &Path) -> PathBuf {
+    let docs = dir.join("Documents");
+    fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("letter.txt"), b"mine").unwrap();
+    docs
+}
+
+/// A link put at the work folder's name, before the conversion or while
+/// it is stopped in either half, is never extracted into or packed from:
+/// the pack would empty the folder it points to.
+#[cfg(unix)]
+#[test]
+fn a_link_put_at_the_work_folder_is_never_followed() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = targz_of(tmp.path(), "game.tar.gz", &files);
+    let zip = tmp.path().join("game.zip");
+    let docs = documents(tmp.path());
+    let before = (snapshot(&archive), manifest(&docs));
+    std::os::unix::fs::symlink(&docs, work(&zip)).unwrap();
+    let run = convert(&archive, &[], &[]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert!(text(&run).contains("already exists"), "{}", text(&run));
+    assert_unchanged(&before.0);
+    assert_eq!(manifest(&docs), before.1);
+    assert!(!journal(&zip).exists() && !zip.exists());
+    fs::remove_file(work(&zip)).unwrap();
+
+    for (point, after) in [
+        ("convert-after-journal", "0"),
+        ("after-journal", "0"),
+        ("convert-after-packing", "0"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = targz_of(tmp.path(), "game.tar.gz", &files);
+        let zip = tmp.path().join("game.zip");
+        let docs = documents(tmp.path());
+        let before = manifest(&docs);
+        crash_at(&archive, point, after);
+        let moved = tmp.path().join("moved");
+        fs::rename(work(&zip), &moved).unwrap();
+        std::os::unix::fs::symlink(&docs, work(&zip)).unwrap();
+        for extra in [&[][..], &["--restore"]] {
+            let run = convert(&archive, extra, &[]);
+            assert!(!run.status.success(), "{point} {extra:?}: {}", text(&run));
+            assert!(
+                text(&run).contains("not the work folder"),
+                "{point} {extra:?}: {}",
+                text(&run)
+            );
+            assert_eq!(manifest(&docs), before, "{point} {extra:?}");
+            assert!(!zip.exists(), "{point} {extra:?}");
+            assert!(journal(&zip).exists(), "{point} {extra:?}");
+        }
+        // With its own folder back, the conversion goes on.
+        fs::remove_file(work(&zip)).unwrap();
+        fs::rename(&moved, work(&zip)).unwrap();
+        assert_ok(&convert(&archive, &[], &[]));
+        assert_converted(&archive, &zip, &files);
+        assert_eq!(manifest(&docs), before, "{point}");
+    }
+}
+
+/// Another folder put in the work folder's place, whatever it holds, is
+/// not taken for it either.
+#[test]
+fn a_work_folder_put_back_as_another_folder_is_refused() {
+    let files = sample_files();
+    for (point, after) in [("after-journal", "0"), ("convert-after-packing", "0")] {
+        let tmp = TempDir::new().unwrap();
+        let archive = sevenz_of(tmp.path(), "game.7z", &files, false);
+        let zip = tmp.path().join("game.zip");
+        crash_at(&archive, point, after);
+        let moved = tmp.path().join("moved");
+        fs::rename(work(&zip), &moved).unwrap();
+        fs::create_dir(work(&zip)).unwrap();
+        fs::write(work(&zip).join("planted.txt"), b"planted").unwrap();
+        let run = convert(&archive, &[], &[]);
+        assert!(!run.status.success(), "{point}: {}", text(&run));
+        assert!(text(&run).contains("not the work folder"), "{}", text(&run));
+        assert_eq!(
+            fs::read(work(&zip).join("planted.txt")).unwrap(),
+            b"planted"
+        );
+        assert!(!zip.exists(), "{point}");
+        fs::remove_dir_all(work(&zip)).unwrap();
+        fs::rename(&moved, work(&zip)).unwrap();
+        assert_ok(&convert(&archive, &[], &[]));
+        assert_converted(&archive, &zip, &files);
+    }
+}
+
+/// A file that turns up at the ZIP's name while the conversion is stopped
+/// is not the pack's: the run stops before packing, says so, and leaves it
+/// and the journal alone.
+#[test]
+fn a_file_at_the_zips_name_mid_conversion_is_not_taken_for_it() {
+    let files = sample_files();
+    for (point, after) in [("after-journal", "0"), ("convert-after-packing", "0")] {
+        let tmp = TempDir::new().unwrap();
+        let archive = sevenz_of(tmp.path(), "game.7z", &files, false);
+        let zip = tmp.path().join("game.zip");
+        crash_at(&archive, point, after);
+        fs::write(&zip, b"someone else's").unwrap();
+        let run = convert(&archive, &[], &[]);
+        assert!(!run.status.success(), "{point}: {}", text(&run));
+        assert!(text(&run).contains("appeared while"), "{}", text(&run));
+        assert!(!text(&run).contains("Converted"), "{}", text(&run));
+        assert_eq!(fs::read(&zip).unwrap(), b"someone else's", "{point}");
+        assert!(journal(&zip).exists(), "{point}: the journal went");
+        assert!(work(&zip).is_dir(), "{point}: the work folder went");
+        fs::remove_file(&zip).unwrap();
+        assert_ok(&convert(&archive, &[], &[]));
+        assert_converted(&archive, &zip, &files);
+    }
+}
+
+/// A folder whose access control list passes on to new files gives one to
+/// every extracted file. That is not refused once the archive is gone: an
+/// extraction anywhere in that folder gets it again.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_acl_the_folder_passes_on_does_not_stop_the_pack() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = sevenz_of(tmp.path(), "game.7z", &files, false);
+    let zip = tmp.path().join("game.zip");
+    #[cfg(target_os = "macos")]
+    let set = std::process::Command::new("/bin/chmod")
+        .args(["+a", "everyone allow read,file_inherit,directory_inherit"])
+        .arg(tmp.path())
+        .status();
+    #[cfg(target_os = "linux")]
+    let set = std::process::Command::new("setfacl")
+        .args(["-d", "-m", "u:root:r"])
+        .arg(tmp.path())
+        .status();
+    if !set.is_ok_and(|s| s.success()) {
+        #[cfg(target_os = "macos")]
+        panic!("chmod +a failed");
+        // No setfacl, or a file system without ACLs.
+        #[cfg(target_os = "linux")]
+        return;
+    }
+    assert_ok(&convert(&archive, &[], &[]));
+    assert_converted(&archive, &zip, &files);
+}
+
+/// A restore killed after it renamed the work folder still says, when run
+/// again, where the files are.
+#[test]
+fn a_restore_killed_after_the_rename_says_where_the_files_are() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let archive = targz_of(tmp.path(), "game.tar.gz", &files);
+    let zip = tmp.path().join("game.zip");
+    crash_at(&archive, "convert-after-packing", "0");
+    let killed = convert(
+        &archive,
+        &["--restore"],
+        &[("HATCHZIP_CRASH_AT", "convert-after-give-back")],
+    );
+    assert!(aborted(&killed), "{}", text(&killed));
+    let run = convert(&archive, &["--restore"], &[]);
+    assert_ok(&run);
+    let folder = tmp.path().join("game");
+    assert!(
+        text(&run).contains("The files are in") && text(&run).contains(s(&folder)),
+        "{}",
+        text(&run)
+    );
+    assert!(!journal(&zip).exists());
+    assert_all_back(&archive, &folder, &files);
 }
 
 #[test]
@@ -641,6 +842,7 @@ fn a_journal_without_a_record_is_not_followed() {
         "level": 6,
         "encrypt": false,
         "phase": "packing",
+        "work_id": { "file": 1, "volume": 1 },
         "entries": [],
     });
     fs::write(journal(&zip), planted.to_string()).unwrap();
