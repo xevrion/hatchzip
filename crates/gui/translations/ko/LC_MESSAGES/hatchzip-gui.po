@@ -1054,7 +1054,7 @@ msgid "Check automatically"
 msgstr "자동으로 확인"
 
 msgid "HatchZip {} is available"
-msgstr "HatchZip {}을(를) 사용할 수 있습니다"
+msgstr "HatchZip {} 버전이 나왔습니다"
 
 msgid "Skip this version"
 msgstr "이 버전 건너뛰기"
@@ -1069,7 +1069,7 @@ msgid "Download"
 msgstr "내려받기"
 
 msgid "Downloading the update: {}%"
-msgstr "업데이트 내려받는 중: {}%"
+msgstr "업데이트를 내려받는 중: {}%"
 
 msgid "Close the other HatchZip windows and programs first, then try again: {}"
 msgstr "먼저 다른 HatchZip 창과 프로그램을 닫은 뒤 다시 시도하세요: {}"
@@ -1093,7 +1093,7 @@ msgid "Could not check for updates: {}"
 msgstr "업데이트를 확인할 수 없습니다: {}"
 
 msgid "Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now."
-msgstr "하루에 한 번, 별도 프로그램인 hatchzip-updater가 GitHub에서 서명된 파일 하나를 내려받습니다. 사용자에 관한 정보는 보내지 않습니다. 업데이트는 지금 업데이트를 누를 때만 설치됩니다."
+msgstr "하루에 한 번, 별도 프로그램인 hatchzip-updater가 GitHub에서 서명된 파일 하나를 내려받습니다. 사용자에 관한 정보는 보내지 않습니다. 업데이트는 ‘지금 업데이트’ 버튼을 누를 때만 설치됩니다."
 
 msgid "Check for updates automatically"
 msgstr "업데이트 자동 확인"
