@@ -66,7 +66,9 @@ Linux differ where noted under their names.
    another window or `hatchzip` in a terminal. Otherwise it fetches the
    feed, insists on the version the person agreed to, and downloads the
    file into a new folder with a random name under the user's temporary
-   folder. The file must match the feed's size, SHA-256 and signature.
+   folder (on Linux under `~/.local/state/hatchzip/updater/work`, since
+   `/tmp` is often mounted noexec and the helper's copy runs from there).
+   The file must match the feed's size, SHA-256 and signature.
    Once HatchZip's own programs are Authenticode-signed (this helper's
    signature tells), the installer must carry a valid Authenticode
    signature too.

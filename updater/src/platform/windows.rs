@@ -247,6 +247,11 @@ pub fn spawn_detached(command: &mut Command) -> std::io::Result<std::process::Ch
     }
 }
 
+/// Where the work folders go: this user's own temporary folder.
+pub fn work_parent() -> PathBuf {
+    std::env::temp_dir()
+}
+
 /// This user's own app data folder for the updater, not shared with other
 /// users the way a name in the temporary folder can be.
 pub fn state_dir() -> PathBuf {

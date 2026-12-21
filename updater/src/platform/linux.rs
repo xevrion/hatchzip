@@ -237,6 +237,13 @@ fn exe_of(pid: u32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
+/// Where the work folders go: in the updater's state folder, not `/tmp`,
+/// which is often mounted noexec, so the copy of the helper there could
+/// not start and no update could install.
+pub fn work_parent() -> PathBuf {
+    state_dir().join("work")
+}
+
 /// `$XDG_STATE_HOME/hatchzip/updater`, or `~/.local/state/hatchzip/updater`.
 pub fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
