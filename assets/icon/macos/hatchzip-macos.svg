@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>HatchZip</title>
+  <defs>
+    <filter id="ambient" x="-50%" y="-100%" width="200%" height="300%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="14"/>
+      <feOffset dy="8"/>
+    </filter>
+    <filter id="cast" x="-50%" y="-100%" width="200%" height="300%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="15"/>
+      <feOffset dy="15"/>
+    </filter>
+    <filter id="contact" x="-50%" y="-100%" width="200%" height="300%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="5"/>
+      <feOffset dy="6"/>
+    </filter>
+    <filter id="type" x="-50%" y="-100%" width="200%" height="300%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="6"/>
+      <feOffset dy="6"/>
+    </filter>
+    <filter id="depth" x="-50%" y="-100%" width="200%" height="300%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="26"/>
+      <feOffset dy="21"/>
+    </filter>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="0.07" stop-color="#ffffff" stop-opacity="0.07"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.015"/>
+      <stop offset="0.92" stop-color="#000000" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.21"/>
+    </linearGradient>
+    <linearGradient id="hair" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.65"/>
+      <stop offset="0.38" stop-color="#ffffff" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.5" stop-color="#fdfdfd"/>
+      <stop offset="1" stop-color="#eeeff0"/>
+    </linearGradient>
+    <linearGradient id="gold" x1=".43" y1="0" x2=".55" y2="1">
+      <stop offset="0" stop-color="#ffdc55"/>
+      <stop offset="0.48" stop-color="#ffc91c"/>
+      <stop offset="0.85" stop-color="#f2b705"/>
+      <stop offset="1" stop-color="#e8a600"/>
+    </linearGradient>
+    <linearGradient id="front" x2="0" y2="1">
+      <stop offset="0" stop-color="#393a3c"/>
+      <stop offset="0.12" stop-color="#303133"/>
+      <stop offset="0.72" stop-color="#1a1a1a"/>
+      <stop offset="1" stop-color="#111113"/>
+    </linearGradient>
+    <linearGradient id="amber" x2="0" y2="1">
+      <stop offset="0" stop-color="#eaa000"/>
+      <stop offset="0.7" stop-color="#ba6800"/>
+      <stop offset="1" stop-color="#9f5100"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9e8e6"/>
+      <stop offset="0.12" stop-color="#ffffff"/>
+      <stop offset="0.75" stop-color="#d6d6d8"/>
+      <stop offset="1" stop-color="#808184"/>
+    </linearGradient>
+    <linearGradient id="inset" x2="0" y2="1">
+      <stop offset="0" stop-color="#080808"/>
+      <stop offset="0.65" stop-color="#272727"/>
+      <stop offset="1" stop-color="#464649"/>
+    </linearGradient>
+    <path id="tile" d="M100 416 C100 272 114 210 162 162 C210 114 272 100 416 100 H608
+        C752 100 814 114 862 162 C910 210 924 272 924 416 V608 C924 752 910 814 862 862
+        C814 910 752 924 608 924 H416 C272 924 210 910 162 862 C114 814 100 752 100 608 Z"/>
+    <clipPath id="tileClip"><use xlink:href="#tile"/></clipPath>
+    <path id="sheet" d="M201 452 V352 Q201 316 237 316 H826 Q862 316 862 352 V455 Z"/>
+    <clipPath id="sheetClip"><use xlink:href="#sheet"/></clipPath>
+    <path id="lid" d="M50 20 H963 V200 Q963 215 948 218 L83 384 Q50 391 50 358 Z"/>
+    <path id="box" d="M68 428 Q68 382 114 382 H910 Q956 382 956 428 V965 H68 Z"/>
+    <clipPath id="boxClip"><use xlink:href="#box"/></clipPath>
+    <path id="hz" d="M236 501 Q236 482 255 482 L297 482 Q316 482 316 501 L316 579
+        Q316 598 335 598 L400 598 Q419 598 419 579 L419 501 Q419 482 438 482 L480 482
+        Q499 482 499 501 L499 775 Q499 794 480 794 L438 794 Q419 794 419 775 L419 697
+        Q419 678 400 678 L335 678 Q316 678 316 697 L316 775 Q316 794 297 794 L255 794
+        Q236 794 236 775 Z M545 501 Q545 482 564 482 L769 482 Q788 482 788 501 L788 538.2
+        Q788 557.2 775.5 571.51 L663.5 699.69 Q651 714 670 714 L769 714 Q788 714 788 733 L788 775
+        Q788 794 769 794 L564 794 Q545 794 545 775 L545 737.8 Q545 718.8 557.5 704.49
+        L669.5 576.31 Q682 562 663 562 L564 562 Q545 562 545 543 Z"/>
+    <clipPath id="hzClip"><use xlink:href="#hz"/></clipPath>
+  </defs>
+
+  <!-- The flat ICNS needs its own transparent margin and shadow. -->
+  <use xlink:href="#tile" opacity=".25" filter="url(#ambient)"/>
+  <use xlink:href="#tile" fill="url(#inset)"/>
+  <g clip-path="url(#tileClip)" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="url(#paper)" transform="rotate(-4 512 327)"
+          d="M171 416 V309 Q171 275 205 275 H776 Q807 275 807 306 V448 Z"/>
+    <use xlink:href="#sheet" opacity=".65" filter="url(#contact)"/>
+    <use xlink:href="#sheet" fill="url(#paper)"/>
+    <g clip-path="url(#sheetClip)" fill="none">
+      <use xlink:href="#sheet" stroke="url(#edge)" stroke-width="9"/>
+      <use xlink:href="#sheet" stroke="url(#hair)" stroke-width="2.5"/>
+    </g>
+
+    <use xlink:href="#lid" opacity=".72" filter="url(#depth)"/>
+    <use xlink:href="#lid" opacity=".6" filter="url(#contact)"/>
+    <use xlink:href="#lid" fill="url(#amber)"/>
+    <use xlink:href="#lid" fill="url(#gold)" transform="translate(0 -15)"/>
+    <path d="M95 366 L928 206" fill="none" stroke="#ffea8d" stroke-width="3" opacity=".65"/>
+
+    <use xlink:href="#box" opacity=".55" filter="url(#cast)"/>
+    <use xlink:href="#box" fill="url(#front)"/>
+    <g clip-path="url(#boxClip)" fill="none">
+      <use xlink:href="#box" stroke="url(#edge)" stroke-width="9"/>
+      <use xlink:href="#box" stroke="url(#hair)" stroke-width="2.5"/>
+    </g>
+
+    <use xlink:href="#hz" opacity=".43" filter="url(#type)"/>
+    <use xlink:href="#hz" fill="#acadb2" transform="translate(0 3)"/>
+    <use xlink:href="#hz" fill="url(#porcelain)"/>
+    <g clip-path="url(#hzClip)" fill="none">
+      <use xlink:href="#hz" stroke="url(#edge)" stroke-width="6"/>
+      <use xlink:href="#hz" stroke="url(#hair)" stroke-width="2.5"/>
+    </g>
+    <use xlink:href="#tile" fill="none" stroke="url(#edge)" stroke-width="11"/>
+    <use xlink:href="#tile" fill="none" stroke="url(#hair)" stroke-width="3"/>
+  </g>
+</svg>
