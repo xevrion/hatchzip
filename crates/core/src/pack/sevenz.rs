@@ -36,7 +36,8 @@ fn error(e: sevenz_rust2::Error) -> anyhow::Error {
 }
 
 struct Source<'a> {
-    file: io::BufReader<&'a File>,
+    file: io::BufReader<io::Take<&'a File>>,
+    remaining: u64,
     stop: &'a AtomicBool,
     read: &'a mut dyn FnMut(u64),
 }
@@ -48,6 +49,10 @@ impl Read for Source<'_> {
         }
         let n = self.file.read(buf)?;
         (self.read)(n as u64);
+        if n as u64 > self.remaining {
+            return Err(io::Error::other("it changed while it was read"));
+        }
+        self.remaining -= n as u64;
         Ok(n)
     }
 }
@@ -77,7 +82,8 @@ fn add(
         options.set_dictionary_size(size.min(8 << 20).next_power_of_two() as u32);
         writer.set_content_methods(vec![options.into()]);
         Some(Source {
-            file: io::BufReader::with_capacity(128 * 1024, file),
+            file: io::BufReader::with_capacity(128 * 1024, file.take(size.saturating_add(1))),
+            remaining: size,
             stop,
             read,
         })
@@ -238,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_replacement_after_planning() {
+    fn refuses_a_replacement_with_a_different_mtime_after_planning() {
         refuses_change(b"original", false, |p| {
             fs::rename(p, p.with_extension("old")).unwrap();
             fs::write(p, b"original").unwrap();
@@ -272,6 +278,40 @@ mod tests {
                 .write_all(b" more")
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn growth_stops_one_byte_past_the_planned_size() {
+        let (_tmp, plan) = planned(b"original");
+        let path = plan.source.join("file");
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let stop = AtomicBool::new(false);
+        let mut bytes = 0;
+        let err = pack::pack(&plan, Format::SevenZ, None, &stop, &mut |n| {
+            bytes += n;
+            if bytes == plan.bytes {
+                File::options()
+                    .append(true)
+                    .open(&path)
+                    .unwrap()
+                    .write_all(&vec![0; 256 * 1024])
+                    .unwrap();
+            } else if bytes == plan.bytes + 1 {
+                // Hide the growth from the final size and mtime check.
+                let file = File::options().write(true).open(&path).unwrap();
+                file.set_len(plan.bytes).unwrap();
+                file.set_modified(mtime).unwrap();
+            }
+        })
+        .unwrap_err();
+        assert_eq!(bytes, plan.bytes + 1);
+        assert!(
+            format!("{err:#}").contains("it changed while it was read"),
+            "{err:#}"
+        );
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        assert_eq!(fs::read(path).unwrap(), b"original");
+        assert!(!plan.temp.exists() && !plan.archive.exists());
     }
 
     #[test]
