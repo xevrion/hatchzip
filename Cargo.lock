@@ -2146,6 +2146,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hatchzip-quicklook"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "block2 0.6.2",
+ "hatchzip-core",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-quick-look-ui",
+ "objc2-uniform-type-identifiers 0.3.2",
+ "sys-locale",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "hatchzip-shell"
 version = "0.2.0"
 dependencies = [
@@ -3733,6 +3750,19 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "objc2-quick-look-ui"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef5bce23577f7bcbb88339d4f4fcba83bcc376ca6a7f556d1707e49e7986d329"
+dependencies = [
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers 0.3.2",
 ]
 
 [[package]]

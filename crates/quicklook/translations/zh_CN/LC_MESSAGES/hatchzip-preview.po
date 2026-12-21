@@ -1,0 +1,62 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_CN\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "磁盘空间充足"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "磁盘空间不足，还需要 {}。"
+
+msgid "Required: {}. Available: {}."
+msgstr "所需：{}。可用：{}。"
+
+msgid "There is also enough space to keep the archive."
+msgstr "空间也足够保留压缩包。"
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "{} 个条目"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "{} once extracted"
+msgstr "解压后 {}"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "就地解压到压缩包旁边的文件夹中。未计入 HatchZip 设置中的预留空间。"
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "此压缩包只能在保留压缩包的情况下解压，因此需要容纳其全部文件的空间。"
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "部分条目已加密。解压这些条目需要密码。"
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "HatchZip 无法解压此压缩包。在 HatchZip 中打开它以查看原因。"
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "此压缩包中的名称已加密。在 HatchZip 中打开它并输入密码即可查看内容。"
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "这是分卷压缩包的一部分。在 HatchZip 中打开它以查看所有分卷的内容。"
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "此压缩包已部分解压。在 HatchZip 中打开它以完成解压或恢复。"
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "此压缩包太大，无法在此列出。在 HatchZip 中打开它以查看内容。"
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "HatchZip 无法读取此压缩包。它可能已损坏，或者是 HatchZip 不支持的格式。"
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "另有 {} 个条目未显示"

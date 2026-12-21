@@ -1,0 +1,56 @@
+[package]
+name = "hatchzip-quicklook"
+description = "The macOS Quick Look preview of an archive: its contents and whether it fits when extracted in place."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[[bin]]
+name = "hatchzip-preview"
+path = "src/main.rs"
+
+[dependencies]
+hatchzip-core.workspace = true
+anyhow.workspace = true
+# The system's preferred languages, in order; already in the tree through
+# the desktop app.
+sys-locale = "0.3.2"
+
+# The extension itself: Quick Look's data-based preview classes. Already in
+# the tree through the desktop app, at these versions.
+[target."cfg(target_os = \"macos\")".dependencies]
+block2 = "0.6.2"
+objc2 = "0.6.4"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSData",
+    "NSError",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+objc2-quick-look-ui = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-uniform-type-identifiers",
+    "QLFilePreviewRequest",
+    "QLPreviewProvider",
+    "QLPreviewReply",
+    "QLPreviewingController",
+] }
+objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+zip.workspace = true
+
+[features]
+# RAR archives, through UnRAR; see hatchzip-core. On in the release builds,
+# as for the app.
+rar = ["hatchzip-core/rar"]

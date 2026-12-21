@@ -1,0 +1,72 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: ar\n"
+"Plural-Forms: nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 ? 4 : 5);\n"
+
+# Worded and translated as the app's own catalog has them.
+msgid "Sufficient disk space"
+msgstr "مساحة القرص كافية"
+
+msgid "Insufficient disk space. {} more is required."
+msgstr "مساحة القرص غير كافية. يلزم {} إضافية."
+
+msgid "Required: {}. Available: {}."
+msgstr "المطلوب: {0}. المتاح: {1}."
+
+msgid "There is also enough space to keep the archive."
+msgstr "توجد أيضًا مساحة كافية للاحتفاظ بالأرشيف."
+
+msgid "{} entry"
+msgid_plural "{} entries"
+msgstr[0] "لا توجد عناصر"
+msgstr[1] "عنصر واحد"
+msgstr[2] "عنصران"
+msgstr[3] "{} عناصر"
+msgstr[4] "{} عنصرًا"
+msgstr[5] "{} عنصر"
+
+msgid "Name"
+msgstr "الاسم"
+
+msgid "Size"
+msgstr "الحجم"
+
+msgid "{} once extracted"
+msgstr "{} بعد الاستخراج"
+
+msgid "Extracted in place into a folder next to the archive. Space reserved in HatchZip's settings is not counted."
+msgstr "يُستخرج في مكانه إلى مجلد بجوار الأرشيف. لا تُحتسب المساحة المحجوزة في إعدادات HatchZip."
+
+msgid "This archive can only be extracted while it is kept, so it needs space for all of its files."
+msgstr "لا يمكن استخراج هذا الأرشيف إلا مع الاحتفاظ به، لذا تلزم مساحة لكل ملفاته."
+
+msgid "Some entries are encrypted. Extracting them needs the password."
+msgstr "بعض العناصر مشفّرة. يلزم إدخال كلمة المرور لاستخراجها."
+
+msgid "HatchZip cannot extract this archive. Open it in HatchZip to see why."
+msgstr "لا يستطيع HatchZip استخراج هذا الأرشيف. افتحه في HatchZip لمعرفة السبب."
+
+msgid "The names in this archive are encrypted. Open it in HatchZip and enter the password to see its contents."
+msgstr "الأسماء في هذا الأرشيف مشفّرة. افتحه في HatchZip وأدخل كلمة المرور لعرض محتواه."
+
+msgid "This is part of a split archive. Open it in HatchZip to see the contents of all its parts."
+msgstr "هذا جزء من أرشيف مقسّم. افتحه في HatchZip لعرض محتوى كل أجزائه."
+
+msgid "This archive is partially extracted. Open it in HatchZip to finish or restore it."
+msgstr "استُخرج هذا الأرشيف جزئيًا. افتحه في HatchZip لإكمال الاستخراج أو استعادته."
+
+msgid "This archive is too large to list here. Open it in HatchZip to see its contents."
+msgstr "هذا الأرشيف أكبر من أن يُعرض محتواه هنا. افتحه في HatchZip لعرض محتواه."
+
+msgid "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support."
+msgstr "لا يستطيع HatchZip قراءة هذا الأرشيف. قد يكون تالفًا أو بتنسيق لا يدعمه HatchZip."
+
+msgid "{} more entry not shown"
+msgid_plural "{} more entries not shown"
+msgstr[0] "لا توجد عناصر أخرى غير معروضة"
+msgstr[1] "عنصر واحد آخر غير معروض"
+msgstr[2] "عنصران آخران غير معروضين"
+msgstr[3] "{} عناصر أخرى غير معروضة"
+msgstr[4] "{} عنصرًا آخر غير معروض"
+msgstr[5] "{} عنصر آخر غير معروض"
