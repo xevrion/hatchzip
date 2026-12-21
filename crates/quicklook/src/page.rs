@@ -15,7 +15,9 @@ use crate::tr::Tr;
 pub const MAX_ROWS: usize = 2000;
 
 /// Every message the page shows, for the catalog test in `tr`: `(id,
-/// plural)`.
+/// plural)`. A test reads this file for the strings passed to `.tr(`,
+/// `.trn(` and the notices' `Some(`, so a translated string must be written
+/// as a literal right there, never built or held in a variable.
 #[cfg(test)]
 pub const MESSAGES: &[(&str, Option<&str>)] = &[
     ("Sufficient disk space", None),
@@ -96,8 +98,10 @@ h1 { font-size: 17px; font-weight: 600; margin: 0 0 2px; overflow-wrap: anywhere
 .head { display: flex; color: var(--dim); font-size: 11px; font-weight: 600;
   border-bottom: 1px solid var(--line); padding: 18px 0 4px; margin-bottom: 2px; }
 .row { display: flex; align-items: baseline; gap: 12px; padding: 2px 0; }
-.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  unicode-bidi: isolate; }
+.name { flex: 1; min-width: 0; display: flex; white-space: nowrap; }
+.name .text { display: flex; min-width: 0; white-space: pre; unicode-bidi: isolate; }
+.name .start { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.name .end { flex: none; }
 .size { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
 details > summary { list-style: none; cursor: default; }
 details > summary::-webkit-details-marker { display: none; }
@@ -297,8 +301,13 @@ fn write_folder(out: &mut String, f: &Folder, depth: usize, shown: &mut usize) {
 /// name can't push its real extension out of sight.
 const NAME_CHARS: usize = 64;
 
+/// The end of a name that is never cut off, however narrow the pane.
+const END_CHARS: usize = 12;
+
 /// An entry's name, shortened in the middle when long, with the whole name
-/// as its tooltip.
+/// as its tooltip. It is two spans: a start the pane may cut short with an
+/// ellipsis and an end it never cuts, so the extension always shows. Its
+/// direction comes from the name itself.
 fn name_span(name: &str) -> String {
     let count = name.chars().count();
     let shown = if count > NAME_CHARS {
@@ -308,10 +317,20 @@ fn name_span(name: &str) -> String {
     } else {
         name.to_string()
     };
+    let split = shown.chars().count().saturating_sub(END_CHARS);
+    let start: String = shown.chars().take(split).collect();
+    let end: String = shown.chars().skip(split).collect();
+    // An empty start would set the row's baseline at its bottom edge.
+    let start = if start.is_empty() {
+        String::new()
+    } else {
+        format!("<span class=\"start\">{}</span>", esc(&start))
+    };
     format!(
-        "<span class=\"name\" title=\"{}\">{}</span>",
+        "<span class=\"name\" title=\"{}\"><span class=\"text\" dir=\"auto\">{start}\
+         <span class=\"end\">{}</span></span></span>",
         esc(name),
-        esc(&shown)
+        esc(&end)
     )
 }
 
@@ -324,11 +343,12 @@ fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            // Controls, and the direction overrides that could show
-            // "gpj.exe" as "exe.jpg".
+            // Controls, and the direction overrides and marks that could
+            // show "gpj.exe" as "exe.jpg". No catalog uses the marks.
             c if c.is_control()
                 || ('\u{202A}'..='\u{202E}').contains(&c)
-                || ('\u{2066}'..='\u{2069}').contains(&c) =>
+                || ('\u{2066}'..='\u{2069}').contains(&c)
+                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}') =>
             {
                 out.push('\u{FFFD}')
             }
@@ -370,8 +390,17 @@ mod tests {
         let page = render("x.zip", &listed(tree, 1, None), &Tr::english());
         assert!(page.contains(&format!("title=\"{name}\"")));
         assert!(page.contains("\u{2026}"));
-        assert!(page.contains(".pdf.exe</span>"));
+        // The end, which the pane never cuts, holds the extension.
+        assert!(page.contains("<span class=\"end\">____.pdf.exe</span></span>"));
         assert!(!page.contains(&format!(">{name}<")));
+    }
+
+    #[test]
+    fn direction_marks_are_replaced() {
+        let mut tree = Folder::default();
+        tree.files.push(file("a\u{200F}b\u{200E}c\u{061C}d.txt", 1));
+        let page = render("x.zip", &listed(tree, 1, None), &Tr::english());
+        assert!(page.contains("a\u{FFFD}b\u{FFFD}c\u{FFFD}d.txt"));
     }
 
     /// Every string the page translates is in [`MESSAGES`], so the catalog

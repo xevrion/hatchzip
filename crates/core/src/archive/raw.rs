@@ -316,6 +316,14 @@ impl<F: Feed> Body<F> {
         }
     }
 
+    /// See [`super::SolidWalker::limit`]. One file hands every byte it
+    /// decodes out as data, which the scan counts itself.
+    pub(super) fn limit(&mut self, budget: super::storage::Budget) {
+        if let Body::Tar(t) = self {
+            t.limit(budget);
+        }
+    }
+
     pub(super) fn point(&self) -> Result<Resume> {
         match self {
             Body::Tar(t) => t.point(),

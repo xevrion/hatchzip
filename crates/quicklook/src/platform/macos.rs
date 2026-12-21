@@ -3,13 +3,14 @@
 //! process to `NSExtensionMain`, which connects to Quick Look and creates
 //! the class for each preview asked of it.
 
+use std::collections::BTreeMap;
 use std::ffi::{CString, c_char, c_int};
 use std::fs::File;
 use std::path::PathBuf;
 use std::ptr::NonNull;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, Once, PoisonError};
+use std::time::{Duration, Instant};
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -75,6 +76,54 @@ define_class!(
 /// Look starts the extension again for the next preview.
 const WATCHDOG: Duration = Duration::from_secs(30);
 
+/// The pages being built and when each must be done by. One thread watches
+/// them all.
+static PAGES: Mutex<BTreeMap<u64, Instant>> = Mutex::new(BTreeMap::new());
+
+/// A page under the watchdog until this drops.
+struct Watched(u64);
+
+impl Watched {
+    fn start() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static THREAD: Once = Once::new();
+        THREAD.call_once(|| {
+            std::thread::spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let now = Instant::now();
+                    let late = PAGES
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .values()
+                        .any(|due| *due <= now);
+                    if late {
+                        // SAFETY: _exit ends the process at once. Unlike
+                        // exit, it runs no atexit handlers, which could
+                        // race the main thread inside Quick Look's code.
+                        unsafe { libc::_exit(1) };
+                    }
+                }
+            });
+        });
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        PAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, Instant::now() + WATCHDOG);
+        Self(id)
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        PAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
 /// A reply whose page is built when Quick Look asks for it, which Apple
 /// asks of the heavy work, rather than here. `None` only if the system has
 /// no HTML type.
@@ -86,19 +135,12 @@ fn reply(path: PathBuf) -> Option<Retained<QLPreviewReply>> {
     let title = NSString::from_str(&name);
     let build = RcBlock::new(
         move |_: NonNull<QLPreviewReply>, _: *mut *mut NSError| -> *mut NSData {
-            let done = Arc::new(AtomicBool::new(false));
-            let watched = done.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(WATCHDOG);
-                if !watched.load(Ordering::Relaxed) {
-                    std::process::exit(1);
-                }
-            });
+            let watched = Watched::start();
             // A panic must not unwind into Quick Look's frames.
             let html = std::panic::catch_unwind(|| html(&path, &name)).unwrap_or_else(|_| {
                 page::render(&name, &preview::Preview::Unreadable, &Tr::english())
             });
-            done.store(true, Ordering::Relaxed);
+            drop(watched);
             Retained::autorelease_return(NSData::with_bytes(html.as_bytes()))
         },
     );
