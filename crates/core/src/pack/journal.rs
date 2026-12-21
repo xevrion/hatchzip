@@ -268,7 +268,7 @@ fn fail_after_save(path: &Path) -> Result<()> {
 
 /// A new id for a pack: 128 bits from the system's random source, by way of
 /// the keys the standard library seeds its hashers with.
-pub(super) fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let part = || {
         std::collections::hash_map::RandomState::new()

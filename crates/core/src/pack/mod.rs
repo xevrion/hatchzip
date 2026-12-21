@@ -33,6 +33,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 
 pub use aes::Password;
+pub(crate) use journal::new_id;
 use writer::{Meta, Writer};
 pub use writer::{Method, Stopped};
 
@@ -761,6 +762,7 @@ fn reserved(lower: &str) -> Option<String> {
     if lower.ends_with(crate::engine::PART_SUFFIX)
         || lower.ends_with(TEMP_SUFFIX)
         || lower.ends_with(remove::WORK_SUFFIX)
+        || lower.ends_with(crate::convert::WORK_SUFFIX)
     {
         return Some(
             "HatchZip gives this name to a file while it writes it; finish or remove the run \
@@ -785,6 +787,12 @@ fn reserved(lower: &str) -> Option<String> {
         ));
     }
     None
+}
+
+/// Why pack would refuse an item with `name` as one component of its path,
+/// for `convert`, which checks an archive's names before it extracts them.
+pub(crate) fn name_refusal(name: &str) -> Option<String> {
+    reserved(&name.to_lowercase()).or_else(|| unreadable_name(name))
 }
 
 /// Why a name that is fine on this system would not come back under the

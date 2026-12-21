@@ -54,6 +54,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Extract a RAR in place](./rar-extract.md) covers a stored RAR 5 file and a volume set the helper writes, each extracted with every volume removed. Built with `launch --features rar`.
 - [Extract a compressed tar in place](./tar-compressed-extract.md) covers `.tar.gz`, `.tar.bz2`, `.tar.xz` in blocks and `.tar.zst` in frames, each extracted with the archive removed.
 - [Extract an archive held open](./held-extract.md) covers `session::open_held`: an archive renamed away right after opening, extracted through the open file, kept or in place; a stopped run refused for another file and resumed for the same one. Built with `launch --held`.
+- [Convert an archive into a ZIP](./convert.md) covers `convert` for a ZIP, a 7z in solid blocks, a `.tar.gz` and a RAR set, a kill between the halves and inside the pack, and `--restore`.
 
 ## Not mapped yet
 

@@ -201,6 +201,15 @@ Examples:
   hatchzip pack old-site --keep-source --encrypt
                                        Pack it with every file protected by a password";
 
+const CONVERT_EXAMPLES: &str = "\
+Examples:
+  hatchzip convert game.7z             Turn game.7z into game.zip next to it, removing game.7z
+  hatchzip convert game.tar.gz --check Show what converting would need, without changing anything
+  hatchzip convert game.rar --store -o /data/game.zip
+                                       Convert it into an uncompressed /data/game.zip
+  hatchzip convert secret.7z --encrypt Convert an encrypted archive into a ZIP with a password
+  hatchzip convert game.7z --restore   Stop a conversion for good and get the files back";
+
 const COMPLETIONS_EXAMPLES: &str = "\
 Examples:
   hatchzip completions zsh > _hatchzip Write the zsh completion script to _hatchzip
@@ -778,6 +787,72 @@ pub enum Command {
         /// password ends the run with status 5; --remove-sources needs --yes
         #[arg(long, conflicts_with = "finish")]
         password_stdin: bool,
+    },
+    /// Re-pack an archive into a ZIP, removing the archive as it goes
+    #[command(
+        after_long_help = CONVERT_EXAMPLES,
+        long_about = "Re-pack an archive into a ZIP, removing the archive as it goes.\n\n\
+            convert extracts the archive in place into a work folder next to the ZIP \
+            (ZIP.hatchzip-converting), removing the archive as its files come out, then packs \
+            that folder into the ZIP, removing each file once it is safely in the ZIP, as \
+            `pack --remove-sources` does. The disk never has to hold the archive, the files and \
+            the ZIP at once: it needs the larger of what each half needs, which --check \
+            prints. Every archive extract reads in place can be converted; the result is \
+            always a ZIP, and an existing file is never written over.\n\n\
+            Each half keeps its own progress, and a conversion stopped at any point, by \
+            Ctrl+C, a full disk or a crash, goes on when the same command is run again. \
+            --restore stops it for good: the original archive cannot come back once \
+            extraction has begun, so restore gives what `hatchzip extract` would have given: \
+            the files, in a folder named after the archive, and the archive with the entries \
+            not yet extracted if there are any. Nothing is lost either way.\n\n\
+            For an encrypted archive, the password is taken as extract takes it. Choose \
+            whether the ZIP gets a password too: --encrypt asks for a new one (twice, or \
+            from --encrypt-password-file), and --no-encrypt makes a ZIP anyone can open. \
+            The extracted files are not encrypted while they wait in the work folder."
+    )]
+    Convert {
+        /// The archive, or any part of a split archive
+        #[arg(value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
+        archive: PathBuf,
+        /// The ZIP to create [default: the archive's name with .zip, next to
+        /// it]. It has to be on the archive's drive
+        #[arg(short, long, value_name = "ZIP", value_hint = ValueHint::FilePath)]
+        output: Option<PathBuf>,
+        /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=9))]
+        level: Option<u32>,
+        /// Store the files without compressing them
+        #[arg(long, conflicts_with = "level")]
+        store: bool,
+        /// Protect every file of the ZIP with a new password (WinZip
+        /// AES-256), asked twice on a terminal
+        #[arg(long)]
+        encrypt: bool,
+        /// Make a ZIP without a password from an encrypted archive
+        #[arg(long, conflicts_with_all = ["encrypt", "encrypt_password_file"])]
+        no_encrypt: bool,
+        /// Read the ZIP's new password from the first line of this file;
+        /// implies --encrypt. On Linux and macOS a file that every user can
+        /// read is refused (chmod 600 it)
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
+        encrypt_password_file: Option<PathBuf>,
+        #[command(flatten)]
+        secret: Secret,
+        /// Show what would be converted and the space required, without
+        /// changing anything
+        #[arg(long)]
+        check: bool,
+        /// Do not ask before removing the archive
+        #[arg(short, long)]
+        yes: bool,
+        #[command(flatten)]
+        space: Space,
+        /// Stop a conversion for good and get its files back
+        #[arg(
+            long,
+            conflicts_with_all = ["check", "level", "store", "encrypt", "no_encrypt", "encrypt_password_file"]
+        )]
+        restore: bool,
     },
     /// Manage the saved passwords that --saved-passwords tries
     #[command(

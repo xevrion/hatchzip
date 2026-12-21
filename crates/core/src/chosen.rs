@@ -372,6 +372,76 @@ pub(crate) fn forget_pack(archive: &Path) {
     }
 }
 
+/// What a person who started `convert` noted: the archive, the ZIP it
+/// becomes and the id its journal holds. Apart from the other two kinds, so
+/// none vouches for a journal of another.
+#[derive(Serialize, Deserialize)]
+struct ConvertRecord {
+    archive: PathBuf,
+    out: PathBuf,
+    id: String,
+}
+
+fn convert_file(out: &Path) -> Option<PathBuf> {
+    Some(
+        dir()?
+            .join("converts")
+            .join(format!("{:08x}.json", hash(out))),
+    )
+}
+
+/// Notes that the person started converting `archive` into `out`. A resume
+/// packs the work folder and removes its files, so one that can't be noted
+/// is not started. On disk when this returns.
+pub(crate) fn remember_convert(archive: &Path, out: &Path, id: &str) -> Result<()> {
+    let file = convert_file(out).ok_or_else(|| {
+        anyhow!(
+            "HatchZip cannot find your profile folder to record this conversion in, which it \
+             needs to resume it. Nothing was modified"
+        )
+    })?;
+    let record = ConvertRecord {
+        archive: archive.to_path_buf(),
+        out: out.to_path_buf(),
+        id: id.to_owned(),
+    };
+    let bytes = serde_json::to_vec(&record)?;
+    let parent = file.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| Ok(platform::flush_renamed(&file)?))
+        .with_context(|| {
+            format!(
+                "recording this conversion in {}, which HatchZip needs to resume it. Nothing was \
+                 modified",
+                parent.display()
+            )
+        })
+}
+
+/// Whether this computer recorded starting the conversion of `archive`
+/// into `out` whose journal holds `id`.
+pub(crate) fn converting(archive: &Path, out: &Path, id: &str) -> bool {
+    convert_file(out)
+        .and_then(|f| fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<ConvertRecord>(&b).ok())
+        .is_some_and(|r| {
+            fsutil::same_path(&r.archive, archive) && fsutil::same_path(&r.out, out) && r.id == id
+        })
+}
+
+pub(crate) fn forget_convert(out: &Path) {
+    if let Some(file) = convert_file(out)
+        && fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<ConvertRecord>(&b).ok())
+            .is_some_and(|r| fsutil::same_path(&r.out, out))
+    {
+        let _ = fs::remove_file(file);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

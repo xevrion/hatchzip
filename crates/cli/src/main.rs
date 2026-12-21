@@ -64,6 +64,9 @@ macro_rules! tell {
     };
 }
 
+// After the macros, which it uses.
+mod convert;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     QUIET.store(cli.quiet, Ordering::Relaxed);
@@ -516,6 +519,7 @@ fn run(mut command: Command) -> Result<u8> {
                 wait_for_space,
                 parts,
                 writers: writers.unwrap_or_default(),
+                no_download_mark: false,
             };
             extract_all(target, opts)
         }
@@ -659,6 +663,45 @@ fn run(mut command: Command) -> Result<u8> {
             } else {
                 pack_folder(&folder, output, method.into(), check, encrypt, secret)
             }
+        }
+        Command::Convert {
+            archive,
+            output,
+            level,
+            store,
+            encrypt,
+            no_encrypt,
+            encrypt_password_file,
+            mut secret,
+            check,
+            yes,
+            space,
+            restore,
+        } => {
+            resolve(&mut secret)?;
+            let encrypt = if encrypt || encrypt_password_file.is_some() {
+                Some(true)
+            } else if no_encrypt {
+                Some(false)
+            } else {
+                None
+            };
+            convert::convert(convert::Args {
+                archive,
+                output,
+                method: if store {
+                    pack::Method::Store
+                } else {
+                    pack::Method::Deflate(level.unwrap_or(6))
+                },
+                encrypt,
+                encrypt_password_file,
+                secret,
+                check,
+                yes,
+                keep_free: space.keep_free,
+                restore,
+            })
         }
         Command::Passwords(action) => passwords(action),
         Command::Completions { shell } => {
@@ -2115,6 +2158,7 @@ fn pack_remove(
              what is packed so far is kept. Press Ctrl+C again to exit immediately."
         );
     })
+    .or_else(already_handled)
     .context("installing Ctrl+C handler")?;
     let bar = progress_bar(plan.bytes, "Packing");
     let (b1, b2) = (bar.clone(), bar.clone());
@@ -2180,6 +2224,15 @@ fn pack_remove(
     Ok(if whole { 0 } else { EXIT_FAILURE })
 }
 
+/// A Ctrl+C handler set already, by `convert`, which runs a pack after an
+/// extraction in one process, is the one that stays.
+fn already_handled(e: ctrlc::Error) -> Result<(), ctrlc::Error> {
+    match e {
+        ctrlc::Error::MultipleHandlers => Ok(()),
+        e => Err(e),
+    }
+}
+
 /// `pack --finish`: complete the archive as it is and remove nothing more.
 fn pack_finish(archive: &Path, into: Option<&Path>) -> Result<u8> {
     let done = pack::remove::finish(archive, into, &STOP)?;
@@ -2224,6 +2277,7 @@ fn pack_restore(archive: &Path, into: Option<&Path>, keep_free: u64, secret: Sec
              again to exit immediately."
         );
     })
+    .or_else(already_handled)
     .context("installing Ctrl+C handler")?;
     let bar = if QUIET.load(Ordering::Relaxed) {
         ProgressBar::hidden()
@@ -2925,6 +2979,9 @@ struct Options {
     parts: Vec<PathBuf>,
     /// Threads that write the large files of a unit decoded on one.
     writers: Writers,
+    /// Give no file the archive's download mark: `convert` gives it to the
+    /// ZIP instead.
+    no_download_mark: bool,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -3657,6 +3714,9 @@ fn extract(
     let (t1, t2) = (ticker.clone(), ticker.clone());
     let mut job = job;
     job.set_writers(opts.writers);
+    if opts.no_download_mark {
+        job.without_download_mark();
+    }
     let run = Run {
         job,
         journal,

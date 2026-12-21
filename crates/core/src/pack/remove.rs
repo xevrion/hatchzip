@@ -332,15 +332,56 @@ fn knob(name: &str) -> Option<String> {
     super::knob(name)
 }
 
+/// Why files are not removed from a folder at `source`, whose archive goes
+/// in `folder`.
+pub(crate) enum Unsafe {
+    /// A file system whose flushes or times can't be relied on.
+    Unreliable(&'static str),
+    /// Inside a folder a cloud service keeps in sync, named.
+    Synced(String),
+}
+
+pub(crate) fn unsafe_place(source: &Path, folder: &Path) -> Option<Unsafe> {
+    let unreliable = match knob("HATCHZIP_PACK_FS").as_deref() {
+        Some("network") => Some(platform::NETWORK),
+        Some("fuse") => Some(platform::FUSE),
+        Some("exfat") => Some(platform::EXFAT),
+        Some("fat") => None,
+        _ => platform::unreliable_filesystem(source)
+            .or_else(|| platform::unreliable_filesystem(folder)),
+    };
+    if let Some(what) = unreliable {
+        return Some(Unsafe::Unreliable(what));
+    }
+    platform::sync_root(source).map(Unsafe::Synced)
+}
+
 /// The most an entry can take in the archive, header included.
 fn worst(e: &Entry, method: Method, encrypted: bool) -> u64 {
-    let data = match &e.kind {
-        Kind::Dir => 0,
-        Kind::Link(target) => target.len() as u64,
-        Kind::File(size) => {
+    let size = match &e.kind {
+        Kind::Dir => None,
+        Kind::Link(target) => Some((target.len() as u64, false)),
+        Kind::File(size) => Some((*size, true)),
+    };
+    worst_entry(e.name.len() as u64, size, method, encrypted)
+}
+
+/// [`worst`] for an entry named `name` bytes long holding `data`: its size
+/// and whether it is a file, which is compressed and encrypted, or `None`
+/// for a folder.
+pub(crate) fn worst_entry(
+    name: u64,
+    data: Option<(u64, bool)>,
+    method: Method,
+    encrypted: bool,
+) -> u64 {
+    let data = match data {
+        None => 0,
+        Some((len, false)) => len,
+        Some((size, true)) => {
             let data = match method {
-                Method::Store => *size,
-                Method::Deflate(level) => writer::deflate_bound(*size, level),
+                Method::Store => size,
+                Method::Deflate(level) => writer::deflate_bound(size, level),
             };
             if encrypted {
                 data + aes::OVERHEAD + aes::EXTRA
@@ -349,7 +390,31 @@ fn worst(e: &Entry, method: Method, encrypted: bool) -> u64 {
             }
         }
     };
-    writer::LOCAL_FIXED + e.name.len() as u64 + writer::EXTRA_MAX + data
+    writer::LOCAL_FIXED + name + writer::EXTRA_MAX + data
+}
+
+/// The most the folder entries and the central directory take, and the
+/// journal, for an archive with files and links named `names` bytes long
+/// and folders named `folders` bytes long.
+pub(crate) fn room_for(
+    names: impl Iterator<Item = u64>,
+    folders: impl Iterator<Item = u64>,
+    encrypted: bool,
+) -> (u64, u64) {
+    let (mut index, mut journal_room) = (writer::END_RECORDS, 4096);
+    for name in names {
+        index += writer::CENTRAL_FIXED + name + writer::EXTRA_MAX;
+        if encrypted {
+            index += aes::EXTRA;
+        }
+        journal_room += 2 * name + 320;
+    }
+    for name in folders {
+        let name = name + 1;
+        index += writer::LOCAL_FIXED + writer::CENTRAL_FIXED + 2 * (name + writer::EXTRA_MAX);
+        journal_room += 2 * name + 96;
+    }
+    (index, journal_room)
 }
 
 /// Loads the journal next to the archive, if there is one, and refuses it
@@ -582,28 +647,19 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         );
     }
     let kind = knob("HATCHZIP_PACK_FS");
-    let unreliable = match kind.as_deref() {
-        Some("network") => Some(platform::NETWORK),
-        Some("fuse") => Some(platform::FUSE),
-        Some("exfat") => Some(platform::EXFAT),
-        Some("fat") => None,
-        _ => platform::unreliable_filesystem(&source)
-            .or_else(|| platform::unreliable_filesystem(folder)),
-    };
-    if let Some(what) = unreliable {
-        bail!(
+    match unsafe_place(&source, folder) {
+        Some(Unsafe::Unreliable(what)) => bail!(
             "{} is on {what}. HatchZip removes no files there; pack with --keep-source. \
              {untouched}",
             platform::shown_path(&source)
-        );
-    }
-    if let Some(root) = platform::sync_root(&source) {
-        bail!(
+        ),
+        Some(Unsafe::Synced(root)) => bail!(
             "{} is inside {root}, a folder a cloud service keeps in sync. Removing a file there \
              can remove it from the cloud and from every other device, so no files are removed \
              there. Pack with --keep-source. {untouched}",
             platform::shown_path(&source)
-        );
+        ),
+        None => {}
     }
 
     let method = resume.as_ref().map_or(opts.method, Journal::method);
@@ -715,19 +771,11 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         .iter()
         .map(|e| e.name.len() as u64)
         .chain(todo.iter().map(|e| e.name.len() as u64));
-    let (mut index, mut journal_room) = (writer::END_RECORDS, 4096);
-    for name in names {
-        index += writer::CENTRAL_FIXED + name + writer::EXTRA_MAX;
-        if encrypted {
-            index += aes::EXTRA;
-        }
-        journal_room += 2 * name + 320;
-    }
-    for f in &folders {
-        let name = f.name.len() as u64 + 1;
-        index += writer::LOCAL_FIXED + writer::CENTRAL_FIXED + 2 * (name + writer::EXTRA_MAX);
-        journal_room += 2 * name + 96;
-    }
+    let (index, journal_room) = room_for(
+        names,
+        folders.iter().map(|f| f.name.len() as u64),
+        encrypted,
+    );
     // Twice: the journal is replaced by writing the new one next to it.
     let reserve = index + 2 * journal_room;
     let largest = todo

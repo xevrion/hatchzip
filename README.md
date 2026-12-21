@@ -707,6 +707,26 @@ What opens it, as tested: `hatchzip extract`, 7-Zip 26.06 (`7zz x -p`, a passwor
 
 With `--remove-sources`, every entry of a batch is decrypted with the password, its authentication code checked and its bytes compared with the file before the file is removed. The password is never written anywhere but into the archive's entries, as the format puts it there: the journal only says the pack encrypts. So a resume, and `--restore`, ask for the password again, check it by decrypting the smallest file already packed, and refuse a password that does not decrypt it with status 5, before anything is cut, packed or removed. A pack that began without a password is not resumed with one. `--finish` needs no password, as it reads no file's data. In the desktop app, **Protect with a password** on the pack screen asks for the password and its confirmation, with **Show password**; continuing an encrypted pack or putting its files back asks for it again.
 
+### Convert an archive into a ZIP
+
+`convert` re-packs any archive `extract` reads in place (7z, RAR, tar, compressed tar, ZIP, split sets) into a ZIP, on a disk without room for both. It extracts the archive in place into a work folder next to the ZIP, removing the archive as it goes, then packs that folder as `pack --remove-sources` does, removing each file once it is in the ZIP, flushed, read back and compared byte for byte. The disk needs the larger of what each half needs, never the archive, the files and the ZIP at once.
+
+```sh
+hatchzip convert game.7z --check            # what it would need; changes nothing
+hatchzip convert game.7z                    # game.7z becomes game.zip next to it
+hatchzip convert game.tar.gz --level 9 -o /data/game.zip
+hatchzip convert secret.7z --encrypt        # an encrypted archive into a ZIP with a password
+hatchzip convert game.7z --restore          # stop for good and get the files back
+```
+
+The result is always a ZIP (`--level 1` to `9`, or `--store`), on the archive's own drive, and an existing file is never written over. The work folder is `game.zip.hatchzip-converting`, and `game.zip.hatchzip-convert` records which half the conversion is in. After `Ctrl+C`, a crash or a full disk, run the same command again: it goes on with the half it was in, each from its own journal. `--restore` stops for good: the original archive cannot come back once extraction has begun, so restore leaves what `hatchzip extract` would have left, the files in a folder named after the archive (`game`), plus the archive with the entries not yet extracted, if any. Past the point where the archive can be given back (part of a 7z block or a `.tar.gz` stream already released), restore completes the extraction instead. Nothing is lost at any point.
+
+An encrypted archive takes its password as `extract` does. Choose what the ZIP gets: `--encrypt` asks for a new password twice (or reads `--encrypt-password-file`), and `--no-encrypt` makes a ZIP anyone can open; one of the two is required. While they wait in the work folder, the extracted files are not encrypted. On Windows the archive's download mark goes on the ZIP.
+
+Refused before anything is touched: whatever `extract` refuses in place (such as a solid RAR), whatever `pack --remove-sources` would refuse for the folder (FAT and exFAT, network and FUSE file systems, synced folders, and on Windows anything but NTFS or ReFS), a ZIP on another drive, hard links (a ZIP cannot hold them), symbolic links on Windows, names a ZIP would not give back, and too little space. The terminal asks before removing the archive; `--yes` skips the question. The desktop and Android apps do not convert yet, and the result cannot be a 7z yet.
+
+[How it works](docs/how-it-works.md#converting) has the order of the steps and what the tests kill.
+
 ### Machine-readable output (JSON)
 
 The `list` and `check` commands support `--json` for scripts and other tools:
