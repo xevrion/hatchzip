@@ -42,15 +42,31 @@ fail() {
 }
 has() { command -v "$1" >/dev/null 2>&1; }
 
+# A third argument "progress" shows a progress bar on stderr, but only when
+# stderr is a terminal: GitHub can take a minute to start sending, and a
+# silent wait looks like a hang. Logs and CI get the same quiet output as ever.
 download() {
+    show=""
+    if [ "${3:-}" = progress ] && [ -t 2 ]; then
+        show=1
+    fi
     case "$1" in
         # Only for testing this script against a local build.
         file://*) cp "${1#file://}" "$2" ;;
         *)
             if has curl; then
-                curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
+                if [ -n "$show" ]; then
+                    curl -fSL --progress-bar --proto '=https' --tlsv1.2 -o "$2" "$1"
+                else
+                    curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
+                fi
             elif has wget; then
-                wget -q --https-only -O "$2" "$1"
+                # --show-progress arrived in wget 1.16; older ones stay quiet.
+                if [ -n "$show" ] && wget --help 2>/dev/null | grep -q -- --show-progress; then
+                    wget -q --show-progress --https-only -O "$2" "$1"
+                else
+                    wget -q --https-only -O "$2" "$1"
+                fi
             else
                 fail "needs curl or wget to download"
             fi
@@ -108,7 +124,7 @@ install_hatchzip() {
     trap 'rm -rf "$tmp"' EXIT
 
     step "Downloading HatchZip for $os $arch"
-    download "$base/$name.tar.gz" "$tmp/$name.tar.gz"
+    download "$base/$name.tar.gz" "$tmp/$name.tar.gz" progress
     download "$base/$name.tar.gz.sha256" "$tmp/$name.tar.gz.sha256"
     expected=$(cut -d' ' -f1 "$tmp/$name.tar.gz.sha256")
     actual=$(sha256 "$tmp/$name.tar.gz")
