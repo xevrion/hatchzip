@@ -1479,6 +1479,11 @@ mod tests {
     }
 
     #[test]
+    fn keep_source_checks_the_file_after_reading_when_mtime_is_preserved() {
+        change_during_read(overwrite_preserving_mtime, b"modified", true);
+    }
+
+    #[test]
     fn keep_source_rewinds_when_the_writer_reads_extra_bytes() {
         use std::io::Write;
         change_during_read(
