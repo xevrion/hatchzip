@@ -8064,14 +8064,18 @@ pub(crate) fn link_target(link: Option<Vec<u8>>) -> Result<PathBuf> {
     if target.contains('\0') {
         bail!("the link target contains a NUL byte");
     }
-    if target.len() > platform::MAX_LINK_TARGET {
+    check_link_target_len(target.len() as u64)?;
+    Ok(PathBuf::from(target))
+}
+
+pub(crate) fn check_link_target_len(len: u64) -> Result<()> {
+    if len > platform::MAX_LINK_TARGET as u64 {
         bail!(
-            "the link target is {} bytes long, and links on this system take at most {}",
-            target.len(),
+            "the link target is {len} bytes long, and links on this system take at most {}",
             platform::MAX_LINK_TARGET
         );
     }
-    Ok(PathBuf::from(target))
+    Ok(())
 }
 
 /// A write error that means the volume ran out of room, however deep the
