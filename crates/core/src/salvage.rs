@@ -729,6 +729,16 @@ fn records_by_file(records: &[Record]) -> HashMap<(&str, u32, u64), &Record> {
     by_file
 }
 
+// The file may have grown since it was written. One extra byte lets
+// link_target refuse it instead of making a link to a truncated path.
+fn read_link_bytes(reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .take(platform::MAX_LINK_TARGET as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Gives the files this run wrote what the central directory records of
 /// them: a symbolic link is made in place of the file that holds its
 /// target, under the rules extraction follows, and a regular file gets its
@@ -748,9 +758,12 @@ fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged)
         };
         match mode & S_IFMT {
             S_IFLNK => {
-                let target = fs::read(&w.path)
-                    .with_context(|| format!("reading {}", w.path.display()))
-                    .and_then(|bytes| engine::link_target(Some(bytes)));
+                let target = engine::check_link_target_len(w.size).and_then(|()| {
+                    let bytes = File::open(&w.path)
+                        .and_then(read_link_bytes)
+                        .with_context(|| format!("reading {}", w.path.display()))?;
+                    engine::link_target(Some(bytes))
+                });
                 // The file holds the link's target, not the entry: it is
                 // taken away whether the link can be made or not.
                 fs::remove_file(&w.path)
@@ -1518,6 +1531,23 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_target_is_read_only_one_byte_past_the_limit() {
+        let limit = platform::MAX_LINK_TARGET as u64;
+        let mut exact = io::repeat(b'a').take(limit);
+        let bytes = read_link_bytes(&mut exact).unwrap();
+        assert_eq!(bytes.len() as u64, limit);
+        assert!(engine::link_target(Some(bytes)).is_ok());
+
+        let total = limit * 16;
+        let mut longer = io::repeat(b'a').take(total);
+        let bytes = read_link_bytes(&mut longer).unwrap();
+        assert_eq!(total - longer.limit(), limit + 1);
+        assert_eq!(bytes.len() as u64, limit + 1);
+        assert!((bytes.capacity() as u64) < total);
+        assert!(engine::link_target(Some(bytes)).is_err());
+    }
 
     fn got(crc: u32, csize: u64, usize: u64) -> Got {
         Got { crc, csize, usize }

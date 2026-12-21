@@ -968,6 +968,33 @@ fn a_link_extraction_would_refuse_is_listed_not_written() {
     );
 }
 
+#[test]
+fn an_oversized_link_is_listed_and_its_target_file_is_removed() {
+    let tmp = TempDir::new().unwrap();
+    // One byte past the largest link target any platform accepts.
+    let target = "a".repeat(64 * 1024 + 1);
+    let (full, _) = unix_zip(&target);
+    let (o, out) = run(tmp.path(), "long-link.zip", &full);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{t}");
+    let reason = format!(
+        "the link target is {} bytes long, and links on this system take at most",
+        target.len()
+    );
+    assert!(t.contains(&reason) && t.contains("Salvaged 3 files"), "{t}");
+    let list = fs::read_to_string(out.join(LIST)).unwrap();
+    assert!(
+        list.contains("link (at byte") && list.contains(&reason),
+        "{list}"
+    );
+    assert_eq!(
+        fs::symlink_metadata(out.join("link")).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(fs::read(out.join("sub/t.txt")).unwrap(), b"the target");
+    assert_eq!(fs::read(out.join("plain.txt")).unwrap(), b"plain");
+}
+
 fn push_unsigned_descriptor_entry(
     out: &mut Vec<u8>,
     name: &str,
