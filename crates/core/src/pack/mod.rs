@@ -191,7 +191,28 @@ pub fn plan(
     format: impl Into<Format>,
     encrypted: bool,
 ) -> Result<Plan> {
-    let format = format.into();
+    planned(source, None, archive, format.into(), encrypted)
+}
+
+/// Plans a pack of only `items` of `folder`, each a name directly in it,
+/// into one archive whose entries start with the items' names.
+pub fn plan_items(
+    folder: &Path,
+    items: &[String],
+    archive: &Path,
+    format: impl Into<Format>,
+    encrypted: bool,
+) -> Result<Plan> {
+    planned(folder, Some(items), archive, format.into(), encrypted)
+}
+
+fn planned(
+    source: &Path,
+    items: Option<&[String]>,
+    archive: &Path,
+    format: Format,
+    encrypted: bool,
+) -> Result<Plan> {
     if format == Format::SevenZ && encrypted {
         bail!("7z packing does not support encryption. Use ZIP instead. Nothing was written");
     }
@@ -205,8 +226,11 @@ pub fn plan(
             platform::shown_path(&source)
         );
     }
-    check_source(&source, &meta)?;
-    let archive = archive_path(archive, &source, format.extension())?;
+    match items {
+        Some(items) => check_items(&source, items)?,
+        None => check_source(&source, &meta)?,
+    }
+    let archive = archive_path(archive, &source, items, format.extension())?;
     remove::refuse_if_packing(&archive)?;
     let mut temp = archive.as_os_str().to_owned();
     temp.push(TEMP_SUFFIX);
@@ -229,7 +253,14 @@ pub fn plan(
         checks: None,
         notes: Notes::default(),
     };
-    walk.dir(&source, &mut Vec::new())?;
+    match items {
+        Some(items) => {
+            for item in items {
+                walk.item(&source.join(item), &mut vec![item.clone()])?;
+            }
+        }
+        None => walk.dir(&source, &mut Vec::new())?,
+    }
     walk.refuse("so nothing was written")?;
 
     let (mut files, mut folders, mut links, mut bytes) = (0, 0, 0, 0);
@@ -300,6 +331,39 @@ pub fn plan(
     })
 }
 
+/// Items of one folder packed together: each a name directly in it, once,
+/// and each checked as a folder packed whole is. An item that is gone is
+/// left to the walk, which knows whether a resume removed it.
+fn check_items(folder: &Path, items: &[String]) -> Result<()> {
+    if items.is_empty() {
+        bail!("no items to pack in {}", platform::shown_path(folder));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        if item.is_empty()
+            || item == "."
+            || item == ".."
+            || item.chars().any(std::path::is_separator)
+        {
+            bail!(
+                "'{item}' is not the name of an item in {}",
+                platform::shown_path(folder)
+            );
+        }
+        if !seen.insert(fsutil::fold_name(item)) {
+            bail!(
+                "'{item}' is given twice, or with another name that differs only in case. \
+                 Nothing was written"
+            );
+        }
+        let path = folder.join(item);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            check_source(&path, &meta)?;
+        }
+    }
+    Ok(())
+}
+
 /// A drive's root, a mount point, and the system's own folders are never
 /// packed, nor a folder that holds one.
 fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
@@ -339,9 +403,14 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
 }
 
 /// The archive's path with its folder canonical, refused when it is inside
-/// the folder being packed or already exists.
-fn archive_path(archive: &Path, source: &Path, extension: &str) -> Result<PathBuf> {
-    let archive = archive_place(archive, source, extension)?;
+/// the folder being packed, or an item of it, or already exists.
+fn archive_path(
+    archive: &Path,
+    source: &Path,
+    items: Option<&[String]>,
+    extension: &str,
+) -> Result<PathBuf> {
+    let archive = archive_place(archive, source, items, extension)?;
     match fs::symlink_metadata(&archive) {
         Ok(_) => bail!(
             "{} already exists. pack never overwrites a file; choose another name or remove it. \
@@ -357,7 +426,12 @@ fn archive_path(archive: &Path, source: &Path, extension: &str) -> Result<PathBu
 /// the folder being packed or named for another format. An existing folder, or a
 /// path ending in a separator, means the archive goes inside it under the
 /// source folder's name.
-fn archive_place(archive: &Path, source: &Path, extension: &str) -> Result<PathBuf> {
+fn archive_place(
+    archive: &Path,
+    source: &Path,
+    items: Option<&[String]>,
+    extension: &str,
+) -> Result<PathBuf> {
     // Without its trailing separator, which makes a file's metadata fail as
     // "not a directory" instead of saying it is a file.
     let given: PathBuf = std::path::absolute(archive)
@@ -426,7 +500,15 @@ fn archive_place(archive: &Path, source: &Path, extension: &str) -> Result<PathB
             as_named.file_stem().unwrap_or(&name).to_string_lossy()
         );
     }
-    if folder.ancestors().any(|a| fsutil::same_path(a, source)) {
+    // With items the archive can go in their folder, but in none of them.
+    let packed: Vec<PathBuf> = match items {
+        Some(items) => items.iter().map(|i| source.join(i)).collect(),
+        None => vec![source.to_path_buf()],
+    };
+    if packed
+        .iter()
+        .any(|p| folder.ancestors().any(|a| fsutil::same_path(a, p)))
+    {
         bail!(
             "{} is inside the folder being packed. Put the archive somewhere else, such as next \
              to the folder. Nothing was written",
@@ -1545,13 +1627,16 @@ mod tests {
         let out = root.join("out");
         fs::create_dir(&out).unwrap();
         let want = out.join("site.zip");
-        assert_eq!(archive_path(&out, &source, "zip").unwrap(), want);
+        assert_eq!(archive_path(&out, &source, None, "zip").unwrap(), want);
         assert_eq!(
-            archive_path(&with_separator(&out), &source, "zip").unwrap(),
+            archive_path(&with_separator(&out), &source, None, "zip").unwrap(),
             want
         );
         fs::write(&want, b"").unwrap();
-        let err = format!("{:#}", archive_path(&out, &source, "zip").unwrap_err());
+        let err = format!(
+            "{:#}",
+            archive_path(&out, &source, None, "zip").unwrap_err()
+        );
         assert!(err.contains("already exists"), "{err}");
     }
 
@@ -1561,7 +1646,7 @@ mod tests {
         let missing = root.join("site2");
         let err = format!(
             "{:#}",
-            archive_path(&with_separator(&missing), &source, "zip").unwrap_err()
+            archive_path(&with_separator(&missing), &source, None, "zip").unwrap_err()
         );
         assert!(err.contains("does not exist. Create it first"), "{err}");
         assert!(!missing.exists());
@@ -1574,7 +1659,7 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         let err = format!(
             "{:#}",
-            archive_path(&with_separator(&file), &source, "zip").unwrap_err()
+            archive_path(&with_separator(&file), &source, None, "zip").unwrap_err()
         );
         assert!(err.contains("is a file, not a folder"), "{err}");
     }
@@ -1585,7 +1670,7 @@ mod tests {
         for (name, stem) in [("out.7z", "out"), ("out.tar.gz", "out.tar"), ("out", "out")] {
             let err = format!(
                 "{:#}",
-                archive_path(&root.join(name), &source, "zip").unwrap_err()
+                archive_path(&root.join(name), &source, None, "zip").unwrap_err()
             );
             assert!(
                 err.contains(&format!("pack writes a ZIP archive; name it {stem}.zip")),
@@ -1595,7 +1680,7 @@ mod tests {
         }
         for name in ["out.zip", "OUT.ZIP", "out.Zip"] {
             assert_eq!(
-                archive_path(&root.join(name), &source, "zip").unwrap(),
+                archive_path(&root.join(name), &source, None, "zip").unwrap(),
                 root.join(name)
             );
         }
@@ -1614,7 +1699,10 @@ mod tests {
             let mut left = archive.as_os_str().to_owned();
             left.push(suffix);
             fs::write(PathBuf::from(left), b"left by an interrupted run").unwrap();
-            assert_eq!(archive_place(&archive, &source, "zip").unwrap(), archive);
+            assert_eq!(
+                archive_place(&archive, &source, None, "zip").unwrap(),
+                archive
+            );
             let opts = remove::Options {
                 encrypt: false,
                 method: Method::Store,
@@ -1647,7 +1735,7 @@ mod tests {
         let (_tmp, root, source) = place();
         let err = format!(
             "{:#}",
-            archive_path(&root.join("nodir").join("x.zip"), &source, "zip").unwrap_err()
+            archive_path(&root.join("nodir").join("x.zip"), &source, None, "zip").unwrap_err()
         );
         assert!(err.contains("does not exist. Create it first"), "{err}");
         assert!(!err.contains("os error"), "{err}");
@@ -1657,7 +1745,10 @@ mod tests {
     #[test]
     fn the_source_folder_as_output_is_refused_as_inside_it() {
         let (_tmp, _root, source) = place();
-        let err = format!("{:#}", archive_path(&source, &source, "zip").unwrap_err());
+        let err = format!(
+            "{:#}",
+            archive_path(&source, &source, None, "zip").unwrap_err()
+        );
         assert!(err.contains("inside the folder being packed"), "{err}");
     }
 
@@ -1678,5 +1769,32 @@ mod tests {
         assert!(reserved("x.zip.hatchzip-packing").is_some());
         assert!(reserved(".hatchzip-replaced").is_some());
         assert!(reserved("hatchzip.txt").is_none());
+    }
+
+    /// Items are checked one by one as a folder packed whole is, so the
+    /// folder they are in is not: a system folder given as an item is
+    /// refused, and so are names that are not one item of the folder.
+    #[test]
+    fn items_are_each_checked_as_a_folder_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+        std::fs::write(tmp.path().join("b.txt"), b"b").unwrap();
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        check_items(tmp.path(), &names(&["a", "b.txt"])).unwrap();
+        for bad in [&[][..], &["a", "a"], &["."], &[".."], &["a/b"], &[""]] {
+            assert!(
+                check_items(tmp.path(), &names(bad)).is_err(),
+                "{bad:?} was taken"
+            );
+        }
+        let system = platform::system_folders()
+            .into_iter()
+            .filter_map(|f| fs::canonicalize(f).ok())
+            .find(|f| f.parent().is_some() && f.file_name().is_some());
+        if let Some(system) = system {
+            let name = system.file_name().unwrap().to_string_lossy().into_owned();
+            let e = check_items(system.parent().unwrap(), &[name]).unwrap_err();
+            assert!(format!("{e:#}").contains("system folder"), "{e:#}");
+        }
     }
 }

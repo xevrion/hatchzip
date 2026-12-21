@@ -680,6 +680,7 @@ hatchzip pack old-site --remove-sources --check    # what it would do and need; 
 hatchzip pack old-site --remove-sources            # asks for the folder's name, then packs and removes
 hatchzip pack --restore old-site.zip               # stop for good and put the files back
 hatchzip pack --finish old-site.zip                # stop where it is; nothing more is removed
+hatchzip pack photos music notes.txt --remove-sources -o old.zip  # several items of one folder
 ```
 
 In a terminal the run says that the files are permanently removed and that the archive becomes the only copy, and goes ahead only when the folder's name is typed. `--yes` skips the question and is required outside a terminal.

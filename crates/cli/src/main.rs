@@ -611,6 +611,7 @@ fn run(mut command: Command) -> Result<u8> {
         }
         Command::Pack {
             folder,
+            more,
             format,
             output,
             level,
@@ -647,6 +648,22 @@ fn run(mut command: Command) -> Result<u8> {
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
             // for extraction.
             let encrypt = encrypt || given(&secret);
+            let (folder, items) = if more.is_empty() {
+                (folder, None)
+            } else {
+                if restore || finish {
+                    bail!("--restore and --finish take one archive. Nothing was modified");
+                }
+                if output.is_none() {
+                    bail!(
+                        "packing several items into one archive needs its name: add -o NAME.zip. \
+                         Nothing was written"
+                    );
+                }
+                let (parent, items) = items_of(&folder, &more)?;
+                (parent, Some(items))
+            };
+            let items = items.as_deref();
             if format == "7z" {
                 if !keep_source || yes || keep_free.is_some() {
                     bail!(
@@ -658,7 +675,15 @@ fn run(mut command: Command) -> Result<u8> {
                         "passwords, --encrypt, --store and --level require ZIP. Nothing was written"
                     );
                 }
-                return pack_folder(&folder, output, pack::Format::SevenZ, check, false, secret);
+                return pack_folder(
+                    &folder,
+                    items,
+                    output,
+                    pack::Format::SevenZ,
+                    check,
+                    false,
+                    secret,
+                );
             }
             let keep_free = keep_free.unwrap_or(2_000_000_000);
             if given(&secret) {
@@ -694,9 +719,17 @@ fn run(mut command: Command) -> Result<u8> {
                     drop_metadata,
                     allow_sparse,
                 };
-                pack_remove(&folder, output, &opts, check, yes, secret)
+                pack_remove(&folder, items, output, &opts, check, yes, secret)
             } else {
-                pack_folder(&folder, output, method.into(), check, encrypt, secret)
+                pack_folder(
+                    &folder,
+                    items,
+                    output,
+                    method.into(),
+                    check,
+                    encrypt,
+                    secret,
+                )
             }
         }
         Command::Convert {
@@ -1876,8 +1909,50 @@ fn count(n: u64, one: &str, many: &str) -> String {
     }
 }
 
+/// The folder that holds every item given, and each item's name in it.
+/// Items in different folders are refused: one archive of them would have
+/// no folder to put them back into.
+fn items_of(folder: &Path, more: &[PathBuf]) -> Result<(PathBuf, Vec<String>)> {
+    let mut parent: Option<PathBuf> = None;
+    let mut items = Vec::new();
+    for item in std::iter::once(folder).chain(more.iter().map(PathBuf::as_path)) {
+        let given =
+            std::path::absolute(item).with_context(|| format!("resolving {}", shown_path(item)))?;
+        let given: PathBuf = given.components().collect();
+        let (Some(up), Some(name)) = (given.parent(), given.file_name()) else {
+            bail!(
+                "{} is not an item in a folder. Nothing was written",
+                shown_path(item)
+            );
+        };
+        let up = std::fs::canonicalize(up)
+            .with_context(|| format!("cannot open the folder {}", shown_path(up)))?;
+        match &parent {
+            // Both are canonical, so the same folder has the same path.
+            Some(p) if *p != up => bail!(
+                "{} is not in {}, where the other items are. One archive takes items of one \
+                 folder. Nothing was written",
+                shown_path(item),
+                shown_path(p)
+            ),
+            Some(_) => {}
+            None => parent = Some(up),
+        }
+        let Some(name) = name.to_str() else {
+            bail!(
+                "{}: the name is not valid Unicode. Nothing was written",
+                shown_path(item)
+            );
+        };
+        items.push(name.to_owned());
+    }
+    Ok((parent.unwrap_or_default(), items))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pack_folder(
     folder: &Path,
+    items: Option<&[String]>,
     output: Option<PathBuf>,
     format: pack::Format,
     check: bool,
@@ -1885,7 +1960,10 @@ fn pack_folder(
     secret: Secret,
 ) -> Result<u8> {
     let archive = output.unwrap_or_else(|| default_pack_output(folder, format.extension()));
-    let plan = pack::plan(folder, &archive, format, encrypt)?;
+    let plan = match items {
+        Some(items) => pack::plan_items(folder, items, &archive, format, encrypt)?,
+        None => pack::plan(folder, &archive, format, encrypt)?,
+    };
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
         shown_path(&plan.source),
@@ -2080,11 +2158,14 @@ fn confirm_pack(plan: &pack::remove::Plan) -> Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let from = match plan.items() {
+        Some(items) => format!("{} in {}", items.join(", "), shown_path(&plan.source)),
+        None => shown_path(&plan.source).to_string(),
+    };
     print!(
-        "\n{BOLD}This is not a backup.{BOLD:#} Each file is permanently removed from {} as it \
-         is packed, not moved to the trash, and {} becomes the only copy.\nTo go ahead, type \
+        "\n{BOLD}This is not a backup.{BOLD:#} Each file is permanently removed from {from} as \
+         it is packed, not moved to the trash, and {} becomes the only copy.\nTo go ahead, type \
          the folder's name ({BOLD}{name}{BOLD:#}): ",
-        shown_path(&plan.source),
         shown_path(&plan.archive),
     );
     io::stdout().flush()?;
@@ -2098,8 +2179,10 @@ fn confirm_pack(plan: &pack::remove::Plan) -> Result<()> {
 
 /// `pack --remove-sources`: the plan, the question, the run and what it
 /// left behind.
+#[allow(clippy::too_many_arguments)]
 fn pack_remove(
     folder: &Path,
+    items: Option<&[String]>,
     output: Option<PathBuf>,
     opts: &pack::remove::Options,
     check: bool,
@@ -2107,7 +2190,10 @@ fn pack_remove(
     secret: Secret,
 ) -> Result<u8> {
     let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip"));
-    let plan = pack::remove::plan(folder, &archive, opts)?;
+    let plan = match items {
+        Some(items) => pack::remove::plan_items(folder, items, &archive, opts)?,
+        None => pack::remove::plan(folder, &archive, opts)?,
+    };
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
         shown_path(&plan.source),
@@ -2295,10 +2381,11 @@ fn pack_remove(
             eprintln!("  and {} more", report.others_count - 10);
         }
     }
-    if report.folder_removed {
-        say!("The folder was left empty and was removed.");
-    } else {
-        say!("The folder still holds what is listed above, so it was kept.");
+    match (report.items, report.folder_removed) {
+        (false, true) => say!("The folder was left empty and was removed."),
+        (false, false) => say!("The folder still holds what is listed above, so it was kept."),
+        (true, true) => say!("Every item was packed and removed; the folder they were in stays."),
+        (true, false) => say!("Some items still hold what is listed above, so they were kept."),
     }
     // Anything listed means the folder was not packed whole.
     let whole = report.kept.is_empty() && report.left.is_empty() && report.others_count == 0;

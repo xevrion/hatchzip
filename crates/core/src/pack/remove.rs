@@ -198,6 +198,9 @@ pub struct Plan {
     pub lost: Vec<(&'static str, u64)>,
     /// The folder's own permissions and time.
     own: Option<journal::Own>,
+    /// The only items of the folder the pack takes, when it was given
+    /// several: the folder itself stays.
+    items: Option<Vec<String>>,
 }
 
 /// What no ZIP made by pack holds for any item, whatever the item carries.
@@ -208,6 +211,12 @@ pub const NEVER_KEPT: &str = "creation times, access times, the fraction of a se
                               and groups";
 
 impl Plan {
+    /// The items of the folder a pack of several takes; `None` when it
+    /// takes the folder whole.
+    pub fn items(&self) -> Option<&[String]> {
+        self.items.as_deref()
+    }
+
     pub fn fits(&self) -> bool {
         self.needed.saturating_add(self.keep_free) <= self.available
     }
@@ -562,6 +571,7 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
         notes: Vec::new(),
         lost: Vec::new(),
         own: journal.own,
+        items: journal.items.clone(),
         resume: Some(journal),
     }))
 }
@@ -570,10 +580,26 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
 /// anything is packed or removed. Nothing is written. A pack that was
 /// interrupted is planned from its journal and what is left in the folder.
 pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
+    planned(source, None, archive, opts)
+}
+
+/// Plans a pack of only `items` of `folder`, each a name directly in it,
+/// into one archive whose entries start with the items' names. The folder
+/// itself is never removed. As [`plan`], nothing is written.
+pub fn plan_items(folder: &Path, items: &[String], archive: &Path, opts: &Options) -> Result<Plan> {
+    planned(folder, Some(items), archive, opts)
+}
+
+fn planned(
+    source: &Path,
+    items: Option<&[String]>,
+    archive: &Path,
+    opts: &Options,
+) -> Result<Plan> {
     let source = match fs::canonicalize(source) {
         Ok(source) => source,
         Err(e) => {
-            if let Some(plan) = finishing(source, archive, opts)? {
+            if let Some(plan) = finishing(source, archive, opts)?.filter(|_| items.is_none()) {
                 return Ok(plan);
             }
             return Err(e).with_context(|| {
@@ -589,13 +615,31 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
             platform::shown_path(&source)
         );
     }
-    super::check_source(&source, &meta)?;
-    let archive = super::archive_place(archive, &source, "zip")?;
+    if let Some(items) = items {
+        super::check_items(&source, items)?;
+    } else {
+        super::check_source(&source, &meta)?;
+    }
+    let archive = super::archive_place(archive, &source, items, "zip")?;
     let places = Places::of(&source, &archive);
     let source_id = FolderId::of(&source)?;
     let resume = open_journal(&places)?;
     match &resume {
         Some(journal) => {
+            if journal.items.as_deref() != items {
+                bail!(
+                    "{} is already being packed from {} with {}. Run that pack again to \
+                     complete it, or `hatchzip pack --restore {}` to put its files back. Nothing \
+                     was modified",
+                    platform::shown_path(&archive),
+                    platform::shown_path(&journal.source),
+                    match &journal.items {
+                        Some(items) => format!("only {}", items.join(", ")),
+                        None => "everything in it".to_string(),
+                    },
+                    platform::shown_path(&archive)
+                );
+            }
             if !fsutil::same_path(&journal.source, &source) {
                 bail!(
                     "{} is already being packed from {}. Run that pack again to complete it, \
@@ -718,17 +762,39 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         }),
         notes: Notes::default(),
     };
-    walk.dir(&source, &mut Vec::new())?;
-    // The walk goes through what the folder holds. The folder is removed
-    // too once it is empty, and comes back as a new one.
-    walk.own(&source, &meta);
-    let own = resume.as_ref().map_or(
-        Some(journal::Own {
-            mode: platform::zip_mode(&meta),
-            mtime: journal::secs(meta.modified().ok()),
-        }),
-        |j| j.own,
-    );
+    let own = match items {
+        // Only the items are packed and removed, and the folder stays as
+        // it is. An item a resume finds gone was removed by the pack.
+        Some(items) => {
+            for item in items {
+                let path = source.join(item);
+                if !present(&path)? {
+                    if resume.is_some() {
+                        continue;
+                    }
+                    bail!(
+                        "{} does not exist. {untouched}",
+                        platform::shown_path(&path)
+                    );
+                }
+                walk.item(&path, &mut vec![item.clone()])?;
+            }
+            None
+        }
+        None => {
+            walk.dir(&source, &mut Vec::new())?;
+            // The walk goes through what the folder holds. The folder is
+            // removed too once it is empty, and comes back as a new one.
+            walk.own(&source, &meta);
+            resume.as_ref().map_or(
+                Some(journal::Own {
+                    mode: platform::zip_mode(&meta),
+                    mtime: journal::secs(meta.modified().ok()),
+                }),
+                |j| j.own,
+            )
+        }
+    };
     // With every file packed, only the archive's name and the cleanup are
     // left, and what is in the folder now is no longer packed.
     if !resume.as_ref().is_some_and(|j| j.done) {
@@ -945,6 +1011,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         notes: said,
         lost: notes.lost.into_iter().collect(),
         own,
+        items: items.map(<[String]>::to_vec),
         todo,
         folders,
         zip64,
@@ -991,8 +1058,11 @@ pub struct Report {
     /// was packed. At most 100 are named.
     pub others: Vec<String>,
     pub others_count: u64,
-    /// The folder itself is gone, since nothing was left in it.
+    /// The folder itself is gone, since nothing was left in it. For a pack
+    /// of some items, every item is gone and the folder stays.
     pub folder_removed: bool,
+    /// The pack took some items of the folder, not the folder whole.
+    pub items: bool,
     pub free_before: u64,
     pub free_after: u64,
 }
@@ -2166,14 +2236,20 @@ fn name_archive(places: &Places, len: u64) -> Result<()> {
 
 /// Removes the folders the run emptied, from the deepest up, and the folder
 /// itself if nothing is left in it. A folder that holds anything stays, and
-/// so does anything that is no longer a folder.
-fn remove_folders(source: &Path, folders: &[Folder]) -> bool {
+/// so does anything that is no longer a folder. A pack of some items leaves
+/// the folder, and says whether every item is gone.
+fn remove_folders(source: &Path, folders: &[Folder], items: Option<&[String]>) -> bool {
     // A folder is listed before what is inside it.
     for f in folders.iter().rev() {
         let path = source.join(name_path(&f.name));
         if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) && fs::remove_dir(&path).is_ok() {
             crash_point("pack-after-rmdir");
         }
+    }
+    if let Some(items) = items {
+        return items
+            .iter()
+            .all(|item| fs::symlink_metadata(source.join(item)).is_err());
     }
     match fs::symlink_metadata(source) {
         Ok(m) => {
@@ -2189,8 +2265,9 @@ fn remove_folders(source: &Path, folders: &[Folder]) -> bool {
     }
 }
 
-/// Every file and link still in the folder, by its path there.
-fn remaining(source: &Path) -> Vec<String> {
+/// Every file and link still in the folder, or in the items a pack of some
+/// took, by its path there.
+fn remaining(source: &Path, items: Option<&[String]>) -> Vec<String> {
     fn walk(dir: &Path, rel: &mut Vec<String>, out: &mut Vec<String>) {
         let Ok(children) = fs::read_dir(dir) else {
             return;
@@ -2208,7 +2285,18 @@ fn remaining(source: &Path) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    walk(source, &mut Vec::new(), &mut out);
+    let Some(items) = items else {
+        walk(source, &mut Vec::new(), &mut out);
+        return out;
+    };
+    for item in items {
+        let path = source.join(item);
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => walk(&path, &mut vec![item.clone()], &mut out),
+            Ok(_) => out.push(item.clone()),
+            Err(_) => {}
+        }
+    }
     out
 }
 
@@ -2239,7 +2327,7 @@ fn complete(
     name_archive(places, len)?;
     drop(held);
     crash_point("pack-after-rename");
-    let folder_removed = remove_folders(&places.source, &journal.folders);
+    let folder_removed = remove_folders(&places.source, &journal.folders, journal.items.as_deref());
     let kept: Vec<(String, String)> = journal
         .kept
         .iter()
@@ -2250,7 +2338,7 @@ fn complete(
         .chain(&left)
         .map(|(name, _)| name.as_str())
         .collect();
-    let mut others: Vec<String> = remaining(&places.source)
+    let mut others: Vec<String> = remaining(&places.source, journal.items.as_deref())
         .into_iter()
         .filter(|name| !known.contains(name.as_str()))
         .collect();
@@ -2271,6 +2359,7 @@ fn complete(
         others,
         others_count,
         folder_removed,
+        items: journal.items.is_some(),
         free_before,
         free_after: fsutil::available_space(places.folder()).unwrap_or(0),
     })
@@ -2433,6 +2522,10 @@ pub fn run(
                 plan.folders.clone(),
                 plan.own,
             );
+            let journal = match &plan.items {
+                Some(items) => journal.with_items(items.clone()),
+                None => journal,
+            };
             match begin(&places, journal) {
                 Ok(begun) => begun,
                 Err(Begin { error, held }) => {

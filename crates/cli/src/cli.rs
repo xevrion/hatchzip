@@ -661,6 +661,8 @@ pub enum Command {
         group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
         long_about = "Pack a folder into a new archive (ZIP by default). One of --keep-source and \
             --remove-sources is required.\n\n\
+            Several files or folders of one folder go into one archive, each at its top level, \
+            when they are named together with -o; the folder they are in stays.\n\n\
             With --keep-source the folder is kept unchanged, so free space is required for the \
             whole archive. With --remove-sources each file is removed from the folder once it \
             is safely in the archive, so a folder larger than the free space can be packed: \
@@ -762,6 +764,10 @@ pub enum Command {
         /// the pack to stop
         #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
+        /// More files or folders in the same folder as FOLDER, packed with it
+        /// into one archive, each at its top level. Requires -o
+        #[arg(value_name = "ITEM", value_hint = ValueHint::AnyPath)]
+        more: Vec<PathBuf>,
         /// Archive format. 7z requires --keep-source and uses LZMA2
         #[arg(long, default_value = "zip", value_parser = ["zip", "7z"])]
         format: String,

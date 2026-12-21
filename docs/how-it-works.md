@@ -659,6 +659,8 @@ The snapshot is written whole when the run begins, when a resume has compared wh
 
 Version 1 is the snapshot alone, as every build before the log wrote it. It is still read, and its first write replaces it whole as version 2. Builds from before the log refuse a version 2 journal, as newer or, once records follow its snapshot, as one they cannot read, and change nothing.
 
+A pack of several items of one folder (`pack::remove::plan_items`, `hatchzip pack a b c -o out.zip`) records them in `items`, each a name directly in the folder, and its journal is version 4, encrypted or not. Older builds refuse it as newer: they would take the whole folder for the pack's, walk what was never asked for and remove it. No other version may have `items`, the list may not be empty or name an item twice, and every entry must be inside one of the items. A resume goes on only with the same items. The folder stays: the run removes each item once it is empty, and the files left are only looked for inside the items. Each item is checked as a folder packed whole is (a drive root, a mount point, a system folder or the home folder is refused), while the folder only has to be on the archive's drive, so items at the top of a drive or in the home folder can be packed. The archive may be in the folder, but not inside an item.
+
 #### One batch
 
 1. **Choose the batch.** From the next file in the order the folder was walked, take files while their worst-case size in the archive (stored, or deflate's bound, with headers) fits in the space free right now, minus `--keep-free` and minus the room kept for the folder entries, the central directory and the journal. A batch holds at most 512 files and 2 GiB.
