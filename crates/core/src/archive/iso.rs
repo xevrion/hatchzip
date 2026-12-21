@@ -149,16 +149,15 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         )
     });
     let starts: Vec<u64> = by_start.keys().copied().collect();
-    if let Some(&first) = starts.first()
-        && in_place.is_none()
-    {
-        if first < metadata_end {
+    if in_place.is_none() {
+        let first = starts.first().copied();
+        if first.is_some_and(|start| start < metadata_end) {
             in_place = Some(
                 "the image keeps folder records or its UDF anchor after the start of file data, so \
                  its files can't be cut from the end one by one"
                     .to_string(),
             );
-        } else if has_unlisted_tree_extent(&other_extents, &found, udf.then_some(first)) {
+        } else if has_unlisted_tree_extent(&other_extents, &found, first.filter(|_| udf)) {
             let source = if udf {
                 "ISO 9660"
             } else {
@@ -1268,6 +1267,12 @@ mod tests {
             two_tree_iso(
                 &[("A.TXT;1", 24, b"shared", rr_nm("a.txt"))],
                 &[("hidden.txt;1", 23, b"note"), ("a.txt;1", 24, b"shared")],
+                true,
+            ),
+            two_tree_iso(&[], &[("hidden.txt;1", 23, b"secret")], true),
+            two_tree_iso(
+                &[("EMPTY.TXT;1", 23, b"", rr_nm("empty.txt"))],
+                &[("hidden.txt;1", 24, b"secret")],
                 true,
             ),
         ];
