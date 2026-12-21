@@ -1,0 +1,116 @@
+import { Theme, Surface } from "theme.slint";
+
+// Both file pickers are also reachable through the File menu. Give the
+// primary drop action a generous keyboard and pointer target.
+component Picker inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> primary;
+    callback clicked();
+    height: 40px;
+    min-width: title.preferred-width + 60px;
+    border-radius: 8px;
+    border-width: focus.has-focus ? 2px : 1px;
+    border-color: focus.has-focus ? Theme.icon : primary ? Theme.accent : Theme.field-edge;
+    background: primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(7%) : Theme.accent)
+        : touch.pressed ? Theme.track : touch.has-hover ? Theme.panel : Theme.surface;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: focus;
+    focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    Image {
+        x: Theme.rtl ? parent.width - 34px : 16px;
+        width: 18px;
+        height: 18px;
+        source: root.icon;
+        colorize: title.color;
+    }
+    title := Text {
+        x: Theme.rtl ? 16px : 42px;
+        text: root.label;
+        font-size: 14px + Theme.script-boost;
+        font-weight: 600;
+        color: root.primary ? Theme.on-accent : Theme.icon;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DropPanel inherits Surface {
+    in property <bool> hover;
+    in property <string> formats;
+    callback open-archive();
+    callback pack-folder();
+    // Give translations the illustration's space before wrapping controls.
+    property <bool> wide: self.width >= 720px;
+    property <length> inset: self.wide ? 36px : 20px;
+    height: max(self.wide ? 264px : 0px, copy.preferred-height + 2 * inset);
+    border-width: hover ? 2px : 1px;
+    border-color: hover ? Theme.accent : Theme.line;
+    if root.wide: Image {
+        x: Theme.rtl ? 40px : parent.width - self.width - 40px;
+        source: @image-url("art/load.svg");
+        width: 228px;
+        height: 209px;
+        accessible-role: none;
+    }
+    copy := VerticalLayout {
+        x: root.inset + (Theme.rtl && root.wide ? 284px : 0px);
+        width: parent.width - 2 * root.inset - (root.wide ? 284px : 0px);
+        height: self.preferred-height;
+        spacing: 14px;
+        Text {
+            text: root.hover ? @tr("Drop the archive to open it") : @tr("Drop an archive here");
+            font-size: root.wide ? 30px : 23px;
+            font-weight: 700;
+            horizontal-alignment: Theme.text-lead;
+            wrap: word-wrap;
+            height: self.preferred-height;
+        }
+        Text {
+            text: @tr("HatchZip deletes the archive as it extracts, so you only need space for the files.");
+            color: Theme.muted;
+            font-size: 15px + Theme.script-boost;
+            horizontal-alignment: Theme.text-lead;
+            wrap: word-wrap;
+            height: self.preferred-height;
+        }
+        actions := FlexboxLayout {
+            flex-direction: Theme.flow;
+            flex-wrap: wrap;
+            alignment: start;
+            spacing: 10px;
+            Picker {
+                label: @tr("Open archive…");
+                icon: @image-url("art/folder.svg");
+                primary: true;
+                clicked => { root.open-archive(); }
+            }
+            Picker {
+                label: @tr("Pack a folder…");
+                icon: @image-url("art/box.svg");
+                clicked => { root.pack-folder(); }
+            }
+        }
+        Text {
+            text: root.formats;
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            horizontal-alignment: Theme.text-lead;
+            wrap: word-wrap;
+            height: self.preferred-height;
+        }
+    }
+}

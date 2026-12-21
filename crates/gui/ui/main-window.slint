@@ -1,5 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon, DropIcon } from "theme.slint";
+import { Theme, Line, VLine, PathLine, FolderIcon, FileIcon } from "theme.slint";
+import { DropPanel } from "start.slint";
 import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
@@ -509,7 +510,7 @@ export component MainWindow inherits Window {
     preferred-height: 660px;
     min-width: 640px;
     min-height: 440px;
-    background: Palette.background;
+    background: Theme.canvas;
     default-font-family: Theme.font-family;
 
     MenuBar {
@@ -585,146 +586,101 @@ export component MainWindow inherits Window {
                 easing: ease-out;
             }
         }
-        VerticalLayout {
-            alignment: center;
-            padding-left: 40px;
-            padding-right: 40px;
-            spacing: 14px;
-            HorizontalLayout {
-                alignment: center;
-                DropIcon {
-                    stroke: root.drop-hover ? Palette.accent-background : Theme.faint;
-                }
+        FlexboxLayout {
+            x: 24px;
+            y: 14px;
+            width: parent.width - 96px;
+            height: 32px;
+            flex-direction: Theme.flow;
+            flex-wrap: no-wrap;
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing: 10px;
+            Image {
+                source: @image-url("../../../assets/icon/hatchzip.svg");
+                width: 26px;
+                height: 26px;
+                accessible-role: none;
             }
             Text {
-                text: root.drop-hover ? @tr("Drop the archive to open it") : @tr("Drop an archive here");
-                font-size: 16px;
-                font-weight: 600;
-                horizontal-alignment: center;
+                text: "HatchZip";
+                font-size: 19px;
+                font-weight: 700;
             }
-            // Capped at a readable line length in a wide window.
-            HorizontalLayout {
+        }
+        Line { y: 60px; }
+        home := ScrollView {
+            y: 61px;
+            height: parent.height - (root.shell-menu-available ? 115px : 61px);
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, stack.preferred-height);
+            stack := VerticalLayout {
+                width: min(884px, home.visible-width - 48px);
+                x: (home.visible-width - self.width) / 2;
+                height: home.content-height;
                 alignment: center;
-                Text {
-                    max-width: min(520px, intro-measure.preferred-width / ceil(intro-measure.preferred-width / 520px) + self.font-size);
-                    text: intro-measure.text;
-                    color: Theme.muted;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                    height: self.preferred-height;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 16px;
+                DropPanel {
+                    hover: root.drop-hover;
+                    formats: root.formats;
+                    open-archive => { root.open-archive(); }
+                    pack-folder => { root.pack-folder(); }
                 }
-            }
-            HorizontalLayout {
-                alignment: center;
-                padding-top: 6px;
-                // A grid, as a centred FlexboxLayout put the labels a
-                // fraction of a pixel off.
-                GridLayout {
+                // One quiet line, like the support line: Check for updates opens
+                // the download or shows the package manager's command, and Hide
+                // takes it away until the next reminder.
+                if root.old-version-text != "": FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
                     spacing: 8px;
-                    Button {
-                        row: 0;
-                        col: Theme.rtl ? 1 : 0;
-                        text: @tr("Open archive…");
-                        primary: true;
-                        clicked => {
-                            root.open-archive();
-                        }
+                    alignment: center;
+                    padding-top: 6px;
+                    Text {
+                        text: root.old-version-text;
+                        color: Theme.muted;
+                        font-size: Theme.small-size;
+                        vertical-alignment: center;
                     }
-                    Button {
-                        row: 0;
-                        col: Theme.rtl ? 0 : 1;
-                        text: @tr("Pack a folder…");
-                        clicked => {
-                            root.pack-folder();
-                        }
-                    }
-                }
-            }
-            // Muted, not faint: small text needs the contrast.
-            HorizontalLayout {
-                alignment: center;
-                Text {
-                    max-width: min(520px, formats-measure.preferred-width / ceil(formats-measure.preferred-width / 520px) + self.font-size);
-                    text: root.formats;
-                    wrap: word-wrap;
-                    height: self.preferred-height;
-                    color: Theme.muted;
-                    font-size: Theme.small-size;
-                    horizontal-alignment: center;
-                }
-            }
-            // One quiet line, like the support line: Check for updates opens
-            // the download or shows the package manager's command, and Hide
-            // takes it away until the next reminder.
-            if root.old-version-text != "": FlexboxLayout {
-                flex-direction: Theme.flow;
-                flex-wrap: no-wrap;
-                spacing: 8px;
-                alignment: center;
-                padding-top: 6px;
-                Text {
-                    text: root.old-version-text;
-                    color: Theme.muted;
-                    font-size: Theme.small-size;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: @tr("Check for updates");
-                    color: Palette.accent-background;
-                    font-size: Theme.small-size;
-                    vertical-alignment: center;
-                    accessible-role: button;
-                    accessible-label: self.text;
-                    accessible-action-default => {
-                        root.check-for-updates();
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
+                    Text {
+                        text: @tr("Check for updates");
+                        color: Palette.accent-background;
+                        font-size: Theme.small-size;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: self.text;
+                        accessible-action-default => {
                             root.check-for-updates();
                         }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.check-for-updates();
+                            }
+                        }
                     }
-                }
-                Text {
-                    // Hides the reminder that this version is old.
-                    text: @tr("Hide");
-                    color: Theme.muted;
-                    font-size: Theme.small-size;
-                    vertical-alignment: center;
-                    accessible-role: button;
-                    accessible-label: self.text;
-                    accessible-action-default => {
-                        root.hide-old-version();
-                    }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
+                    Text {
+                        // Hides the reminder that this version is old.
+                        text: @tr("Hide");
+                        color: Theme.muted;
+                        font-size: Theme.small-size;
+                        vertical-alignment: center;
+                        accessible-role: button;
+                        accessible-label: self.text;
+                        accessible-action-default => {
                             root.hide-old-version();
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.hide-old-version();
+                            }
                         }
                     }
                 }
             }
-        }
-        // The two paragraphs on one line each, unseen: their widths tell how
-        // many lines they wrap to, to share the text evenly between them, so
-        // neither ends on one word (or, in Chinese, two characters).
-        // Placed, so they stay out of this screen's size.
-        intro-measure := Text {
-            horizontal-alignment: Theme.text-lead;
-            x: 0;
-            y: 0;
-            visible: false;
-            text: @tr("HatchZip deletes the archive as it extracts, so you only need space for the files.");
-            accessible-role: none;
-        }
-        formats-measure := Text {
-            horizontal-alignment: Theme.text-lead;
-            x: 0;
-            y: 0;
-            visible: false;
-            text: root.formats;
-            font-size: Theme.small-size;
-            accessible-role: none;
         }
         GearButton {
             // Where the opened header puts it, so it doesn't jump on opening.
