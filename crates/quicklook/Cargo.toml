@@ -29,6 +29,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSData",
+    "NSDictionary",
     "NSError",
     "NSObject",
     "NSString",
@@ -47,8 +48,10 @@ objc2-quick-look-ui = { version = "0.3.2", default-features = false, features = 
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
 
 [dev-dependencies]
+tar.workspace = true
 tempfile.workspace = true
 zip.workspace = true
+zstd.workspace = true
 
 [features]
 # RAR archives, through UnRAR; see hatchzip-core. On in the release builds,

@@ -383,6 +383,10 @@ mod tests {
         let wanted = crate::page::MESSAGES;
         let mut problems = Vec::new();
         for (lang, po) in CATALOGS {
+            // The runtime does not skip fuzzy entries, so none may ship.
+            if po.contains("#, fuzzy") || po.contains(", fuzzy") {
+                problems.push(format!("{lang}: has a fuzzy entry"));
+            }
             let messages = parse(po);
             let header = &messages[0];
             let plural = format!("Plural-Forms: {}\n", plural_header(lang));

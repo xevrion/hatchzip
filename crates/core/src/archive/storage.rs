@@ -181,6 +181,29 @@ pub struct Reads {
     /// Reads made while [`Self::from_disk`] held that the cache may have
     /// answered all the same: see [`Self::cache_answered`].
     cache_answered: AtomicU64,
+    /// What a whole pass over a compressed tar may list and decode: see
+    /// [`Budget`]. None unless a front end sets one.
+    budget: Mutex<Option<Budget>>,
+}
+
+/// How much one whole pass over a compressed tar may list and decode, and
+/// until when, before the open stops with [`super::OverBudget`]. A front end
+/// that only shows what an archive holds sets one, so that a small archive
+/// that decodes to millions of entries, or to terabytes, is turned away
+/// quickly; one that extracts sets none.
+#[derive(Debug, Clone, Copy)]
+pub struct Budget {
+    pub entries: usize,
+    pub decoded: u64,
+    pub until: Option<std::time::Instant>,
+}
+
+impl Budget {
+    pub(super) fn exceeded(&self, entries: usize, decoded: u64) -> bool {
+        entries > self.entries
+            || decoded > self.decoded
+            || self.until.is_some_and(|t| std::time::Instant::now() >= t)
+    }
 }
 
 /// Reads go to the disk until this drops: see [`Reads::from_disk`].
@@ -197,6 +220,16 @@ impl Reads {
     /// available to a later open (see [`Self::scanned`]).
     pub fn remember_scans(&self) {
         self.remember.store(true, Ordering::Relaxed);
+    }
+
+    /// Limits the whole passes over a compressed tar that use these reads
+    /// (see [`Budget`]).
+    pub fn set_budget(&self, budget: Budget) {
+        *self.budget.lock().unwrap_or_else(PoisonError::into_inner) = Some(budget);
+    }
+
+    pub(super) fn budget(&self) -> Option<Budget> {
+        *self.budget.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn remembers(&self) -> bool {

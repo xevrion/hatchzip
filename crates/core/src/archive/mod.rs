@@ -200,6 +200,19 @@ impl std::fmt::Display for PasswordNeeded {
 
 impl std::error::Error for PasswordNeeded {}
 
+/// A pass over a compressed tar went past the [`storage::Budget`] its front
+/// end set.
+#[derive(Debug)]
+pub struct OverBudget;
+
+impl std::fmt::Display for OverBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this archive holds more than this view lists")
+    }
+}
+
+impl std::error::Error for OverBudget {}
+
 /// The password doesn't open the archive.
 #[derive(Debug)]
 pub struct WrongPassword;
@@ -377,6 +390,18 @@ impl std::fmt::Display for Damaged {
 }
 
 impl std::error::Error for Damaged {}
+
+impl Damaged {
+    /// What stopped a compressed tar's scan, as damage unless it was the
+    /// front end's own [`OverBudget`], which says nothing of the archive.
+    pub(crate) fn unless_over_budget(e: anyhow::Error) -> anyhow::Error {
+        if e.is::<OverBudget>() {
+            e
+        } else {
+            anyhow::Error::new(Self(e))
+        }
+    }
+}
 
 /// An entry's name, or the names together, can't be extracted here: a name
 /// outside the destination, one this system can't create, one listed twice,
@@ -1053,7 +1078,7 @@ fn scan(
     {
         return Ok((known.items.clone(), known.profile.clone()));
     }
-    let (items, profile) = walk_scan(solid, from)?;
+    let (items, profile) = walk_scan(solid, from, storage.reads().budget())?;
     if let Some(identity) = identity
         && storage.reads().remembers()
     {
@@ -1079,8 +1104,13 @@ pub struct Scanned {
     profile: Profile,
 }
 
-fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item>, Profile)> {
+fn walk_scan(
+    solid: &dyn SolidStream,
+    from: Option<&Resume>,
+    budget: Option<storage::Budget>,
+) -> Result<(Vec<Item>, Profile)> {
     let from_byte = from.map_or(0, |r| r.bit / 8);
+    let mut decoded = 0u64;
     let mut w = solid.walk(from)?;
     let mut items = Vec::new();
     let mut p = Profile::default();
@@ -1094,8 +1124,15 @@ fn walk_scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item
             Event::Entry { item, done, .. } => {
                 seen = done;
                 items.push(item);
+                if budget.is_some_and(|b| b.exceeded(items.len(), decoded)) {
+                    return Err(OverBudget.into());
+                }
             }
             Event::Data(d) => {
+                decoded = decoded.saturating_add(d.len() as u64);
+                if budget.is_some_and(|b| b.exceeded(items.len(), decoded)) {
+                    return Err(OverBudget.into());
+                }
                 out = out.saturating_add(d.len() as u64);
                 seen = seen.saturating_add(d.len() as u64);
             }

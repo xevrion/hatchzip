@@ -2158,8 +2158,10 @@ dependencies = [
  "objc2-quick-look-ui",
  "objc2-uniform-type-identifiers 0.3.2",
  "sys-locale",
+ "tar",
  "tempfile",
  "zip",
+ "zstd",
 ]
 
 [[package]]

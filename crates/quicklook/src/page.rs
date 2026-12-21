@@ -96,7 +96,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0 0 2px; overflow-wrap: anywhere
 .head { display: flex; color: var(--dim); font-size: 11px; font-weight: 600;
   border-bottom: 1px solid var(--line); padding: 18px 0 4px; margin-bottom: 2px; }
 .row { display: flex; align-items: baseline; gap: 12px; padding: 2px 0; }
-.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  unicode-bidi: isolate; }
 .size { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
 details > summary { list-style: none; cursor: default; }
 details > summary::-webkit-details-marker { display: none; }
@@ -130,6 +131,9 @@ pub fn render(name: &str, preview: &Preview, tr: &Tr) -> String {
         ),
         Preview::TooLarge => {
             Some("This archive is too large to list here. Open it in HatchZip to see its contents.")
+        }
+        Preview::Refused => {
+            Some("HatchZip cannot extract this archive. Open it in HatchZip to see why.")
         }
         Preview::Unreadable => Some(
             "HatchZip cannot read this archive. It may be damaged or in a format HatchZip does not support.",
@@ -263,9 +267,9 @@ fn write_folder(out: &mut String, f: &Folder, depth: usize, shown: &mut usize) {
         let open = if depth == 0 { " open" } else { "" };
         let _ = write!(
             out,
-            "<details class=\"folder\"{open}><summary class=\"row\"><span class=\"name\">{}</span>\
+            "<details class=\"folder\"{open}><summary class=\"row\">{}\
              <span class=\"size\">{}</span></summary><div class=\"kids\">",
-            esc(name),
+            name_span(name),
             human(child.size)
         );
         write_folder(out, child, depth + 1, shown);
@@ -283,10 +287,32 @@ fn write_folder(out: &mut String, f: &Folder, depth: usize, shown: &mut usize) {
         };
         let _ = write!(
             out,
-            "<div class=\"row file\"><span class=\"name\">{}</span><span class=\"size\">{size}</span></div>",
-            esc(&file.name)
+            "<div class=\"row file\">{}<span class=\"size\">{size}</span></div>",
+            name_span(&file.name)
         );
     }
+}
+
+/// Names longer than this lose their middle, not their end, so a long
+/// name can't push its real extension out of sight.
+const NAME_CHARS: usize = 64;
+
+/// An entry's name, shortened in the middle when long, with the whole name
+/// as its tooltip.
+fn name_span(name: &str) -> String {
+    let count = name.chars().count();
+    let shown = if count > NAME_CHARS {
+        let head: String = name.chars().take(NAME_CHARS - 24).collect();
+        let tail: String = name.chars().skip(count - 23).collect();
+        format!("{head}\u{2026}{tail}")
+    } else {
+        name.to_string()
+    };
+    format!(
+        "<span class=\"name\" title=\"{}\">{}</span>",
+        esc(name),
+        esc(&shown)
+    )
 }
 
 fn esc(s: &str) -> String {
@@ -334,6 +360,58 @@ mod tests {
             size,
             link: false,
         }
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_end() {
+        let name = format!("invoice{}.pdf.exe", "_".repeat(100));
+        let mut tree = Folder::default();
+        tree.files.push(file(&name, 1));
+        let page = render("x.zip", &listed(tree, 1, None), &Tr::english());
+        assert!(page.contains(&format!("title=\"{name}\"")));
+        assert!(page.contains("\u{2026}"));
+        assert!(page.contains(".pdf.exe</span>"));
+        assert!(!page.contains(&format!(">{name}<")));
+    }
+
+    /// Every string the page translates is in [`MESSAGES`], so the catalog
+    /// test covers it.
+    #[test]
+    fn every_translated_string_is_listed() {
+        let source = include_str!("page.rs");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let start = source.find("pub const MESSAGES").unwrap();
+        let end = start + source[start..].find("\n];").unwrap();
+        let source = format!("{}{}", &source[..start], &source[end..]);
+        let known: Vec<&str> = MESSAGES
+            .iter()
+            .flat_map(|(id, plural)| std::iter::once(*id).chain(*plural))
+            .collect();
+        let mut found = 0;
+        for call in [".tr(", ".trn(", "Some("] {
+            for (at, _) in source.match_indices(call) {
+                let mut rest = source[at + call.len()..].trim_start();
+                // trn's id and plural, or one id.
+                let literals = if call == ".trn(" { 2 } else { 1 };
+                for _ in 0..literals {
+                    let Some(body) = rest.strip_prefix('"') else {
+                        break;
+                    };
+                    let close = body.find('"').unwrap();
+                    let text = &body[..close];
+                    assert!(known.contains(&text), "{text:?} is not in MESSAGES");
+                    found += 1;
+                    rest = body[close + 1..]
+                        .trim_start()
+                        .trim_start_matches(',')
+                        .trim_start();
+                }
+            }
+        }
+        assert!(
+            found >= known.len(),
+            "found only {found} translated strings"
+        );
     }
 
     #[test]

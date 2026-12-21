@@ -1367,14 +1367,30 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
 /// choose.
 pub(crate) fn refuse_linked_default(output: &Path) -> Result<()> {
     if fs::symlink_metadata(output).is_ok_and(|m| m.is_symlink()) {
-        bail!(
+        return Err(Refused(format!(
             "{} is a link, so files extracted there would land somewhere else. Remove the link, \
              or choose the destination folder. Nothing was modified",
             output.display()
-        );
+        ))
+        .into());
     }
     Ok(())
 }
+
+/// The archive is fine, but extracting it to the folder asked for is
+/// refused: a link in the way, or a path longer than the system allows.
+/// Front ends that only show an archive look for this to say so rather than
+/// call the archive damaged.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// A resume deletes and writes the files of the entries left, and its own
 /// links are only made once every entry is done. A link on the way to one of
@@ -1397,11 +1413,12 @@ pub(crate) fn no_links_on_the_way(units: &[Unit], out: &Path) -> Result<()> {
                 break;
             }
             if fs::symlink_metadata(out.join(parent)).is_ok_and(|m| m.is_symlink()) {
-                bail!(
+                return Err(Refused(format!(
                     "{} is a link, and '{}' would be extracted through it. Nothing was modified",
                     one_line(out.join(parent)),
                     one_line(&item.path)
-                );
+                ))
+                .into());
             }
         }
     }
@@ -1413,12 +1430,13 @@ pub(crate) fn no_links_on_the_way(units: &[Unit], out: &Path) -> Result<()> {
 pub(crate) fn check_path_lengths(units: &[Unit], out: &Path) -> Result<()> {
     for item in units.iter().flat_map(|u| &u.items) {
         if crate::platform::path_len(&out.join(&item.path)) > crate::platform::MAX_PATH_LEN {
-            bail!(
+            return Err(Refused(format!(
                 "'{}' cannot be created in {}: the full path would be longer than this system \
                  allows. The archive was not modified. Extract to a folder with a shorter path",
                 one_line(&item.path),
                 out.display()
-            );
+            ))
+            .into());
         }
     }
     Ok(())

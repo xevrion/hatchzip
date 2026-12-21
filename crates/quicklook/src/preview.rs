@@ -12,18 +12,26 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use hatchzip_core::archive::storage::{self, Reads};
-use hatchzip_core::archive::{Kind, PasswordNeeded, WrongPassword};
+use hatchzip_core::archive::storage::{self, Budget, Reads};
+use hatchzip_core::archive::{Kind, OverBudget, PasswordNeeded, WrongPassword};
 use hatchzip_core::engine::Job;
 use hatchzip_core::journal::Paths;
-use hatchzip_core::session::{self, Output, State};
+use hatchzip_core::session::{self, Output, Refused, State};
 
 /// Opening a compressed tar, or one compressed file, decodes all of it to
 /// list it and to measure what the extraction needs. A preview is expected
-/// at once, so past this size the page says to open the app instead. It
-/// bounds the compressed size only, not what that decodes to.
+/// at once, so past this size the page says to open the app instead.
 pub const STREAM_LIMIT: u64 = 512 << 20;
+
+/// What a small stream may decode to, which [`STREAM_LIMIT`] can't bound: a
+/// few MB of xz can hold a million empty entries, or terabytes of zeros.
+/// The core stops listing it past any of these, and the page says to open
+/// the app instead.
+pub const BUDGET_ENTRIES: usize = 100_000;
+pub const BUDGET_DECODED: u64 = 4 << 30;
+pub const BUDGET_TIME: Duration = Duration::from_secs(10);
 
 /// What the page says about an archive.
 #[derive(Debug)]
@@ -37,8 +45,12 @@ pub enum Preview {
     /// The names themselves are encrypted, so nothing can be listed without
     /// the password.
     NamesEncrypted,
-    /// A compressed stream larger than [`STREAM_LIMIT`].
+    /// A compressed stream larger than [`STREAM_LIMIT`], or an archive that
+    /// holds more than [`BUDGET_ENTRIES`] or decodes past the budget.
     TooLarge,
+    /// The archive is fine, but extracting it next to itself is refused,
+    /// such as for a link in the way or a path too long.
+    Refused,
     Unreadable,
 }
 
@@ -121,6 +133,18 @@ pub fn sort_key(name: &str) -> (String, String) {
 
 /// The preview of the archive at `path`, open as `file`.
 pub fn preview(file: &File, path: &Path) -> Preview {
+    preview_within(
+        file,
+        path,
+        Budget {
+            entries: BUDGET_ENTRIES,
+            decoded: BUDGET_DECODED,
+            until: Some(Instant::now() + BUDGET_TIME),
+        },
+    )
+}
+
+fn preview_within(file: &File, path: &Path, budget: Budget) -> Preview {
     if Paths::for_archive(path).any_exist() {
         return Preview::PartlyExtracted;
     }
@@ -131,6 +155,7 @@ pub fn preview(file: &File, path: &Path) -> Preview {
         return Preview::TooLarge;
     }
     let reads = Arc::new(Reads::default());
+    reads.set_budget(budget);
     let opened = session::locate(path).and_then(|(primary, paths)| {
         session::open(&primary, &paths, Output::Default, None, false, None, &reads)
     });
@@ -140,8 +165,15 @@ pub fn preview(file: &File, path: &Path) -> Preview {
         Err(e) if e.is::<PasswordNeeded>() || e.is::<WrongPassword>() => {
             return Preview::NamesEncrypted;
         }
+        Err(e) if e.is::<OverBudget>() => return Preview::TooLarge,
+        Err(e) if e.is::<Refused>() => return Preview::Refused,
         Err(_) => return Preview::Unreadable,
     };
+    // Formats with an index hold their entries in memory before this, but
+    // in no more than a few times the archive's size; the page is kept small.
+    if job.item_count() > budget.entries {
+        return Preview::TooLarge;
+    }
     Preview::Listed(Box::new(listed(&job, &out)))
 }
 
@@ -164,14 +196,25 @@ fn listed(job: &Job, out: &Path) -> Listed {
         }
     }
     tree.sort();
-    let refused = job.extraction_refusal().is_some();
+    let mut refused = job.extraction_refusal().is_some();
+    let space = if refused {
+        None
+    } else {
+        match space(job, out) {
+            Ok(space) => Some(space),
+            Err(e) => {
+                refused = e.is::<Refused>();
+                None
+            }
+        }
+    };
     Listed {
         tree,
         entries: job.item_count(),
         size: job.remaining_size(),
         encrypted,
         refused,
-        space: if refused { None } else { space(job, out) },
+        space,
     }
 }
 
@@ -179,10 +222,10 @@ fn listed(job: &Job, out: &Path) -> Listed {
 /// Measured on macOS 27, the sandbox was told 1 to 2 GB less free space
 /// than an unsandboxed `statvfs` of the same disk a moment apart, so the
 /// verdict errs towards not fitting.
-fn space(job: &Job, out: &Path) -> Option<Space> {
+fn space(job: &Job, out: &Path) -> anyhow::Result<Space> {
     let kept = job.in_place_refusal().is_some();
-    let plan = session::plan(job, out, false, 0, kept).ok()?;
-    Some(Space {
+    let plan = session::plan(job, out, false, 0, kept)?;
+    Ok(Space {
         needed: plan.needed,
         free: plan.free,
         fits: plan.fits,
@@ -370,6 +413,95 @@ mod tests {
             preview(&File::open(&path).unwrap(), &path),
             Preview::TooLarge
         ));
+    }
+
+    /// A `.tar.zst` of `files`, each `size` bytes of zeros.
+    fn tar_zst(dir: &Path, files: usize, size: usize) -> std::path::PathBuf {
+        let path = dir.join("bomb.tar.zst");
+        let encoder = zstd::Encoder::new(File::create(&path).unwrap(), 19).unwrap();
+        let mut tar = tar::Builder::new(encoder);
+        let zeros = vec![0u8; size];
+        for i in 0..files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(size as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("d/{i}"), &zeros[..])
+                .unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap();
+        path
+    }
+
+    fn within(path: &Path, entries: usize, decoded: u64, time: Duration) -> Preview {
+        let budget = Budget {
+            entries,
+            decoded,
+            until: Some(Instant::now() + time),
+        };
+        preview_within(&File::open(path).unwrap(), path, budget)
+    }
+
+    #[test]
+    fn a_stream_of_too_many_entries_stops_early() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tar_zst(tmp.path(), 2_000, 0);
+        let hour = Duration::from_secs(3600);
+        assert!(matches!(
+            within(&path, 1_000, u64::MAX, hour),
+            Preview::TooLarge
+        ));
+        let Preview::Listed(l) = within(&path, 2_000, u64::MAX, hour) else {
+            panic!("2,000 entries fit a budget of 2,000");
+        };
+        assert_eq!(l.entries, 2_000);
+    }
+
+    #[test]
+    fn the_real_budget_turns_away_an_entry_bomb() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tar_zst(tmp.path(), BUDGET_ENTRIES + 50_000, 0);
+        let started = Instant::now();
+        assert!(matches!(
+            preview(&File::open(&path).unwrap(), &path),
+            Preview::TooLarge
+        ));
+        assert!(started.elapsed() < BUDGET_TIME);
+    }
+
+    #[test]
+    fn a_stream_that_decodes_too_far_or_too_long_stops() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tar_zst(tmp.path(), 1, 8 << 20);
+        assert!(std::fs::metadata(&path).unwrap().len() < 64 << 10);
+        let hour = Duration::from_secs(3600);
+        assert!(matches!(
+            within(&path, 10, 1 << 20, hour),
+            Preview::TooLarge
+        ));
+        assert!(matches!(
+            within(&path, 10, u64::MAX, Duration::ZERO),
+            Preview::TooLarge
+        ));
+        assert!(matches!(
+            within(&path, 10, u64::MAX, hour),
+            Preview::Listed(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_it_would_extract_is_a_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = zip(tmp.path(), "a.zip", &[("a/b.txt", b"hi")]);
+        std::os::unix::fs::symlink(tmp.path().join("elsewhere"), tmp.path().join("a")).unwrap();
+        let preview = preview(&File::open(&path).unwrap(), &path);
+        let refused = match &preview {
+            Preview::Refused => true,
+            Preview::Listed(l) => l.refused,
+            _ => false,
+        };
+        assert!(refused, "{preview:?}");
     }
 
     #[test]

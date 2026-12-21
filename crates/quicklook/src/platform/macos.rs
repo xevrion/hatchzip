@@ -7,6 +7,9 @@ use std::ffi::{CString, c_char, c_int};
 use std::fs::File;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -51,15 +54,31 @@ define_class!(
                 .path()
                 .map(|p| PathBuf::from(p.to_string()))
                 .unwrap_or_default();
-            let reply = reply(path);
-            handler.call((Retained::as_ptr(&reply).cast_mut(), std::ptr::null_mut()));
+            match reply(path) {
+                Some(reply) => {
+                    handler.call((Retained::as_ptr(&reply).cast_mut(), std::ptr::null_mut()));
+                }
+                None => {
+                    let domain = NSString::from_str("io.github.xevrion.hatchzip.preview");
+                    // SAFETY: no user info, so no dictionary of the wrong type.
+                    let error = unsafe { NSError::errorWithDomain_code_userInfo(&domain, 1, None) };
+                    handler.call((std::ptr::null_mut(), Retained::as_ptr(&error).cast_mut()));
+                }
+            }
         }
     }
 );
 
+/// How long building one page may take before the extension ends itself.
+/// The core gives up on a compressed tar well before this (see
+/// [`preview::BUDGET_TIME`]); this is for anything else that hangs. Quick
+/// Look starts the extension again for the next preview.
+const WATCHDOG: Duration = Duration::from_secs(30);
+
 /// A reply whose page is built when Quick Look asks for it, which Apple
-/// asks of the heavy work, rather than here.
-fn reply(path: PathBuf) -> Retained<QLPreviewReply> {
+/// asks of the heavy work, rather than here. `None` only if the system has
+/// no HTML type.
+fn reply(path: PathBuf) -> Option<Retained<QLPreviewReply>> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -67,15 +86,23 @@ fn reply(path: PathBuf) -> Retained<QLPreviewReply> {
     let title = NSString::from_str(&name);
     let build = RcBlock::new(
         move |_: NonNull<QLPreviewReply>, _: *mut *mut NSError| -> *mut NSData {
+            let done = Arc::new(AtomicBool::new(false));
+            let watched = done.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(WATCHDOG);
+                if !watched.load(Ordering::Relaxed) {
+                    std::process::exit(1);
+                }
+            });
             // A panic must not unwind into Quick Look's frames.
             let html = std::panic::catch_unwind(|| html(&path, &name)).unwrap_or_else(|_| {
                 page::render(&name, &preview::Preview::Unreadable, &Tr::english())
             });
+            done.store(true, Ordering::Relaxed);
             Retained::autorelease_return(NSData::with_bytes(html.as_bytes()))
         },
     );
-    let html_type = UTType::typeWithIdentifier(&NSString::from_str("public.html"))
-        .expect("public.html is a system type");
+    let html_type = UTType::typeWithIdentifier(&NSString::from_str("public.html"))?;
     let reply = unsafe {
         QLPreviewReply::initWithDataOfContentType_contentSize_dataCreationBlock(
             QLPreviewReply::alloc(),
@@ -85,7 +112,7 @@ fn reply(path: PathBuf) -> Retained<QLPreviewReply> {
         )
     };
     unsafe { reply.setTitle(&title) };
-    reply
+    Some(reply)
 }
 
 fn html(path: &std::path::Path, name: &str) -> String {
