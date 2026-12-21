@@ -92,7 +92,7 @@ enum Kind {
     Link(String),
 }
 
-struct Entry {
+pub(super) struct Entry {
     /// The path in the archive; a folder's without its trailing `/`.
     name: String,
     path: PathBuf,
@@ -1013,7 +1013,12 @@ fn remove_leftover(temp: &Path, format: Format) -> Result<()> {
     removed
 }
 
-fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result<(), String> {
+pub(super) fn check_source_meta(
+    e: &Entry,
+    src: &fs::File,
+    size: u64,
+    when: &str,
+) -> Result<(), String> {
     let m = src
         .metadata()
         .map_err(|err| format!("checking the file: {err}"))?;
