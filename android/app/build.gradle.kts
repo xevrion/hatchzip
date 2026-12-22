@@ -3,10 +3,10 @@
 // Versions are pinned close to the ones Paparazzi (the screenshot tests) is
 // built against, since its layout renderer follows AGP and Compose closely.
 plugins {
-    id("com.android.application") version "9.0.1"
+    id("com.android.application") version "9.5.3"
     // AGP 9 compiles Kotlin itself; this only pins the Kotlin version it uses.
-    id("org.jetbrains.kotlin.android") version "2.3.0" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.3.0"
+    id("org.jetbrains.kotlin.android") version "2.5.0" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
     id("app.cash.paparazzi") version "2.0.0-alpha05.1"
 }
 
@@ -114,7 +114,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders"
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2026.05.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui")
@@ -134,14 +134,14 @@ dependencies {
     // android.jar's org.json is only stubs on the JVM; NativeEngine's tests
     // read real JSON.
     testImplementation("org.json:json:20261213")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 
     // Instrumented tests, run on an emulator by .github/workflows/android.yml.
     // They drive the app from outside through UiAutomator, the way a person
     // and the system picker would, so they need no hooks in the app.
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
     // AboutTest drives the Compose tree inside the app instead.
     androidTestImplementation(composeBom)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
