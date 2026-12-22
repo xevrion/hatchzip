@@ -895,10 +895,18 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             one_line(&item.path)
         );
     }
+    // An entry whose path is longer than this system allows can't be
+    // created in any folder, and every run that includes it refuses it for
+    // that (session::check_path_lengths), so its folders and its name are
+    // left out of what follows. Walking every folder above it costs time in
+    // the square of its depth, which a small archive could make minutes,
+    // and an archive whose run leaves the entry out, with --only or
+    // --exclude, still opens as before.
+    let creatable = |i: &&Item| platform::path_len(&i.path) <= platform::MAX_PATH_LEN;
     // Every folder the extraction creates, with the first entry inside
     // that needs it, or `None` if it has an entry of its own.
     let mut folders: HashMap<&Path, Option<&Path>> = HashMap::new();
-    for item in items() {
+    for item in items().filter(creatable) {
         if item.kind == Kind::Dir {
             folders.insert(&item.path, None);
         }
@@ -945,6 +953,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
         }
     }
     let mut names: Vec<(String, &Path, bool)> = items()
+        .filter(creatable)
         .filter(|i| i.kind != Kind::Dir)
         .map(|i| (key(&i.path), i.path.as_path(), true))
         .chain(folders.keys().map(|f| (key(f), *f, false)))
@@ -8629,6 +8638,67 @@ mod tests {
         let job = Job::build(storage, opened(units, 64), 64).unwrap();
         let clashes = job.check_layout().unwrap();
         assert_eq!(clashes.met_in.keys().collect::<Vec<_>>(), [Path::new("")]);
+    }
+
+    /// `a` as a file next to `long`, which needs `a` to be a folder.
+    fn under_a_file(long: &str) -> Vec<Unit> {
+        vec![unit(0, "a", 1), unit(1, long, 1)]
+    }
+
+    fn refused_for_length(units: &[Unit]) -> bool {
+        crate::session::check_path_lengths(units, Path::new("out"))
+            .is_err_and(|e| e.to_string().contains("longer than this system allows"))
+    }
+
+    /// Whether `a` beside it is refused for being a file where a folder is
+    /// needed, which only walking the other entry's folders finds.
+    fn a_needed_as_folder(units: &[Unit]) -> bool {
+        check_layout(units).is_err_and(|e| {
+            let e = e.to_string();
+            e.starts_with("'a' is a file, but '") && e.contains("requires a folder")
+        })
+    }
+
+    /// An entry 20,000 folders deep is longer than any system allows, so it
+    /// is left out of the layout before its folders are walked, which would
+    /// take seconds: `a`, the file it would need as a folder, passes. A run
+    /// that includes it is still refused, and one that leaves it out is not.
+    #[test]
+    fn entries_too_deep_to_create_are_left_out_of_the_layout() {
+        let deep = format!("{}f", "a/".repeat(19_999));
+        let units = under_a_file(&deep);
+        assert!(!a_needed_as_folder(&units));
+        assert!(check_layout(&units).unwrap().met_in.is_empty());
+        assert!(refused_for_length(&units));
+        assert!(!refused_for_length(&units[..1]));
+    }
+
+    /// 2,048 parts, deeper than macOS or Linux can go, is checked as before
+    /// where the system allows its length, as Windows does, and refused for
+    /// length where it does not.
+    #[test]
+    fn deep_entries_the_system_can_create_are_checked_as_before() {
+        let deep = format!("{}f", "a/".repeat(2047));
+        assert_eq!(Path::new(&deep).components().count(), 2048);
+        let units = under_a_file(&deep);
+        let fits = platform::path_len(Path::new(&deep)) <= platform::MAX_PATH_LEN;
+        assert_eq!(fits, cfg!(windows));
+        assert_eq!(a_needed_as_folder(&units), fits);
+        assert_eq!(refused_for_length(&units), !fits);
+    }
+
+    /// A path longer than the system allows in only two parts is left out
+    /// the same way, and refused by a run that includes it.
+    #[test]
+    fn entries_too_long_to_create_are_left_out_of_the_layout() {
+        let long = format!("a/{}", "x".repeat(platform::MAX_PATH_LEN));
+        let units = under_a_file(&long);
+        assert!(!a_needed_as_folder(&units));
+        assert!(check_layout(&units).is_ok());
+        assert!(refused_for_length(&units));
+        assert!(!refused_for_length(&units[..1]));
+        // The same entry within the limit is still caught.
+        assert!(a_needed_as_folder(&under_a_file("a/x")));
     }
 
     /// Folders between files must still meet the file on each side. Compare
