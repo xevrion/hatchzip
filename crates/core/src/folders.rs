@@ -59,6 +59,11 @@ pub fn of(units: &[Unit], out: &Path) -> Vec<Folder> {
     let mut folders: Vec<Folder> = Vec::new();
     let mut at: HashMap<&Path, usize> = HashMap::new();
     for item in in_order.into_iter().flat_map(|u| &u.items) {
+        // An entry for the output folder itself, as `bsdtar` writes for
+        // `.`, says nothing about a folder in it.
+        if item.path.as_os_str().is_empty() {
+            continue;
+        }
         let Some(folder) = Folder::from_item(item) else {
             continue;
         };

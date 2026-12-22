@@ -500,3 +500,63 @@ fn sevenz_folders_keep_their_permissions_and_times() {
     assert_eq!(modified(&out.join("docs")), when());
     assert_mode(&out.join("docs"), 0o750);
 }
+
+/// `bsdtar -cf docs.zip .` and its 7z begin with an entry for the folder it
+/// was given, `./` or `.`. That is the output folder, as in a tar, and the
+/// folders in it still get their permissions and times.
+#[test]
+fn an_entry_for_the_top_folder_is_the_output_folder() {
+    use std::io::Write;
+
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, NtTime};
+    use zip::DateTime;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    let tmp = TempDir::new().unwrap();
+    let data = noise(20_000, 1);
+
+    let time = DateTime::from_date_and_time(2001, 9, 9, 1, 46, 40).unwrap();
+    let opts = SimpleFileOptions::default().last_modified_time(time);
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, mode) in [("./", 0o700), ("./docs/", 0o750)] {
+        w.add_directory(name, opts.unix_permissions(mode)).unwrap();
+    }
+    w.start_file("./docs/a.txt", opts).unwrap();
+    w.write_all(&data).unwrap();
+    let zip = tmp.path().join("docs.zip");
+    fs::write(&zip, w.finish().unwrap().into_inner()).unwrap();
+
+    let sevenz = tmp.path().join("docs.7z");
+    let mut w = ArchiveWriter::create(&sevenz).unwrap();
+    for (name, mode) in [(".", 0o040700), ("./docs", 0o040750)] {
+        let mut folder = ArchiveEntry::new_directory(name);
+        folder.has_last_modified_date = true;
+        folder.last_modified_date = NtTime::try_from(when()).unwrap();
+        folder.has_windows_attributes = true;
+        folder.windows_attributes = 0x10 | 0x8000 | (mode << 16);
+        w.push_archive_entry::<&[u8]>(folder, None).unwrap();
+    }
+    w.push_archive_entry(
+        ArchiveEntry::new_file("./docs/a.txt"),
+        Some(data.as_slice()),
+    )
+    .unwrap();
+    w.finish().unwrap();
+
+    for archive in [zip, sevenz] {
+        let out = tmp.path().join(archive.extension().unwrap()).join("out");
+        let run = extract(&archive, &out, &[]);
+        assert_ok(&run);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!stderr.contains("warning"), "{stderr}");
+        assert_eq!(fs::read(out.join("docs/a.txt")).unwrap(), data);
+        assert_mode(&out.join("docs"), 0o750);
+        // A DOS time is local, so it is read off the file with the same one.
+        let expected = match archive.extension().is_some_and(|e| e == "zip") {
+            true => modified(&out.join("docs/a.txt")),
+            false => when(),
+        };
+        assert_eq!(modified(&out.join("docs")), expected);
+        assert_consumed(&archive);
+    }
+}
