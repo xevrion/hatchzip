@@ -1,3 +1,4 @@
+mod cleanup;
 mod cli;
 mod events;
 mod json;
@@ -460,7 +461,9 @@ fn run(mut command: Command) -> Result<u8> {
             target, salvage, ..
         } if !*salvage => resolve(&mut target.secret)?,
         Command::Check { target, .. } => resolve(&mut target.secret)?,
-        Command::List { secret, .. } | Command::Test { secret, .. } => resolve(secret)?,
+        Command::List { secret, .. }
+        | Command::Test { secret, .. }
+        | Command::Cleanup { secret, .. } => resolve(secret)?,
         _ => {}
     }
     match command {
@@ -552,6 +555,12 @@ fn run(mut command: Command) -> Result<u8> {
             }
             Ok(code)
         }
+        Command::Cleanup {
+            paths,
+            into,
+            secret,
+            json,
+        } => cleanup::run(paths, &into, &secret, json),
         Command::Restore {
             archive,
             output,

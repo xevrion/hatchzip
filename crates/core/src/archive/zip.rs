@@ -32,6 +32,8 @@ struct Zip {
     /// Why this archive may not be extracted at all, though it can be
     /// listed: a name its index holds twice.
     duplicate: Option<String>,
+    /// The file holds more between its entries than a data descriptor.
+    gaps: bool,
     /// What names that are not UTF-8 were read as, if there are any.
     names: Option<NameEncoding>,
     /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII names
@@ -134,7 +136,7 @@ pub(crate) fn open(
     };
     let refusals = Refusals {
         refusal: refusals.refusal.or(doubt),
-        duplicate: refusals.duplicate,
+        ..refusals
     };
     listing("zip", storage, zip, tail_start, password, refusals, names)
 }
@@ -144,6 +146,7 @@ pub(crate) fn open(
 struct Refusals {
     refusal: Option<String>,
     duplicate: Option<String>,
+    gaps: bool,
 }
 
 /// Refusals made before anything is touched, and where the tail starts:
@@ -168,12 +171,30 @@ fn fresh_checks<R: Read + Seek>(
             zip.len()
         )
     });
-    let mut end = 0;
+    let mut spans = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i)?;
-        end = end.max(f.data_start().unwrap_or(f.header_start()) + f.compressed_size());
+        let data = f.data_start().unwrap_or(f.header_start());
+        spans.push((f.header_start(), data + f.compressed_size()));
     }
-    Ok((end, Refusals { refusal, duplicate }))
+    spans.sort_unstable();
+    let end = spans.iter().map(|s| s.1).max().unwrap_or(0);
+    // A split ZIP's marker in front, and a ZIP64 data descriptor after each
+    // entry's data.
+    const MARKER: u64 = 4;
+    const DESCRIPTOR: u64 = 24;
+    let next = spans.iter().skip(1).map(|s| s.0);
+    let gaps = spans.first().is_some_and(|s| s.0 > MARKER)
+        || spans
+            .iter()
+            .zip(next.chain([zip.central_directory_start()]))
+            .any(|(s, next)| next.saturating_sub(s.1) > DESCRIPTOR);
+    let refusals = Refusals {
+        refusal,
+        duplicate,
+        gaps,
+    };
+    Ok((end, refusals))
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
@@ -196,6 +217,7 @@ fn listing<R: Read + Seek>(
             known: OnceLock::new(),
             refusal: refusals.refusal,
             duplicate: refusals.duplicate,
+            gaps: refusals.gaps,
             names,
             names_explicit,
         }),
@@ -424,6 +446,12 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
 impl Format for Zip {
     fn refuses_in_place(&self) -> Option<String> {
         self.refusal.clone()
+    }
+
+    /// Bytes between two entries can be an entry another program deleted
+    /// from the index, or replaced by appending a newer one.
+    fn holds_unlisted(&self) -> bool {
+        self.refusal.is_some() || self.gaps
     }
 
     fn refuses_extraction(&self) -> Option<String> {
@@ -1713,15 +1741,15 @@ pub(crate) fn open_split(
     )
     .map_err(|e| damaged(&e.to_string()))?;
 
-    let (tail_start, duplicate) = match &saved {
-        Some(t) => (t.start, None),
+    let (tail_start, duplicate, gaps) = match &saved {
+        Some(t) => (t.start, None, false),
         None => {
             let (end, refusals) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
             if end > index.cd_start {
                 return Err(damaged("an entry's data runs into the central directory"));
             }
             check_local_headers(storage, &index)?;
-            (end, refusals.duplicate)
+            (end, refusals.duplicate, refusals.gaps)
         }
     };
     // What the crate reads must be the index checked above.
@@ -1738,6 +1766,7 @@ pub(crate) fn open_split(
     }
     let refusals = Refusals {
         duplicate,
+        gaps,
         ..Default::default()
     };
     listing(SPLIT, storage, zip, tail_start, password, refusals, names)
@@ -1923,6 +1952,7 @@ mod tests {
             known: OnceLock::new(),
             refusal: None,
             duplicate: None,
+            gaps: false,
             names: None,
             names_explicit: false,
         };

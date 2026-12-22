@@ -121,6 +121,8 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_PIPE_REPLACE_EVICTED=<path>` | Linux, from a pipe: once that output folder is let go, move it aside and make an empty one in its place |
 | `HATCHZIP_PIPE_NO_BTIME=1` | Linux, from a pipe: act as if the file system had no birth times |
 | `HATCHZIP_SUPPORT_MIN=<bytes>` | Lower the space a run must free before the CLI prints its support line from 5 GB |
+| `HATCHZIP_PLACEHOLDER=<file name>` | Have `cleanup` take files and folders of that name for ones whose data is only in the cloud |
+| `HATCHZIP_TOUCH_AFTER_COMPARE=<path>` | Add a byte to that file, absolute or relative to the folder compared with, after `cleanup` compared an archive and before it checks that nothing changed |
 | `HATCHZIP_TEST_STDERR_IS_TERMINAL=1` | Let the CLI treat standard error as a terminal for the support line |
 
 `HATCHZIP_NO_READ_BACK=1` is the one switch release builds honour. It turns off the read back of extracted files before the archive is cut, leaving only a check that each file is there with its length, and the CLI warns on every run while it is set. It is for finding out whether the read back is what stops or slows a run, not an option, so no front end offers it. When a file changes on disk after it was written and cannot be put back, the engine's error names it as the way to finish the entry with the changed bytes left in it. [docs/how-it-works.md](docs/how-it-works.md) describes the read back.
@@ -153,6 +155,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | Path | Contents |
 |---|---|
 | `crates/core/src/session.rs` | Opening an archive fresh or half extracted, the space plan, starting a run; shared by every front end |
+| `crates/core/src/extracted.rs` | Finding archives that are already extracted and comparing them byte for byte, for `cleanup` |
 | `crates/core/src/restore.rs` | Turning a half-extracted archive back into a normal one, and undoing an interrupted restore |
 | `crates/core/src/engine.rs` | Format-independent planning, batch extraction, commit and truncation |
 | `crates/core/src/journal.rs` | The journal and the saved tail |
@@ -174,6 +177,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/cli/tests/wait_for_space.rs` | `--wait-for-space`: waiting, resuming, giving up and Ctrl+C, with the free space faked by a file |
 | `crates/cli/tests/restore.rs` | `restore` for every format, checked by independent readers and the real `unzip`, `7z` and `tar` |
 | `crates/cli/tests/pack.rs`, `crates/cli/tests/pack_remove.rs` | `pack`: the round trip, and a pack that removes its sources killed at every step, resumed and restored |
+| `crates/cli/tests/cleanup.rs` | `cleanup`: identical in every format, and every reason an archive is not vouched for |
 | `docs/` | [How it works](docs/how-it-works.md), [format notes](docs/formats.md) |
 
 ### Adding a format

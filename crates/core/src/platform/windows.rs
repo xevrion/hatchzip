@@ -2266,6 +2266,27 @@ pub fn special_file(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
     }
 }
 
+/// Whether the item's data is in the cloud or offline and not on this disk,
+/// so that reading it, or listing it when it is a folder, would fetch it.
+pub fn is_placeholder(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes()
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+/// Windows has no such switch for a whole process: a file is asked about
+/// with [`is_placeholder`] just before it is opened.
+pub struct NoDownloads;
+
+impl NoDownloads {
+    pub fn begin() -> Self {
+        Self
+    }
+}
+
 /// The reparse tag of the item at `path`, which the directory entry holds.
 fn reparse_tag(path: &Path) -> Option<u32> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;

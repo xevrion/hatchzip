@@ -78,6 +78,23 @@ pub fn special_file(_path: &Path, _meta: &std::fs::Metadata) -> Option<&'static 
     None
 }
 
+/// Whether the item's data is in the cloud and not on this disk. Linux has
+/// no mark for that: a sync client that fetches files as they are read does
+/// it through FUSE, which looks like any other file system.
+pub fn is_placeholder(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// Keeps cloud placeholders from being downloaded on the systems that have
+/// them; see [`is_placeholder`].
+pub struct NoDownloads;
+
+impl NoDownloads {
+    pub fn begin() -> Self {
+        Self
+    }
+}
+
 /// What the item at `path` carries that a ZIP made by pack does not bring
 /// back: extended attributes, which on Linux include access control lists
 /// and file capabilities. The SELinux label is left out: the system gives

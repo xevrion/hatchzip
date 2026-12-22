@@ -2,7 +2,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hatchzip_core::archive::{BlockRestarts, Item, Kind, Restarts, Unmapped};
+use hatchzip_core::extracted::{Outcome, Report, Why};
 use hatchzip_core::journal::{Damage, DamagedEntry};
+use hatchzip_core::shown_path;
 use serde::Serialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -250,6 +252,111 @@ pub struct CheckSpacePlan {
     pub fits_in_place: Option<bool>,
     pub fits_with_archive_kept: Option<bool>,
     pub in_place_refusal_reason: Option<String>,
+}
+
+/// One archive as `cleanup --json` reports it.
+#[derive(Serialize)]
+pub struct CleanupArchive {
+    pub archive_path: String,
+    pub format: Option<String>,
+    pub archive_size_bytes: u64,
+    pub entry_count: Option<usize>,
+    pub status: CleanupStatus,
+    /// Whether removing the archive would lose nothing: everything in it
+    /// was compared with files that stay.
+    pub removable: bool,
+    /// For an identical archive that is not removable: the archive that can
+    /// go instead.
+    pub kept_for: Option<String>,
+    pub extracted_to: Option<String>,
+    /// Whether the contents were compared. Otherwise the counts go by name,
+    /// kind and size.
+    pub contents_compared: bool,
+    pub entries_matched: usize,
+    pub entries_different: usize,
+    pub entries_missing: usize,
+    pub mac_metadata_entries: usize,
+    pub reason: Option<SkipReason>,
+    pub message: Option<String>,
+}
+
+#[derive(Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupStatus {
+    Identical,
+    MacMetadata,
+    Different,
+    NotExtracted,
+    Skipped,
+}
+
+#[derive(Serialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    Placeholder,
+    InProgress,
+    Recent,
+    Link,
+    HardLinked,
+    Encrypted,
+    WrongPassword,
+    Damaged,
+    Unlisted,
+    SameName,
+    Empty,
+    Changed,
+    Unreadable,
+}
+
+impl From<Why> for SkipReason {
+    fn from(why: Why) -> Self {
+        match why {
+            Why::Placeholder => Self::Placeholder,
+            Why::InProgress => Self::InProgress,
+            Why::Recent => Self::Recent,
+            Why::Link => Self::Link,
+            Why::HardLinked => Self::HardLinked,
+            Why::Encrypted => Self::Encrypted,
+            Why::WrongPassword => Self::WrongPassword,
+            Why::Damaged => Self::Damaged,
+            Why::Unlisted => Self::Unlisted,
+            Why::SameName => Self::SameName,
+            Why::Empty => Self::Empty,
+            Why::Changed => Self::Changed,
+            Why::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+impl From<&Report> for CleanupArchive {
+    fn from(r: &Report) -> Self {
+        let path = |p: &Path| shown_path(p);
+        let (status, reason) = match r.outcome {
+            Outcome::Identical => (CleanupStatus::Identical, None),
+            Outcome::MacMetadata => (CleanupStatus::MacMetadata, None),
+            Outcome::Different => (CleanupStatus::Different, None),
+            Outcome::NotExtracted => (CleanupStatus::NotExtracted, None),
+            Outcome::Skipped(why) => (CleanupStatus::Skipped, Some(why.into())),
+        };
+        let tally = r.tally.clone().unwrap_or_default();
+        Self {
+            archive_path: path(&r.archive),
+            format: r.format.map(str::to_string),
+            archive_size_bytes: r.size,
+            entry_count: r.entries,
+            status,
+            removable: r.removable(),
+            kept_for: r.kept_for.as_deref().map(path),
+            extracted_to: r.tally.as_ref().map(|t| path(&t.root)),
+            contents_compared: tally.compared,
+            entries_matched: tally.matched,
+            entries_different: tally.different,
+            entries_missing: tally.missing,
+            mac_metadata_entries: tally.mac,
+            reason,
+            message: r.detail.clone(),
+        }
+    }
 }
 
 pub fn archive_path(path: &Path) -> String {

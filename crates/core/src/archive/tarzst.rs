@@ -718,6 +718,12 @@ impl Format for TarZst {
         Some(&self.solid)
     }
 
+    /// What is refused in place is about how the data is compressed: every
+    /// byte is read when it is decoded.
+    fn holds_unlisted(&self) -> bool {
+        false
+    }
+
     fn refuses_in_place(&self) -> Option<String> {
         let frames = &self.solid.frames;
         // On a resume, frames before the point were punched away, but the

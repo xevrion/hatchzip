@@ -49,6 +49,7 @@ FEATURES = [
     "held-extract",
     "rar-extract",
     "tar-compressed-extract",
+    "cleanup-report",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
 GUI_FEATURES = {"gui-pack-resume", "gui-split-parts", "gui-name-encoding"}
@@ -1822,6 +1823,62 @@ def drive_tar_links_and_stray_part(r: Run) -> dict:
     return {"links": links, "split_set": split}
 
 
+def drive_cleanup_report(r: Run) -> dict:
+    """Archives extracted by other tools: found identical, one byte changed
+    found different, and nothing on disk changed by looking."""
+    hz = str(binary())
+    tree = make_tree(r.src)
+    old = time.time() - 86_400
+    made = {}
+    for kind, writer in {"zip": make_zip, "7z": make_7z, "tar": make_tar}.items():
+        archive = r.work / f"{kind}-sample.{kind}"
+        try:
+            how = writer(r.src, archive)
+        except Blocked as e:
+            r.notes.append(f"{kind} skipped: {e}")
+            continue
+        out = r.work / f"{kind}-sample"
+        out.mkdir()
+        if kind == "zip" and shutil.which("unzip"):
+            subprocess.run(["unzip", "-q", str(archive), "-d", str(out)], check=True)
+            by = "unzip"
+        elif kind == "7z":
+            tool = next(t for t in ("7zz", "7z", "7za") if shutil.which(t))
+            subprocess.run([tool, "x", "-y", f"-o{out}", str(archive)], check=True, capture_output=True)
+            by = tool
+        elif kind == "tar" and shutil.which("tar"):
+            subprocess.run(["tar", "-xf", archive.name, "-C", out.name], cwd=r.work, check=True)
+            by = "tar"
+        else:
+            shutil.unpack_archive(str(archive), str(out))
+            by = "python"
+        os.utime(archive, (old, old))
+        made[archive.name] = out
+        r.notes.append(f"{archive.name}: written by {how}, extracted by {by}")
+
+    def look(step: str) -> dict:
+        before = manifest(r.work)
+        found = r.run(step, [hz, "cleanup", r.work, "--json"])
+        r.check(f"{step}: every file as it was", manifest(r.work) == before)
+        r.save(f"{step.replace(' ', '-')}.json", found.stdout)
+        return {Path(a["archive_path"]).name: a for a in json.loads(found.stdout)["archives"]}
+
+    all_there = look("extracted")
+    r.check("every archive was looked at", sorted(all_there) == sorted(made), sorted(all_there))
+    for name, a in all_there.items():
+        r.check(f"{name} is identical", a["status"] == "identical" and a["removable"], a["status"])
+    for out in made.values():
+        changed = out / "data/random2.bin"
+        data = bytearray(changed.read_bytes())
+        data[len(data) // 2] ^= 1
+        changed.write_bytes(data)
+    for name, a in look("one byte changed").items():
+        ok = a["status"] == "different" and not a["removable"] and a["entries_different"] == 1
+        r.check(f"{name} with one byte changed is different", ok, a["status"])
+    r.run("as text", [hz, "cleanup", r.work])
+    return {"archives": sorted(made), "files_generated": len(tree)}
+
+
 def drive_held_extract(r: Run) -> dict:
     """An archive opened and renamed away at once, then extracted through the
     open handle: kept, and in place (cut and emptied through the handle). A
@@ -1932,6 +1989,7 @@ DRIVERS = {
     "tar-links-and-stray-part": drive_tar_links_and_stray_part,
     "rar-extract": drive_rar_extract,
     "tar-compressed-extract": drive_tar_compressed_extract,
+    "cleanup-report": drive_cleanup_report,
 }
 
 

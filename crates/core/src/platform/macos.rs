@@ -61,6 +61,61 @@ pub fn special_file(_path: &Path, meta: &std::fs::Metadata) -> Option<&'static s
     )
 }
 
+/// Whether the item's data is in the cloud and not on this Mac, so that
+/// reading it, or listing it when it is a folder, would download it.
+pub fn is_placeholder(meta: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    meta.st_flags() & SF_DATALESS != 0
+}
+
+unsafe extern "C" {
+    fn getiopolicy_np(kind: libc::c_int, scope: libc::c_int) -> libc::c_int;
+    fn setiopolicy_np(kind: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+}
+
+// From sys/resource.h; libc has neither.
+const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: libc::c_int = 3;
+const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: libc::c_int = 1;
+const IOPOL_SCOPE_PROCESS: libc::c_int = 0;
+
+/// While this lives, reading a cloud placeholder fails in this process
+/// instead of downloading it, so a file whose data leaves the Mac after it
+/// was looked at is not fetched either.
+pub struct NoDownloads(libc::c_int);
+
+impl NoDownloads {
+    pub fn begin() -> Self {
+        // SAFETY: both calls take integers and touch no memory of ours.
+        unsafe {
+            let before = getiopolicy_np(
+                IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                IOPOL_SCOPE_PROCESS,
+            );
+            setiopolicy_np(
+                IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                IOPOL_SCOPE_PROCESS,
+                IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+            );
+            Self(before)
+        }
+    }
+}
+
+impl Drop for NoDownloads {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            // SAFETY: as above.
+            unsafe {
+                setiopolicy_np(
+                    IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                    IOPOL_SCOPE_PROCESS,
+                    self.0,
+                );
+            }
+        }
+    }
+}
+
 /// Attributes macOS attaches for its own bookkeeping on this Mac, which say
 /// nothing the person put there and which it gives a file again on its own:
 /// which app wrote the file, which apps may open it, and when it was last

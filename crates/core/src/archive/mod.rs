@@ -785,6 +785,15 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// Whether the archive holds data that is none of its entries, as far as
+    /// opening it showed, so that every entry being on disk would not mean
+    /// that everything in it is. What keeps an archive from being cut in
+    /// place is most often just that, so it counts unless a format whose
+    /// reasons are others says so.
+    fn holds_unlisted(&self) -> bool {
+        self.refuses_in_place().is_some()
+    }
+
     /// What names the archive does not mark as UTF-8 were read as, if it
     /// has any. Only a ZIP can say nothing of its names' encoding.
     fn name_encoding(&self) -> Option<names::NameEncoding> {
