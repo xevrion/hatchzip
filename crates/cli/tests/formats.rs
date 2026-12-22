@@ -249,6 +249,36 @@ fn a_labelled_tar_extracts_without_its_label() {
     assert_consumed(&archive);
 }
 
+/// No tar writes a label with data, and in place that data would go with the
+/// archive, so one is refused with the archive as it was.
+#[test]
+fn a_label_with_data_is_refused() {
+    use std::io::Write;
+    let mut h = tar::Header::new_gnu();
+    h.set_path("backup").unwrap();
+    h.set_entry_type(tar::EntryType::new(b'V'));
+    h.set_size(5);
+    h.set_cksum();
+    let mut data = [0; 512];
+    data[..5].copy_from_slice(b"hello");
+    let tar = [&h.as_bytes()[..], &data, &tar_bytes_of(&tar_files())].concat();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    gz.write_all(&tar).unwrap();
+    for (name, bytes) in [("backup.tar", tar), ("backup.tar.gz", gz.finish().unwrap())] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(name);
+        fs::write(&archive, &bytes).unwrap();
+        let run = extract(&archive, &tmp.path().join("out"), &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name}: {stderr}");
+        assert!(
+            stderr.contains("'backup' is a volume label"),
+            "{name}: {stderr}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), bytes, "{name}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn tar_links_are_made_after_their_targets() {

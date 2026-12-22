@@ -339,8 +339,9 @@ pub(crate) fn describe<R: Read>(
         }
         EntryType::XGlobalHeader => return Ok(None),
         // GNU tar's `--label` names the archive, not a file in it. GNU tar,
-        // bsdtar and 7-Zip extract such a tar without it.
-        t if t.as_byte() == b'V' => return Ok(None),
+        // bsdtar and 7-Zip extract such a tar without it. One with data is
+        // refused below, or in place its data would go with the archive.
+        t if t.as_byte() == b'V' && e.size() == 0 => return Ok(None),
         EntryType::GNUSparse => {
             bail!("'{name}' is a sparse file{SPARSE}")
         }
@@ -398,6 +399,7 @@ fn entry_kind(t: EntryType) -> String {
         }
         EntryType::XHeader => "a pax extended header with no entry after it".into(),
         other => match other.as_byte() {
+            b'V' => "a volume label".into(),
             b'M' => "the continuation of a file from the previous volume".into(),
             b if b.is_ascii_graphic() => format!("an entry of unknown type '{}'", b as char),
             b => format!("an entry of unknown type {b}"),
@@ -632,6 +634,7 @@ mod tests {
             (b'3', "a character device"),
             (b'4', "a block device"),
             (b'6', "a named pipe (FIFO)"),
+            (b'V', "a volume label"),
             (b'M', "the continuation of a file from the previous volume"),
             (b'Q', "an entry of unknown type 'Q'"),
             (0x01, "an entry of unknown type 1"),
