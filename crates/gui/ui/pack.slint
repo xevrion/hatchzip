@@ -182,6 +182,7 @@ export component PackScreen inherits VerticalLayout {
     callback open-folder();
     callback back();
 
+    property <string> seven-note: @tr("7z keeps the source files and does not support passwords.");
     property <bool> idle: root.pack.phase == PackPhase.idle;
     property <bool> running: root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.restoring;
     property <PlanView> chosen: root.remove ? root.pack.remove-plan : root.pack.keep-plan;
@@ -246,7 +247,8 @@ export component PackScreen inherits VerticalLayout {
                 spacing: root.width >= 820px ? 18px : 10px;
                 alignment: start;
 
-                if root.idle && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
+                // Replanning must leave the selected button in the focus chain.
+                if (root.idle || root.pack.phase == PackPhase.planning) && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
                     spacing: 8px;
                     Text {
                         text: @tr("Archive format");
@@ -273,13 +275,14 @@ export component PackScreen inherits VerticalLayout {
                             accessible-checkable: true;
                             accessible-checked: root.pack.seven;
                             enabled: !root.remove && !root.protect;
+                            accessible-description: self.enabled ? "" : root.seven-note;
                             min-width: root.width >= 820px ? 142px : 96px;
                             min-height: root.width >= 820px ? 46px : 34px;
                             clicked => { root.format(true); }
                         }
                     }
                     if root.pack.seven || root.remove || root.protect: Text {
-                        text: @tr("7z keeps the source files and does not support passwords.");
+                        text: root.seven-note;
                         horizontal-alignment: Theme.text-lead;
                         wrap: word-wrap;
                         color: Theme.muted;

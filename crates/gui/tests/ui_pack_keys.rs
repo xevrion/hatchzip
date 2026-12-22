@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use hatchzip_gui::backend::Drops;
 use hatchzip_gui::settings::Settings;
 use hatchzip_gui::{MainWindow, PackPhase, Screen, main_window};
-use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ParentItemTraversalMode;
 use i_slint_core::window::WindowInner;
@@ -151,6 +151,22 @@ fn files_in(folder: &Path) -> usize {
     n
 }
 
+fn assert_zip_only(ui: &MainWindow) {
+    drawn(ui);
+    let seven = ElementHandle::find_by_accessible_label(ui, "7z")
+        .next()
+        .unwrap();
+    assert_eq!(seven.accessible_enabled(), Some(false));
+    assert_eq!(
+        seven.accessible_description().unwrap(),
+        "7z keeps the source files and does not support passwords."
+    );
+    // Exercise the Rust guard even though the button cannot be clicked.
+    ui.invoke_pack_format(true);
+    assert_eq!(ui.get_pack().phase, PackPhase::Idle);
+    assert!(!ui.get_pack().seven);
+}
+
 fn open_plan(ui: &MainWindow, drops: &Drops, folder: &Path) {
     (drops.on_drop.borrow().as_ref().unwrap())(folder.to_path_buf());
     let w = ui.as_weak();
@@ -235,7 +251,7 @@ fn the_keyboard_packs_a_folder() {
     tab_to(&ui, "Protect with a password");
     press(&ui, Key::Space);
     assert!(ui.get_pack_protect());
-    drawn(&ui);
+    assert_zip_only(&ui);
     let protected = [
         "ZIP",
         "Browse…",
@@ -302,15 +318,21 @@ fn the_keyboard_packs_a_folder() {
     // enter the ZIP-only removal or password flows.
     tab_to(&ui, "7z");
     press(&ui, Key::Return);
+    drawn(&ui);
+    assert_eq!(focused(&ui), "7z", "while replanning");
     let w = ui.as_weak();
     wait_until("7z plan", move || {
         w.unwrap().get_pack().phase == PackPhase::Idle
     });
+    drawn(&ui);
+    assert_eq!(focused(&ui), "7z", "after replanning");
     assert!(ui.get_pack().seven);
     assert!(ui.get_pack().archive.ends_with("Photos.7z"));
+    ui.invoke_pack_put_back();
+    assert_eq!(ui.get_pack().phase, PackPhase::Idle);
     assert_eq!(
         tab_cycle(&ui, false),
-        ["ZIP", "7z", "Browse…", "Back", "Pack"]
+        ["Browse…", "Back", "Pack", "ZIP", "7z"]
     );
     tab_to(&ui, "Pack");
     press(&ui, Key::Return);
@@ -383,6 +405,7 @@ fn the_keyboard_packs_a_folder() {
             press(ui, Key::Space);
         }
         assert!(ui.get_pack_remove());
+        assert_zip_only(ui);
         tab_to(ui, "Pack and remove files…");
         press(ui, Key::Return);
         assert!(ui.get_pack_confirm_shown(), "removing files asks first");

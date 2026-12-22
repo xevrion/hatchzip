@@ -34,7 +34,7 @@ export global Theme {
     out property <brush> selected: dark ? #54d6b62e : #13ac8c24;
     // The empty window while an archive is dragged over it, lighter than a
     // selected row so the drop target's outline carries the signal.
-    out property <brush> drop-tint: dark ? #60cdff14 : #005fb80f;
+    out property <brush> drop-tint: accent.with-alpha(dark ? 0.08 : 0.06);
     // Under the cards of prompts, so they lift off the dimmed window.
     out property <color> shadow: dark ? #00000080 : #00000040;
     out property <length> card-radius: 12px;

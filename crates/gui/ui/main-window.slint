@@ -582,7 +582,7 @@ export component MainWindow inherits Window {
             height: parent.height - 24px;
             border-radius: 12px;
             border-width: 2px;
-            border-color: root.drop-hover ? Palette.accent-background : transparent;
+            border-color: root.drop-hover ? Theme.accent : transparent;
             background: root.drop-hover ? Theme.drop-tint : transparent;
             animate background, border-color {
                 duration: 120ms;
@@ -1257,7 +1257,9 @@ export component MainWindow inherits Window {
         // the focused control with it, so the keyboard comes back here,
         // where Escape and Tab work again.
         property <bool> asking: root.pack-confirm-shown;
-        property <PackPhase> phase: root.pack.phase;
+        // The format buttons survive a replan. Treat planning and idle as
+        // one phase here so the scope leaves their keyboard focus alone.
+        property <PackPhase> focus-phase: root.pack.phase == PackPhase.planning ? PackPhase.idle : root.pack.phase;
         focus-on-click: false;
         focus-on-tab-navigation: false;
         changed asking => {
@@ -1265,7 +1267,7 @@ export component MainWindow inherits Window {
                 self.focus();
             }
         }
-        changed phase => {
+        changed focus-phase => {
             if !self.asking {
                 self.focus();
             }

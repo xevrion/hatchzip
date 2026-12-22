@@ -2468,7 +2468,7 @@ impl App {
     }
 
     fn pack_put_back(&self) {
-        if self.packing.running() || self.runner.running() {
+        if self.packing.seven.get() || self.packing.running() || self.runner.running() {
             return;
         }
         let (Some(folder), Some((archive, shown))) = (
@@ -3980,7 +3980,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_typed_without_zip_gets_it() {
+    fn a_typed_name_gets_the_chosen_archive_extension_once() {
+        assert_eq!(
+            archive_named(Path::new("/a/site"), "7z"),
+            Path::new("/a/site.7z")
+        );
+        assert_eq!(
+            archive_named(Path::new("/a/site.7Z"), "7z"),
+            Path::new("/a/site.7Z")
+        );
         assert_eq!(
             archive_named(Path::new("/a/site"), "zip"),
             Path::new("/a/site.zip")
