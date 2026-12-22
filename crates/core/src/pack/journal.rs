@@ -115,6 +115,9 @@ pub(super) struct Own {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FolderId {
     pub file: u64,
+    /// On Unix the device number, which a drive mounted again may have
+    /// changed. Good for as long as a program runs; a journal keeps a
+    /// [`SavedId`].
     pub volume: u64,
 }
 
@@ -127,6 +130,43 @@ impl FolderId {
         Ok(Self {
             file: id.file,
             volume: id.volume,
+        })
+    }
+
+    /// This id for a journal in the folder `near`.
+    pub(crate) fn saved(self, near: &Path) -> SavedId {
+        SavedId {
+            id: self,
+            beside: Self::of(near)
+                .ok()
+                .filter(|n| n.volume == self.volume)
+                .map(|n| n.file),
+        }
+    }
+}
+
+/// A [`FolderId`] in a journal, which may be read again after the drive was
+/// mounted again under another device number.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+pub(crate) struct SavedId {
+    #[serde(flatten)]
+    pub id: FolderId,
+    /// The file number of the folder the journal is in, if that is on the
+    /// same volume. When both folders are found on one volume again, each
+    /// with its own number, that volume is the same one under another
+    /// number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beside: Option<u64>,
+}
+
+impl SavedId {
+    /// Whether `path` names this folder now, with its journal in `near`.
+    pub fn is(&self, path: &Path, near: &Path) -> bool {
+        FolderId::of(path).is_ok_and(|now| {
+            now == self.id
+                || (now.file == self.id.file
+                    && self.beside.is_some()
+                    && now.saved(near).beside == self.beside)
         })
     }
 }
@@ -158,7 +198,7 @@ pub(super) struct Journal {
     /// Which folder that was when the pack began. A resume goes on only in
     /// the same one: a path can come to name another folder, through a
     /// link put where a parent was.
-    pub source_id: FolderId,
+    pub source_id: SavedId,
     /// The folder itself as it was before anything was removed from it,
     /// for a restore to give back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,7 +333,7 @@ impl Journal {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
-        (source, source_id): (&Path, FolderId),
+        (source, source_id): (&Path, SavedId),
         archive: &Path,
         method: Method,
         zip64: bool,
@@ -607,7 +647,13 @@ mod tests {
     fn journal() -> Journal {
         let mut j = Journal::new(
             new_id(),
-            (Path::new("/data/site"), FolderId { file: 1, volume: 1 }),
+            (
+                Path::new("/data/site"),
+                SavedId {
+                    id: FolderId { file: 1, volume: 1 },
+                    beside: None,
+                },
+            ),
             Path::new("/data/site.zip"),
             Method::Deflate(6),
             false,
@@ -645,6 +691,35 @@ mod tests {
         assert_eq!(back.id.len(), 32);
         assert_eq!(back.id, j.id);
         assert_ne!(new_id(), new_id());
+    }
+
+    #[test]
+    fn a_folder_is_known_on_another_volume_only_beside_the_same_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (near, elsewhere) = (tmp.path().join("near"), tmp.path().join("elsewhere"));
+        let (ours, other) = (near.join("ours"), near.join("other"));
+        for d in [&near, &elsewhere, &ours, &other] {
+            std::fs::create_dir(d).unwrap();
+        }
+        let id = FolderId::of(&ours).unwrap().saved(&near);
+        assert!(id.is(&ours, &near));
+        assert!(!id.is(&other, &near));
+        let moved = SavedId {
+            id: FolderId {
+                volume: id.id.volume ^ 1,
+                ..id.id
+            },
+            ..id
+        };
+        assert!(moved.is(&ours, &near));
+        assert!(!moved.is(&other, &near));
+        assert!(!moved.is(&ours, &elsewhere));
+        // Journals written before this hold no second folder.
+        let old = SavedId {
+            beside: None,
+            ..moved
+        };
+        assert!(!old.is(&ours, &near));
     }
 
     /// An encrypted pack's journal is version 3, which a build that can't

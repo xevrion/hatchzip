@@ -123,7 +123,13 @@ fn fail(e: &anyhow::Error) -> u8 {
         return EXIT_PASSWORD;
     }
     error(e);
-    if e.is::<PasswordNeeded>() {
+    if e.is::<convert::ZipPasswordNeeded>() {
+        eprintln!(
+            "Pass --encrypt-password-file with a file that holds it. HATCHZIP_PASSWORD and the \
+             other password options are for the archive, never for the ZIP."
+        );
+        EXIT_PASSWORD
+    } else if e.is::<PasswordNeeded>() {
         if !io::stdin().is_terminal() {
             eprintln!(
                 "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
@@ -147,6 +153,8 @@ fn resolve(secret: &mut Secret) -> Result<()> {
         // Given on the command line already.
     } else if let Some(file) = &secret.password_file {
         secret.password = Some(session::password_from_file(file)?);
+    } else if secret.for_zip {
+        // Standard input and the variable hold the archive's, if any.
     } else if secret.password_stdin {
         let mut line = String::new();
         io::stdin()
@@ -220,13 +228,17 @@ fn known_pack_password(
         check(&p)?;
         return Ok(p);
     }
+    let needed = || match secret.for_zip {
+        true => convert::ZipPasswordNeeded.into(),
+        false => PasswordNeeded.into(),
+    };
     if !can_prompt(&secret) {
-        return Err(PasswordNeeded.into());
+        return Err(needed());
     }
     eprintln!("This pack encrypts its files. Enter the password it began with.");
     for tries in 1..=3 {
         let Some(typed) = prompt_password() else {
-            return Err(PasswordNeeded.into());
+            return Err(needed());
         };
         let p = pack::Password::new(&typed)?;
         match check(&p) {
@@ -519,7 +531,7 @@ fn run(mut command: Command) -> Result<u8> {
                 wait_for_space,
                 parts,
                 writers: writers.unwrap_or_default(),
-                no_download_mark: false,
+                converting: None,
             };
             extract_all(target, opts)
         }
@@ -571,6 +583,7 @@ fn run(mut command: Command) -> Result<u8> {
                 typed: Default::default(),
                 saved_passwords,
                 saved: Default::default(),
+                for_zip: false,
                 name_encoding: None,
             };
             restore(&archive, output.as_deref(), secret)
@@ -606,6 +619,7 @@ fn run(mut command: Command) -> Result<u8> {
                 // typed or given each time.
                 saved_passwords: false,
                 saved: Default::default(),
+                for_zip: false,
                 name_encoding: None,
             };
             // A password given any way means to encrypt with it; one taken
@@ -673,6 +687,7 @@ fn run(mut command: Command) -> Result<u8> {
             no_encrypt,
             encrypt_password_file,
             mut secret,
+            no_checksum_file,
             check,
             yes,
             space,
@@ -689,14 +704,14 @@ fn run(mut command: Command) -> Result<u8> {
             convert::convert(convert::Args {
                 archive,
                 output,
-                method: if store {
-                    pack::Method::Store
-                } else {
-                    pack::Method::Deflate(level.unwrap_or(6))
+                method: match store {
+                    true => Some(pack::Method::Store),
+                    false => level.map(pack::Method::Deflate),
                 },
                 encrypt,
                 encrypt_password_file,
                 secret,
+                no_checksum_file,
                 check,
                 yes,
                 keep_free: space.keep_free,
@@ -2979,9 +2994,8 @@ struct Options {
     parts: Vec<PathBuf>,
     /// Threads that write the large files of a unit decoded on one.
     writers: Writers,
-    /// Give no file the archive's download mark: `convert` gives it to the
-    /// ZIP instead.
-    no_download_mark: bool,
+    /// The extraction is the first half of this conversion.
+    converting: Option<Arc<convert::Converting>>,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -3506,6 +3520,9 @@ fn extract(
             (job, journal)
         }
         State::Fresh(mut job, out) => {
+            if let Some(c) = &opts.converting {
+                c.planned.check(&job)?;
+            }
             in_place_possible(&job, opts.keep)?;
             if opts.implied_keep {
                 say!(
@@ -3714,7 +3731,8 @@ fn extract(
     let (t1, t2) = (ticker.clone(), ticker.clone());
     let mut job = job;
     job.set_writers(opts.writers);
-    if opts.no_download_mark {
+    if opts.converting.is_some() {
+        // The conversion gives it to the ZIP instead.
         job.without_download_mark();
     }
     let run = Run {
@@ -3803,7 +3821,10 @@ fn extract(
                 let partly = locate(archive)
                     .and_then(|(_, paths)| Journal::load(&paths))
                     .is_ok_and(|(journal, _)| journal.resume.is_some());
-                damaged_advice(archive, &output, keep, partly, solid);
+                match &opts.converting {
+                    Some(c) => convert::damaged_advice(archive, &c.zip, &output, partly),
+                    None => damaged_advice(archive, &output, keep, partly, solid),
+                }
             } else if !opts.several {
                 eprintln!("Progress is saved. Run the same command to resume.");
             }

@@ -4,26 +4,49 @@
 //! routes between them and checks up front what either would refuse.
 
 use anstream::{eprintln, print, println};
-use hatchzip_core::convert::{self as core, Journal, Phase, Places};
+use hatchzip_core::convert::{self as core, Journal, Phase, Places, Zip};
 
 use super::*;
 
 pub(crate) struct Args {
     pub archive: PathBuf,
     pub output: Option<PathBuf>,
-    pub method: pack::Method,
+    /// How to pack, if that was chosen.
+    pub method: Option<pack::Method>,
     /// Whether the ZIP is encrypted, if that was chosen.
     pub encrypt: Option<bool>,
     pub encrypt_password_file: Option<PathBuf>,
     /// The archive's password, resolved.
     pub secret: Secret,
+    pub no_checksum_file: bool,
     pub check: bool,
     pub yes: bool,
     pub keep_free: u64,
     pub restore: bool,
 }
 
-pub(crate) fn convert(args: Args) -> Result<u8> {
+/// The conversion an extraction is the first half of.
+pub(crate) struct Converting {
+    pub planned: core::Planned,
+    pub zip: PathBuf,
+}
+
+/// The ZIP's password is needed and cannot be asked for.
+#[derive(Debug)]
+pub(crate) struct ZipPasswordNeeded;
+
+impl std::fmt::Display for ZipPasswordNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(
+            "the ZIP is to be protected with a password, which cannot be asked for here. Nothing \
+             was modified",
+        )
+    }
+}
+
+impl std::error::Error for ZipPasswordNeeded {}
+
+pub(crate) fn convert(mut args: Args) -> Result<u8> {
     let (primary, _) = locate(&args.archive)?;
     let out = core::out_path(&primary, args.output.as_deref())?;
     let places = Places::new(&primary, &out);
@@ -34,6 +57,9 @@ pub(crate) fn convert(args: Args) -> Result<u8> {
     stop_on_ctrl_c()?;
     match journal {
         Some(journal) => {
+            same_choices(&journal, &args)?;
+            // Read as they were at first, given again or not.
+            args.secret.name_encoding = journal.planned.names.or(args.secret.name_encoding);
             if args.check {
                 say!(
                     "{} is being converted into {}. Run the command without --check to go on. \
@@ -47,6 +73,27 @@ pub(crate) fn convert(args: Args) -> Result<u8> {
         }
         None => start(&places, &args),
     }
+}
+
+/// Refuses a run that asks for another ZIP than the conversion it would go
+/// on with is making.
+fn same_choices(journal: &Journal, args: &Args) -> Result<()> {
+    let began = match (journal.method(), journal.encrypt, journal.planned.names) {
+        (method, ..) if args.method.is_some_and(|m| m != method) => match method {
+            pack::Method::Store => "with --store".to_string(),
+            pack::Method::Deflate(level) => format!("with --level {level}"),
+        },
+        (_, true, _) if args.encrypt == Some(false) => "with a password for the ZIP".into(),
+        (_, false, _) if args.encrypt == Some(true) => "without a password for the ZIP".into(),
+        (_, _, Some(names)) if args.secret.name_encoding.is_some_and(|n| n != names) => {
+            format!("reading the archive's names as {names}")
+        }
+        _ => return Ok(()),
+    };
+    bail!(
+        "this conversion began {began}, and it goes on as it began. Leave the option out to go \
+         on, or run the command with --restore to stop it and start again. Nothing was modified"
+    )
 }
 
 fn stop_on_ctrl_c() -> Result<()> {
@@ -94,7 +141,8 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
     core::check(places, &job, args.encrypt)?;
     let encrypt = args.encrypt.unwrap_or(false);
     let space = session::plan(&job, &places.work, false, args.keep_free, false)?;
-    let plan = core::plan(&job, &space, args.method, encrypt);
+    let method = args.method.unwrap_or(pack::Method::Deflate(6));
+    let plan = core::plan(&job, &space, method, encrypt);
     say!(
         "{BOLD}{}{BOLD:#}  {} {}, {} in {}",
         display_name(&job),
@@ -104,7 +152,7 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
         entries(job.item_count())
     );
     say!("  zip                          {}", shown_path(&places.out));
-    match args.method {
+    match method {
         pack::Method::Store => say!("  method                       stored"),
         pack::Method::Deflate(level) => {
             say!("  method                       deflate, level {level}")
@@ -158,9 +206,18 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
     } else {
         None
     };
-    let journal = core::begin(places, &job, args.method, encrypt)?;
+    let journal = core::begin(places, &job, method, encrypt)?;
+    let id = journal.id().to_owned();
     drop(job);
-    go_on(places, journal, args, zip_password)
+    let ended = go_on(places, journal, args, zip_password);
+    if !matches!(ended, Ok(0)) {
+        // Refused by a check only the extraction makes, such as a checksum
+        // file that does not match.
+        if let Err(e) = core::undo_start(places, &id) {
+            eprintln!("warning: {e:#}");
+        }
+    }
+    ended
 }
 
 fn fs_exists(path: &Path) -> bool {
@@ -194,20 +251,8 @@ fn new_zip_password(args: &Args) -> Result<String> {
     if let Some(file) = &args.encrypt_password_file {
         return session::password_from_file(file);
     }
-    let asked = Secret {
-        password: None,
-        password_file: None,
-        password_stdin: args.secret.password_stdin,
-        typed: Default::default(),
-        saved_passwords: false,
-        saved: Default::default(),
-        name_encoding: None,
-    };
-    if !can_prompt(&asked) {
-        bail!(
-            "--encrypt asks for the ZIP's password on a terminal. Pass --encrypt-password-file. \
-             Nothing was modified"
-        );
+    if !can_prompt(&zip_secret(args, None)) {
+        return Err(ZipPasswordNeeded.into());
     }
     eprintln!("Choose a password for the ZIP.");
     let first =
@@ -226,10 +271,12 @@ fn zip_secret(args: &Args, chosen: Option<String>) -> Secret {
     Secret {
         password: chosen,
         password_file: args.encrypt_password_file.clone(),
-        password_stdin: false,
+        // Then standard input was read for the archive's.
+        password_stdin: args.secret.password_stdin,
         typed: Default::default(),
         saved_passwords: false,
         saved: Default::default(),
+        for_zip: true,
         name_encoding: None,
     }
 }
@@ -240,9 +287,9 @@ fn pack_journal(places: &Places) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// The extraction `extract -o <work> --yes` runs, with no file given the
-/// archive's download mark.
-fn extract_options(args: &Args) -> Options {
+/// The extraction `extract -o <work> --yes` runs, as the first half of the
+/// conversion.
+fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
     Options {
         keep: false,
         implied_keep: false,
@@ -253,7 +300,7 @@ fn extract_options(args: &Args) -> Options {
         keep_both: false,
         verify_first: false,
         sha256: None,
-        no_checksum_file: false,
+        no_checksum_file: args.no_checksum_file,
         keep_free: args.keep_free,
         yes: true,
         several: false,
@@ -262,8 +309,53 @@ fn extract_options(args: &Args) -> Options {
         wait_for_space: None,
         parts: Vec::new(),
         writers: Writers::default(),
-        no_download_mark: true,
+        converting: Some(Arc::new(Converting {
+            planned: journal.planned.clone(),
+            zip: places.out.clone(),
+        })),
     }
+}
+
+/// What to do about a conversion whose extraction stopped at an entry that
+/// did not decode, in place of `extract`'s advice: convert goes past none,
+/// since its ZIP would lack part of the archive. `partly` says that part of
+/// the entry is released already, so the extraction cannot be undone.
+pub(crate) fn damaged_advice(archive: &Path, zip: &Path, work: &Path, partly: bool) {
+    let restore = format!(
+        "hatchzip convert {} -o {} --restore",
+        shown_path(archive),
+        shown_path(zip)
+    );
+    eprintln!(
+        "The data of this entry, or of one after it in the same solid block, did not decode. \
+         Progress is saved. Run the same command again: if it stops here again, the archive is \
+         damaged, and convert makes no ZIP that lacks part of it. These are the ways on."
+    );
+    eprintln!(
+        "  To get every other file, first run `hatchzip extract {} -o {} --skip-damaged`: what \
+         decodes of a damaged entry is saved as NAME.damaged, and its data is then removed from \
+         the archive like every other entry's. Then run `{restore}`, which puts the files in a \
+         folder named after the archive. `hatchzip pack` makes a ZIP of it.",
+        shown_path(archive),
+        shown_path(work)
+    );
+    if !partly {
+        eprintln!(
+            "  To stop instead, run `{restore}` now: the files extracted so far are put in a \
+             folder, and the entries not yet extracted, this one included, become a standard \
+             archive again."
+        );
+    }
+}
+
+/// The ZIP a run of `pack --finish` made of part of the files.
+fn only_part(places: &Places) -> anyhow::Error {
+    anyhow::anyhow!(
+        "the pack into {} was finished before every file was in it, so it is not the whole \
+         archive. Run the command with --restore to stop the conversion: that ZIP stays as it \
+         is, and the files not in it are put in a folder",
+        shown_path(&places.out)
+    )
 }
 
 /// Runs whichever half the journal is in, then the next, then finishes.
@@ -271,43 +363,73 @@ fn go_on(
     places: &Places,
     mut journal: Journal,
     args: &Args,
-    zip_password: Option<String>,
+    mut zip_password: Option<String>,
 ) -> Result<u8> {
+    match journal.zip(places) {
+        Zip::Part => return Err(only_part(places)),
+        Zip::Gone => bail!(
+            "the conversion finished {}, and the file it made is not there any more. Put it back \
+             and run the same command again, or run it with --restore to end the conversion \
+             without it. Nothing was modified",
+            shown_path(&places.out)
+        ),
+        // With nothing packed yet, any password will do; asked for now, as
+        // on the first run, and not once the extraction is over.
+        Zip::None
+            if journal.encrypt
+                && zip_password.is_none()
+                && args.encrypt_password_file.is_none()
+                && !fs_exists(&pack_journal(places)) =>
+        {
+            eprintln!("The ZIP's password was not stored, so it has to be given again.");
+            zip_password = Some(new_zip_password(args)?);
+        }
+        Zip::None | Zip::Whole => {}
+    }
     if journal.phase == Phase::Extracting {
         let (_, paths) = locate(&places.archive)?;
         // The extraction writes into the work folder only while it is the
         // one this conversion made.
-        journal.check_work(places)?;
-        if fs_exists(&places.archive) || paths.exists() {
+        journal.ready_work(places)?;
+        let archive_there = fs_exists(&places.archive);
+        if paths.exists() || (archive_there && !journal.all_extracted(places)) {
             match extract_waiting(
                 &places.archive,
                 Some(places.work.clone()),
                 args.secret.clone(),
-                &extract_options(args),
+                &extract_options(places, &journal, args),
             )? {
                 Ended::Extracted { .. } => {}
-                Ended::Stopped { code, .. } | Ended::Full { code, .. } => {
-                    if code != EXIT_PAUSED {
+                Ended::Stopped { code, saved } => {
+                    if code != EXIT_PAUSED && saved {
                         eprintln!(
                             "The conversion stopped while extracting. Run the same command to go on."
                         );
                     }
                     return Ok(code);
                 }
+                // Only `extract` itself gives this.
+                Ended::Full { code, .. } => return Ok(code),
             }
         } else {
             // The extraction removed its archive and its journal, and
             // stopped before this journal said so.
             journal.check_extracted(places)?;
+            if archive_there {
+                say!(
+                    "Every entry is extracted already, so {}, put back since, is left as it is.",
+                    shown_path(&places.archive)
+                );
+            }
         }
         journal.set_packing(places)?;
     }
     let mut code = 0;
-    if !journal.packed(places) {
+    if journal.zip(places) == Zip::None {
         if !fs_exists(&pack_journal(places)) {
             // A pack that starts afresh removes every file in the folder it
             // is given, so it is given only this conversion's own.
-            journal.start_pack(places)?;
+            journal.check_unpacked(places)?;
         }
         let opts = pack::remove::Options {
             method: journal.method(),
@@ -331,11 +453,24 @@ fn go_on(
             true,
             zip_secret(args, zip_password),
         )?;
-        if !journal.packed(places) {
-            if code != EXIT_PAUSED {
-                eprintln!("The conversion stopped while packing. Run the same command to go on.");
+        // The pack notes in the journal what it finished.
+        journal = Journal::load(places)?.with_context(|| {
+            format!(
+                "{} is gone, so another run ended this conversion",
+                shown_path(&places.journal)
+            )
+        })?;
+        match journal.zip(places) {
+            Zip::Whole => {}
+            Zip::Part => return Err(only_part(places)),
+            Zip::None | Zip::Gone => {
+                if code != EXIT_PAUSED {
+                    eprintln!(
+                        "The conversion stopped while packing. Run the same command to go on."
+                    );
+                }
+                return Ok(if code == 0 { EXIT_FAILURE } else { code });
             }
-            return Ok(code);
         }
     }
     if let Some(warning) = journal.finish(places)? {
@@ -369,10 +504,14 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
             shown_path(&places.out)
         );
     };
+    let working = fs_exists(&places.work);
+    let mut damaged = false;
     match journal.phase {
+        // Killed before there was a work folder to extract into.
+        Phase::Extracting if !journal.made_work() => {}
         Phase::Extracting => {
             let (_, paths) = locate(&places.archive)?;
-            if fs_exists(&places.work) {
+            if working {
                 journal.check_work(places)?;
             }
             if paths.exists() {
@@ -392,7 +531,7 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
                         &places.archive,
                         Some(places.work.clone()),
                         args.secret.clone(),
-                        &extract_options(args),
+                        &extract_options(places, &journal, args),
                     )? {
                         Ended::Extracted { .. } => 0,
                         Ended::Stopped { code, .. } | Ended::Full { code, .. } => code,
@@ -401,54 +540,81 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
                 if code != 0 {
                     return Ok(code);
                 }
-            } else if !fs_exists(&places.archive) {
-                journal.check_extracted(places)?;
-            }
-        }
-        Phase::Packing => {
-            if fs_exists(&pack_journal(places)) {
-                let code = pack_restore(&places.out, None, args.keep_free, zip_secret(args, None))?;
-                if code != 0 {
-                    return Ok(code);
+            } else if working && !fs_exists(&places.archive) {
+                damaged = journal.went_past_damage(places);
+                if !damaged {
+                    journal.check_extracted(places)?;
                 }
-            } else if journal.packed(places) && !fs_exists(&places.work) {
-                bail!(
-                    "the conversion is complete: {} holds every file. Run the command without \
-                     --restore to finish it. Nothing was modified",
-                    shown_path(&places.out)
-                );
-            } else if fs_exists(&places.work) {
-                journal.check_work(places)?;
             }
         }
+        Phase::Packing if fs_exists(&pack_journal(places)) => {
+            let code = pack_restore(&places.out, None, args.keep_free, zip_secret(args, None))?;
+            if code != 0 {
+                return Ok(code);
+            }
+            // The pack may have made the work folder again, and noted it.
+            journal = Journal::load(places)?.context("another run ended this conversion")?;
+        }
+        Phase::Packing if working => journal.check_work(places)?,
+        Phase::Packing if journal.zip(places) == Zip::Whole => bail!(
+            "the conversion is complete: {} holds every file. Run the command without --restore \
+             to finish it. Nothing was modified",
+            shown_path(&places.out)
+        ),
+        Phase::Packing => {}
     }
-    let to = journal.give_back(places)?;
-    // Anything at the ZIP's name before the pack started is not the pack's.
-    let zip_holds_some = journal.pack_started && places.out.is_file();
-    let archive_holds_some = fs_exists(&places.archive);
-    core::discard(places)?;
-    match (&to, archive_holds_some || zip_holds_some) {
-        (Some(to), true) => say!(
+    let missing: Vec<String> = journal.missing(places, false).map(shown_path).collect();
+    let zip = journal.zip(places);
+    let (to, warning) = journal.give_back(places)?;
+    journal.discard(places)?;
+    if let Some(warning) = warning {
+        eprintln!("warning: {warning}");
+    }
+    let archive_there = fs_exists(&places.archive);
+    let rest_in_archive =
+        archive_there && journal.phase == Phase::Extracting && !missing.is_empty();
+    let rest_in_zip = matches!(zip, Zip::Part | Zip::Whole);
+    match &to {
+        Some(to) if rest_in_archive || rest_in_zip => say!(
             "{GOOD}Conversion stopped.{GOOD:#} The files taken out so far are in {}.",
             shown_path(to)
         ),
-        (Some(to), false) => say!(
+        Some(to) => say!(
             "{GOOD}Conversion stopped.{GOOD:#} The files are in {}.",
             shown_path(to)
         ),
-        (None, true) => say!("{GOOD}Conversion stopped.{GOOD:#}"),
-        (None, false) => {
-            say!("{GOOD}Conversion stopped.{GOOD:#} There was no work folder to give back.")
-        }
+        None => say!("{GOOD}Conversion stopped.{GOOD:#} There were no extracted files to keep."),
     }
-    if archive_holds_some {
+    if rest_in_archive {
         say!(
             "{} holds the entries not extracted yet.",
             shown_path(&places.archive)
         );
+    } else if archive_there {
+        say!(
+            "{} was left as it is: it was put there after every entry was extracted.",
+            shown_path(&places.archive)
+        );
     }
-    if zip_holds_some {
+    if rest_in_zip {
         say!("{} holds the files packed so far.", shown_path(&places.out));
+    } else if fs_exists(&places.out) {
+        say!(
+            "{} was left as it is: this conversion did not make it.",
+            shown_path(&places.out)
+        );
+    }
+    if damaged && !missing.is_empty() {
+        eprintln!(
+            "{ERROR}Not among them:{ERROR:#} {}, which could not be extracted whole:",
+            entries(missing.len())
+        );
+        for name in missing.iter().take(10) {
+            eprintln!("  {name}");
+        }
+        if missing.len() > 10 {
+            eprintln!("  and {} more", missing.len() - 10);
+        }
     }
     Ok(0)
 }

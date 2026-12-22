@@ -808,6 +808,9 @@ pub enum Command {
             For an encrypted archive, the password is taken as extract takes it. Choose \
             whether the ZIP gets a password too: --encrypt asks for a new one (twice, or \
             from --encrypt-password-file), and --no-encrypt makes a ZIP anyone can open. \
+            The ZIP's password is never taken from HATCHZIP_PASSWORD or the archive's \
+            password options, and it is not stored, so a conversion that is run again asks \
+            for it. \
             The extracted files are not encrypted while they wait in the work folder."
     )]
     Convert {
@@ -838,6 +841,10 @@ pub enum Command {
         encrypt_password_file: Option<PathBuf>,
         #[command(flatten)]
         secret: Secret,
+        /// Do not check the archive against a checksum file next to it,
+        /// such as archive.sha256
+        #[arg(long)]
+        no_checksum_file: bool,
         /// Show what would be converted and the space required, without
         /// changing anything
         #[arg(long)]
@@ -847,10 +854,12 @@ pub enum Command {
         yes: bool,
         #[command(flatten)]
         space: Space,
-        /// Stop a conversion for good and get its files back
+        /// Stop a conversion for good and get its files back. If its ZIP is
+        /// encrypted, this may ask for the ZIP's password, which
+        /// --encrypt-password-file gives too
         #[arg(
             long,
-            conflicts_with_all = ["check", "level", "store", "encrypt", "no_encrypt", "encrypt_password_file"]
+            conflicts_with_all = ["check", "level", "store", "encrypt", "no_encrypt"]
         )]
         restore: bool,
     },
@@ -981,6 +990,10 @@ pub struct Secret {
     /// --saved-passwords is given.
     #[arg(skip)]
     pub saved: Rc<Vec<String>>,
+    /// This is the password of the ZIP `convert` makes. The environment and
+    /// standard input give the archive's, so it is never read from them.
+    #[arg(skip)]
+    pub for_zip: bool,
     /// How to read ZIP entry names that are not marked as UTF-8: cp437,
     /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251 or utf-8.
     /// Detected from the names when omitted. An interrupted extraction

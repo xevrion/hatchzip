@@ -49,7 +49,7 @@ use crate::archive::Kind as ArchiveKind;
 use crate::archive::{PasswordNeeded, WrongPassword};
 use crate::engine::{crash_point, human};
 use crate::platform::Identity;
-use crate::{chosen, fsutil, platform};
+use crate::{chosen, convert, fsutil, platform};
 
 /// Added to the archive's name while it is packed.
 pub const WORK_SUFFIX: &str = ".hatchzip-packing";
@@ -500,7 +500,7 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
         available: fsutil::available_space(places.folder())?,
         source,
         // The folder is gone, so there is nothing to tell it by.
-        source_id: journal.source_id,
+        source_id: journal.source_id.id,
         archive,
         work: places.work,
         journal: places.journal,
@@ -551,9 +551,9 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         );
     }
     super::check_source(&source, &meta)?;
-    let source_id = FolderId::of(&source)?;
     let archive = super::archive_place(archive, &source, "zip")?;
     let places = Places::of(&source, &archive);
+    let source_id = FolderId::of(&source)?;
     let resume = open_journal(&places)?;
     match &resume {
         Some(journal) => {
@@ -566,7 +566,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                     platform::shown_path(&archive)
                 );
             }
-            if journal.source_id != source_id {
+            if !journal.source_id.is(&source, places.folder()) {
                 bail!(
                     "{} is not the folder this pack was taking files from: a folder of the same \
                      name, or a link on the way to it, was put there since. Put the original \
@@ -2196,6 +2196,9 @@ fn complete(
         .collect();
     let others_count = others.len() as u64;
     others.truncate(100);
+    let names = journal.entries.iter().map(|e| e.name.as_str());
+    convert::note_packed(&places.archive, &places.source, names)?;
+    crash_point("pack-before-forget");
     forget(places)?;
     Ok(Report {
         archive: places.archive.clone(),
@@ -2359,7 +2362,7 @@ pub fn run(
             crash_point("pack-after-record");
             let journal = Journal::new(
                 id,
-                (&places.source, plan.source_id),
+                (&places.source, plan.source_id.saved(places.folder())),
                 &places.archive,
                 plan.method,
                 plan.zip64,
@@ -2422,6 +2425,20 @@ pub fn run(
             run.settle_committed()?;
         }
         run.batches(&plan.todo, progress)?;
+        // A pack may end without a file and say so, with the folder there
+        // to hold it. A conversion's ZIP has to be the whole archive.
+        if let Some((name, why)) = run.left.first()
+            && convert::is_packing(&places.archive, &places.source)
+        {
+            bail!(
+                "{} could not be packed, and the ZIP is not finished without {}: {name}: {why}",
+                match run.left.len() {
+                    1 => "1 file".into(),
+                    n => format!("{n} files"),
+                },
+                if run.left.len() == 1 { "it" } else { "them" },
+            );
+        }
         run.finish_archive("pack")
     })();
     if let Err(e) = packed {
@@ -2577,12 +2594,10 @@ pub fn packs_from(archive: &Path, source: &Path) -> bool {
     let (Ok(canonical), Ok(places)) = (fs::canonicalize(source), named(archive)) else {
         return false;
     };
-    let Ok(id) = FolderId::of(&canonical) else {
-        return false;
-    };
     present(&places.journal).unwrap_or(false)
-        && Journal::load(&places.journal)
-            .is_ok_and(|j| fsutil::same_path(&j.source, &canonical) && j.source_id == id)
+        && Journal::load(&places.journal).is_ok_and(|j| {
+            fsutil::same_path(&j.source, &canonical) && j.source_id.is(&canonical, places.folder())
+        })
 }
 
 /// Refuses a restore of a pack that encrypts without its password, or with
@@ -2668,7 +2683,7 @@ pub struct Finished {
 /// unfinished batch from files the journal does not record.
 pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<Finished> {
     let mut places = named(archive)?;
-    let Some((mut journal, _)) = load_journal(&places)? else {
+    let Some((mut journal, recorded)) = load_journal(&places)? else {
         bail!(
             "{} is not being packed with --remove-sources (there is no {}), so there is nothing \
              to finish",
@@ -2712,6 +2727,10 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
         .context("the journal holds no final length")?;
     name_archive(&places, size)?;
     crash_point("pack-finish-named");
+    if recorded {
+        let names = journal.entries.iter().map(|e| e.name.as_str());
+        convert::note_packed(&places.archive, &journal.source, names)?;
+    }
     forget(&places)?;
     Ok(Finished {
         archive: places.archive,
@@ -2862,6 +2881,7 @@ pub fn restore(
         }
     }
     forget(&places)?;
+    crash_point("pack-restore-forgotten");
     Ok(RestoreOutcome::Finished(Restored {
         source: places.source,
         entries,
@@ -2915,6 +2935,9 @@ fn put_back(
     if journal.entries.is_empty() && !journal.done {
         discard_empty(places, &journal)?;
         return Ok((journal, Back::Empty));
+    }
+    if recorded {
+        convert::before_restore(&places.archive, &places.source)?;
     }
     if !journal.done {
         // With a record, the sources that are byte for byte in the archive
@@ -3108,7 +3131,7 @@ mod tests {
         };
         let journal = Journal::new(
             "id".into(),
-            (&source, FolderId::of(&source).unwrap()),
+            (&source, FolderId::of(&source).unwrap().saved(tmp.path())),
             &archive,
             crate::pack::Method::Store,
             true,

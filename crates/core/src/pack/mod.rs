@@ -33,7 +33,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 
 pub use aes::Password;
-pub(crate) use journal::new_id;
+pub(crate) use journal::{SavedId, new_id};
 use writer::{Meta, Writer};
 pub use writer::{Method, Stopped};
 

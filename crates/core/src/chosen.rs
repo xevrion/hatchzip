@@ -382,19 +382,20 @@ struct ConvertRecord {
     id: String,
 }
 
-fn convert_file(out: &Path) -> Option<PathBuf> {
-    Some(
-        dir()?
-            .join("converts")
-            .join(format!("{:08x}.json", hash(out))),
-    )
+/// One file per conversion, named after its id, so that none is ever
+/// written over another's. The id may come from a journal someone else
+/// wrote, so only one of the form [`crate::pack::new_id`] makes is a name.
+fn convert_file(id: &str) -> Option<PathBuf> {
+    let made_here = id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    made_here.then_some(())?;
+    Some(dir()?.join("converts").join(format!("{id}.json")))
 }
 
 /// Notes that the person started converting `archive` into `out`. A resume
 /// packs the work folder and removes its files, so one that can't be noted
 /// is not started. On disk when this returns.
 pub(crate) fn remember_convert(archive: &Path, out: &Path, id: &str) -> Result<()> {
-    let file = convert_file(out).ok_or_else(|| {
+    let file = convert_file(id).ok_or_else(|| {
         anyhow!(
             "HatchZip cannot find your profile folder to record this conversion in, which it \
              needs to resume it. Nothing was modified"
@@ -423,7 +424,7 @@ pub(crate) fn remember_convert(archive: &Path, out: &Path, id: &str) -> Result<(
 /// Whether this computer recorded starting the conversion of `archive`
 /// into `out` whose journal holds `id`.
 pub(crate) fn converting(archive: &Path, out: &Path, id: &str) -> bool {
-    convert_file(out)
+    convert_file(id)
         .and_then(|f| fs::read(f).ok())
         .and_then(|b| serde_json::from_slice::<ConvertRecord>(&b).ok())
         .is_some_and(|r| {
@@ -431,13 +432,8 @@ pub(crate) fn converting(archive: &Path, out: &Path, id: &str) -> bool {
         })
 }
 
-pub(crate) fn forget_convert(out: &Path) {
-    if let Some(file) = convert_file(out)
-        && fs::read(&file)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<ConvertRecord>(&b).ok())
-            .is_some_and(|r| fsutil::same_path(&r.out, out))
-    {
+pub(crate) fn forget_convert(id: &str) {
+    if let Some(file) = convert_file(id) {
         let _ = fs::remove_file(file);
     }
 }
