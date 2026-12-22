@@ -10,10 +10,11 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{Duration, UNIX_EPOCH};
 
 use common::*;
 use tempfile::TempDir;
-use zip::write::{SimpleFileOptions, ZipWriter};
+use zip::write::{FullFileOptions, SimpleFileOptions, ZipWriter};
 use zip::{AesMode, CompressionMethod, ZipArchive};
 
 /// The status of a salvage that lost entries or ended before the index.
@@ -864,6 +865,53 @@ fn links_and_modes_come_from_the_index_where_it_is_there() {
     assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
     assert!(fs::symlink_metadata(out.join("link")).unwrap().is_file());
     assert_eq!(fs::read(out.join("link")).unwrap(), b"sub/t.txt");
+}
+
+/// 7-Zip writes the time in UTC only in the index, and `pack` writes a time
+/// the extended timestamp cannot hold in the local header too. The DOS time
+/// beside it is here another one, as in a ZIP from another time zone.
+#[test]
+fn the_windows_time_is_used_wherever_it_is() {
+    // 100 ns steps since 1601.
+    let ticks = |secs: i64| ((secs + 11_644_473_600) * 10_000_000 + 1_234_567) as u64;
+    let time = |secs: i64| match u64::try_from(secs) {
+        Ok(s) => UNIX_EPOCH + Duration::new(s, 123_456_700),
+        Err(_) => {
+            UNIX_EPOCH - Duration::from_secs(secs.unsigned_abs())
+                + Duration::from_nanos(123_456_700)
+        }
+    };
+    let files = [
+        ("index.txt", 1_700_000_000, true),
+        ("both.txt", -152_391_233, false),
+    ];
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, secs, index_only) in files {
+        let mut field = vec![0; 4];
+        field.extend([1, 0, 24, 0]);
+        field.extend(ticks(secs).to_le_bytes());
+        field.extend([0; 16]);
+        let mut opts = FullFileOptions::default().compression_method(STORED);
+        opts.add_extra_field(0x000a, field, index_only).unwrap();
+        w.start_file(name, opts).unwrap();
+        w.write_all(name.as_bytes()).unwrap();
+    }
+    let full = w.finish().unwrap().into_inner();
+    let modified = |p: PathBuf| fs::metadata(p).unwrap().modified().unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let (o, out) = run(tmp.path(), "whole.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for (name, secs, _) in files {
+        assert_eq!(modified(out.join(name)), time(secs), "{name}");
+    }
+
+    // Without the index only the local header's is left.
+    let (_, cd) = layout(&full);
+    let (o, out) = run(tmp.path(), "cut.zip", &full[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(modified(out.join("both.txt")), time(-152_391_233));
+    assert_ne!(modified(out.join("index.txt")), time(1_700_000_000));
 }
 
 /// On Windows the target is written as text. A failed flush must leave
