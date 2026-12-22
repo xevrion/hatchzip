@@ -1966,6 +1966,50 @@ const PW: &str = "secret";
 /// encrypted too.
 const HP_SETS: [&str; 3] = ["rar5-hp", "rar5-hp-set", "rar4-hp-set"];
 
+/// `cleanup` compares a RAR in one pass from its front, a solid one too, and
+/// finds one changed byte.
+#[test]
+fn cleanup_compares_sets_made_by_rar() {
+    for (set, files, password) in [
+        ("rar5", sample(), None),
+        ("rar4", sample(), None),
+        ("rar5-solid", small(), None),
+        ("rar4-solid", small(), None),
+        ("rar5-hp-set", small(), Some(PW)),
+        ("rar4-pw", small(), Some(PW)),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        copy_set(set, tmp.path());
+        for e in fs::read_dir(tmp.path()).unwrap() {
+            set_mtime(&e.unwrap().path(), 1_700_000_000);
+        }
+        let out = tmp.path().join("set");
+        fs::create_dir_all(out.join(EMPTY_DIR)).unwrap();
+        for (name, data) in &files {
+            let p = out.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        }
+        let look = || {
+            let mut args = vec!["cleanup", tmp.path().to_str().unwrap(), "--json"];
+            args.extend(password.iter().flat_map(|p| ["--password", *p]));
+            let run = hatchzip(&args, &[]);
+            assert_ok(&run);
+            let v: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            assert_eq!(v["archives"].as_array().unwrap().len(), 1, "{set}: {v}");
+            v["archives"][0].clone()
+        };
+        let v = look();
+        assert_eq!(v["status"], "identical", "{set}: {v}");
+        let mut changed = files["game/d.pak"].clone();
+        changed[3_000] ^= 1;
+        fs::write(out.join("game/d.pak"), changed).unwrap();
+        let v = look();
+        assert_eq!(v["status"], "different", "{set}: {v}");
+        assert_eq!(v["entries_different"], 1, "{set}: {v}");
+    }
+}
+
 #[test]
 fn password_protected_sets_extract_with_the_password() {
     for set in ["rar5-pw", "rar4-pw"].into_iter().chain(HP_SETS) {
