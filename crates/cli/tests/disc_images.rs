@@ -1776,6 +1776,15 @@ fn a_udf_partition_around_the_anchor_is_refused_in_place() {
 
 #[test]
 fn a_file_only_in_joliet_is_refused_in_place() {
+    check_unlisted_joliet_file(false);
+}
+
+#[test]
+fn a_file_only_in_a_second_joliet_tree_is_refused_in_place() {
+    check_unlisted_joliet_file(true);
+}
+
+fn check_unlisted_joliet_file(second: bool) {
     let sec = 2048usize;
     let mut bytes = vec![0u8; 26 * sec];
     let desc = |kind: u8, root: u32, joliet: bool| {
@@ -1798,6 +1807,14 @@ fn a_file_only_in_joliet_is_refused_in_place() {
     put(&mut bytes, 16 * sec, &desc(1, 20, false));
     put(&mut bytes, 17 * sec, &desc(2, 21, true));
     put(&mut bytes, 18 * sec, &desc(255, 0, false));
+    if second {
+        // Put a Joliet tree with no files before the one with the extra file.
+        bytes.copy_within(17 * sec..19 * sec, 18 * sec);
+        put(&mut bytes, 17 * sec, &desc(2, 22, true));
+        let mut empty = record(22, sec, 2, &[0], &[]);
+        empty.extend(record(22, sec, 2, &[1], &[]));
+        put(&mut bytes, 22 * sec, &empty);
+    }
 
     let dot_su = [b'S', b'P', 7, 1, 0xBE, 0xEF, 0];
     let mut nm = vec![b'N', b'M', 10, 1, 0];
@@ -1835,6 +1852,7 @@ fn a_file_only_in_joliet_is_refused_in_place() {
         &[],
     ));
     assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"shared");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
 
