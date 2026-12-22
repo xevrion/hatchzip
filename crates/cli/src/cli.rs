@@ -89,6 +89,8 @@ Examples:
                                        Read names not marked as UTF-8 as Shift-JIS
   hatchzip test game.7z                Verify every entry without writing files
   hatchzip restore game.zip            Restore a partially extracted archive
+  hatchzip cleanup Downloads           List the archives that are already extracted, each
+                                       compared byte for byte with its files
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
   hatchzip pack old-site --remove-sources --check
                                        Show what packing in place would do and need
@@ -127,7 +129,7 @@ Exit status:
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
        which are listed and were not extracted whole; with --salvage, entries were lost
        or the archive ends before its index
-  130  paused with Ctrl+C; run the same command to resume
+  130  paused with Ctrl+C; run the same command to resume (cleanup starts over)
 With several archives, the status is that of the first archive that did not succeed.
 
 Encrypted archives (ZIP with ZipCrypto or AES, 7z with AES): HatchZip prompts for \
@@ -174,6 +176,13 @@ Examples:
   hatchzip test a.zip b.7z c.tar.gz    Verify several archives, one after another
   hatchzip test secret.zip --password-file pw.txt
                                        Take the password from the first line of pw.txt";
+
+const CLEANUP_EXAMPLES: &str = "\
+Examples:
+  hatchzip cleanup                     Check the archives in the current folder
+  hatchzip cleanup Downloads --into Games
+                                       Also look for their contents in Games
+  hatchzip cleanup game.zip --json     Check one archive and print the result as JSON";
 
 const PASSWORDS_EXAMPLES: &str = "\
 Examples:
@@ -533,6 +542,69 @@ pub enum Command {
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
+    },
+    /// Find archives that are already extracted, by comparing every byte
+    #[command(
+        after_long_help = CLEANUP_EXAMPLES,
+        long_about = "Find archives that are already extracted, by comparing every byte.\n\n\
+            For every archive in the folder, whatever program extracted it, HatchZip looks \
+            for its contents and compares each entry, decoded from the archive, byte for byte \
+            with the file on disk. An archive is listed as identical only when every entry \
+            passed. Nothing is modified and nothing is removed.\n\n\
+            In a folder, the archives directly inside it are checked, not those in folders \
+            below. They are told by name, as extract --nested does, so a .jar, a .docx or a \
+            bare .gz is left alone; an archive given by its path is always checked. The \
+            contents are looked for in the folder extract would use (game for game.zip), then \
+            in the archive's own folder, then in each --into folder and the folder named after \
+            the archive inside it. When a file is missing or has another size, the archive is \
+            reported as different without being decoded.\n\n\
+            Files besides the archive's own do not matter. A file changed since it was \
+            extracted makes the archive different: the archive may be the only original copy. \
+            Not compared, and gone with the archive if it is removed: times, permissions, \
+            owners, access control lists and comments.\n\n\
+            Archives made on a Mac can hold ._ files, which carry extended attributes and \
+            resource forks. Apple's extractors turn them back into attributes, so they are not \
+            on disk as files. An archive identical but for those is listed on its own: what \
+            they hold was not compared.\n\n\
+            Skipped with a reason: an archive or files that are only in the cloud (reading them \
+            would download them), an archive changed within the last minute or with a partial \
+            download next to it, one HatchZip is extracting, a link, one with another hard \
+            link, an encrypted one no password given opens, a damaged one, one that holds data \
+            besides the files it lists, a tar with extended attributes in its headers, and \
+            anything that changes while it is compared. An .iso and an .rpm are always skipped: \
+            HatchZip can't tell what all of their bytes are.\n\n\
+            When one archive is among the files another was compared with, only the larger one \
+            counts as space to free: the other one is then the copy that stays.\n\n\
+            A comparison decodes the whole archive and reads every extracted file, and a \
+            compressed tar is decoded once more to list it. Ctrl+C stops at once. The exit \
+            status is 0 whatever was found, 1 when a path cannot be read and 130 when stopped.",
+        // The shared texts speak of a prompt, which cleanup has none of.
+        mut_arg("password", |a| a.help(
+            "Password to try on every encrypted archive, which is skipped when none given \
+             opens it. Visible to other programs, unlike --password-file. The \
+             HATCHZIP_PASSWORD environment variable is read when no password option is given"
+        )),
+        mut_arg("password_stdin", |a| a.help(
+            "Read the password from the first line of standard input"
+        )),
+        mut_arg("saved_passwords", |a| a.help(
+            "Also try the passwords saved with `hatchzip passwords add`"
+        ))
+    )]
+    Cleanup {
+        /// Folders to look in, and archives to check. The current folder if
+        /// none is given
+        #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+        paths: Vec<PathBuf>,
+        /// Also look for the contents in this folder. Can be given several
+        /// times
+        #[arg(long, value_name = "FOLDER", value_hint = ValueHint::DirPath)]
+        into: Vec<PathBuf>,
+        #[command(flatten)]
+        secret: Secret,
+        /// Print the result as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Restore a partially extracted archive to a standard archive
     #[command(

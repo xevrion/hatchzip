@@ -1966,6 +1966,50 @@ const PW: &str = "secret";
 /// encrypted too.
 const HP_SETS: [&str; 3] = ["rar5-hp", "rar5-hp-set", "rar4-hp-set"];
 
+/// `cleanup` compares a RAR in one pass from its front, a solid one too, and
+/// finds one changed byte.
+#[test]
+fn cleanup_compares_sets_made_by_rar() {
+    for (set, files, password) in [
+        ("rar5", sample(), None),
+        ("rar4", sample(), None),
+        ("rar5-solid", small(), None),
+        ("rar4-solid", small(), None),
+        ("rar5-hp-set", small(), Some(PW)),
+        ("rar4-pw", small(), Some(PW)),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        copy_set(set, tmp.path());
+        for e in fs::read_dir(tmp.path()).unwrap() {
+            set_mtime(&e.unwrap().path(), 1_700_000_000);
+        }
+        let out = tmp.path().join("set");
+        fs::create_dir_all(out.join(EMPTY_DIR)).unwrap();
+        for (name, data) in &files {
+            let p = out.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        }
+        let look = || {
+            let mut args = vec!["cleanup", tmp.path().to_str().unwrap(), "--json"];
+            args.extend(password.iter().flat_map(|p| ["--password", *p]));
+            let run = hatchzip(&args, &[]);
+            assert_ok(&run);
+            let v: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+            assert_eq!(v["archives"].as_array().unwrap().len(), 1, "{set}: {v}");
+            v["archives"][0].clone()
+        };
+        let v = look();
+        assert_eq!(v["status"], "identical", "{set}: {v}");
+        let mut changed = files["game/d.pak"].clone();
+        changed[3_000] ^= 1;
+        fs::write(out.join("game/d.pak"), changed).unwrap();
+        let v = look();
+        assert_eq!(v["status"], "different", "{set}: {v}");
+        assert_eq!(v["entries_different"], 1, "{set}: {v}");
+    }
+}
+
 #[test]
 fn password_protected_sets_extract_with_the_password() {
     for set in ["rar5-pw", "rar4-pw"].into_iter().chain(HP_SETS) {
@@ -3787,4 +3831,115 @@ fn one_file_across_volumes_among_others_is_one_file_in_the_archive() {
         "{said}"
     );
     assert!(!said.contains("This archive is one"), "{said}");
+}
+
+/// A RAR 5 service header, which RAR keeps comments, recovery data and NTFS
+/// streams in, with its data.
+fn service5(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for v in [3, 2, data.len() as u64, 0, data.len() as u64, 0, 0, 1] {
+        vint(v, &mut b);
+    }
+    vint(name.len() as u64, &mut b);
+    b.extend(name.as_bytes());
+    [block5(&b), data.to_vec()].concat()
+}
+
+/// The target of a RAR 5 link is in its header, so data under it is no
+/// file's, whatever size the header gives.
+#[cfg(unix)]
+#[test]
+fn cleanup_does_not_vouch_for_data_under_a_rar_link() {
+    let hidden = noise(3_000, 4);
+    let look = |kind: u64, size: u64, data: &[u8]| {
+        let tmp = TempDir::new().unwrap();
+        let text = entry("a.txt", b"text".to_vec());
+        let archive = write_rar(tmp.path(), Version::Five, &[text], None, Naming::Old);
+        let mut record = Vec::new();
+        for v in [5, kind, 0, 5] {
+            vint(v, &mut record);
+        }
+        record.extend(b"a.txt");
+        let mut b = Vec::new();
+        // A file header with an extra area and data, then no flags.
+        for v in [2, 3, record.len() as u64 + 1, data.len() as u64, 0, size] {
+            vint(v, &mut b);
+        }
+        let (attributes, host) = if kind == 1 { (0o120_777, 1) } else { (0x20, 0) };
+        for v in [attributes, 0, host, 1] {
+            vint(v, &mut b);
+        }
+        b.push(b'l');
+        vint(record.len() as u64, &mut b);
+        b.extend(record);
+        let link = [block5(&b), data.to_vec()].concat();
+        let mut bytes = fs::read(&archive).unwrap();
+        let end = bytes.len() - 8;
+        bytes.splice(end..end, link);
+        fs::write(&archive, bytes).unwrap();
+        set_mtime(&archive, 1_700_000_000);
+        fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+        std::os::unix::fs::symlink("a.txt", tmp.path().join("l")).unwrap();
+        cleanup_verdict(tmp.path())
+    };
+    let mut cases = Vec::new();
+    for (kind, name) in [(1, "Unix link"), (2, "Windows link")] {
+        cases.push((format!("{name}, no data"), look(kind, 0, b""), "identical"));
+        for size in [0, 3_000] {
+            let what = format!("{name}, 3,000 bytes, size field {size}");
+            cases.push((what, look(kind, size, &hidden), "unlisted"));
+        }
+    }
+    // Not opened at all.
+    for (kind, name) in [(3, "junction"), (4, "hard link"), (5, "file copy")] {
+        for size in [0, 3_000] {
+            let what = format!("{name}, 3,000 bytes, size field {size}");
+            cases.push((what, look(kind, size, &hidden), "unreadable"));
+        }
+    }
+    assert_verdicts(&cases);
+}
+
+/// What a RAR holds besides its files is told apart by what it is: a
+/// recovery record adds nothing, an NTFS stream or data after the end does.
+#[test]
+fn cleanup_does_not_vouch_for_what_a_rar_holds_besides_its_files() {
+    let data = noise(5_000, 3);
+    let look = |v: Version, change: &dyn Fn(&mut Vec<u8>)| {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_rar(
+            tmp.path(),
+            v,
+            &[entry("a.pak", data.clone())],
+            None,
+            Naming::Old,
+        );
+        let mut bytes = fs::read(&archive).unwrap();
+        change(&mut bytes);
+        fs::write(&archive, bytes).unwrap();
+        set_mtime(&archive, 1_700_000_000);
+        fs::write(tmp.path().join("a.pak"), &data).unwrap();
+        let out = hatchzip(&["cleanup", tmp.path().to_str().unwrap(), "--json"], &[]);
+        assert_ok(&out);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["archives"][0].clone()
+    };
+    let before_end = |bytes: &mut Vec<u8>, more: &[u8]| {
+        let end = bytes.len() - 8;
+        assert_eq!(bytes[end + 4..end + 6], [3, 5], "the end header");
+        bytes.splice(end..end, more.iter().copied());
+    };
+    let hidden = noise(2_000, 4);
+    for v in [Version::Five, Version::Four] {
+        assert_eq!(look(v, &|_| {})["status"], "identical");
+        let after = look(v, &|b| b.extend(&hidden));
+        assert_eq!(after["reason"], "unlisted", "{after}");
+    }
+    let five = |more: &[u8]| look(Version::Five, &|b| before_end(b, more));
+    assert_eq!(five(&service5("RR", &hidden))["status"], "identical");
+    let stream = five(&service5("STM", &hidden));
+    assert_eq!(stream["reason"], "unlisted", "{stream}");
+    let unknown = [block5(&[9, 2, 0xD0, 0x0F]), hidden.clone()].concat();
+    let unknown = five(&unknown);
+    assert_eq!(unknown["reason"], "unlisted", "{unknown}");
 }

@@ -312,7 +312,9 @@ The Progress screen shows the file count as well as bytes, since an archive of m
 ### Toolchain
 
 - Rust 1.95 from `rust-toolchain.toml`, built with [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) from a Gradle task, into `android/app/src/main/jniLibs`.
-- The NDK version is pinned in `android/app/build.gradle.kts`. Native libraries are linked with `-z max-page-size=16384` for 16 KB page devices, as the probe already is.
+- The Android Gradle plugin, Kotlin, Compose, Paparazzi and `compileSdk` are pinned in `android/app/build.gradle.kts`, with the reason for any that is held back. The Gradle version is `gradle-version` in `android.yml`, `android-release.yml` and `play-screenshots.yml`; the repository has no Gradle wrapper. It must be at least what the Android Gradle plugin needs and within [the range Kotlin supports](https://kotlinlang.org/docs/gradle-configure-project.html).
+- `compileSdk` follows what Compose needs and can be ahead of `targetSdk`.
+- The NDK is the newest one on the CI runner (`ANDROID_NDK_LATEST_HOME`), r28 or later. Native libraries are linked with `-z max-page-size=16384` for 16 KB page devices, as the probe already is.
 - `minSdk` 30 (Android 11), the oldest version the probe and the core's Android lint target. `targetSdk` follows Play's current requirement.
 - Release profile: `opt-level = 3`, `lto = "thin"`, `strip = true`, `panic = "unwind"` (the bridge catches panics).
 

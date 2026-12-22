@@ -5,12 +5,14 @@
 //! archive.
 
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
 use ::tar::EntryType;
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::accounted::{Accounted, header_notes, record_notes};
 use super::storage::{Reader, Storage, Tail};
 use super::targz::{Group, MAX_HEADER, group};
 use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
@@ -37,6 +39,10 @@ struct Tar {
     storage: Arc<Storage>,
     entries: Vec<Entry>,
     in_place: Option<String>,
+    /// Where every entry's header records lie, a global record's data
+    /// included.
+    headers: Vec<Range<u64>>,
+    attributes: bool,
 }
 
 pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
@@ -46,6 +52,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     let mut entries = Vec::new();
     let mut end = 0u64;
     let mut headers = Vec::new();
+    let mut header_spans = Vec::new();
+    let mut attributes = false;
 
     while read_headers(&mut reader, &mut headers, resuming.is_some())? {
         let last = ::tar::Header::from_byte_slice(&headers[headers.len() - 512..]);
@@ -80,6 +88,11 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             .filter(|&span| i64::try_from(span).is_ok())
             .and_then(|n| n.checked_add(data_start))
             .ok_or_else(|| anyhow!("reading the tar headers: an entry size is invalid"))?;
+        let global = e.header().entry_type().is_pax_global_extensions();
+        let mut notes = header_notes(&headers);
+        if !notes.unlisted {
+            header_spans.push(start..data_start);
+        }
         if let Some((item, target)) = describe(&mut e)? {
             units.push(Unit {
                 start,
@@ -93,6 +106,22 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                 target,
             });
         }
+        if global {
+            // Its records, which are at most `MAX_HEADER` here. Ones that
+            // can't be read stay unaccounted for.
+            let mut records = Vec::new();
+            let read = reader.seek(SeekFrom::Start(data_start)).and_then(|_| {
+                (&mut reader)
+                    .take(end - data_start)
+                    .read_to_end(&mut records)
+            });
+            let said = record_notes(&records, true);
+            if read.is_ok() && !said.unlisted {
+                header_spans.push(data_start..end);
+            }
+            notes.add(said);
+        }
+        attributes |= notes.attributes;
         reader
             .seek(SeekFrom::Start(end))
             .context("reading the tar headers")?;
@@ -111,6 +140,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             storage: storage.clone(),
             entries,
             in_place,
+            headers: header_spans,
+            attributes,
         }),
         units,
         tail_start: resuming.unwrap_or(end),
@@ -381,6 +412,21 @@ fn pax_fields<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<(Option<i64>, bool
 impl Format for Tar {
     fn refuses_in_place(&self) -> Option<String> {
         self.in_place.clone()
+    }
+
+    /// The headers and the files' data. Data under a folder or a link, what
+    /// pads an entry to a whole block and what follows the last one belong
+    /// to nothing.
+    fn accounted(&self, units: &[Unit]) -> Result<Option<Accounted>> {
+        let mut spans = self.headers.clone();
+        for u in units.iter().filter(|u| u.items[0].kind == Kind::File) {
+            let e = &self.entries[u.key];
+            spans.push(e.data_start..e.data_start + e.size);
+        }
+        Ok(Some(Accounted {
+            spans,
+            attributes: self.attributes,
+        }))
     }
 
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {

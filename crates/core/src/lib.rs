@@ -19,6 +19,7 @@ mod chosen;
 pub mod convert;
 mod download_mark;
 pub mod engine;
+pub mod extracted;
 mod folders;
 mod fsutil;
 pub mod journal;

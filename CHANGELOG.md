@@ -41,6 +41,7 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Android: names that differ only in case are refused in the app's language.** (#672)
 - **Android: an unfinished split archive shows progress and freed space for the whole set,** not just its first part. (#670)
 - **A wrong password on a stored ZIP entry or a 7z block that is only encrypted is refused before anything changes,** by reading the first file to its CRC. Before, it could pass the password check, fail at that file and leave progress files that made every rerun fail the same way. (#711)
+- **A 7z whose header says it is empty but whose file holds data is refused as damaged,** with nothing modified. Before, it was extracted as an archive with no entries and removed. An empty 7z still extracts. (#826)
 - **A restored UDF image lists no files that were already extracted,** in every reader, 7-Zip before 23.01 and p7zip included. (#719, #722)
 - **Site: the space calculator recognises an empty TAR archive.** (#668)
 - **Site: the space calculator no longer reports that files of 4 GiB or more fit on FAT32.** (#724, thanks @AbhikRao)

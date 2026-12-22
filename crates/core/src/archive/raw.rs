@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
+use super::accounted::Notes;
 use super::targz::{BUF, Event, Feed, TarAt, TarStream};
 use super::{Item, Kind};
 use crate::journal::Resume;
@@ -293,6 +294,13 @@ impl<F: Feed> RawStream<F> {
     pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.feed.keep_state(keep)
     }
+
+    pub(super) fn notes(&self) -> Notes {
+        Notes {
+            unlisted: self.feed.passed_over(),
+            attributes: false,
+        }
+    }
 }
 
 /// What a walk parses its decoded stream as: a tar, or one file.
@@ -316,6 +324,14 @@ impl<F: Feed> Body<F> {
         }
     }
 
+    /// See [`super::SolidWalker::limit`]. One file hands every byte it
+    /// decodes out as data, which the scan counts itself.
+    pub(super) fn limit(&mut self, budget: super::storage::Budget) {
+        if let Body::Tar(t) = self {
+            t.limit(budget);
+        }
+    }
+
     pub(super) fn point(&self) -> Result<Resume> {
         match self {
             Body::Tar(t) => t.point(),
@@ -335,6 +351,14 @@ impl<F: Feed> Body<F> {
         match self {
             Body::Tar(t) => t.keep_state(keep),
             Body::Raw(r) => r.keep_state(keep),
+        }
+    }
+
+    /// See [`super::SolidWalker::notes`].
+    pub(super) fn notes(&self) -> Notes {
+        match self {
+            Body::Tar(t) => t.notes(),
+            Body::Raw(r) => r.notes(),
         }
     }
 }

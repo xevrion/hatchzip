@@ -719,6 +719,30 @@ pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::
 /// they report can change when a file is moved or the volume remounted.
 /// `None` for any other, which may be either.
 pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
+    Ok(match file_system_name_of(file)?.as_str() {
+        "NTFS" | "ReFS" => Some(true),
+        "FAT" | "FAT32" | "exFAT" => Some(false),
+        _ => None,
+    })
+}
+
+/// The name of the file system `dir` is on, such as `NTFS` or `FAT32`.
+fn file_system_name(dir: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+    };
+
+    let f = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+        .ok()?;
+    file_system_name_of(&f).ok()
+}
+
+/// The name of the file system `file` is on.
+fn file_system_name_of(file: &File) -> io::Result<String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
 
@@ -740,46 +764,7 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
         return Err(io::Error::last_os_error());
     }
     let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    let fs = String::from_utf16_lossy(&name[..len]);
-    Ok(match fs.as_str() {
-        "NTFS" | "ReFS" => Some(true),
-        "FAT" | "FAT32" | "exFAT" => Some(false),
-        _ => None,
-    })
-}
-
-/// The name of the file system `dir` is on, such as `NTFS` or `FAT32`.
-fn file_system_name(dir: &Path) -> Option<String> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetVolumeInformationByHandleW,
-    };
-
-    let f = fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(dir)
-        .ok()?;
-    let mut name = [0u16; 64];
-    // SAFETY: only the name buffer is asked for, with its length.
-    let ok = unsafe {
-        GetVolumeInformationByHandleW(
-            f.as_raw_handle(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            name.as_mut_ptr(),
-            name.len() as u32,
-        )
-    };
-    if ok == 0 {
-        return None;
-    }
-    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    Some(String::from_utf16_lossy(&name[..len]))
+    Ok(String::from_utf16_lossy(&name[..len]))
 }
 
 /// Whether the journal save on `dir`'s volume also orders an earlier rename
@@ -1945,6 +1930,122 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
     Ok((u64::from(high) << 32) | u64::from(low))
 }
 
+/// NTFS shares no blocks between files, but a shadow copy keeps what it
+/// covers. ReFS clones blocks, and does not tell for one file short of
+/// walking its map.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "packing one file in place will ask")
+)]
+pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
+    let kind = file_system_name_of(file)?;
+    Ok(if kind.eq_ignore_ascii_case("NTFS") {
+        super::Held::Unlisted
+    } else {
+        super::Held::Unknown
+    })
+}
+
+/// Whether anything has the file at `path` open. This process counts too,
+/// so the caller must hold no handle to it. A program that closed the file
+/// and kept it mapped is not seen.
+///
+/// Asked by opening it without sharing, which Windows refuses while any
+/// other handle can read, write or delete it. Until that handle closes, at
+/// once, another program's open fails the same way.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "packing one file in place will ask")
+)]
+pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let alone = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path);
+    match alone {
+        Ok(_) => Ok(super::OpenElsewhere::No),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+            Ok(super::OpenElsewhere::Yes(holders(path)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The programs the Restart Manager says have the file open, which is what
+/// Explorer names them by. Empty if it can't be asked.
+fn holders(path: &Path) -> Vec<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::RestartManager::{
+        CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
+        RmStartSession,
+    };
+    const ERROR_MORE_DATA: u32 = 234;
+
+    // It takes no verbatim paths.
+    let plain = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let plain = std::path::PathBuf::from(shown_path(&plain));
+    let wide: Vec<u16> = plain.as_os_str().encode_wide().chain([0]).collect();
+    let mut session = 0u32;
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    // SAFETY: the key has the length the call asks for.
+    if unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) } != 0 {
+        return Vec::new();
+    }
+    let files = [wide.as_ptr()];
+    // SAFETY: one terminated path, and no programs or services.
+    let registered = unsafe {
+        RmRegisterResources(
+            session,
+            1,
+            files.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+        )
+    } == 0;
+    let mut found: Vec<RM_PROCESS_INFO> = Vec::new();
+    // The list can grow between two calls.
+    for _ in 0..if registered { 5 } else { 0 } {
+        let (mut needed, mut count, mut reasons) = (0u32, found.len() as u32, 0u32);
+        // SAFETY: `count` is the length of the array, and says after the
+        // call how much of it is filled.
+        let r = unsafe {
+            RmGetList(
+                session,
+                &mut needed,
+                &mut count,
+                found.as_mut_ptr(),
+                &mut reasons,
+            )
+        };
+        if r == ERROR_MORE_DATA {
+            // SAFETY: integers only, for which all zeros is a value.
+            found.resize_with(needed as usize + 4, || unsafe { std::mem::zeroed() });
+            continue;
+        }
+        found.truncate(if r == 0 { count as usize } else { 0 });
+        break;
+    }
+    // SAFETY: the session started above.
+    unsafe { RmEndSession(session) };
+    let mut names: Vec<String> = found
+        .iter()
+        .filter(|p| p.Process.dwProcessId != std::process::id())
+        .map(|p| {
+            let len = p.strAppName.iter().position(|&c| c == 0);
+            String::from_utf16_lossy(&p.strAppName[..len.unwrap_or(p.strAppName.len())])
+        })
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// The largest allocation unit the space plan believes. Windows reports the
 /// volume's real cluster size, which reaches 2 MiB on NTFS and 32 MiB on
 /// exFAT, so nothing short of exFAT's largest is capped.
@@ -2263,6 +2364,27 @@ pub fn special_file(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
             "a reparse point that is not a symbolic link, such as a deduplicated or cloud \
              file, which pack cannot read faithfully",
         ),
+    }
+}
+
+/// Whether the item's data is in the cloud or offline and not on this disk,
+/// so that reading it, or listing it when it is a folder, would fetch it.
+pub fn is_placeholder(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes()
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+}
+
+/// Windows has no such switch for a whole process: a file is asked about
+/// with [`is_placeholder`] just before it is opened.
+pub struct NoDownloads;
+
+impl NoDownloads {
+    pub fn begin() -> Self {
+        Self
     }
 }
 
@@ -2999,6 +3121,16 @@ mod tests {
             text(super::verbatim_wide(Path::new("relative")).unwrap()),
             format!(r"\\?\{}", relative.display())
         );
+    }
+
+    #[test]
+    fn ntfs_may_have_shadow_copies() {
+        use crate::platform::Held;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = fs::File::create(tmp.path().join("file")).unwrap();
+        let ntfs = super::file_system_name(tmp.path()).as_deref() == Some("NTFS");
+        let want = if ntfs { Held::Unlisted } else { Held::Unknown };
+        assert_eq!(super::held_elsewhere(&file).unwrap(), want);
     }
 
     /// An archive past MAX_PATH must still reach its file: `fs::create_dir_all`

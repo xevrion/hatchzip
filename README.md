@@ -150,7 +150,7 @@ Services can also be turned off in System Settings (System Preferences on macOS 
 
 ### Quick Look preview on macOS
 
-On macOS 12 and later, select an archive in Finder and press Space. Quick Look shows its files as a folder tree with their sizes, and whether extracting it in place, into a folder next to the archive, fits on its disk: the space needed and the space available, as `hatchzip check` counts them, without the reserved space from the app's settings. macOS tells the preview a little less free space than `hatchzip check` sees, so it errs towards not fitting. It covers the types the app opens. For a part of a split archive, an archive whose names are encrypted, one that is partly extracted, a compressed tar or compressed file larger than 512 MB, or an archive with more than 100,000 entries, it says to open the archive in HatchZip instead. It also stops reading a compressed tar after 10 seconds or 4 GiB of decoded data. Up to 2,000 rows are listed.
+On macOS 12 and later, select an archive in Finder and press Space. Quick Look shows its files as a folder tree with their sizes, and whether extracting it in place, into a folder next to the archive, fits on its disk: the space needed and the space available, as `hatchzip check` counts them, without the reserved space from the app's settings. macOS tells the preview a little less free space than `hatchzip check` sees, so it errs towards not fitting. It covers the types the app opens. For a part of a split archive, an archive whose names are encrypted, one that is partly extracted, a compressed tar or compressed file larger than 512 MB, or an archive with more than 100,000 entries, it says to open the archive in HatchZip instead. It also stops reading a compressed tar after 10 seconds or 4 GiB of decoded data, counting what the tar skips, and gives up on any archive that takes over 30 seconds. Up to 2,000 rows are listed.
 
 The preview is an app extension inside HatchZip.app, found once the app is in Applications; if Space still shows only an icon, open HatchZip once. It runs in the App Sandbox with nothing added: it reads the archive Quick Look hands it and nothing else, writes nowhere, and has no network access. It follows the system language. It can be turned off with the other Quick Look extensions:
 
@@ -589,6 +589,36 @@ Plain tar has no checksums for file contents, so `test` on a tar only proves eve
 
 On a partly extracted archive, `list` and `check` count only the entries still in it and give the archive's current size next to its original size, and both say how to finish (`hatchzip extract`) or stop (`hatchzip restore`). Once part of the archive's data is released, which `restore` can't undo, they offer only `extract`. A folder given to `list`, `check`, `test` or `extract` is refused as not an archive, with a pointer to `hatchzip pack`.
 
+### Find archives that are already extracted
+
+```sh
+hatchzip cleanup Downloads
+```
+
+```
+game.zip  276.1 MB
+  identical: all 2061 entries are in game
+tools.7z  188.6 KB
+  different: 1 differs, such as d1/f1.json; 122 identical, in tools
+private.zip  109.4 KB
+  skipped: give its password to check it
+
+276.1 MB in 1 archive, whose contents are all on disk. Nothing was removed.
+```
+
+People extract an archive, with any program, and keep it. `cleanup` finds those archives in a folder (the current one if none is given) and proves it: every entry is decoded and compared byte for byte with the file on disk. An archive is identical only when every entry passed. Nothing is modified or removed.
+
+- The contents are looked for in the folder named after the archive, then in the archive's own folder, then in each `--into FOLDER` and the folder named after the archive inside it.
+- Only archives directly in the folder are checked, not those in folders below. A `.jar`, a `.docx` or a bare `.gz` is left alone, but any archive can be given by its path.
+- Files of your own next to the extracted ones do not matter. A file you changed since makes the archive different, since the archive may hold the only original.
+- Not compared, and gone with the archive if you delete it: times, permissions, owners, access control lists and comments.
+- An archive that holds anything besides its files is skipped, such as data after a tar's end or between a ZIP's entries, an NTFS stream in a RAR, or extended attributes in a tar's headers. So is every `.iso` and `.rpm`, since HatchZip can't tell what all of their bytes are.
+- Files that are only in the cloud are not read, since that would download them. An archive that changed within the last minute, has a partial download next to it, is being extracted, is damaged or is encrypted without its password (`--password`, `--password-file`, `--saved-passwords`) is skipped with the reason.
+- When `backup.zip` holds `game.zip` and `game.zip` is also next to it, only the larger one counts as space to free: the other is then the copy that stays.
+- Archives made on a Mac often hold `._` files, which carry extended attributes and resource forks. Apple's extractors turn them back into attributes, so an archive extracted that way is listed as identical but for its Mac metadata, which was not compared.
+
+`--json` prints the result for scripts ([Machine-readable output](#machine-readable-output-json)). How the comparison works and what it proves is in [How it works](docs/how-it-works.md#finding-archives-that-are-already-extracted).
+
 ### File names from Japanese, Chinese, Korean and Russian systems
 
 ZIPs made by Windows Explorer, WinRAR and older tools on Japanese, Chinese, Korean or Russian Windows store names in the system's code page without saying so. Most tools read such names as CP437 and show garbled text. HatchZip looks at every such name in the archive together and reads them as CP932 (Shift-JIS), GBK, Big5, EUC-KR or CP866 when the names leave no doubt; otherwise it keeps CP437, as before. Names marked as UTF-8, or carrying an Info-ZIP Unicode Path field that matches them, are always read as UTF-8. `check`, `extract` and `list` say which encoding was used when it is not CP437.
@@ -840,6 +870,26 @@ Each archive result has an `error` field containing an error message or `null`. 
 
 JSON output is written only to stdout. Progress messages and errors are written to stderr. Existing exit codes are preserved, including exit code `3` for insufficient disk space.
 
+`cleanup --json` reports, in the same envelope, one object for every archive it looked at:
+
+| Field | Meaning |
+|---|---|
+| `archive_path` | The archive, or the first volume of a split set |
+| `format` | Its format, or `null` when it was not opened |
+| `archive_size_bytes` | The size of every volume together |
+| `entry_count` | How many entries it holds, or `null` when it was not opened |
+| `status` | `identical`, `mac_metadata` (identical but for `._` files that are not on disk), `different`, `not_extracted` or `skipped` |
+| `removable` | `true` when the contents of every file and link in it were compared with files that stay, and nothing else was found in it but times, permissions, owners, access control lists and comments. [What is not noticed](docs/how-it-works.md#finding-archives-that-are-already-extracted) |
+| `kept_for` | For an `identical` archive that is not `removable`, the archive that counts instead, because one of the two is among the files the other was compared with. Otherwise `null` |
+| `extracted_to` | The folder it was compared with, or `null` |
+| `contents_compared` | `false` when names and sizes already ruled the folder out, so the counts below go by those |
+| `entries_matched` | Entries that match what is at their path |
+| `entries_different` | Entries whose file differs |
+| `entries_missing` | Entries that are not there |
+| `mac_metadata_entries` | `._` entries of Mac metadata that are not on disk as files |
+| `reason` | Why a `skipped` archive was: `placeholder`, `in_progress`, `recent`, `link`, `hard_linked`, `encrypted`, `wrong_password`, `damaged`, `unlisted` (it holds bytes that are none of its files, or its format can't say), `attributes` (extended attributes, or records HatchZip doesn't know, in a tar's headers), `same_name`, `empty`, `changed` or `unreadable`. Otherwise `null` |
+| `message` | The same in words, or `null` |
+
 `extract --progress-json` reports an extraction as it runs, one JSON object per line: the plan, the checks, the bytes extracted and the archive bytes freed, and how each archive ended. [docs/embedding.md](docs/embedding.md) documents it field by field, with how a launcher or installer should bundle and run HatchZip.
 
 ### Support line
@@ -861,7 +911,7 @@ Before the first extraction that removes its archive, the command line prints tw
 | 4 | The archive is damaged, found by `check`, `test` or the checks before an extraction starts. Nothing was deleted. `extract -` also exits 4 when the stream ends early or does not decode, keeping the files before that point. |
 | 5 | The archive is password protected and no correct password was given. For `pack`, going on with or restoring a pack that encrypts, without the password it began with. |
 | 6 | The extraction completed, but with `--skip-damaged` it went past damaged entries, which are listed, on screen and in `hatchzip-damaged-entries.txt` in the output folder, and were not extracted whole. With `--salvage`: entries were skipped, listed the same way, or the archive ends before its index. |
-| 130 | Paused with Ctrl+C. Run the same command to continue. |
+| 130 | Paused with Ctrl+C. Run the same command to continue. `cleanup` starts over. |
 
 With several archives, the status is that of the first archive that did not succeed.
 

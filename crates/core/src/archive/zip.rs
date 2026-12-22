@@ -12,6 +12,7 @@ use ::zip::result::ZipError;
 use ::zip::{CompressionMethod, ZipArchive};
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::accounted::Accounted;
 use super::names::{NameEncoding, NameMode};
 use super::storage::{self, Part, Reader, Storage, Tail};
 use super::{
@@ -421,6 +422,146 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
         .then_some(path)
 }
 
+impl Zip {
+    /// What every byte of the archive is, for `cleanup`: the entries as
+    /// their local headers place them, the central directory, and the end
+    /// records after it. `None` when a header holds a field that could be
+    /// anything.
+    fn account(&self, units: &[Unit]) -> Result<Option<Accounted>> {
+        // Safety: as for workers.
+        let zip = unsafe {
+            ZipArchive::unsafe_new_with_metadata(self.storage.reader(None), self.meta.clone())
+        };
+        let len = self.storage.original_len();
+        let mut r = self.storage.reader(None);
+        let mut spans = Vec::with_capacity(units.len() * 2);
+        // The marker of a split ZIP, or of one that needed no split.
+        if units.iter().map(|u| u.start).min() == Some(4)
+            && matches!(&read_at(&mut r, 0, 4)?[..], b"PK\x07\x08" | b"PK00")
+        {
+            spans.push(0..4);
+        }
+        for u in units {
+            let e = self.meta.entry(u.key)?;
+            let fixed = read_at(&mut r, u.start, 30)?;
+            let field = |at| u16_at(&fixed, at).map_or(0, usize::from);
+            let (name, extra) = (field(26), field(28));
+            let fields = read_at(&mut r, u.start + 30 + name as u64, extra)?;
+            if u32_at(&fixed, 0) != Some(LOCAL) || !known_fields(&fields, name) {
+                return Ok(None);
+            }
+            let data = u.start + 30 + (name + extra) as u64;
+            let end = data + e.compressed_size();
+            spans.push(u.start..data);
+            // A folder has no data. Some writers deflate it all the same,
+            // to the two bytes of an empty stream.
+            let folder = u.items[0].kind == Kind::Dir;
+            if !folder || (e.size() == 0 && e.compressed_size() <= 2) {
+                spans.push(data..end);
+            }
+            if field(6) & 1 << 3 != 0 {
+                let after = read_at(&mut r, end, len.saturating_sub(end).min(24) as usize)?;
+                let n = descriptor_len(&after, e.crc32(), e.compressed_size(), e.size());
+                spans.push(end..end + n);
+            }
+        }
+        let start = zip.central_directory_start();
+        let mut at = start;
+        for _ in 0..zip.len() {
+            let fixed = read_at(&mut r, at, 46)?;
+            let field = |at| u16_at(&fixed, at).map_or(0, usize::from);
+            let (name, extra, comment) = (field(28), field(30), field(32));
+            let fields = read_at(&mut r, at + 46 + name as u64, extra)?;
+            if u32_at(&fixed, 0) != Some(CDFH) || !known_fields(&fields, name) {
+                return Ok(None);
+            }
+            at += 46 + (name + extra + comment) as u64;
+        }
+        let t = read_at(
+            &mut r,
+            at,
+            len.saturating_sub(at).min(56 + 20 + 22) as usize,
+        )?;
+        let mut p = 0;
+        // 44 is the size of the record's fixed part, after this field.
+        if u32_at(&t, p) == Some(ZIP64_EOCD) && u64_at(&t, p + 4) == Some(44) {
+            p += 56;
+        }
+        if u32_at(&t, p) == Some(ZIP64_LOCATOR) {
+            p += 20;
+        }
+        if u32_at(&t, p) == Some(EOCD) {
+            p += 22 + u16_at(&t, p + 20).map_or(0, usize::from);
+        }
+        spans.push(start..at + p as u64);
+        Ok(Some(Accounted {
+            spans,
+            attributes: false,
+        }))
+    }
+}
+
+/// How long the data descriptor `after` an entry's data is, with or without
+/// its signature and with 8 or 4 bytes for each size. 0 when what is there
+/// does not say what the index says of the entry.
+fn descriptor_len(after: &[u8], crc: u32, packed: u64, size: u64) -> u64 {
+    for sig in [4, 0] {
+        if sig == 4 && u32_at(after, 0) != Some(DESCRIPTOR) {
+            continue;
+        }
+        if u32_at(after, sig) != Some(crc) {
+            continue;
+        }
+        let at = sig + 4;
+        if (u64_at(after, at), u64_at(after, at + 8)) == (Some(packed), Some(size)) {
+            return at as u64 + 16;
+        }
+        let four = |at| u32_at(after, at).map(u64::from);
+        if (four(at), four(at + 4)) == (Some(packed), Some(size)) {
+            return at as u64 + 8;
+        }
+    }
+    0
+}
+
+/// Whether every extra field in `extra` is one that says nothing `cleanup`
+/// compares: sizes, times, owners, permissions, a name in Unicode, and
+/// alignment padding of zeros. Each has to be of a length it can have; `name`
+/// is that of the entry's name.
+fn known_fields(mut extra: &[u8], name: usize) -> bool {
+    while let (Some(id), Some(len)) = (u16_at(extra, 0), u16_at(extra, 2)) {
+        let Some(data) = extra.get(4..4 + usize::from(len)) else {
+            return false;
+        };
+        let n = data.len();
+        let known = match id {
+            0x0001 => n <= 28,           // ZIP64 sizes
+            0x000a => n == 32,           // NTFS times
+            0x5455 => n <= 13,           // times
+            0x000d | 0x5855 => n <= 12,  // Unix times and owners
+            0x7855 => n <= 4,            // Unix owners
+            0x7875 => n <= 19,           // the same, each with its length
+            0x9901 => n == 7,            // AES
+            0x7075 => n <= 5 + 4 * name, // the name in Unicode
+            0x6375 => true,              // the comment in Unicode
+            0xcafe => n == 0,            // marks a .jar
+            // NTFS permissions: how long they are, which is all the index
+            // holds, then 7 bytes and at most that many.
+            0x4453 => {
+                n == 4 || u32_at(data, 0).is_some_and(|s| s <= 1 << 16 && n <= 11 + s as usize)
+            }
+            // Android's alignment, a size and zeros.
+            0xd935 => data.iter().skip(2).all(|&b| b == 0),
+            _ => false,
+        };
+        if !known && data.iter().any(|&b| b != 0) {
+            return false;
+        }
+        extra = &extra[4 + data.len()..];
+    }
+    extra.iter().all(|&b| b == 0)
+}
+
 impl Format for Zip {
     fn refuses_in_place(&self) -> Option<String> {
         self.refusal.clone()
@@ -428,6 +569,13 @@ impl Format for Zip {
 
     fn refuses_extraction(&self) -> Option<String> {
         self.duplicate.clone()
+    }
+
+    fn accounted(&self, units: &[Unit]) -> Result<Option<Accounted>> {
+        if self.refusal.is_some() {
+            return Ok(None);
+        }
+        self.account(units)
     }
 
     fn name_encoding(&self) -> Option<NameEncoding> {

@@ -1661,3 +1661,23 @@ fn a_file_only_in_joliet_is_refused_in_place() {
     assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"shared");
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
+
+/// Between an image's files and in the last sector of each lie bytes no
+/// file names, and `cleanup` never calls such an archive extracted.
+#[test]
+fn cleanup_does_not_vouch_for_bytes_between_files() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("a.txt".to_string(), b"text".to_vec())]);
+    let mut image = iso_of(&files, Iso::default());
+    let at = image.windows(4).rposition(|w| w == b"text").unwrap();
+    image[at + 100..at + 1_100].copy_from_slice(&noise(1_000, 9));
+    let archive = write(tmp.path(), "game.iso", &image);
+    set_mtime(&archive, 1_700_000_000);
+    fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+    fs::create_dir_all(tmp.path().join(EMPTY_DIR)).unwrap();
+    let out = hatchzip(&["cleanup", tmp.path().to_str().unwrap(), "--json"], &[]);
+    assert_ok(&out);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["archives"][0]["removable"], false, "{v}");
+    assert_eq!(v["archives"][0]["reason"], "unlisted", "{v}");
+}
