@@ -1772,8 +1772,10 @@ fn a_damaged_entry_has_a_way_on() {
     assert!(text(&run).contains("--restore"), "{}", text(&run));
     let run = convert(&archive, &[&to[..], &["--restore"]].concat(), &[]);
     assert_ok(&run);
+    // Printed as a path of this system.
+    let named = bad.replace('/', std::path::MAIN_SEPARATOR_STR);
     assert!(
-        text(&run).contains(bad),
+        text(&run).contains(&named),
         "the missing entry is named: {}",
         text(&run)
     );
