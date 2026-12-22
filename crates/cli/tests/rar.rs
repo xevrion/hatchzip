@@ -3845,6 +3845,61 @@ fn service5(name: &str, data: &[u8]) -> Vec<u8> {
     [block5(&b), data.to_vec()].concat()
 }
 
+/// The target of a RAR 5 link is in its header, so data under it is no
+/// file's, whatever size the header gives.
+#[cfg(unix)]
+#[test]
+fn cleanup_does_not_vouch_for_data_under_a_rar_link() {
+    let hidden = noise(3_000, 4);
+    let look = |kind: u64, size: u64, data: &[u8]| {
+        let tmp = TempDir::new().unwrap();
+        let text = entry("a.txt", b"text".to_vec());
+        let archive = write_rar(tmp.path(), Version::Five, &[text], None, Naming::Old);
+        let mut record = Vec::new();
+        for v in [5, kind, 0, 5] {
+            vint(v, &mut record);
+        }
+        record.extend(b"a.txt");
+        let mut b = Vec::new();
+        // A file header with an extra area and data, then no flags.
+        for v in [2, 3, record.len() as u64 + 1, data.len() as u64, 0, size] {
+            vint(v, &mut b);
+        }
+        let (attributes, host) = if kind == 1 { (0o120_777, 1) } else { (0x20, 0) };
+        for v in [attributes, 0, host, 1] {
+            vint(v, &mut b);
+        }
+        b.push(b'l');
+        vint(record.len() as u64, &mut b);
+        b.extend(record);
+        let link = [block5(&b), data.to_vec()].concat();
+        let mut bytes = fs::read(&archive).unwrap();
+        let end = bytes.len() - 8;
+        bytes.splice(end..end, link);
+        fs::write(&archive, bytes).unwrap();
+        set_mtime(&archive, 1_700_000_000);
+        fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+        std::os::unix::fs::symlink("a.txt", tmp.path().join("l")).unwrap();
+        cleanup_verdict(tmp.path())
+    };
+    let mut cases = Vec::new();
+    for (kind, name) in [(1, "Unix link"), (2, "Windows link")] {
+        cases.push((format!("{name}, no data"), look(kind, 0, b""), "identical"));
+        for size in [0, 3_000] {
+            let what = format!("{name}, 3,000 bytes, size field {size}");
+            cases.push((what, look(kind, size, &hidden), "unlisted"));
+        }
+    }
+    // Not opened at all.
+    for (kind, name) in [(3, "junction"), (4, "hard link"), (5, "file copy")] {
+        for size in [0, 3_000] {
+            let what = format!("{name}, 3,000 bytes, size field {size}");
+            cases.push((what, look(kind, size, &hidden), "unreadable"));
+        }
+    }
+    assert_verdicts(&cases);
+}
+
 /// What a RAR holds besides its files is told apart by what it is: a
 /// recovery record adds nothing, an NTFS stream or data after the end does.
 #[test]

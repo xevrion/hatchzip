@@ -605,7 +605,7 @@ fn a_7z_with_bytes_outside_its_blocks_is_not_vouched_for() {
     between[8..12].copy_from_slice(&crc.to_le_bytes());
     assert_skipped(&beside_its_files("a.7z", &between), "unlisted");
     // As a write that never finished leaves it: the data is there and the
-    // header says there is none. No command opens that.
+    // header says there is none.
     let mut blank = whole.clone();
     blank[12..32].fill(0);
     let crc = crc32fast::hash(&blank[12..32]);
@@ -613,8 +613,6 @@ fn a_7z_with_bytes_outside_its_blocks_is_not_vouched_for() {
     assert_skipped(&beside_its_files("a.7z", &blank), "damaged");
 }
 
-/// Data stored under an entry that is a folder or a link is written nowhere
-/// by an extraction.
 #[test]
 fn data_under_a_folder_or_a_link_is_not_vouched_for() {
     let lost = noise(700, 6);
@@ -693,6 +691,191 @@ fn attributes_in_tar_headers_are_not_vouched_for() {
         assert_skipped(&check("a.tar.gz", &gzipped(&tar)), "attributes");
     }
     assert_status(&check("a.tar", &build("comment")), "identical");
+}
+
+/// One block of a tar: the header of a record of `kind`, then its data.
+fn tar_record(kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut h = tar::Header::new_ustar();
+    h.as_mut_bytes()[..5].copy_from_slice(b"extra");
+    h.set_entry_type(tar::EntryType::new(kind));
+    h.set_mode(0o644);
+    h.set_size(data.len() as u64);
+    h.set_cksum();
+    let mut out = [h.as_bytes(), data].concat();
+    out.resize(out.len().next_multiple_of(512), 0);
+    out
+}
+
+/// One pax record: its own length, the key and the value.
+fn pax_record(key: &str, value: &str) -> Vec<u8> {
+    let rest = format!(" {key}={value}\n");
+    let mut len = rest.len();
+    while len != rest.len() + len.to_string().len() {
+        len = rest.len() + len.to_string().len();
+    }
+    format!("{len}{rest}").into_bytes()
+}
+
+/// A tar's records for every entry (`g`) and for one (`x`) can hold anything,
+/// and what is not known is not vouched for. `git archive` writes the commit
+/// as a global comment.
+#[test]
+fn what_tar_records_hold_is_accounted_for() {
+    let mut tail = tar_record(b'0', b"text");
+    tail[..5].copy_from_slice(b"a.txt");
+    let mut h = tar::Header::from_byte_slice(&tail[..512]).clone();
+    h.set_cksum();
+    tail[..512].copy_from_slice(h.as_bytes());
+    tail.extend([0; 1_024]);
+    let look = |name: &str, front: &[u8]| {
+        let tar = [front, &tail].concat();
+        let bytes = if name.ends_with("gz") {
+            gzipped(&tar)
+        } else {
+            tar
+        };
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join(name), bytes).unwrap();
+        fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+        age(tmp.path());
+        cleanup_verdict(tmp.path())
+    };
+    let commit = "5cebedcddc2f7568d44c5816ff41af5a4fe94fc6";
+    let notes = "only in this archive ".repeat(200);
+    let padded = |kind| {
+        let mut record = tar_record(kind, &pax_record("comment", commit));
+        record[1_000..1_020].fill(b'z');
+        record
+    };
+    let mut mixed = pax_record("comment", commit);
+    mixed.extend(noise(700, 6));
+    let global = |records: &[u8]| tar_record(b'g', records);
+    let mut cases = Vec::new();
+    for (what, front, right) in [
+        ("no records", Vec::new(), "identical"),
+        (
+            "a global comment",
+            global(&pax_record("comment", commit)),
+            "identical",
+        ),
+        (
+            "a global key of the maker's own",
+            global(&pax_record("my.project.notes", &notes)),
+            "attributes",
+        ),
+        (
+            "a global attribute",
+            global(&pax_record("SCHILY.xattr.user.note", "value")),
+            "attributes",
+        ),
+        ("bytes that pad a global record", padded(b'g'), "unlisted"),
+        ("bytes that pad a file's record", padded(b'x'), "unlisted"),
+        ("a long name", tar_record(b'L', b"a.txt\0"), "identical"),
+    ] {
+        for name in ["a.tar", "a.tar.gz"] {
+            cases.push((format!("{name}, {what}"), look(name, &front), right));
+        }
+    }
+    // A plain tar with these is not opened.
+    for (what, records) in [
+        ("global bytes after a record", mixed),
+        ("5 MB of global bytes", noise(5_000_000, 6)),
+    ] {
+        let front = global(&records);
+        cases.push((
+            format!("a.tar, {what}"),
+            look("a.tar", &front),
+            "unreadable",
+        ));
+        let said = look("a.tar.gz", &front);
+        cases.push((format!("a.tar.gz, {what}"), said, "unlisted"));
+    }
+    assert_verdicts(&cases);
+}
+
+/// The last block of a tar file is filled up with zeros.
+#[test]
+fn data_that_pads_a_tar_file_is_not_vouched_for() {
+    let whole = tar_bytes_of(&small());
+    let name = b"game/readme.txt";
+    let header = whole.windows(name.len()).position(|w| w == name).unwrap();
+    let end = header + 512 + small()["game/readme.txt"].len();
+    assert_ne!(end % 512, 0);
+    let mut padded = whole.clone();
+    padded[end..end.next_multiple_of(512)].fill(b'z');
+    for (name, bytes) in [("a.tar", padded.clone()), ("a.tar.gz", gzipped(&padded))] {
+        assert_skipped(&beside_its_files(name, &bytes), "unlisted");
+    }
+}
+
+/// An archive of nothing is `empty` only when its file holds nothing else.
+#[test]
+fn an_empty_archive_with_data_is_not_called_empty() {
+    let tmp = TempDir::new().unwrap();
+    let zip = tmp.path().join("a.zip");
+    zip_with(&zip, &[]);
+    let (zip, tar) = (fs::read(&zip).unwrap(), vec![0; 1_024]);
+    let junk = noise(1_000, 9);
+    let mut cases = Vec::new();
+    for (name, bytes) in [("a.zip", zip), ("a.tar", tar)] {
+        let look = |bytes: &[u8]| {
+            let v = beside_its_files(name, bytes);
+            assert_eq!(v["removable"], false, "{v}");
+            v["reason"].as_str().unwrap_or("none").to_string()
+        };
+        cases.push((name.to_string(), look(&bytes), "empty"));
+        let with = [&bytes[..], &junk].concat();
+        cases.push((format!("{name} with data"), look(&with), "unlisted"));
+    }
+    assert_verdicts(&cases);
+}
+
+/// A field in a ZIP header is known by its ID and by a length it can have.
+#[test]
+fn a_known_zip_field_of_another_length_is_not_vouched_for() {
+    let tmp = TempDir::new().unwrap();
+    let zip = tmp.path().join("x.zip");
+    zip_with(&zip, &[("a.txt", b"text")]);
+    let whole = fs::read(&zip).unwrap();
+    fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+    let look = |id: u16, data: &[u8]| {
+        let mut field = id.to_le_bytes().to_vec();
+        field.extend((data.len() as u16).to_le_bytes());
+        field.extend(data);
+        let mut with = insert(&whole, 35, &field);
+        with[28..30].copy_from_slice(&(field.len() as u16).to_le_bytes());
+        let at = with.len() - 6;
+        let index = u32::from_le_bytes(with[at..at + 4].try_into().unwrap());
+        with[at..at + 4].copy_from_slice(&(index + field.len() as u32).to_le_bytes());
+        fs::write(&zip, with).unwrap();
+        set_mtime(&zip, OLD);
+        cleanup_verdict(tmp.path())
+    };
+    let junk = noise(200, 8);
+    let crc = crc32fast::hash(b"a.txt").to_le_bytes();
+    let mut cases = Vec::new();
+    for (id, right) in [
+        (0x0001, vec![4; 16]),
+        (0x000a, vec![4; 32]),
+        (0x5455, vec![1, 9, 9, 9, 9]),
+        (0x5855, vec![4; 12]),
+        (0x7855, vec![4; 4]),
+        (0x7875, vec![1, 4, 9, 9, 9, 9, 4, 9, 9, 9, 9]),
+        // A descriptor of 20 bytes, stored.
+        (0x4453, [&[20, 0, 0, 0, 0, 0, 0][..], &[7; 24]].concat()),
+        (0x7075, [&[1][..], &crc, b"a.txt"].concat()),
+        (0xcafe, vec![]),
+    ] {
+        cases.push((format!("{id:04x}"), look(id, &right), "identical"));
+        let what = format!("{id:04x} with 200 bytes");
+        cases.push((what, look(id, &junk), "unlisted"));
+    }
+    cases.push((
+        "9901 with 200 bytes".into(),
+        look(0x9901, &junk),
+        "unlisted",
+    ));
+    assert_verdicts(&cases);
 }
 
 /// Fields a format leaves for anyone's use, which readers pass over.

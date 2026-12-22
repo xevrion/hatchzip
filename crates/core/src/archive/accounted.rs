@@ -4,8 +4,6 @@
 //! lost to a bad sector, or data another program appended. So a format says
 //! what every byte is ([`super::Format::accounted`]), and whatever it does
 //! not name has to be zeros.
-//!
-//! Extraction never asks, and takes the same archives with or without this.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -18,16 +16,19 @@ pub struct Accounted {
     /// Entries' data, and headers, indexes and padding the format defines,
     /// as offsets in the joined archive, in any order.
     pub spans: Vec<Range<u64>>,
-    /// Headers give entries extended attributes.
+    /// See [`Notes::attributes`].
     pub attributes: bool,
 }
 
-/// What a walk of a compressed tar saw that none of its events tell.
+/// What a tar holds besides its files.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Notes {
-    /// Bytes other than zeros that belong to no file: after a file's end, or
-    /// under an entry that is a folder or a link.
+    /// Bytes other than zeros that belong to no file: after a file's end,
+    /// under an entry that is a folder or a link, or in a header record that
+    /// is not made of pax records.
     pub unlisted: bool,
+    /// Pax records other than a name, a size, times, an owner, permissions
+    /// and comments: extended attributes, or a key not known here.
     pub attributes: bool,
 }
 
@@ -37,6 +38,11 @@ impl Notes {
         unlisted: true,
         attributes: true,
     };
+
+    pub(crate) fn add(&mut self, more: Self) {
+        self.unlisted |= more.unlisted;
+        self.attributes |= more.attributes;
+    }
 
     /// A stream every byte of which was decoded.
     pub(crate) fn of_stream(self, len: u64) -> Option<Accounted> {
@@ -72,75 +78,74 @@ pub(crate) fn zeros_outside(storage: &Storage, mut spans: Vec<Range<u64>>) -> io
     Ok(true)
 }
 
-/// Whether a pax record in an entry's header records gives it something
-/// other than its name, size, times, owner and permissions: extended
-/// attributes, or a key not known here.
-pub(crate) fn pax_attributes(headers: &[u8]) -> bool {
+/// What the pax records among an entry's header records say. A long name
+/// (`L`, `K`) needs no look: all of it is the name.
+pub(crate) fn header_notes(headers: &[u8]) -> Notes {
+    let mut notes = Notes::default();
     let mut at = 0;
     while let Some(block) = headers.get(at..at + 512) {
         if !matches!(block[156], b'L' | b'K' | b'x') {
-            return false;
+            break;
         }
-        let Ok(size) = ::tar::Header::from_byte_slice(block).entry_size() else {
-            return true;
+        let end = ::tar::Header::from_byte_slice(block)
+            .entry_size()
+            .ok()
+            .and_then(|n| usize::try_from(n).ok()?.checked_next_multiple_of(512))
+            .and_then(|n| n.checked_add(at + 512));
+        let Some(records) = end.and_then(|end| headers.get(at + 512..end)) else {
+            return Notes::UNKNOWN;
         };
-        let data = at + 512;
-        let Some(end) = usize::try_from(size).ok().and_then(|n| data.checked_add(n)) else {
-            return true;
-        };
-        let Some(records) = headers.get(data..end) else {
-            return true;
-        };
-        if block[156] == b'x' && !plain_records(records) {
-            return true;
+        if block[156] == b'x' {
+            notes.add(record_notes(records, false));
         }
-        at = end.next_multiple_of(512);
+        at += 512 + records.len();
     }
-    false
+    notes
 }
 
-/// Whether every `<length> <key>=<value>\n` in `records` has a key that says
-/// nothing `cleanup` does not leave out anyway.
-fn plain_records(mut records: &[u8]) -> bool {
-    while !records.is_empty() {
-        let Some(space) = records.iter().position(|&b| b == b' ') else {
-            // What pads the last record out.
-            return records.iter().all(|&b| b == 0);
-        };
-        let len = std::str::from_utf8(&records[..space])
-            .ok()
-            .and_then(|n| n.parse::<usize>().ok());
-        let Some(record) = len.and_then(|n| records.get(space + 1..n)) else {
-            return false;
+/// What `records`, each `<length> <key>=<value>\n`, say, with the zeros that
+/// fill their last block. No file is given the name or size in a `global`
+/// one, which is for every entry after it.
+pub(crate) fn record_notes(mut records: &[u8], global: bool) -> Notes {
+    let mut notes = Notes::default();
+    while records.iter().any(|&b| b != 0) {
+        let len = records
+            .iter()
+            .position(|&b| b == b' ')
+            .and_then(|space| std::str::from_utf8(&records[..space]).ok())
+            .and_then(|n| Some((n.len() + 1, n.parse::<usize>().ok()?)));
+        let record = len
+            .and_then(|(start, end)| records.get(start..end))
+            .filter(|r| r.ends_with(b"\n") && r.contains(&b'='));
+        let Some(record) = record else {
+            notes.unlisted = true;
+            return notes;
         };
         let key = record.split(|&b| b == b'=').next().unwrap_or_default();
-        let known = matches!(
-            key,
-            b"path"
-                | b"linkpath"
-                | b"size"
-                | b"mtime"
-                | b"atime"
-                | b"ctime"
-                | b"uid"
-                | b"gid"
-                | b"uname"
-                | b"gname"
-                | b"comment"
-                | b"charset"
-                | b"hdrcharset"
-                | b"SCHILY.dev"
-                | b"SCHILY.ino"
-                | b"SCHILY.nlink"
-                | b"SCHILY.fflags"
-                | b"LIBARCHIVE.creationtime"
-        ) || key.starts_with(b"SCHILY.acl.");
-        if !known {
-            return false;
-        }
-        records = &records[space + 1 + record.len()..];
+        let known = matches!(key, b"path" | b"linkpath" | b"size") && !global
+            || matches!(
+                key,
+                b"mtime"
+                    | b"atime"
+                    | b"ctime"
+                    | b"uid"
+                    | b"gid"
+                    | b"uname"
+                    | b"gname"
+                    | b"comment"
+                    | b"charset"
+                    | b"hdrcharset"
+                    | b"SCHILY.dev"
+                    | b"SCHILY.ino"
+                    | b"SCHILY.nlink"
+                    | b"SCHILY.fflags"
+                    | b"LIBARCHIVE.creationtime"
+            )
+            || key.starts_with(b"SCHILY.acl.");
+        notes.attributes |= !known;
+        records = &records[len.map_or(0, |(_, end)| end)..];
     }
-    true
+    notes
 }
 
 #[cfg(test)]
@@ -158,26 +163,50 @@ mod tests {
         out
     }
 
+    fn said(notes: Notes) -> (bool, bool) {
+        (notes.unlisted, notes.attributes)
+    }
+
     #[test]
     fn only_known_pax_keys_say_nothing_new() {
         for plain in [
             &b""[..],
+            b"10 path=a\n",
             b"20 atime=1234567890\n",
             b"13 uid=12345\n20 mtime=1234567890\n",
             b"22 SCHILY.acl.access=\n",
         ] {
-            assert!(!pax_attributes(&pax(plain)), "{plain:?}");
+            assert_eq!(said(header_notes(&pax(plain))), (false, false), "{plain:?}");
         }
         for other in [
             &b"25 SCHILY.xattr.user.a=b\n"[..],
             b"13 uid=12345\n25 SCHILY.xattr.user.a=b\n",
             b"14 anything=1\n",
-            // Records that do not parse say nothing that can be relied on.
-            b"99 path=a\n",
-            b"path=a\n",
         ] {
-            assert!(pax_attributes(&pax(other)), "{other:?}");
+            assert_eq!(said(header_notes(&pax(other))), (false, true), "{other:?}");
         }
-        assert!(!pax_attributes(::tar::Header::new_ustar().as_bytes()));
+        let entry = ::tar::Header::new_ustar();
+        assert_eq!(said(header_notes(entry.as_bytes())), (false, false));
+        // The name of no entry.
+        assert_eq!(said(record_notes(b"10 path=a\n", false)), (false, false));
+        assert_eq!(said(record_notes(b"10 path=a\n", true)), (false, true));
+    }
+
+    #[test]
+    fn what_is_no_pax_record_is_unlisted() {
+        for other in [
+            &b"99 path=a\n"[..],
+            b"path=a\n",
+            b"3 \n",
+            b"1 path=a\n",
+            b"8 path=a\n",
+            b"9 path a\n",
+            b"10 path=a\njunk",
+            b"10 path=a\n\0\0 junk",
+        ] {
+            assert!(header_notes(&pax(other)).unlisted, "{other:?}");
+        }
+        // Cut off before its data ends.
+        assert!(header_notes(&pax(b"10 path=a\n")[..600]).unlisted);
     }
 }

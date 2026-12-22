@@ -1274,10 +1274,31 @@ fn header_spans(reader: &mut Reader) -> Result<Vec<Range<u64>>> {
 
 impl Format for SevenZ {
     fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
-        let (_, data_end) = block_starts(&self.archive)?;
+        let archive = &self.archive;
+        let (starts, data_end) = block_starts(archive)?;
         let mut spans = header_spans(&mut self.storage.reader(None))?;
         spans.push(0..SIGNATURE_HEADER_SIZE);
-        spans.push(SIGNATURE_HEADER_SIZE + self.archive.pack_pos()..data_end);
+        // What the files of each block come to. A block can have none, and
+        // is then data no file holds.
+        let mut files = vec![None::<u64>; archive.blocks.len()];
+        for (f, block) in archive
+            .files
+            .iter()
+            .zip(&archive.stream_map.file_block_index)
+        {
+            if let Some(sum) = block.and_then(|b| files.get_mut(b))
+                && f.has_stream
+            {
+                *sum = Some(sum.unwrap_or(0).saturating_add(f.size()));
+            }
+        }
+        let ends = starts.iter().skip(1).copied().chain([data_end]);
+        for (((&start, end), block), sum) in starts.iter().zip(ends).zip(&archive.blocks).zip(files)
+        {
+            if sum == Some(block.get_unpack_size()) {
+                spans.push(start..end);
+            }
+        }
         Ok(Some(Accounted {
             spans,
             attributes: false,

@@ -164,7 +164,8 @@ pub enum Why {
     Damaged,
     /// It holds bytes that are none of its files, or its format can't say.
     Unlisted,
-    /// Its headers give files extended attributes, which were not compared.
+    /// Its headers hold extended attributes or other records, which were not
+    /// compared.
     Attributes,
     /// Two of its entries are one file on the disk they were extracted to,
     /// or have the same name.
@@ -762,8 +763,8 @@ impl Comparison {
             return Some(report);
         }
         if attributes && report.outcome == Outcome::Identical {
-            let why = "every file is identical, but its headers also hold extended attributes, \
-                       which were not compared";
+            let why = "every file is identical, but its headers also hold extended attributes or \
+                       other records, which were not compared";
             return Some(report.skipped(Why::Attributes, why));
         }
         report.proof = same

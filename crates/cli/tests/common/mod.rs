@@ -239,6 +239,32 @@ pub fn aborted(out: &Output) -> bool {
     }
 }
 
+/// What `cleanup` says of the one archive in `dir`: `identical`, or the
+/// reason it was skipped, or its status.
+pub fn cleanup_verdict(dir: &Path) -> String {
+    let out = hatchzip(&["cleanup", dir.to_str().unwrap(), "--json"], &[]);
+    assert_ok(&out);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let all = v["archives"].as_array().unwrap();
+    assert_eq!(all.len(), 1, "{v}");
+    let one = &all[0];
+    assert_eq!(one["removable"], one["status"] == "identical", "{one}");
+    let said = one["reason"].as_str().or(one["status"].as_str());
+    said.unwrap().to_string()
+}
+
+/// Checks what was said of each case against what should have been, and
+/// names every case that is wrong rather than the first.
+#[track_caller]
+pub fn assert_verdicts(cases: &[(String, String, &str)]) {
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|(_, said, right)| said != right)
+        .map(|(case, said, right)| format!("{case}: {said}, not {right}"))
+        .collect();
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
 pub fn assert_ok(out: &Output) {
     assert!(
         out.status.success(),

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use super::accounted::{Accounted, Notes, pax_attributes};
+use super::accounted::{Accounted, Notes, header_notes, record_notes};
 use super::resumable::{GzPoint, Gzip};
 use super::storage::Storage;
 use super::{Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker, safe_path};
@@ -397,8 +397,9 @@ pub(super) struct TarStream<F: Feed> {
     /// A file a resumed run continues, announced by the first event.
     resumed: Option<(Item, u64)>,
     notes: Notes,
-    /// What is skipped now is a pax global header's own data.
-    in_global: bool,
+    /// While what is skipped is a pax global header's data, that data so
+    /// far, up to [`MAX_HEADER`] of it.
+    global: Option<Vec<u8>>,
     /// Checked at every fill against everything decoded, which includes
     /// what no event reports: skipped entries, dropped headers and the
     /// trailer (see [`super::SolidWalker::limit`]).
@@ -415,8 +416,8 @@ impl<F: Feed> TarStream<F> {
     }
 
     fn begin(&mut self, held: &[u8]) -> Result<Option<Event<'static>>> {
-        self.notes.attributes |= pax_attributes(held);
-        self.in_global = held[held.len() - 512 + 156] == b'g';
+        self.notes.add(header_notes(held));
+        self.global = (held[held.len() - 512 + 156] == b'g').then(Vec::new);
         begin_entry(&mut self.tar_pos, &mut self.state, held)
     }
 
@@ -443,7 +444,7 @@ impl<F: Feed> TarStream<F> {
             restartable: false,
             resumed,
             notes: Notes::default(),
-            in_global: false,
+            global: None,
             budget: None,
         })
     }
@@ -536,8 +537,17 @@ impl<F: Feed> TarStream<F> {
                     let n = (*left).min(avail);
                     *left -= n;
                     let passed = &self.buf[self.pos..self.pos + n as usize];
-                    if !self.in_global && !self.notes.unlisted {
-                        self.notes.unlisted = passed.iter().any(|&b| b != 0);
+                    match &mut self.global {
+                        Some(records) if (records.len() as u64 + n) <= MAX_HEADER => {
+                            records.extend_from_slice(passed);
+                            if *left == 0 {
+                                self.notes.add(record_notes(records, true));
+                            }
+                        }
+                        // More than any records hold.
+                        Some(_) => self.notes.unlisted = true,
+                        None if self.notes.unlisted => {}
+                        None => self.notes.unlisted = passed.iter().any(|&b| b != 0),
                     }
                     self.pos += n as usize;
                     self.tar_pos += n;

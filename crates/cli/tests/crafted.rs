@@ -40,7 +40,29 @@ fn header_with_methods(
     dirs: &[&str],
     methods: &[&[u8]],
 ) -> Vec<u8> {
-    assert_eq!(methods.len(), blocks.len());
+    let streams: Vec<Vec<u64>> = blocks
+        .iter()
+        .map(|b| b.iter().map(|f| f.1).collect())
+        .collect();
+    let sizes: Vec<u64> = streams.iter().map(|s| s.iter().sum()).collect();
+    let files: Vec<&str> = blocks.iter().flat_map(|b| b.iter().map(|f| f.0)).collect();
+    header_of(packs, methods, &sizes, &streams, &files, dirs, &[])
+}
+
+/// The same with every part given on its own, so they need not agree: what
+/// each block unpacks to, the streams it says that is, and the names of the
+/// files with a stream, of folders and of files without one.
+fn header_of(
+    packs: &[u64],
+    methods: &[&[u8]],
+    sizes: &[u64],
+    streams: &[Vec<u64>],
+    files: &[&str],
+    dirs: &[&str],
+    empty: &[&str],
+) -> Vec<u8> {
+    assert_eq!(methods.len(), sizes.len());
+    assert_eq!(streams.len(), sizes.len());
     // Header, main streams info, pack info at position 0.
     let mut h = vec![0x01, 0x04, 0x06, 0x00];
     number(&mut h, packs.len() as u64);
@@ -52,7 +74,7 @@ fn header_with_methods(
 
     // Unpack info: one coder per block, then each block's size.
     h.extend([0x07, 0x0B]);
-    number(&mut h, blocks.len() as u64);
+    number(&mut h, sizes.len() as u64);
     h.push(0x00);
     for method in methods {
         h.push(0x01);
@@ -60,43 +82,46 @@ fn header_with_methods(
         h.extend(*method);
     }
     h.push(0x0C);
-    for files in blocks {
-        number(&mut h, files.iter().map(|f| f.1).sum());
+    for &size in sizes {
+        number(&mut h, size);
     }
     h.push(0x00);
 
     // Sub-streams: how many files each block holds, and the size of all
     // but its last one.
     h.extend([0x08, 0x0D]);
-    for files in blocks {
-        number(&mut h, files.len() as u64);
+    for block in streams {
+        number(&mut h, block.len() as u64);
     }
     h.push(0x09);
-    for files in blocks {
-        for f in files.iter().take(files.len().saturating_sub(1)) {
-            number(&mut h, f.1);
+    for block in streams {
+        for &size in block.iter().take(block.len().saturating_sub(1)) {
+            number(&mut h, size);
         }
     }
     h.extend([0x00, 0x00]);
 
-    // Files: those of the blocks in order, then the folders.
-    let names: Vec<&str> = blocks
-        .iter()
-        .flat_map(|b| b.iter().map(|f| f.0))
-        .chain(dirs.iter().copied())
-        .collect();
+    // Files: those of the blocks in order, then the folders, then the files
+    // without data.
+    let names = [files, dirs, empty].concat();
     h.push(0x05);
     number(&mut h, names.len() as u64);
-    if !dirs.is_empty() {
-        let streams = names.len() - dirs.len();
-        let mut bits = vec![0u8; names.len().div_ceil(8)];
-        for i in streams..names.len() {
+    let mut property = |id: u8, count: usize, set: std::ops::Range<usize>| {
+        if set.is_empty() {
+            return;
+        }
+        let mut bits = vec![0u8; count.div_ceil(8)];
+        for i in set {
             bits[i / 8] |= 0x80 >> (i % 8);
         }
-        h.push(0x0E);
+        h.push(id);
         number(&mut h, bits.len() as u64);
         h.extend(bits);
-    }
+    };
+    // Which have no stream, and which of those are files.
+    property(0x0E, names.len(), files.len()..names.len());
+    let without = dirs.len() + empty.len();
+    property(0x0F, without, dirs.len()..without);
     let mut utf16 = vec![0x00];
     for n in &names {
         for c in n.encode_utf16().chain([0]) {
@@ -151,6 +176,91 @@ fn refused_env(
     assert_eq!(fs::read(archive).unwrap(), before);
     assert_no_side_files(archive);
     run
+}
+
+/// A 7z block can say it holds no files. What it unpacks to is then no
+/// file's. One that says it holds more than are listed is not opened.
+#[test]
+fn cleanup_does_not_vouch_for_a_7z_block_that_is_not_all_files() {
+    let hidden = noise(3_000, 5);
+    let text = &b"text"[..];
+    let look = |packs: &[&[u8]], streams: &[Vec<u64>], files: &[&str], dirs, empty: &[&str]| {
+        let sizes: Vec<u64> = packs.iter().map(|p| p.len() as u64).collect();
+        let methods = vec![COPY; packs.len()];
+        let h = header_of(&sizes, &methods, &sizes, streams, files, dirs, empty);
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("a.7z");
+        fs::write(&archive, sevenz_with_header_last(packs, &h)).unwrap();
+        set_mtime(&archive, 1_700_000_000);
+        fs::write(tmp.path().join("a.txt"), text).unwrap();
+        fs::write(tmp.path().join("empty"), b"").unwrap();
+        fs::create_dir(tmp.path().join("folder")).unwrap();
+        cleanup_verdict(tmp.path())
+    };
+    let (file, none) = (vec![4], vec![]);
+    let cases = [
+        (
+            "every block a file's",
+            look(
+                &[text],
+                std::slice::from_ref(&file),
+                &["a.txt"],
+                &["folder"],
+                &["empty"],
+            ),
+            "identical",
+        ),
+        (
+            "a block of no files after the file's",
+            look(
+                &[text, &hidden],
+                &[file.clone(), none.clone()],
+                &["a.txt"],
+                &[],
+                &[],
+            ),
+            "unlisted",
+        ),
+        (
+            "a block of no files before the file's",
+            look(
+                &[&hidden, text],
+                &[none.clone(), file],
+                &["a.txt"],
+                &[],
+                &[],
+            ),
+            "unlisted",
+        ),
+        (
+            "a block of no files beside an empty file",
+            look(
+                &[&hidden],
+                std::slice::from_ref(&none),
+                &[],
+                &[],
+                &["empty"],
+            ),
+            "unlisted",
+        ),
+        (
+            "a block of no files beside a folder",
+            look(&[&hidden], &[none], &[], &["folder"], &[]),
+            "unlisted",
+        ),
+        (
+            "a block of two files, one of them listed",
+            look(
+                &[&[text, &hidden].concat()],
+                &[vec![4, 3_000]],
+                &["a.txt"],
+                &["folder"],
+                &[],
+            ),
+            "unreadable",
+        ),
+    ];
+    assert_verdicts(&cases.map(|(what, said, right)| (what.to_string(), said, right)));
 }
 
 /// A block with no packed bytes starts where the next block does. Committed

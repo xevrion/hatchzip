@@ -865,7 +865,7 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | `entries_different` | Entries whose file differs |
 | `entries_missing` | Entries that are not there |
 | `mac_metadata_entries` | `._` entries of Mac metadata that are not on disk as files |
-| `reason` | Why a `skipped` archive was: `placeholder`, `in_progress`, `recent`, `link`, `hard_linked`, `encrypted`, `wrong_password`, `damaged`, `unlisted` (it holds bytes that are none of its files, or its format can't say), `attributes` (extended attributes in a tar's headers), `same_name`, `empty`, `changed` or `unreadable`. Otherwise `null` |
+| `reason` | Why a `skipped` archive was: `placeholder`, `in_progress`, `recent`, `link`, `hard_linked`, `encrypted`, `wrong_password`, `damaged`, `unlisted` (it holds bytes that are none of its files, or its format can't say), `attributes` (extended attributes, or records HatchZip doesn't know, in a tar's headers), `same_name`, `empty`, `changed` or `unreadable`. Otherwise `null` |
 | `message` | The same in words, or `null` |
 
 `extract --progress-json` reports an extraction as it runs, one JSON object per line: the plan, the checks, the bytes extracted and the archive bytes freed, and how each archive ended. [docs/embedding.md](docs/embedding.md) documents it field by field, with how a launcher or installer should bundle and run HatchZip.

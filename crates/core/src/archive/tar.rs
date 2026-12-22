@@ -12,7 +12,7 @@ use std::sync::Arc;
 use ::tar::EntryType;
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::accounted::{Accounted, pax_attributes};
+use super::accounted::{Accounted, header_notes, record_notes};
 use super::storage::{Reader, Storage, Tail};
 use super::targz::{Group, MAX_HEADER, group};
 use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
@@ -89,8 +89,10 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             .and_then(|n| n.checked_add(data_start))
             .ok_or_else(|| anyhow!("reading the tar headers: an entry size is invalid"))?;
         let global = e.header().entry_type().is_pax_global_extensions();
-        header_spans.push(start..if global { end } else { data_start });
-        attributes |= pax_attributes(&headers);
+        let mut notes = header_notes(&headers);
+        if !notes.unlisted {
+            header_spans.push(start..data_start);
+        }
         if let Some((item, target)) = describe(&mut e)? {
             units.push(Unit {
                 start,
@@ -104,6 +106,22 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                 target,
             });
         }
+        if global {
+            // Its records, which are at most `MAX_HEADER` here. Ones that
+            // can't be read stay unaccounted for.
+            let mut records = Vec::new();
+            let read = reader.seek(SeekFrom::Start(data_start)).and_then(|_| {
+                (&mut reader)
+                    .take(end - data_start)
+                    .read_to_end(&mut records)
+            });
+            let said = record_notes(&records, true);
+            if read.is_ok() && !said.unlisted {
+                header_spans.push(data_start..end);
+            }
+            notes.add(said);
+        }
+        attributes |= notes.attributes;
         reader
             .seek(SeekFrom::Start(end))
             .context("reading the tar headers")?;

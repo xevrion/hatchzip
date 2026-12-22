@@ -447,7 +447,7 @@ impl Zip {
             let field = |at| u16_at(&fixed, at).map_or(0, usize::from);
             let (name, extra) = (field(26), field(28));
             let fields = read_at(&mut r, u.start + 30 + name as u64, extra)?;
-            if u32_at(&fixed, 0) != Some(LOCAL) || !known_fields(&fields) {
+            if u32_at(&fixed, 0) != Some(LOCAL) || !known_fields(&fields, name) {
                 return Ok(None);
             }
             let data = u.start + 30 + (name + extra) as u64;
@@ -472,7 +472,7 @@ impl Zip {
             let field = |at| u16_at(&fixed, at).map_or(0, usize::from);
             let (name, extra, comment) = (field(28), field(30), field(32));
             let fields = read_at(&mut r, at + 46 + name as u64, extra)?;
-            if u32_at(&fixed, 0) != Some(CDFH) || !known_fields(&fields) {
+            if u32_at(&fixed, 0) != Some(CDFH) || !known_fields(&fields, name) {
                 return Ok(None);
             }
             at += 46 + (name + extra + comment) as u64;
@@ -526,26 +526,35 @@ fn descriptor_len(after: &[u8], crc: u32, packed: u64, size: u64) -> u64 {
 
 /// Whether every extra field in `extra` is one that says nothing `cleanup`
 /// compares: sizes, times, owners, permissions, a name in Unicode, and
-/// alignment padding of zeros.
-fn known_fields(mut extra: &[u8]) -> bool {
+/// alignment padding of zeros. Each has to be of a length it can have; `name`
+/// is that of the entry's name.
+fn known_fields(mut extra: &[u8], name: usize) -> bool {
     while let (Some(id), Some(len)) = (u16_at(extra, 0), u16_at(extra, 2)) {
         let Some(data) = extra.get(4..4 + usize::from(len)) else {
             return false;
         };
+        let n = data.len();
         let known = match id {
-            0x0001 // ZIP64 sizes
-            | 0x000a // NTFS times
-            | 0x000d | 0x5855 | 0x7855 | 0x7875 // Unix times and owners
-            | 0x5455 // times
-            | 0x4453 // NTFS permissions
-            | 0x9901 // AES
-            | 0x7075 | 0x6375 // name and comment in Unicode
-            | 0xcafe => true, // marks a .jar
+            0x0001 => n <= 28,           // ZIP64 sizes
+            0x000a => n == 32,           // NTFS times
+            0x5455 => n <= 13,           // times
+            0x000d | 0x5855 => n <= 12,  // Unix times and owners
+            0x7855 => n <= 4,            // Unix owners
+            0x7875 => n <= 19,           // the same, each with its length
+            0x9901 => n == 7,            // AES
+            0x7075 => n <= 5 + 4 * name, // the name in Unicode
+            0x6375 => true,              // the comment in Unicode
+            0xcafe => n == 0,            // marks a .jar
+            // NTFS permissions: how long they are, which is all the index
+            // holds, then 7 bytes and at most that many.
+            0x4453 => {
+                n == 4 || u32_at(data, 0).is_some_and(|s| s <= 1 << 16 && n <= 11 + s as usize)
+            }
             // Android's alignment, a size and zeros.
             0xd935 => data.iter().skip(2).all(|&b| b == 0),
-            _ => data.iter().all(|&b| b == 0),
+            _ => false,
         };
-        if !known {
+        if !known && data.iter().any(|&b| b != 0) {
             return false;
         }
         extra = &extra[4 + data.len()..];

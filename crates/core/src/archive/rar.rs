@@ -1124,7 +1124,9 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
                 h.start = vol.start + pos;
                 h.data = vol.start + data_at;
                 h.packed = data;
-                if !h.dir {
+                // What a link or a copy leads to is in the header, so data
+                // under one is no file's, as under a folder.
+                if !h.dir && h.redirect.is_none() {
                     out.spans.push(vol.start + data_at..vol.start + next);
                 }
                 out.headers.push(h);
