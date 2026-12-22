@@ -43,6 +43,18 @@ const KIND: &str = "hatchzip-pack";
 const VERSION: u32 = 2;
 /// The version of a journal whose entries are encrypted.
 const ENCRYPTED_VERSION: u32 = 3;
+/// The version of a journal that packs only some items of its folder,
+/// encrypted or not. A build that does not know it would take the whole
+/// folder for the pack's and remove what was never asked for.
+const ITEMS_VERSION: u32 = 4;
+
+fn version_of(encrypted: bool, items: bool) -> u32 {
+    match (items, encrypted) {
+        (true, _) => ITEMS_VERSION,
+        (false, true) => ENCRYPTED_VERSION,
+        (false, false) => VERSION,
+    }
+}
 
 /// A record's length and its CRC-32, each 4 bytes, little endian.
 const FRAME: usize = 8;
@@ -213,6 +225,10 @@ pub(super) struct Journal {
     /// the same one: a path can come to name another folder, through a
     /// link put where a parent was.
     pub source_id: SavedId,
+    /// The only items of the folder this pack takes, each a name directly
+    /// in it, when it was given several: the folder itself stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<String>>,
     /// The folder itself as it was before anything was removed from it,
     /// for a restore to give back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,6 +359,14 @@ fn inside(name: &str) -> bool {
 }
 
 impl Journal {
+    /// The pack takes only `items` of its folder, each a name directly in
+    /// it, and leaves the folder itself.
+    pub fn with_items(mut self, items: Vec<String>) -> Self {
+        self.version = version_of(self.encrypted, true);
+        self.items = Some(items);
+        self
+    }
+
     /// `source` is the folder's canonical path and which folder it is.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -361,12 +385,9 @@ impl Journal {
         };
         Self {
             kind: KIND.into(),
-            version: if encrypted {
-                ENCRYPTED_VERSION
-            } else {
-                VERSION
-            },
+            version: version_of(encrypted, false),
             id,
+            items: None,
             own,
             source: source.to_path_buf(),
             source_id,
@@ -493,7 +514,7 @@ impl Journal {
             return Err(unreadable());
         }
         let version = head["version"].as_u64();
-        if version.is_none_or(|v| v > ENCRYPTED_VERSION.into()) {
+        if version.is_none_or(|v| v > ITEMS_VERSION.into()) {
             bail!(
                 "{} was written by a newer version of HatchZip. Update HatchZip to go on with \
                  this pack. Nothing was modified",
@@ -519,12 +540,14 @@ impl Journal {
                 journal.replayed.set(end > at + 1);
             }
         }
-        journal.version = if journal.encrypted {
-            ENCRYPTED_VERSION
+        // The version says what the journal holds: version 1 is read as 2.
+        journal.version = version_of(journal.encrypted, journal.items.is_some());
+        let read_as = if version == Some(1) {
+            Some(VERSION.into())
         } else {
-            VERSION
+            version
         };
-        if (version == Some(ENCRYPTED_VERSION.into())) != journal.encrypted {
+        if read_as != Some(journal.version.into()) {
             return Err(unreadable());
         }
         journal.check().map_err(|why| {
@@ -618,6 +641,25 @@ impl Journal {
             // read one name twice would put back two things at one path.
             if !names.insert(f.name.as_str()) {
                 return Err(format!("'{}' listed twice", f.name));
+            }
+        }
+        if let Some(items) = &self.items {
+            let mut seen = HashSet::new();
+            if items.is_empty() {
+                return Err("an empty list of items".into());
+            }
+            for item in items {
+                if !inside(item) || item.contains('/') || !seen.insert(item.as_str()) {
+                    return Err(format!("the item '{item}'"));
+                }
+            }
+            // Every name the pack holds is inside one of its items.
+            let top = |name: &str| name.split('/').next().map(str::to_owned);
+            if let Some(n) = names
+                .iter()
+                .find(|n| top(n).is_none_or(|t| !seen.contains(t.as_str())))
+            {
+                return Err(format!("'{n}' is in none of the items"));
             }
         }
         if self.extracted && !(self.done && self.restoring) {
@@ -850,10 +892,47 @@ mod tests {
         assert!(format!("{e:#}").contains("not a journal of a pack"));
 
         let mut newer = serde_json::to_value(journal()).unwrap();
-        newer["version"] = (ENCRYPTED_VERSION + 1).into();
+        newer["version"] = (ITEMS_VERSION + 1).into();
         std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
         let e = Journal::load(&path).err().unwrap();
         assert!(format!("{e:#}").contains("newer version"));
+    }
+
+    /// A journal of some items is version 4 and reads back with them; one
+    /// whose version and items disagree, or whose entries are in none of
+    /// its items, is refused rather than read as a pack of the whole folder.
+    #[test]
+    fn a_journal_of_some_items_is_version_4() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.zip.hatchzip-pack");
+        let items = vec!["a.txt".to_string(), "docs".to_string()];
+        let j = journal().with_items(items.clone());
+        j.save(&path).unwrap();
+        let back = Journal::load(&path).unwrap();
+        assert_eq!(back.version, ITEMS_VERSION);
+        assert_eq!(back.items.as_ref(), Some(&items));
+
+        let unread = |value: serde_json::Value| {
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+            Journal::load(&path).err().map(|e| format!("{e:#}"))
+        };
+        let mut plain = serde_json::to_value(journal().with_items(items.clone())).unwrap();
+        plain["version"] = VERSION.into();
+        assert!(unread(plain).is_some_and(|e| e.contains("not a journal of a pack")));
+        let mut whole = serde_json::to_value(journal()).unwrap();
+        whole["version"] = ITEMS_VERSION.into();
+        assert!(unread(whole).is_some_and(|e| e.contains("not a journal of a pack")));
+        let stray = serde_json::to_value(journal().with_items(vec!["docs".into()])).unwrap();
+        assert!(unread(stray).is_some_and(|e| e.contains("in none of the items")));
+        for bad in [
+            vec![],
+            vec!["a.txt".into(), "a.txt".into()],
+            vec!["docs/a".into()],
+        ] {
+            let mut j = journal().with_items(vec!["a.txt".into(), "docs".into()]);
+            j.items = Some(bad.clone());
+            assert!(j.check().is_err(), "{bad:?} was taken");
+        }
     }
 
     /// A journal saved with two entries, then a batch of two more appended.
