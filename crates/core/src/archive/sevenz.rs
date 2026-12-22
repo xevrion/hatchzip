@@ -523,8 +523,8 @@ fn inconsistent() -> anyhow::Error {
 
 /// Whether the start header is whole and points at a header of no bytes, as
 /// 7-Zip writes an archive of nothing: 32 bytes, its signature and start
-/// header. sevenz-rust2 then reads past the end for a header and calls the
-/// file cut off. Whether the file does end there is for
+/// header. sevenz-rust2 reads it as one too since 0.28.0, and called the file
+/// cut off before. Whether the file does end there is for
 /// [`refuse_unlisted_data`] to say.
 fn holds_nothing(reader: &mut Reader) -> bool {
     const SIGNATURE: [u8; 6] = *b"7z\xBC\xAF\x27\x1C";
