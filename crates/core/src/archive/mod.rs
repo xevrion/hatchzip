@@ -32,6 +32,16 @@ fn the_workspace_builds_the_patched_ruzstd() {
         "cfg(zstd_snapshot) is off: crates/core/build.rs did not see the patched ruzstd"
     );
 }
+/// The same for the patched UnRAR (vendor/unrar-ng-sys): without it
+/// `rar::snapshot` and its tests would be left out.
+#[cfg(all(test, feature = "rar"))]
+#[test]
+fn the_workspace_builds_the_patched_unrar() {
+    assert!(
+        std::hint::black_box(cfg!(rar_snapshot)),
+        "cfg(rar_snapshot) is off: crates/core/build.rs did not see the patched unrar-ng-sys"
+    );
+}
 /// How long a zstd frame's saved XXH64 state is, for the journal's tests.
 #[cfg(test)]
 pub(crate) fn tarzst_xxh64_len() -> usize {
@@ -59,6 +69,9 @@ mod zip;
 #[cfg(all(test, zstd_snapshot))]
 mod zstd_snapshot_tests;
 
+#[cfg(all(feature = "rar", rar_snapshot))]
+#[doc(hidden)]
+pub use rar::snapshot::fuzz_restore as fuzz_rar_restore;
 pub use sevenz_walk::{ReadChanged, WrongLength};
 pub(crate) use zip::read_back as read_back_zip;
 pub(crate) use zip::zip_password_bytes;
