@@ -605,12 +605,12 @@ fn a_7z_with_bytes_outside_its_blocks_is_not_vouched_for() {
     between[8..12].copy_from_slice(&crc.to_le_bytes());
     assert_skipped(&beside_its_files("a.7z", &between), "unlisted");
     // As a write that never finished leaves it: the data is there and the
-    // header says there is none.
+    // header says there is none. No command opens that.
     let mut blank = whole.clone();
     blank[12..32].fill(0);
     let crc = crc32fast::hash(&blank[12..32]);
     blank[8..12].copy_from_slice(&crc.to_le_bytes());
-    assert_skipped(&beside_its_files("a.7z", &blank), "unlisted");
+    assert_skipped(&beside_its_files("a.7z", &blank), "damaged");
 }
 
 /// Data stored under an entry that is a folder or a link is written nowhere

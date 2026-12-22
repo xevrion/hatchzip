@@ -399,6 +399,10 @@ pub(super) struct TarStream<F: Feed> {
     notes: Notes,
     /// What is skipped now is a pax global header's own data.
     in_global: bool,
+    /// Checked at every fill against everything decoded, which includes
+    /// what no event reports: skipped entries, dropped headers and the
+    /// trailer (see [`super::SolidWalker::limit`]).
+    budget: Option<super::storage::Budget>,
 }
 
 impl<F: Feed> TarStream<F> {
@@ -440,7 +444,13 @@ impl<F: Feed> TarStream<F> {
             resumed,
             notes: Notes::default(),
             in_global: false,
+            budget: None,
         })
+    }
+
+    /// See [`super::SolidWalker::limit`].
+    pub(super) fn limit(&mut self, budget: super::storage::Budget) {
+        self.budget = Some(budget);
     }
 
     /// Turns header records already held into an entry, when enough of them
@@ -502,6 +512,12 @@ impl<F: Feed> TarStream<F> {
                 let n = self.feed.fill(&mut self.buf)?;
                 if n == 0 {
                     return end_state(&self.state);
+                }
+                if self
+                    .budget
+                    .is_some_and(|b| b.exceeded(0, self.tar_pos.saturating_add(n as u64)))
+                {
+                    return Err(super::OverBudget.into());
                 }
                 self.pos = 0;
                 self.len = n;
@@ -859,6 +875,10 @@ impl Walker {
 impl SolidWalker for Walker {
     fn next(&mut self, max: usize) -> Result<Event<'_>> {
         self.next(max)
+    }
+
+    fn limit(&mut self, budget: super::storage::Budget) {
+        self.inner.limit(budget);
     }
 
     fn point(&self) -> Result<Resume> {

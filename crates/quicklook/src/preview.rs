@@ -461,12 +461,58 @@ mod tests {
     fn the_real_budget_turns_away_an_entry_bomb() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tar_zst(tmp.path(), BUDGET_ENTRIES + 50_000, 0);
-        let started = Instant::now();
+        // Not timed: a slow runner may reach the deadline first, which
+        // turns it away all the same.
         assert!(matches!(
             preview(&File::open(&path).unwrap(), &path),
             Preview::TooLarge
         ));
-        assert!(started.elapsed() < BUDGET_TIME);
+    }
+
+    /// A `.tar.zst` whose tar is followed by `zeros` more bytes of zeros
+    /// after its end, and before that holds a folder whose header claims
+    /// `claimed` bytes, which are there and skipped. Neither is data the
+    /// walk reports.
+    fn tar_zst_skipped(dir: &Path, claimed: u64, zeros: usize) -> std::path::PathBuf {
+        let path = dir.join("skipped.tar.zst");
+        let encoder = zstd::Encoder::new(File::create(&path).unwrap(), 3).unwrap();
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_size(claimed);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "d/", std::io::repeat(0).take(claimed))
+            .unwrap();
+        let mut encoder = tar.into_inner().unwrap();
+        std::io::copy(&mut std::io::repeat(0).take(zeros as u64), &mut encoder).unwrap();
+        encoder.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn what_a_tar_skips_counts_towards_the_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hour = Duration::from_secs(3600);
+        let skipped = tar_zst_skipped(tmp.path(), 8 << 20, 0);
+        assert!(matches!(
+            within(&skipped, 10, 1 << 20, hour),
+            Preview::TooLarge
+        ));
+        assert!(matches!(
+            within(&skipped, 10, u64::MAX, Duration::ZERO),
+            Preview::TooLarge
+        ));
+        let tmp = tempfile::tempdir().unwrap();
+        let trailer = tar_zst_skipped(tmp.path(), 0, 8 << 20);
+        assert!(matches!(
+            within(&trailer, 10, 1 << 20, hour),
+            Preview::TooLarge
+        ));
+        assert!(!matches!(
+            within(&trailer, 10, u64::MAX, hour),
+            Preview::TooLarge
+        ));
     }
 
     #[test]

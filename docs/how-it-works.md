@@ -579,6 +579,7 @@ These are refused while the archive is still untouched:
 - ZIP entries whose bytes overlap other entries. Overlapping archives are a known zip bomb technique, and truncating one entry's span would destroy another's data.
 - tar entry types HatchZip can't create safely: device files, FIFOs, sparse files.
 - 7z anti-items (deletions recorded by archive updates).
+- A 7z that lists nothing while its file holds more than its headers: a start header that points at no header, or at one of no bytes, with anything after it, zeros included, or a header with no entries that does not follow the start header directly or does not end the file. 7-Zip writes an archive of nothing as the 32-byte start header alone, and `pack` follows that with a header that lists nothing; both extract. `--keep-archive`, `check`, `list` and `test` refuse the rest too. A resumed run is not asked, since its archive may already be cut down to the start header.
 - In a `.tar.gz`: damage anywhere in the stream, a gzip member whose CRC-32 or length doesn't match, data after the end of the tar or after the gzip stream other than zeros (it would be lost with the archive), and header records over 1 MiB.
 - In a `.tar.xz`: damage anywhere in a block, a block whose CRC-32, CRC-64 or SHA-256 doesn't match, a container the index or footer can't be read from, blocks that don't decode to their recorded sizes, unknown block checks, unknown filters, blocks using an LZMA2 dictionary over 1 GiB, more than one xz stream in the file, and, for in-place extraction, a single-block archive whose decoder state is not saved (see [Inside one xz block or zstd frame](#inside-one-xz-block-or-zstd-frame)) or one made with `--check=none` (`--keep-archive` extracts both).
 - Gzip, bzip2 and zstd files that don't hold a tar, xz files whose stream doesn't hold one, and compressed tar other than gzip, bzip2, xz and zstd.
@@ -800,7 +801,7 @@ With `--remove-sources`, the comparison in step 3 reads each entry through the s
 
 - **tar:** anything after the last entry, after a file's data in its last block, and data stored under a folder or a link. In a compressed tar the walk that lists it looks for the same.
 - **ZIP:** bytes in front of the first entry, between entries unless they are a data descriptor that matches the index, between the index and the end records, after them, and data under a folder. An extra field in a header counts when it is not a known one for sizes, times, owners, permissions, AES or a name in Unicode.
-- **7z:** bytes between the packed data and the header, or after it, and a start header that says there are no files in front of some.
+- **7z:** bytes between the packed data and the header, or after it. (One whose header says it is empty while its file holds data is refused by every command, as damaged.)
 - **RAR:** bytes after the end header, blocks of an unknown type, and services other than the comment, the quick open copy, recovery data, permissions and owners. An NTFS stream (`STM`) is data no file holds.
 - **gzip and zstd:** an extra field other than `bgzip`'s, and a skippable frame other than the 4 bytes `pzstd` writes.
 

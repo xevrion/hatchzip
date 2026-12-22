@@ -1,7 +1,8 @@
 //! Archives with nothing to free: no entries at all, one 0-byte file, and
 //! folders with a 0-byte file inside one, in every format that extracts in
 //! place. Each must pass `check`, extract to exactly its tree, and leave no
-//! archive and no side files behind.
+//! archive and no side files behind. A 7z whose header lists nothing while
+//! its file holds data is refused instead, with every byte left in place.
 
 mod common;
 
@@ -235,4 +236,255 @@ cases! {
     sevenz_empty_by_7zip: sevenz_by_7zip, "7z", EMPTY;
     sevenz_zero_file: sevenz, "7z", ZERO_FILE;
     sevenz_folders: sevenz, "7z", FOLDERS;
+}
+
+/// Where a 7z start header keeps the offset and the size of the header.
+const HEADER_OFFSET: std::ops::Range<usize> = 12..20;
+const HEADER_SIZE: std::ops::Range<usize> = 20..28;
+
+/// `bytes`, a 7z, with `edit` made to its start header and the start
+/// header's own checksum to match.
+fn with_start_header(mut bytes: Vec<u8>, edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    edit(&mut bytes);
+    let crc = crc32fast::hash(&bytes[12..32]).to_le_bytes();
+    bytes[8..12].copy_from_slice(&crc);
+    bytes
+}
+
+/// A 7z of `files`, a block for each.
+fn sevenz_with(files: &Files) -> Vec<u8> {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    for (name, data) in files {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// A 7z of no entries whose header is encrypted, and so kept as packed data
+/// with a header of its own that says where it is.
+fn sevenz_encoded_empty() -> Vec<u8> {
+    use sevenz_rust2::encoder_options::AesEncoderOptions;
+    use sevenz_rust2::{ArchiveWriter, Password};
+
+    let mut w = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    w.set_content_methods(vec![AesEncoderOptions::new(Password::new("pw")).into()]);
+    w.set_encrypt_header(true);
+    w.finish().unwrap().into_inner()
+}
+
+/// Extracts the set `parts` hold in every way there is, and expects each to
+/// refuse with `says` and leave every byte where it was. In place comes
+/// first: it is the one that would delete them.
+fn refused_whole(name: &str, parts: &[(&str, &[u8])], says: &str) {
+    let tmp = TempDir::new().unwrap();
+    for (part, bytes) in parts {
+        fs::write(tmp.path().join(part), bytes).unwrap();
+    }
+    let archive = tmp.path().join(parts[0].0);
+    let a = archive.to_str().unwrap();
+    let out = tmp.path().join("out");
+    let o = out.to_str().unwrap();
+    let extract = [
+        "extract",
+        a,
+        "-o",
+        o,
+        "--keep-free",
+        "0",
+        "--password",
+        "pw",
+    ];
+    for args in [
+        [&extract[..], &["--yes"]].concat(),
+        [&extract[..], &["--yes", "--verify-first"]].concat(),
+        [&extract[..], &["--keep-archive"]].concat(),
+        vec!["check", a, "--password", "pw"],
+        vec!["list", a, "--password", "pw"],
+        vec!["test", a, "--password", "pw"],
+        vec!["restore", a],
+    ] {
+        let run = hatchzip(&args, &[]);
+        for (part, bytes) in parts {
+            let left = fs::read(tmp.path().join(part));
+            assert!(
+                left.is_ok_and(|left| left == *bytes),
+                "{name}: {} changed {part}\n{}",
+                args[0],
+                show(&run)
+            );
+        }
+        assert_no_side_files(&archive);
+        assert!(!out.exists(), "{name}: {} wrote something", args[0]);
+        assert!(!run.status.success(), "{name}: {}\n{}", args[0], show(&run));
+        if args[0] != "restore" && says == LISTS_NOTHING {
+            assert_eq!(run.status.code(), Some(4), "{name}: {}", args[0]);
+        }
+        if args[0] != "restore" {
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                stderr.contains(says) && stderr.contains("Nothing was modified"),
+                "{name}: {}\n{}",
+                args[0],
+                show(&run)
+            );
+        }
+    }
+}
+
+const LISTS_NOTHING: &str = "says it is empty, but its file holds data";
+
+/// The start header is the one of an archive of nothing, and the file goes
+/// on after it. Zeros are not told from data: nothing pads a 7z, and they
+/// may be all that is left of a file that was not copied whole.
+#[test]
+fn a_7z_start_header_of_nothing_before_data_is_refused() {
+    let blanked = with_start_header(sevenz_with(&sample_files()), |b| b[12..32].fill(0));
+    refused_whole("blanked", &[("game.7z", &blanked)], LISTS_NOTHING);
+    for (name, after) in [("a byte", vec![7]), ("zeros", vec![0; 4096])] {
+        let bytes = [sevenz_by_7zip(EMPTY), after].concat();
+        refused_whole(name, &[("game.7z", &bytes)], LISTS_NOTHING);
+    }
+}
+
+/// A header of no bytes is an archive of nothing too, wherever the start
+/// header puts it: here, where the real one is, a byte after the start
+/// header, and at the end of the file.
+#[test]
+fn a_7z_header_of_no_bytes_after_data_is_refused() {
+    let whole = sevenz_with(&sample_files());
+    let end = whole.len() as u64 - 32;
+    for offset in [None, Some(1), Some(end - 1), Some(end)] {
+        let bytes = with_start_header(whole.clone(), |b| {
+            b[HEADER_SIZE].fill(0);
+            b[28..32].fill(0);
+            if let Some(offset) = offset {
+                b[HEADER_OFFSET].copy_from_slice(&offset.to_le_bytes());
+            }
+        });
+        let name = format!("header of no bytes at {offset:?}");
+        refused_whole(&name, &[("game.7z", &bytes)], LISTS_NOTHING);
+    }
+}
+
+/// Other writers give an archive of nothing a header that lists nothing.
+/// That is taken only where the file is its headers and no more.
+#[test]
+fn a_7z_header_that_lists_nothing_beside_data_is_refused() {
+    let data = noise(5000, 9);
+    for (kind, whole) in [
+        ("plain", sevenz(EMPTY)),
+        ("encoded", sevenz_encoded_empty()),
+    ] {
+        let offset = u64::from_le_bytes(whole[HEADER_OFFSET].try_into().unwrap());
+        let header = 32 + offset as usize;
+        assert_eq!(offset > 0, kind == "encoded", "{kind}");
+        let between = with_start_header(
+            [&whole[..header], &data[..], &whole[header..]].concat(),
+            |b| b[HEADER_OFFSET].copy_from_slice(&(offset + 5000).to_le_bytes()),
+        );
+        let after = [&whole[..], &data[..]].concat();
+        for (place, bytes) in [("between", between), ("after", after)] {
+            let name = format!("{kind}, data {place}");
+            refused_whole(&name, &[("game.7z", &bytes)], LISTS_NOTHING);
+        }
+    }
+}
+
+#[test]
+fn a_7z_of_nothing_with_an_encoded_header_extracts() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.7z");
+    fs::write(&archive, sevenz_encoded_empty()).unwrap();
+    let a = archive.to_str().unwrap();
+    let out = tmp.path().join("out");
+    let run = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--yes",
+            "--password",
+            "pw",
+        ],
+        &[],
+    );
+    assert_ok(&run);
+    assert_consumed(&archive);
+}
+
+/// A split set is judged as the one file it is. A part after an archive of
+/// nothing that ends with the part before is not the set's, as after any
+/// other 7z.
+#[test]
+fn a_split_7z_that_lists_nothing_goes_only_when_it_holds_nothing() {
+    let blanked = with_start_header(sevenz_with(&sample_files()), |b| b[12..32].fill(0));
+    let (a, rest) = blanked.split_at(blanked.len() / 3);
+    let (b, c) = rest.split_at(rest.len() / 2);
+    refused_whole(
+        "split",
+        &[("game.7z.001", a), ("game.7z.002", b), ("game.7z.003", c)],
+        LISTS_NOTHING,
+    );
+
+    let empty = sevenz_by_7zip(EMPTY);
+    refused_whole(
+        "stray",
+        &[("game.7z.001", &empty), ("game.7z.002", b)],
+        "game.7z.002 is named as a part of",
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let parts = split(&empty, &tmp.path().join("game.7z"), 2);
+    assert_ok(&extract(&parts[0], &tmp.path().join("out"), &[]));
+    for part in &parts {
+        assert_consumed(part);
+    }
+}
+
+/// A run killed once every entry is out, when the archive is cut down to its
+/// start header or less, goes on to the end: what is left is not taken for an
+/// archive that lists nothing.
+#[test]
+fn a_7z_cut_to_its_start_header_resumes() {
+    use std::time::{Duration, SystemTime};
+
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, NtTime};
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("game.7z");
+    let mut w = ArchiveWriter::create(&archive).unwrap();
+    // The folder's time and permissions are set last, after the archive's
+    // last cut. FILE_ATTRIBUTE_DIRECTORY, with the Unix mode in the high bits.
+    let mut folder = ArchiveEntry::new_directory("box");
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    folder.has_last_modified_date = true;
+    folder.last_modified_date = NtTime::try_from(time).unwrap();
+    folder.has_windows_attributes = true;
+    folder.windows_attributes = 0x10 | 0x8000 | (0o040750 << 16);
+    w.push_archive_entry::<&[u8]>(folder, None).unwrap();
+    let files = Files::from([
+        ("box/a.bin".to_string(), noise(3000, 1)),
+        ("box/b.bin".to_string(), noise(3000, 2)),
+    ]);
+    for (name, data) in &files {
+        w.push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    w.finish().unwrap();
+
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "before-folders")]);
+    assert!(aborted(&run), "{}", show(&run));
+    assert!(fs::metadata(&archive).unwrap().len() <= 32);
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_consumed(&archive);
+    for (name, data) in &files {
+        assert_eq!(&fs::read(out.join(name)).unwrap(), data, "{name}");
+    }
 }

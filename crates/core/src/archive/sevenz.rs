@@ -41,6 +41,11 @@ const NO_DATA: usize = usize::MAX;
 const AES: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
 const BCJ2: &[u8] = &[0x03, 0x03, 0x01, 0x1B];
 
+/// What an encoded header, one that is packed itself, starts with, and the
+/// record after that, which says where its packed data is.
+const ENCODED_HEADER: u8 = 0x17;
+const PACK_INFO: u8 = 0x06;
+
 struct SevenZ {
     storage: Arc<Storage>,
     archive: Archive,
@@ -167,8 +172,7 @@ pub fn open(
              every part of the set next to it"
         )
     };
-    let empty = holds_nothing(&mut reader);
-    let archive = if empty {
+    let archive = if holds_nothing(&mut reader) {
         Archive::default()
     } else {
         Archive::read(&mut reader, &password).map_err(|e| match e {
@@ -213,10 +217,13 @@ pub fn open(
 
     let (starts, data_end) = block_starts(&archive)?;
     if resuming.is_none() {
-        if !empty {
+        let end = archive_end(&mut reader)?;
+        if archive.files.is_empty() && archive.blocks.is_empty() {
+            refuse_unlisted_data(storage, &mut reader, end)?;
+        } else {
             check_layout(&archive, &mut reader, data_end)?;
         }
-        storage.refuse_parts_past(archive_end(&mut reader)?)?;
+        storage.refuse_parts_past(end)?;
     }
     let tail_start = resuming.unwrap_or(data_end);
 
@@ -515,10 +522,11 @@ fn inconsistent() -> anyhow::Error {
     )
 }
 
-/// Whether the start header is whole and points at no header at all, as
+/// Whether the start header is whole and points at a header of no bytes, as
 /// 7-Zip writes an archive of nothing: 32 bytes, its signature and start
-/// header. sevenz-rust2 then reads past the end for a header and calls the
-/// file cut off.
+/// header. sevenz-rust2 reads it as one too since 0.28.0, and called the file
+/// cut off before. Whether the file does end there is for
+/// [`refuse_unlisted_data`] to say.
 fn holds_nothing(reader: &mut Reader) -> bool {
     const SIGNATURE: [u8; 6] = *b"7z\xBC\xAF\x27\x1C";
     let mut start = [0u8; SIGNATURE_HEADER_SIZE as usize];
@@ -529,7 +537,7 @@ fn holds_nothing(reader: &mut Reader) -> bool {
     start[..6] == SIGNATURE
         && start[6] == 0
         && crc32fast::hash(&start[12..]) == crc
-        && start[12..28].iter().all(|&b| b == 0)
+        && start[20..28].iter().all(|&b| b == 0)
 }
 
 /// sevenz-rust2's words for a start header that points past the end of the
@@ -760,6 +768,59 @@ fn check_layout(archive: &Archive, reader: &mut Reader, data_end: u64) -> Result
         );
     }
     Ok(())
+}
+
+/// Refuses an archive that lists nothing while its file holds more than its
+/// headers: extracting it in place would delete the rest with nothing
+/// extracted. 7-Zip writes an archive of nothing as the start header alone.
+/// Other writers, this one's `pack` among them, put a header that lists
+/// nothing right after it, packed or not. Zeros are refused like any other
+/// bytes: nothing pads a 7z, and they may stand for data that was not copied.
+///
+/// `end` is where the archive ends by its start header. Parts of a split set
+/// past it are not this archive's, and are refused as that.
+fn refuse_unlisted_data(storage: &Storage, reader: &mut Reader, end: u64) -> Result<()> {
+    let stored = storage
+        .parts()
+        .iter()
+        .map(|p| p.start)
+        .find(|&start| start >= end)
+        .unwrap_or_else(|| storage.original_len());
+    if stored == end && header_follows_start(reader)? {
+        return Ok(());
+    }
+    Err(super::Damaged(anyhow!(
+        "this 7z archive says it is empty, but its file holds data that it does not list, so it \
+         is damaged or was not written to its end. Nothing was modified; copy or download it again"
+    ))
+    .into())
+}
+
+/// Whether nothing lies between the start header and the header it points
+/// at but what that header itself is packed in.
+fn header_follows_start(reader: &mut Reader) -> Result<bool> {
+    const SIZE: u8 = 0x09;
+    let mut start = [0u8; SIGNATURE_HEADER_SIZE as usize];
+    reader.seek(SeekFrom::Start(0))?;
+    reader.read_exact(&mut start)?;
+    let offset = u64::from_le_bytes(start[12..20].try_into().expect("8 bytes"));
+    if offset == 0 {
+        return Ok(true);
+    }
+    if start[20..28].iter().all(|&b| b == 0) {
+        return Ok(false);
+    }
+    reader.seek(SeekFrom::Start(SIGNATURE_HEADER_SIZE + offset))?;
+    let mut kind = [0u8; 2];
+    reader.read_exact(&mut kind)?;
+    if kind != [ENCODED_HEADER, PACK_INFO] {
+        return Ok(false);
+    }
+    // Its one packed stream: where it is, how many there are, how long.
+    let (at, streams) = (number(reader)?, number(reader)?);
+    let mut id = [0u8];
+    reader.read_exact(&mut id)?;
+    Ok(at == 0 && streams == 1 && id == [SIZE] && number(reader)? == offset)
 }
 
 /// How many packed streams a block reads. sevenz-rust2 keeps the count to
@@ -1084,8 +1145,6 @@ fn method_names(block: &Block) -> String {
 /// Where the header begins, and for an encoded header, where its packed
 /// data begins, read from the start header the way sevenz-rust2 reads it.
 fn header_starts(reader: &mut Reader) -> Result<Vec<u64>> {
-    const ENCODED_HEADER: u8 = 0x17;
-    const PACK_INFO: u8 = 0x06;
     let mut start = [0u8; SIGNATURE_HEADER_SIZE as usize];
     reader.seek(SeekFrom::Start(0))?;
     reader.read_exact(&mut start)?;
