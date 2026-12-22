@@ -1,7 +1,8 @@
 //! An archive whose data a copy shares gives none of that space back when it
 //! is cut, so the plan has to count it. `fs::copy` makes such a copy on APFS,
 //! and on btrfs and XFS. Where the temporary folder shares nothing the tests
-//! have nothing to check, except on macOS, where it is on APFS.
+//! have nothing to check, and pass. On macOS, where it is on APFS, and with
+//! `HATCHZIP_EXPECT_REFLINK` set they fail instead.
 
 mod common;
 
@@ -47,10 +48,9 @@ fn bytes(plan: &Value, field: &str) -> u64 {
 fn clone(from: &Path, to: &Path, archive: &Path) -> bool {
     fs::copy(from, to).unwrap();
     let shares = bytes(&space_plan(archive), "archive_shared_bytes") > 0;
-    assert!(
-        shares || std::env::consts::OS != "macos",
-        "a copy on APFS shares its blocks"
-    );
+    let expected =
+        std::env::consts::OS == "macos" || std::env::var_os("HATCHZIP_EXPECT_REFLINK").is_some();
+    assert!(shares || !expected, "the copy shares nothing");
     shares
 }
 
