@@ -159,6 +159,17 @@ pub fn xz(data: &[u8]) {
     hatchzip_core::archive::tarxz::fuzz_container(data, MAX_DECODED);
 }
 
+/// Loads `data` as a saved UnRAR decoder and the packed data it decodes
+/// next; see `archive::rar::snapshot::fuzz_restore` for the layout and what
+/// it asserts.
+#[cfg(feature = "rar")]
+pub fn rar_restore(data: &[u8]) {
+    if data.len() > MAX_INPUT {
+        return;
+    }
+    hatchzip_core::archive::fuzz_rar_restore(&folder().join("restore.rar"), data);
+}
+
 /// Splits `data` into names at NUL bytes and runs the ZIP name encoding
 /// detection over those that are not UTF-8, then reads every name in each
 /// encoding; see `archive::names::fuzz` for what it asserts.

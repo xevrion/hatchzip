@@ -387,7 +387,7 @@ jobs:
 
   # The fuzz targets still build against the core. Building only: fuzz.yml
   # fuzzes on main and nightly. Nightly, as cargo-fuzz builds them, with RAR
-  # so the rar target is included.
+  # so the rar targets are included.
   fuzz:
     name: fuzz targets build
     needs: changes
