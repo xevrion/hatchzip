@@ -225,8 +225,8 @@ export component SpacePanel inherits VerticalLayout {
     // A run has finished: the plan is from before it, so it steps back and
     // the outcome in the footer leads.
     in property <bool> stale;
-    padding: 16px;
-    spacing: 6px;
+    padding: self.width > 300px ? 22px : 14px;
+    spacing: 10px;
     alignment: start;
 
     // A refusal is the heading when extraction is blocked.
@@ -255,12 +255,17 @@ export component SpacePanel inherits VerticalLayout {
         }
     }
     if root.plan.ready: VerticalLayout {
-        spacing: 6px;
+        spacing: root.width > 300px ? 12px : 6px;
         SpaceVerdict {
             // Keep a three-line warning above the fade in a narrow panel.
             font-size: root.width < 260px ? 15px : Theme.heading-size;
             plan: root.plan;
             stale: root.stale;
+        }
+        Meter {
+            value: root.plan.meter;
+            bad: !root.plan.fits;
+            opacity: root.stale ? 0.5 : 1;
         }
         Row {
             label: @tr("Available");
@@ -292,11 +297,6 @@ export component SpacePanel inherits VerticalLayout {
             value: root.plan.refusal == "" && !root.plan.fits ? @tr("Not enough") : root.plan.after;
             bad: root.plan.refusal == "" && !root.plan.fits;
             stale: root.stale;
-        }
-        Meter {
-            value: root.plan.meter;
-            bad: !root.plan.fits;
-            opacity: root.stale ? 0.5 : 1;
         }
         // Advice about the archive no longer applies once the run is over.
         if !root.stale && (root.plan.note-in-place != "" || root.plan.note-keep || root.plan.note-solid || root.plan.note-other-drive || root.plan.note-kept-whole || root.plan.note-file != ""): SpaceNotes {

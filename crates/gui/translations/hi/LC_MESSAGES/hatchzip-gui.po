@@ -1133,3 +1133,15 @@ msgstr "दिन में एक बार, अलग प्रोग्रा
 
 msgid "Check for updates automatically"
 msgstr "अपडेट अपने आप देखें"
+
+msgid "Archive format"
+msgstr "संग्रह प्रारूप"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "7z मूल फ़ाइलें रखता है और पासवर्ड का समर्थन नहीं करता।"
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

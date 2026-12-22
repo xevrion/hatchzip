@@ -1101,3 +1101,15 @@ msgstr "하루에 한 번, 별도 프로그램인 hatchzip-updater가 GitHub에�
 
 msgid "Check for updates automatically"
 msgstr "업데이트 자동 확인"
+
+msgid "Archive format"
+msgstr "압축 형식"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "7z는 원본 파일을 유지하며 암호를 지원하지 않습니다."
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

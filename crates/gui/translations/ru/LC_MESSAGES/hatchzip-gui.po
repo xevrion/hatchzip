@@ -1160,3 +1160,15 @@ msgstr "Раз в день отдельная программа hatchzip-update
 
 msgid "Check for updates automatically"
 msgstr "Проверять обновления автоматически"
+
+msgid "Archive format"
+msgstr "Формат архива"
+
+msgid "7z keeps the source files and does not support passwords."
+msgstr "При создании 7z исходные файлы сохраняются, пароль не поддерживается."
+
+msgid "ZIP"
+msgstr "ZIP"
+
+msgid "7z"
+msgstr "7z"

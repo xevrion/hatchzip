@@ -13,6 +13,7 @@ use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{self, Reads};
 use hatchzip_core::engine::Job;
 use hatchzip_core::human;
+use hatchzip_core::pack::Format;
 use hatchzip_core::session::{self, Output, State, display_name};
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::winit_030::WinitWindowAccessor;
@@ -408,6 +409,7 @@ struct App {
 /// time, since each starts only from a screen the other has left.
 #[derive(Default)]
 struct Packing {
+    seven: Cell<bool>,
     folder: RefCell<Option<PathBuf>>,
     /// Picked with Browse; `None` uses the default name, or the archive an
     /// interrupted pack was going into.
@@ -1020,6 +1022,8 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_give_back(move || a.give_back());
     let a = app.clone();
     ui.on_pack_folder(move || a.pick_pack_folder());
+    let a = app.clone();
+    ui.on_pack_format(move |seven| a.choose_pack_format(seven));
     let a = app.clone();
     ui.on_pack_change_output(move || a.pick_pack_archive());
     let a = app.clone();
@@ -2060,6 +2064,27 @@ impl App {
         });
     }
 
+    fn choose_pack_format(&self, seven: bool) {
+        let ui = self.ui();
+        let p = &self.packing;
+        let view = ui.get_pack();
+        if p.phase.get() != PackPhase::Idle
+            || p.seven.get() == seven
+            || view.resuming
+            || view.restoring
+            || ui.get_pack_confirm_shown()
+            || ui.get_pack_remove()
+            || ui.get_pack_protect()
+        {
+            return;
+        }
+        p.seven.set(seven);
+        if let Some(file) = p.chosen.borrow_mut().as_mut() {
+            file.set_extension(if seven { "7z" } else { "zip" });
+        }
+        self.plan_pack();
+    }
+
     fn pick_pack_archive(&self) {
         let Some(planned_at) = self
             .packing
@@ -2071,9 +2096,15 @@ impl App {
             return;
         };
         let ui = self.ui();
+        let generation = self.packing.generation.get();
+        let (label, extension) = if self.packing.seven.get() {
+            ("7z", "7z")
+        } else {
+            ("ZIP", "zip")
+        };
         let mut dialog = rfd::AsyncFileDialog::new()
             .set_title(ui.global::<Messages>().invoke_pack_save_title().as_str())
-            .add_filter("ZIP", &["zip"])
+            .add_filter(label, &[extension])
             .set_parent(&ui.window().window_handle());
         if let Some(name) = planned_at.file_name() {
             dialog = dialog.set_file_name(name.to_string_lossy());
@@ -2084,8 +2115,11 @@ impl App {
         let _ = slint::spawn_local(async move {
             if let Some(file) = dialog.save_file().await {
                 with_app(|app| {
-                    if app.packing.phase.get() == PackPhase::Idle {
-                        *app.packing.chosen.borrow_mut() = Some(zip_named(file.path()));
+                    if app.packing.phase.get() == PackPhase::Idle
+                        && app.packing.generation.get() == generation
+                    {
+                        *app.packing.chosen.borrow_mut() =
+                            Some(archive_named(file.path(), extension));
                         app.plan_pack();
                     }
                 });
@@ -2111,6 +2145,7 @@ impl App {
         self.loading_timer.stop();
         *self.packing.folder.borrow_mut() = Some(folder);
         *self.packing.chosen.borrow_mut() = None;
+        self.packing.seven.set(false);
         ui.set_pack_remove(false);
         ui.set_pack_protect(false);
         ui.set_pack_password("".into());
@@ -2131,9 +2166,10 @@ impl App {
         self.packing.phase.set(PackPhase::Planning);
         self.show_pack();
         let chosen = self.packing.chosen.borrow().clone();
+        let seven = self.packing.seven.get();
         let keep_free = self.keep_free.get();
         std::thread::spawn(move || {
-            let planned = pack::plan(&folder, chosen.as_deref(), keep_free)
+            let planned = pack::plan(&folder, chosen.as_deref(), keep_free, seven)
                 .map_err(|e| sentence(&format!("{e:#}")));
             post(move |app| {
                 if app.packing.generation.get() != generation {
@@ -2162,6 +2198,7 @@ impl App {
         let messages = ui.global::<Messages>();
         let planned = p.planned.borrow();
         let mut view = PackView {
+            seven: p.seven.get(),
             phase: p.phase.get(),
             folder_name: folder
                 .file_name()
@@ -2215,7 +2252,7 @@ impl App {
                 }
                 // Read from the disk only when no run is going, not on every
                 // tick of one.
-                if !p.running() {
+                if !p.running() && !p.seven.get() {
                     view.resumable = pack::resumable(&plan.archive);
                     view.restoring |= matches!(p.phase.get(), PackPhase::Failed)
                         && pack::restore_started(&plan.archive);
@@ -2276,7 +2313,12 @@ impl App {
             // Nothing is removed until the folder's name is typed.
             ui.set_pack_confirm_shown(true);
         } else {
-            self.pack_launch(pack::How::Keep);
+            let format = if self.packing.seven.get() {
+                Format::SevenZ
+            } else {
+                Format::Zip(pack::METHOD)
+            };
+            self.pack_launch(pack::How::Keep(format));
         }
     }
 
@@ -2300,7 +2342,10 @@ impl App {
     /// Starts packing, or goes on with an interrupted pack that removes
     /// files, which the engine resumes from its journal.
     fn pack_launch(&self, how: pack::How) {
-        let removing = how != pack::How::Keep;
+        let removing = !matches!(how, pack::How::Keep(_));
+        if self.packing.seven.get() && (removing || self.ui().get_pack_protect()) {
+            return;
+        }
         if self.packing.running() || self.runner.running() || self.update_blocks_jobs() {
             return;
         }
@@ -2423,7 +2468,7 @@ impl App {
     }
 
     fn pack_put_back(&self) {
-        if self.packing.running() || self.runner.running() {
+        if self.packing.seven.get() || self.packing.running() || self.runner.running() {
             return;
         }
         let (Some(folder), Some((archive, shown))) = (
@@ -3916,16 +3961,17 @@ fn asks_for_destination(mode: Mode, output_chosen: bool, settings: &Settings) ->
 }
 
 /// Some save dialogs (GTK, the portal) do not add the filter's extension to
-/// a typed name, and pack only writes names ending in `.zip`.
-fn zip_named(path: &Path) -> PathBuf {
+/// a typed name. Keep the typed suffix when appending the chosen one.
+fn archive_named(path: &Path, extension: &str) -> PathBuf {
     if path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
     {
         return path.to_path_buf();
     }
     let mut named = path.as_os_str().to_owned();
-    named.push(".zip");
+    named.push(".");
+    named.push(extension);
     PathBuf::from(named)
 }
 
@@ -3934,18 +3980,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_typed_without_zip_gets_it() {
-        assert_eq!(zip_named(Path::new("/a/site")), Path::new("/a/site.zip"));
+    fn a_typed_name_gets_the_chosen_archive_extension_once() {
         assert_eq!(
-            zip_named(Path::new("/a/site.7z")),
+            archive_named(Path::new("/a/site"), "7z"),
+            Path::new("/a/site.7z")
+        );
+        assert_eq!(
+            archive_named(Path::new("/a/site.7Z"), "7z"),
+            Path::new("/a/site.7Z")
+        );
+        assert_eq!(
+            archive_named(Path::new("/a/site"), "zip"),
+            Path::new("/a/site.zip")
+        );
+        assert_eq!(
+            archive_named(Path::new("/a/site.7z"), "zip"),
             Path::new("/a/site.7z.zip")
         );
         assert_eq!(
-            zip_named(Path::new("/a/site.ZIP")),
+            archive_named(Path::new("/a/site.ZIP"), "zip"),
             Path::new("/a/site.ZIP")
         );
         assert_eq!(
-            zip_named(Path::new("/a/site.zip")),
+            archive_named(Path::new("/a/site.zip"), "zip"),
             Path::new("/a/site.zip")
         );
     }
