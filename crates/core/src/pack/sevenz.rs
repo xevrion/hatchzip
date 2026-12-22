@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, bail, ensure};
 use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, encoder_options::Lzma2Options};
 
-use super::{Entry, Kind, Plan, Stopped, check_source_meta};
+use super::{Entry, Kind, Password, Plan, Stopped, check_source_meta};
 use crate::archive::{self, storage::Storage};
 use crate::platform;
 
@@ -18,12 +18,71 @@ pub(super) const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
 // Allow for the signature and fixed stream and file records. The writer
 // keeps the raw header when compressing it would make it larger.
 pub(super) const HEADER: u64 = 512;
+// An encrypted header adds the AES coder's properties, its padding and the
+// LZMA stream that wraps it.
+pub(super) const ENCRYPTED_HEADER: u64 = 512;
 
-pub(super) fn bound(name: &str, size: u64) -> u64 {
+pub(super) fn bound(name: &str, size: u64, encrypted: bool) -> u64 {
     // One coder, packed and unpacked sizes, CRCs, time, attributes and a
     // terminated UTF-16 name. LZMA2 falls back to stored chunks when the
     // data expands. Budget a chunk header per KiB and a final short chunk.
-    128 + 2 * name.encode_utf16().count() as u64 + size + 6 * size.div_ceil(1024)
+    let data = size + 6 * size.div_ceil(1024);
+    // AES-CBC pads the packed stream to a block and adds its coder
+    // properties and per-coder sizes to the header.
+    let encryption = if encrypted { 15 + 128 } else { 0 };
+    128 + 2 * name.encode_utf16().count() as u64 + data + encryption
+}
+
+/// One archive's AES-256 settings. The salt stays the same for every block
+/// of the archive, so the key is derived once, and each block gets a fresh
+/// IV. The header gets its own IV before it is written.
+#[cfg(feature = "sevenz-aes256")]
+struct Sealer {
+    password: sevenz_rust2::Password,
+    salt: [u8; 16],
+}
+
+#[cfg(feature = "sevenz-aes256")]
+impl Sealer {
+    // What 7-Zip uses for its AES coders.
+    const CYCLES_POWER: u8 = 19;
+
+    fn new(password: &Password) -> Result<Self> {
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt)
+            .map_err(|e| anyhow::anyhow!("reading random bytes from the system: {e}"))?;
+        Ok(Self {
+            password: sevenz_rust2::Password::new(password.text()),
+            salt,
+        })
+    }
+
+    fn methods(&self, lzma: Lzma2Options) -> Result<Vec<sevenz_rust2::EncoderConfiguration>> {
+        let mut iv = [0u8; 16];
+        getrandom::fill(&mut iv)
+            .map_err(|e| anyhow::anyhow!("reading random bytes from the system: {e}"))?;
+        let aes = sevenz_rust2::encoder_options::AesEncoderOptions {
+            password: self.password.clone(),
+            iv,
+            salt: self.salt,
+            num_cycles_power: Self::CYCLES_POWER,
+        };
+        Ok(vec![aes.into(), lzma.into()])
+    }
+}
+
+#[cfg(not(feature = "sevenz-aes256"))]
+struct Sealer;
+
+#[cfg(not(feature = "sevenz-aes256"))]
+impl Sealer {
+    fn new(_: &Password) -> Result<Self> {
+        bail!("7z packing encryption is not available in this build. Nothing was written")
+    }
+
+    fn methods(&self, _: Lzma2Options) -> Result<Vec<sevenz_rust2::EncoderConfiguration>> {
+        bail!("7z packing encryption is not available in this build. Nothing was written")
+    }
 }
 
 // sevenz-rust2 wraps I/O errors without exposing their source. Keep a
@@ -60,6 +119,7 @@ impl Read for Source<'_> {
 fn add(
     writer: &mut ArchiveWriter<File>,
     e: &Entry,
+    sealer: Option<&Sealer>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<()> {
@@ -80,7 +140,14 @@ fn add(
         // Avoid allocating a full dictionary for every small file.
         let mut options = Lzma2Options::from_level(6);
         options.set_dictionary_size(size.min(8 << 20).next_power_of_two() as u32);
-        writer.set_content_methods(vec![options.into()]);
+        match sealer {
+            Some(sealer) => {
+                writer.set_content_methods(sealer.methods(options)?);
+            }
+            None => {
+                writer.set_content_methods(vec![options.into()]);
+            }
+        }
         Some(Source {
             file: io::BufReader::with_capacity(128 * 1024, file.take(size.saturating_add(1))),
             remaining: size,
@@ -112,6 +179,7 @@ fn add(
 pub(super) fn write(
     plan: &Plan,
     mut file: File,
+    password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<File> {
@@ -120,11 +188,24 @@ pub(super) fn write(
     file.write_all(SIGNATURE)
         .context("starting the 7z archive")?;
     let mut writer = ArchiveWriter::new(file).map_err(error)?;
-    super::write_entries(plan, stop, |e| add(&mut writer, e, stop, read))?;
+    let sealer = password.map(Sealer::new).transpose()?;
+    super::write_entries(plan, stop, |e| {
+        add(&mut writer, e, sealer.as_ref(), stop, read)
+    })?;
+    if let Some(sealer) = &sealer {
+        // Give the header a fresh IV even when the archive holds no data
+        // blocks, or the last entry's options would be reused for it.
+        writer.set_content_methods(sealer.methods(Lzma2Options::from_level(6))?);
+    }
     writer.finish().context("writing the archive's index")
 }
 
-pub(super) fn verify(file: &File, plan: &Plan, stop: &AtomicBool) -> Result<()> {
+pub(super) fn verify(
+    file: &File,
+    plan: &Plan,
+    password: Option<&Password>,
+    stop: &AtomicBool,
+) -> Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Err(Stopped.into());
     }
@@ -132,8 +213,11 @@ pub(super) fn verify(file: &File, plan: &Plan, stop: &AtomicBool) -> Result<()> 
     // Use the locked file itself, then drop the extraction index before
     // reading the blocks back with sevenz-rust2.
     let storage = Arc::new(Storage::open_held(file, &plan.temp, false)?);
-    archive::open(&storage, None, None, None)?;
-    let mut reader = ArchiveReader::new(file, Default::default()).map_err(error)?;
+    archive::open(&storage, None, password.map(|p| p.text()), None)?;
+    let sevenz_password = password
+        .map(|p| sevenz_rust2::Password::new(p.text()))
+        .unwrap_or_default();
+    let mut reader = ArchiveReader::new(file, sevenz_password).map_err(error)?;
     // The index keeps insertion order. The decoder visits entries without
     // streams last, so compare names and kinds before decoding any data.
     let files = &reader.archive().files;
@@ -193,6 +277,202 @@ mod tests {
         fs::write(src.join("file"), data).unwrap();
         let plan = pack::plan(&src, &tmp.path().join("out.7z"), Format::SevenZ, false).unwrap();
         (tmp, plan)
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    fn encrypted_plan(files: &[(&str, &[u8])]) -> (tempfile::TempDir, Plan) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir(&src).unwrap();
+        for (name, data) in files {
+            let path = src.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, data).unwrap();
+        }
+        let plan = pack::plan(&src, &tmp.path().join("out.7z"), Format::SevenZ, true).unwrap();
+        (tmp, plan)
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    fn wide(name: &str) -> Vec<u8> {
+        name.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    #[test]
+    fn an_encrypted_pack_round_trips_with_its_password_only() {
+        let password = super::super::Password::new("caf\u{e9} hunter2").unwrap();
+        let file_data = b"original data".repeat(100);
+        let files: &[(&str, &[u8])] = &[
+            ("file", &file_data),
+            ("dir/the-hidden-name-7f3a.txt", b"secret contents"),
+            ("empty.txt", b""),
+        ];
+        let (_tmp, plan) = encrypted_plan(files);
+        let stop = AtomicBool::new(false);
+        let report =
+            pack::pack(&plan, Format::SevenZ, Some(&password), &stop, &mut |_| {}).unwrap();
+        assert!(report.left.is_empty() && !plan.temp.exists());
+        assert!(
+            report.size <= plan.needed,
+            "{} > {}",
+            report.size,
+            plan.needed
+        );
+
+        let path = &plan.archive;
+        let mut reader = ArchiveReader::new(
+            File::open(path).unwrap(),
+            sevenz_rust2::Password::new("caf\u{e9} hunter2"),
+        )
+        .unwrap();
+        assert_eq!(reader.read_file("file").unwrap(), files[0].1);
+        assert_eq!(
+            reader.read_file("dir/the-hidden-name-7f3a.txt").unwrap(),
+            files[1].1
+        );
+        assert_eq!(reader.archive().files.len(), 4);
+
+        assert!(
+            ArchiveReader::new(File::open(path).unwrap(), sevenz_rust2::Password::empty()).is_err(),
+            "opened without a password"
+        );
+        assert!(
+            ArchiveReader::new(
+                File::open(path).unwrap(),
+                sevenz_rust2::Password::new("not the password")
+            )
+            .is_err(),
+            "opened with another password"
+        );
+
+        // The index is encrypted too: neither the plain nor the UTF-16LE name
+        // can be read from the archive without the password.
+        let bytes = fs::read(path).unwrap();
+        for name in ["the-hidden-name-7f3a.txt", "empty.txt"] {
+            let plain = name.as_bytes();
+            let wide = wide(name);
+            assert!(
+                !bytes.windows(plain.len()).any(|w| w == plain)
+                    && !bytes.windows(wide.len()).any(|w| w == wide),
+                "{name} is readable in the archive"
+            );
+        }
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    #[test]
+    fn an_encrypted_pack_encrypts_each_block_and_its_header() {
+        let password = super::super::Password::new("test password").unwrap();
+        let (_tmp, plan) = encrypted_plan(&[
+            ("a", b"first block of data"),
+            ("b", b"second block of data"),
+        ]);
+        let stop = AtomicBool::new(false);
+        pack::pack(&plan, Format::SevenZ, Some(&password), &stop, &mut |_| {}).unwrap();
+        let reader = ArchiveReader::new(
+            File::open(&plan.archive).unwrap(),
+            sevenz_rust2::Password::new("test password"),
+        )
+        .unwrap();
+        assert_eq!(reader.archive().blocks.len(), 2);
+        for block in &reader.archive().blocks {
+            let ids: Vec<_> = block.coders.iter().map(|c| c.encoder_method_id()).collect();
+            assert!(ids.contains(&sevenz_rust2::EncoderMethod::ID_AES256_SHA256));
+            assert!(ids.contains(&sevenz_rust2::EncoderMethod::ID_LZMA2));
+        }
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    #[test]
+    fn an_encrypted_pack_with_no_data_blocks_hides_its_names() {
+        let password = super::super::Password::new("test password").unwrap();
+        let (_tmp, plan) = encrypted_plan(&[("top-secret-empty-name.txt", b"")]);
+        let hidden_dir = plan.source.join("hidden-empty-dir");
+        fs::create_dir(&hidden_dir).unwrap();
+        let plan = pack::plan(&plan.source, &plan.archive, Format::SevenZ, true).unwrap();
+        let stop = AtomicBool::new(false);
+        pack::pack(&plan, Format::SevenZ, Some(&password), &stop, &mut |_| {}).unwrap();
+
+        let bytes = fs::read(&plan.archive).unwrap();
+        for name in ["top-secret-empty-name.txt", "hidden-empty-dir"] {
+            let plain = name.as_bytes();
+            let wide = wide(name);
+            assert!(
+                !bytes.windows(plain.len()).any(|w| w == plain)
+                    && !bytes.windows(wide.len()).any(|w| w == wide),
+                "{name} is readable in the archive"
+            );
+        }
+        assert!(
+            ArchiveReader::new(File::open(&plan.archive).unwrap(), Default::default()).is_err()
+        );
+        let mut reader = ArchiveReader::new(
+            File::open(&plan.archive).unwrap(),
+            sevenz_rust2::Password::new("test password"),
+        )
+        .unwrap();
+        let mut names: Vec<_> = reader
+            .archive()
+            .files
+            .iter()
+            .map(|e| (e.name().to_string(), e.is_directory()))
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            names,
+            [
+                ("hidden-empty-dir".into(), true),
+                ("top-secret-empty-name.txt".into(), false)
+            ]
+        );
+        assert_eq!(reader.read_file("top-secret-empty-name.txt").unwrap(), b"");
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    #[test]
+    fn an_encrypted_pack_stays_within_the_planned_space() {
+        let password = super::super::Password::new("test password").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir(&src).unwrap();
+        let mut next = 1u32;
+        let mut noise = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|i| {
+                    next = next.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (next >> 16) as u8 ^ i as u8
+                })
+                .collect()
+        };
+        let sizes = [
+            0usize, 1, 15, 16, 17, 63, 64, 65, 1023, 1024, 1025, 65_536, 70_000,
+        ];
+        for (i, size) in sizes.into_iter().enumerate() {
+            let name = format!("{}-{}.bin", "long-\u{65e5}\u{672c}\u{8a9e}-".repeat(4), i);
+            fs::write(src.join(name), noise(size)).unwrap();
+        }
+        for i in 0..24 {
+            fs::write(src.join(format!("small-{i}.txt")), noise(i * 31)).unwrap();
+        }
+        let plan = pack::plan(&src, &tmp.path().join("out.7z"), Format::SevenZ, true).unwrap();
+        let stop = AtomicBool::new(false);
+        let report =
+            pack::pack(&plan, Format::SevenZ, Some(&password), &stop, &mut |_| {}).unwrap();
+        assert!(
+            report.size <= plan.needed,
+            "{} > {}",
+            report.size,
+            plan.needed
+        );
+        let reader = ArchiveReader::new(
+            File::open(&plan.archive).unwrap(),
+            sevenz_rust2::Password::new("test password"),
+        )
+        .unwrap();
+        assert_eq!(reader.archive().files.len(), 37);
     }
 
     fn refuses_change(data: &[u8], during_read: bool, change: impl FnOnce(&Path)) {
@@ -361,7 +641,14 @@ mod tests {
         std::fs::write(src.join("file"), b"some data").unwrap();
         let plan = pack::plan(&src, &tmp.path().join("out.7z"), Format::SevenZ, false).unwrap();
         let stop = AtomicBool::new(false);
-        let mut file = write(&plan, tempfile::tempfile().unwrap(), &stop, &mut |_| {}).unwrap();
+        let mut file = write(
+            &plan,
+            tempfile::tempfile().unwrap(),
+            None,
+            &stop,
+            &mut |_| {},
+        )
+        .unwrap();
 
         // sevenz-rust2 can recover the index by searching the end of the
         // file. In-place extraction needs to know where that index starts.
@@ -369,7 +656,7 @@ mod tests {
         file.write_all(&[0; 24]).unwrap();
         let reader = ArchiveReader::new(&file, Default::default()).unwrap();
         assert_eq!(reader.archive().files[0].name(), "file");
-        let err = verify(&file, &plan, &stop).unwrap_err();
+        let err = verify(&file, &plan, None, &stop).unwrap_err();
         assert!(err.to_string().contains("start header"), "{err:#}");
     }
 
@@ -395,6 +682,6 @@ mod tests {
         file.seek(SeekFrom::Start(32)).unwrap();
         file.write_all(&[0]).unwrap();
         assert!(ArchiveReader::new(&file, Default::default()).is_ok());
-        assert!(verify(&file, &plan, &stop).is_err());
+        assert!(verify(&file, &plan, None, &stop).is_err());
     }
 }
