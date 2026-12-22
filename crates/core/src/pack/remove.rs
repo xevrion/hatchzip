@@ -176,8 +176,9 @@ pub struct Plan {
     /// which removing the files does not free. 0 where the system does not
     /// tell.
     pub shared: u64,
-    /// Free space the run needs to make progress: `largest`, `reserve` and
-    /// `shared`, and no more than keeping every file would take.
+    /// Free space the run needs to make progress: `reserve`, `shared`, every
+    /// file that stays in the folder and the largest of the others. No more
+    /// than keeping every file would take.
     pub needed: u64,
     /// What an archive of everything still to pack takes at most, which is
     /// what a pack that keeps the folder needs.
@@ -749,17 +750,24 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
 
     // Removing a file whose data a copy or a snapshot shares frees none of
     // that data, so the archive grows next to it. At worst nothing is freed
-    // before the end.
+    // before the end. A file kept for its other hard links frees nothing
+    // either, and is counted whole.
+    let room = |kept: bool| {
+        todo.iter()
+            .filter(move |e| e.keep.is_some() == kept)
+            .map(|e| worst(e, method, encrypted))
+    };
+    let next = room(false).max().unwrap_or(0);
     let shared = todo
         .iter()
-        .filter(|e| matches!(e.kind, Kind::File(_)))
+        .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
         .filter_map(|e| platform::open_source(&e.path).ok())
         .map(|file| match platform::held_elsewhere(&file) {
             Ok(platform::Held::Bytes(n)) => n,
             _ => 0,
         })
         .sum::<u64>();
-    let needed = (largest + reserve)
+    let needed = (room(true).sum::<u64>() + next + reserve)
         .saturating_add(shared)
         .min(whole.saturating_add(reserve));
 
@@ -790,7 +798,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     };
     if notes.hard_links > 0 {
         said.push(format!(
-            "{} packed and kept in the folder",
+            "{} packed and kept in the folder, which frees no space",
             files_that(
                 notes.hard_links,
                 "has another hard link and is",
