@@ -7,6 +7,7 @@ With `--skip-damaged`, a RAR file whose data UnRAR reports as damaged is saved a
 - `rar-damaged-single` saves the damaged file of a one-volume RAR 5 whole, with its one wrong byte, and extracts the rest.
 - `rar-damaged-stopped` stops a set without the flag, then goes past the damage once the flag is given to the same extraction.
 - `rar-damaged-crash` resumes a set killed after an early journal write, and one killed at the damaged file's own batch before its commit, to the same result.
+- `rar-damaged-fallback` saves the same damaged file when the file system does not keep file numbers (forced with `HATCHZIP_HELD_FILE_NUMBERS=lost`), using volume content instead of file IDs.
 
 ## How to get to it (user POV)
 
@@ -24,6 +25,7 @@ Preconditions:
 - **One volume.** `hatchzip extract sample.rar -o out -y --keep-free 1MB --skip-damaged` exits 6. `out` holds every other file byte for byte, `data/random1.bin.damaged` with exactly the source bytes and the flipped one, and the list naming only that file. The volume and every `.hatchzip*` file are gone.
 - **Stopped, then the flag.** The set, one file to a batch, without the flag exits 1, names the file and offers `--skip-damaged`; nothing of it is on disk. The same command with the flag exits 6 with the same output as above.
 - **Crash.** Fresh sets run with `--skip-damaged` and `HATCHZIP_BATCH_ENTRIES=1`, killed at `after-journal` #1 and at `after-extract` #15 (the damaged file's batch). The journal and the first volume survive; the same command exits 6 with the same output.
+- **No stable file numbers.** Another fresh set runs with `HATCHZIP_BATCH_ENTRIES=1 HATCHZIP_HELD_FILE_NUMBERS=lost --skip-damaged`; it exits 6 and leaves the same output, exercising the content-based volume identity fallback used on FAT, exFAT and network mounts.
 
 ## Gotchas
 

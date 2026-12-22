@@ -1652,6 +1652,13 @@ def drive_rar_skip_damaged(r: Run) -> dict:
         run = r.run(f"{label}: resume, the same command", cmd + ["--skip-damaged"], env_extra=batch, expect=(6,))
         r.check(f"{label}: the summary names the damaged file", f"{damaged}: all " in run.stdout + run.stderr, (run.stdout + run.stderr)[-600:])
         results[label] = check_done(label, out, volumes)
+
+    # A set whose file system does not keep file numbers, as FAT and exFAT
+    # do not: the fallback recognizes each volume by its content.
+    volumes, out, cmd = fresh_set("set-without-file-numbers")
+    lost = dict(batch, HATCHZIP_HELD_FILE_NUMBERS="lost")
+    r.run("set without stable file numbers: extract --skip-damaged", cmd + ["--skip-damaged"], env_extra=lost, expect=(6,))
+    results["set-without-file-numbers"] = check_done("set-without-file-numbers", out, volumes)
     return {"batches": batches, "comparison": results}
 
 
