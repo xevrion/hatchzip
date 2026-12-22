@@ -629,7 +629,12 @@ fn extract(
             if skip_damaged {
                 session::skip_damaged(&mut job, &mut journal, &paths)?;
             }
-            session::clear_uncommitted(&job, &journal.output, Some(&counters.stop))?;
+            let cleared = session::clear_uncommitted(&job, &journal.output, Some(&counters.stop));
+            if cleared.is_err() && counters.stop.load(Ordering::Relaxed) {
+                send(Update::Paused);
+                return Ok(Ran::Ended);
+            }
+            cleared?;
             (job, journal)
         }
         State::Fresh(job, out) => {

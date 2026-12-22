@@ -2750,20 +2750,63 @@ fn clear_output(
         (HashMap::new(), Vec::new())
     };
     if compare.is_none() && !discard {
+        let mut changed = Vec::new();
+        let mut not_checked = Vec::new();
         for rel in &named {
             if !same.contains_key(rel) {
-                let why = if unchecked.contains(rel) {
-                    "could not be compared with the archive"
+                let path = format!("'{}'", out.join(rel).display());
+                if unchecked.contains(rel) {
+                    not_checked.push(path);
                 } else {
-                    "does not match what this extraction wrote there"
-                };
-                bail!(
-                    "'{}' {why}, so resuming would delete it. Move it out of the way (or delete \
-                     it if this extraction wrote it) and start the extraction again, or use \
-                     Restore to keep changed files. Nothing was removed",
-                    out.join(rel).display()
-                );
+                    changed.push(path);
+                }
             }
+        }
+        let total = changed.len() + not_checked.len();
+        if total == 1 {
+            let (path, why) = if let Some(p) = changed.first() {
+                (
+                    p.as_str(),
+                    "does not match what this extraction wrote there",
+                )
+            } else {
+                (
+                    not_checked[0].as_str(),
+                    "could not be compared with the archive",
+                )
+            };
+            bail!(
+                "{path} {why}, so resuming would delete it. Move it out of the way (or delete it \
+                 if this extraction wrote it) and start the extraction again, or use Restore to \
+                 keep changed files. Nothing was removed"
+            );
+        }
+        if total > 1 {
+            let summary = match (changed.is_empty(), not_checked.is_empty()) {
+                (false, true) => format!(
+                    "{} do not match what this extraction wrote there",
+                    changed.join(", ")
+                ),
+                (true, false) => format!(
+                    "{} could not be compared with the archive",
+                    not_checked.join(", ")
+                ),
+                (false, false) => {
+                    let verb = if changed.len() == 1 { "does" } else { "do" };
+                    format!(
+                        "{} {verb} not match what this extraction wrote there, and {} could not be \
+                         compared with the archive",
+                        changed.join(", "),
+                        not_checked.join(", ")
+                    )
+                }
+                (true, true) => unreachable!(),
+            };
+            bail!(
+                "{summary}, so resuming would delete them. Move them out of the way (or delete \
+                 them if this extraction wrote them) and start the extraction again, or use \
+                 Restore to keep changed files. Nothing was removed"
+            );
         }
     }
     for (p, _) in found {

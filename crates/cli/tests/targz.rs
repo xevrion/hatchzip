@@ -402,6 +402,12 @@ fn a_file_changed_before_a_tar_gz_point_frees_nothing_past_the_last_one() {
         assert!(!run.status.success(), "{what}: the run should have stopped");
         assert!(stderr.contains(name), "{what}: {stderr}");
         assert!(stderr.contains(says), "{what}: {stderr}");
+        if on_disk.ends_with(".hatchzip-part") {
+            assert!(
+                !stderr.contains("delete or move"),
+                "{what}: must not tell the user to delete or move a part file: {stderr}"
+            );
+        }
         check_crashed(
             &archive,
             &original,

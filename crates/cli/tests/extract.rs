@@ -333,11 +333,17 @@ fn a_file_changed_before_its_bytes_are_cut_stops_the_run_and_is_extracted_again(
                 }
 
                 if knob == "HATCHZIP_REPLACE_AFTER_EXTRACT" {
+                    let replaced = fs::read(out.join(name)).unwrap();
                     let refused = extract(&archive, &out, &[]);
                     assert!(!refused.status.success(), "{what}: should refuse on resume");
                     let err = String::from_utf8_lossy(&refused.stderr).replace('\\', "/");
                     assert!(err.contains(name), "{what}: {err}");
                     assert!(err.contains("does not match"), "{what}: {err}");
+                    assert_eq!(
+                        fs::read(out.join(name)).unwrap(),
+                        replaced,
+                        "{what}: replaced file should be untouched"
+                    );
                     fs::remove_file(out.join(name)).unwrap();
                 }
                 assert_ok(&extract(&archive, &out, &[]));
@@ -1156,4 +1162,87 @@ fn shared_file_from_another_extraction_survives_resume() {
     fs::write(out3.join("shared.txt"), b"from\0\0").unwrap();
     assert_ok(&extract(&a3, &out3, &[]));
     assert_eq!(fs::read(out3.join("shared.txt")).unwrap(), b"from-a-full");
+
+    // Multiple changed uncommitted files are listed together in one refusal.
+    let tmp4 = TempDir::new().unwrap();
+    let a4 = zip_of(
+        tmp4.path(),
+        "a.zip",
+        &[
+            ("first.txt", b"from-a-1"),
+            ("second.txt", b"from-a-2"),
+            ("zzz.txt", b"last"),
+        ],
+    );
+    let out4 = tmp4.path().join("out");
+    let crashed4 = extract(
+        &a4,
+        &out4,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed4.status.success(), "expected simulated crash");
+    fs::create_dir_all(&out4).unwrap();
+    fs::write(out4.join("first.txt"), b"user-1").unwrap();
+    fs::write(out4.join("second.txt"), b"user-2").unwrap();
+    let refused4 = extract(&a4, &out4, &[]);
+    assert!(!refused4.status.success(), "must refuse both changed files");
+    let stderr4 = String::from_utf8_lossy(&refused4.stderr);
+    assert!(stderr4.contains("first.txt"), "{stderr4}");
+    assert!(stderr4.contains("second.txt"), "{stderr4}");
+    assert_eq!(fs::read(out4.join("first.txt")).unwrap(), b"user-1");
+    assert_eq!(fs::read(out4.join("second.txt")).unwrap(), b"user-2");
+}
+
+#[test]
+fn resume_refuses_an_uncommitted_file_in_a_damaged_unit_and_keeps_it() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("damaged.zip");
+    {
+        let mut w = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let payload = vec![b'A'; 4096];
+        w.start_file("first.txt", opts).unwrap();
+        w.write_all(&payload).unwrap();
+        w.start_file("zzz.txt", opts).unwrap();
+        w.write_all(b"last").unwrap();
+        w.finish().unwrap();
+    }
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("first.txt"), b"keep-me").unwrap();
+
+    // Flip a byte in first.txt's local entry payload so decoding it fails.
+    let mut bytes = fs::read(&archive).unwrap();
+    let name_pos = bytes
+        .windows(b"first.txt".len())
+        .position(|w| w == b"first.txt")
+        .unwrap();
+    let data_pos = name_pos + b"first.txt".len() + 2;
+    bytes[data_pos] ^= 0xff;
+    fs::write(&archive, &bytes).unwrap();
+
+    let refused = extract(&archive, &out, &[]);
+    assert!(
+        !refused.status.success(),
+        "must refuse to delete an unchecked file in a damaged unit"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("first.txt"), "{stderr}");
+    assert!(stderr.contains("could not be compared"), "{stderr}");
+    assert_eq!(fs::read(out.join("first.txt")).unwrap(), b"keep-me");
 }

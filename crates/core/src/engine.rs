@@ -2703,6 +2703,7 @@ impl Job {
             zeroed,
             partial,
             same: HashMap::new(),
+            unchecked: Vec::new(),
             starts: None,
             on_bytes: &|_| {},
             stop,
@@ -2738,6 +2739,7 @@ impl Job {
                 }
             }
         }
+        unchecked.extend(sink.unchecked);
         Ok((sink.same, unchecked))
     }
 
@@ -2761,6 +2763,7 @@ impl Job {
             zeroed: false,
             partial: false,
             same: HashMap::new(),
+            unchecked: Vec::new(),
             starts: Some(HashMap::new()),
             on_bytes,
             stop: Some(stop),
@@ -6640,9 +6643,16 @@ impl Written {
         );
         let from = self.from;
         if from == 0 {
+            if self.at == At::Final {
+                bail!(
+                    "{what}. The archive still holds it, and nothing more was cut. If this \
+                     extraction wrote it, delete or move '{name}' and start the extraction again{}",
+                    if_it_persists(checking.restorable)
+                );
+            }
             bail!(
-                "{what}. The archive still holds it, and nothing more was cut. If this \
-                 extraction wrote it, delete or move '{name}' and start the extraction again{}",
+                "{what}. The archive still holds it, and nothing more was cut, so start the \
+                 extraction again to extract it again{}",
                 if_it_persists(checking.restorable)
             );
         }
@@ -6660,9 +6670,8 @@ impl Written {
         match start {
             Some(true) => bail!(
                 "{what}. It differs past byte {from}, which the archive still holds, and the \
-                 {from} bytes before that are as they were written. Nothing more was cut. If \
-                 this extraction wrote it, delete or move '{name}' and start the extraction \
-                 again to extract that part again"
+                 {from} bytes before that are as they were written. Nothing more was cut, so \
+                 start the extraction again to extract that part again"
             ),
             Some(false) => bail!(
                 "{what}. The {from} bytes at its start differ as well, and the archive data \
@@ -6673,9 +6682,8 @@ impl Written {
             ),
             None => bail!(
                 "{what}. The archive still holds everything past byte {from} of it, and the \
-                 {from} bytes before that were not compared. Nothing more was cut. If this \
-                 extraction wrote it, delete or move '{name}' and start the extraction again \
-                 to extract the part past byte {from} again"
+                 {from} bytes before that were not compared. Nothing more was cut, so start the \
+                 extraction again to extract the part past byte {from} again"
             ),
         }
     }
@@ -8048,6 +8056,7 @@ struct CompareSink<'a> {
     zeroed: bool,
     partial: bool,
     same: HashMap<PathBuf, platform::Identity>,
+    unchecked: Vec<PathBuf>,
     /// With a map here, see [`Compared::starts`].
     starts: Option<HashMap<PathBuf, Vec<u8>>>,
     on_bytes: &'a (dyn Fn(u64) + Sync),
@@ -8140,12 +8149,18 @@ impl Sink for CompareSink<'_> {
         }
         match item.kind {
             Kind::File => {
-                let file = platform::open_source(&path).ok();
+                let (file, unreadable) = match platform::open_source(&path) {
+                    Ok(file) => (Some(file), false),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
+                    Err(_) => (None, self.partial),
+                };
                 let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
                 let after = file.as_ref().and_then(|f| f.try_clone().ok());
                 let equal = self.file(data, file).with_context(what)?;
                 let after = after.and_then(|f| platform::file_identity(&f).ok());
-                if equal
+                if unreadable {
+                    self.unchecked.push(item.path.clone());
+                } else if equal
                     && let (Some(before), Some(after)) = (before, after)
                     && before == after
                 {
