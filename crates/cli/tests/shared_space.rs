@@ -224,6 +224,34 @@ fn a_stop_for_space_names_the_clone() {
     assert_tree(&out, &files);
 }
 
+/// A pack names what only a snapshot holds of its files, and goes ahead.
+#[test]
+fn a_pack_names_a_snapshot_and_goes_ahead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let site = tmp.path().join("site");
+    fs::create_dir(&site).unwrap();
+    for i in 0..6u64 {
+        fs::write(site.join(format!("{i}.jpg")), noise(500_000, i + 1)).unwrap();
+    }
+    let archive = tmp.path().join("site.zip");
+    let (from, to) = (site.to_str().unwrap(), archive.to_str().unwrap());
+    let mut args = vec!["pack", from, "-o", to, "--remove-sources"];
+    args.extend(["--yes", "--store", "--keep-free", "0"]);
+    // Room for the largest file four times over, and not for all six.
+    let env = [
+        ("HATCHZIP_FREE", "2000000"),
+        ("HATCHZIP_SNAPSHOT_ONLY", "1"),
+    ];
+    let run = hatchzip(&args, &env);
+    assert_ok(&run);
+    assert!(
+        said(&run).contains("a snapshot holds 3.0 MB of these files' data"),
+        "{}",
+        said(&run)
+    );
+    assert!(archive.exists() && !site.exists());
+}
+
 /// `pack --remove-sources` counts on the space of the files it removes.
 #[test]
 fn a_pack_counts_cloned_sources() {

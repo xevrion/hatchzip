@@ -46,6 +46,7 @@ use super::journal::{self, Folder, Journal, Kept};
 use super::writer::{self, Changed, Known, Meta, Record, SourceRead, Writer};
 use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Password, Stopped, Walk};
 use crate::archive::Kind as ArchiveKind;
+use crate::archive::storage::Shared;
 use crate::archive::{PasswordNeeded, WrongPassword};
 use crate::engine::{crash_point, human};
 use crate::platform::Identity;
@@ -176,6 +177,9 @@ pub struct Plan {
     /// which removing the files does not free. 0 where the system does not
     /// tell.
     pub shared: u64,
+    /// Bytes of them that only a snapshot holds which the system normally
+    /// deletes by itself, as macOS does. In neither `shared` nor `needed`.
+    pub snapshot: u64,
     /// Free space the run needs to make progress: `reserve`, `shared`, every
     /// file that stays in the folder and the largest of the others. No more
     /// than keeping every file would take.
@@ -459,6 +463,7 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
         largest: 0,
         reserve: 0,
         shared: 0,
+        snapshot: 0,
         needed: 0,
         whole: 0,
         outside: Vec::new(),
@@ -762,14 +767,13 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         .iter()
         .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
         .filter_map(|e| platform::open_source(&e.path).ok())
-        .map(|file| match platform::held_elsewhere(&file) {
-            // A pack has no wait for the space of a deleted snapshot.
-            Ok(platform::Held::Bytes(n) | platform::Held::Snapshot(n)) => n,
-            _ => 0,
-        })
-        .sum::<u64>();
+        .map(|file| Shared::of(&file))
+        .fold(Shared::default(), Shared::and);
+    // What only a snapshot holds that the system deletes by itself is not
+    // counted. If its space comes back too late, the run stops with
+    // everything packed so far kept.
     let needed = (room(true).sum::<u64>() + next + reserve)
-        .saturating_add(shared)
+        .saturating_add(shared.lasting)
         .min(whole.saturating_add(reserve));
 
     let limit = match kind.as_deref() {
@@ -862,7 +866,8 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         packed,
         largest,
         reserve,
-        shared,
+        shared: shared.lasting,
+        snapshot: shared.snapshot,
         needed,
         whole,
         outside,

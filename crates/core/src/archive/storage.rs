@@ -40,6 +40,32 @@ pub(crate) struct Shared {
     pub snapshot: u64,
 }
 
+impl Shared {
+    /// What of `file` something else holds. A file the system can't answer
+    /// for counts as not shared.
+    pub fn of(file: &File) -> Shared {
+        let (mut lasting, mut snapshot) = (0, 0);
+        // Lets a test have a snapshot, which it can't make.
+        if cfg!(debug_assertions) && std::env::var_os("HATCHZIP_SNAPSHOT_ONLY").is_some() {
+            snapshot = file.metadata().map_or(0, |m| m.len());
+        } else {
+            match platform::held_elsewhere(file) {
+                Ok(platform::Held::Bytes(n)) => lasting = n,
+                Ok(platform::Held::Snapshot(n)) => snapshot = n,
+                _ => {}
+            }
+        }
+        Shared { lasting, snapshot }
+    }
+
+    pub fn and(self, other: Shared) -> Shared {
+        Shared {
+            lasting: self.lasting + other.lasting,
+            snapshot: self.snapshot + other.snapshot,
+        }
+    }
+}
+
 pub struct Storage {
     parts: Arc<[Part]>,
     /// The first part stays open and locked for the whole run, so two runs
@@ -1007,22 +1033,10 @@ impl Storage {
     /// shares. A volume the system can't answer for counts as not shared.
     pub(crate) fn shared_with_others(&self, out: &Path) -> Shared {
         let out = crate::fsutil::existing_ancestor(out);
-        // Lets a test have a snapshot, which it can't make.
-        let only_snapshot =
-            cfg!(debug_assertions) && std::env::var_os("HATCHZIP_SNAPSHOT_ONLY").is_some();
         let mut shared = Shared::default();
         let mut add = |file: &File| {
-            if !platform::file_on_filesystem_of(file, &out) {
-                return;
-            }
-            if only_snapshot {
-                shared.snapshot += file.metadata().map_or(0, |m| m.len());
-                return;
-            }
-            match platform::held_elsewhere(file) {
-                Ok(platform::Held::Bytes(n)) => shared.lasting += n,
-                Ok(platform::Held::Snapshot(n)) => shared.snapshot += n,
-                _ => {}
+            if platform::file_on_filesystem_of(file, &out) {
+                shared = shared.and(Shared::of(file));
             }
         };
         add(&self.first());

@@ -2089,6 +2089,13 @@ fn pack_remove(
             human(plan.shared)
         );
     }
+    if plan.snapshot > 0 {
+        say!(
+            "  {DIM}note: a snapshot holds {} of these files' data. macOS normally deletes it by \
+             itself when space runs short, so the required space does not count it{DIM:#}",
+            human(plan.snapshot)
+        );
+    }
     for note in &plan.notes {
         say!("  {DIM}note: {note}{DIM:#}");
     }

@@ -70,7 +70,7 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_MISREAD_ONCE=<offset>` | Have the byte at that archive offset come back changed the one time it is read, and as it is every time after |
 | `HATCHZIP_FREE_FILE=<path>` | Read the free space in bytes from that file each time it is asked, so a test can free space while a run waits |
 | `HATCHZIP_WAIT_POLL_MS=<ms>` | Poll free space that often while a run waits for it, instead of every 5 seconds |
-| `HATCHZIP_SNAPSHOT_ONLY=1` | Take all of the archive's data for held by a snapshot that the system deletes by itself, and by nothing else |
+| `HATCHZIP_SNAPSHOT_ONLY=1` | Take all data of the archive, or of the files `pack --remove-sources` removes, for held by a snapshot that the system deletes by itself, and by nothing else |
 | `HATCHZIP_SNAPSHOT_WAIT_MS=<ms>` | Wait that long for the space such a snapshot held, instead of 60 seconds |
 | `HATCHZIP_NO_PUNCH=1` | Act as if the filesystem couldn't punch holes, as on FAT32 and exFAT |
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |

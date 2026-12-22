@@ -571,7 +571,7 @@ On macOS, data that only a snapshot holds is named in the plan and not counted. 
 
 A snapshot is told from a copy by `EF_MAY_SHARE_BLOCKS`, which is set on both files when one is cloned. It stays set after the other is deleted, so an archive that once had a clone and is in a snapshot counts as cloned: its space is counted, and the extraction is refused if it does not fit. Snapshots on btrfs and XFS are never deleted by the system, and are counted like copies.
 
-`pack --remove-sources` counts what a copy or any snapshot shares of the files it removes, macOS snapshots included, since it has no wait for the space.
+`pack --remove-sources` follows the same rule for the files it removes: it counts what a copy or a btrfs or XFS snapshot shares, and only names what a macOS snapshot alone holds. It does not wait for that space. When the next file does not fit, it stops with everything packed so far kept, and the same command goes on from there.
 
 For a RAR set with explicitly selected volumes, the in-place plan only credits bytes freed on the output filesystem. This mode frees space once a whole batch commits.
 
