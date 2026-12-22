@@ -1,3 +1,18 @@
+// Modified for HatchZip: the decoder's state can be saved between two files
+// of a solid RAR 5 archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md).
+// The UnRAR license asks for this paragraph in the source comments of
+// modified UnRAR source:
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 #include "rar.hpp"
 
 static int RarErrorToDll(RAR_EXIT ErrCode);
@@ -490,6 +505,61 @@ void PASCAL RARSetPassword(HANDLE hArcData,char *Password)
   Data->Cmd.Password.Set(PasswordW);
   cleandata(PasswordW,sizeof(PasswordW));
 #endif
+}
+
+
+// HatchZip: the decoder of a solid RAR 5 archive, between two files.
+int PASCAL RARSaveState(HANDLE hArcData,RARSTATEPROC Proc,LPARAM UserData)
+{
+  DataSet *Data=(DataSet *)hArcData;
+  if (Data->Arc.Format!=RARFMT50)
+    return ERAR_UNKNOWN_FORMAT;
+  if (Data->Cmd.DllError!=0) // The last file did not unpack as it should.
+    return Data->Cmd.DllError;
+  return Data->Extract.GetUnpack()->SaveState(Proc,UserData);
+}
+
+
+int PASCAL RARLoadState(HANDLE hArcData,unsigned long long StateSize,unsigned long long MaxWindow,RARSTATEPROC Proc,LPARAM UserData)
+{
+  DataSet *Data=(DataSet *)hArcData;
+  try
+  {
+    if (Data->Arc.Format!=RARFMT50)
+      return ERAR_UNKNOWN_FORMAT;
+    return Data->Extract.GetUnpack()->LoadState(StateSize,MaxWindow,Proc,UserData);
+  }
+  catch (std::bad_alloc&)
+  {
+    return ERAR_NO_MEMORY;
+  }
+}
+
+
+// HatchZip: makes the header at Offset of the volume that is open the next
+// one RARReadHeaderEx reads. What lies before it is neither read nor decoded,
+// as RARProcessFile with RAR_SKIP would in a solid archive.
+int PASCAL RARSeekHeader(HANDLE hArcData,long long Offset)
+{
+  DataSet *Data=(DataSet *)hArcData;
+  if (Offset<0)
+    return ERAR_BAD_DATA;
+  try
+  {
+    // The quick open record holds copies of headers, which would be read in
+    // place of the ones in the archive.
+    Data->Arc.QOpenUnload();
+    // Opening the volume read on to its first file header, which may be in
+    // a hole by now. A wrong password has failed the opening already.
+    Data->Arc.BrokenHeader=false;
+    Data->Arc.FailedHeaderDecryption=false;
+    Data->Arc.Seek(Offset,SEEK_SET);
+  }
+  catch (RAR_EXIT ErrCode)
+  {
+    return RarErrorToDll(ErrCode);
+  }
+  return ERAR_SUCCESS;
 }
 
 

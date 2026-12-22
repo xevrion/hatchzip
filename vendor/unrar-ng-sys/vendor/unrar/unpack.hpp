@@ -1,3 +1,18 @@
+// Modified for HatchZip: the decoder's state can be saved between two files
+// of a solid RAR 5 archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md).
+// The UnRAR license asks for this paragraph in the source comments of
+// modified UnRAR source:
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 #ifndef _RAR_UNPACK_
 #define _RAR_UNPACK_
 
@@ -388,6 +403,11 @@ class Unpack:PackDef
     bool IsFileExtracted() {return FileExtracted;}
     void SetDestSize(int64 DestSize) {DestUnpSize=DestSize;FileExtracted=false;}
     void SetSuspended(bool Suspended) {Unpack::Suspended=Suspended;}
+
+#ifdef RARDLL // HatchZip.
+    int SaveState(RARSTATEPROC Proc,LPARAM UserData);
+    int LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM UserData);
+#endif
 
 #ifdef RAR_SMP
     void SetThreads(uint Threads);

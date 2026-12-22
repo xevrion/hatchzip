@@ -1,16 +1,17 @@
 # unrar-ng-sys 0.7.7, modified for HatchZip
 
 This is [unrar-ng-sys](https://crates.io/crates/unrar-ng-sys) 0.7.7 as
-published on crates.io (UnRAR 7.21 beta 1), with one change: UnRAR can read
-an archive volume from a descriptor the caller already holds. The workspace
-uses it through `[patch.crates-io]` in the root `Cargo.toml`, so every build
+published on crates.io (UnRAR 7.21 beta 1), with two changes: UnRAR can read
+an archive volume from a descriptor the caller already holds, and its RAR 5
+decoder can be saved between two files of a solid archive and restored. Only
+tests and a fuzz target use the second so far. The workspace uses it through `[patch.crates-io]` in the root `Cargo.toml`, so every build
 of HatchZip with the `rar` feature compiles this copy.
 
 Android's document storage gives the app a descriptor for a picked file and
 no path it may open, and UnRAR opens volumes only by name.
 `docs/android.md` ("RAR") has the reasoning and the alternatives.
 
-## The change
+## Volumes from a descriptor
 
 - `vendor/unrar/dll.hpp`: the callback message `UCM_OPENHELDW` (200) and the
   name prefix `RAR_HELD_PREFIX` (`"\x01held\x01/"`).
@@ -22,7 +23,7 @@ no path it may open, and UnRAR opens volumes only by name.
 - `vendor/unrar/file.hpp`, `vendor/unrar/file.cpp`: `File::OpenHeld` takes
   over the descriptor as `File::Open` would have opened the name, at offset
   0.
-- The Rust bindings are unchanged: `hatchzip-core` defines the message and
+- The Rust bindings leave it out: `hatchzip-core` defines the message and
   the prefix itself, so it still builds against the published crate.
 - `build.rs`: on Android, no `libpthread` (bionic has none) and the NDK's
   static libc++ linked in.
@@ -34,6 +35,33 @@ UnRAR names each later volume itself from the one before (`NextVolumeName`),
 so `\x01held\x01/game.part1.rar` becomes `\x01held\x01/game.part2.rar` and
 the callback answers with that volume's descriptor, by its file name.
 
+## Saving the decoder of a solid archive
+
+`docs/design/solid-rar.md` has the design and the measurements, and
+`crates/core/src/archive/rar/snapshot.rs` the safe wrapper and the tests.
+
+- `vendor/unrar/unpackstate.cpp` (new, included by `unpack.cpp`):
+  `Unpack::SaveState` and `Unpack::LoadState`, and the snapshot format
+  (`HZRAR5S1`). Between two files the RAR 5 decoder's state is the window,
+  the position in it, the last four distances and match length, and the
+  Huffman tables, saved as code lengths and rebuilt on load.
+  `LoadState` checks everything it reads: the window's size against the
+  caller's limit, the position, the saved length, the match length (which
+  `CopyString` does not check) and every code length.
+- `vendor/unrar/dll.cpp`, `dll.hpp`, `dll.def`: `RARSaveState` and
+  `RARLoadState`, which hand the snapshot over in pieces through a callback,
+  and `RARSeekHeader`, which starts reading at a header behind a hole.
+  They work on RAR 5 archives only, and not after a file packed with the
+  RAR 7 algorithm, whose window no test covers once it wraps.
+- `vendor/unrar/unpack.hpp`, `extract.hpp`: the declarations, and access to
+  the decoder.
+- `src/lib.rs`: the bindings of the three functions.
+- `Cargo.toml` (`links`) and `build.rs`: the metadata `hatchzip-core`'s build
+  script turns the calling code on by (`cfg(rar_snapshot)`). A build against
+  the published crate, as `cargo install` does, leaves that code out.
+
+Nothing in the decoding path changes, and nothing compresses.
+
 ## Updating
 
 1. Copy the new version from the cargo registry over this folder.
@@ -42,7 +70,10 @@ the callback answers with that volume's descriptor, by its file name.
 3. Update the version in the root `Cargo.toml` (`=x.y.z` in
    `crates/core/Cargo.toml`), `LICENSE-UNRAR` if `license.txt` changed, and
    the hash in `deny.toml`.
-4. Regenerate the patch with `git diff` against the pristine copy.
+4. Regenerate the patch with `git diff --binary` against the pristine copy,
+   leaving out this file, the patch, `Cargo.lock` and `Cargo.toml.orig`.
+5. If the update changes what `UnpInitData` keeps for a solid file, change
+   the snapshot with it, under a new magic.
 
 The descriptor hook is small enough to offer upstream to unrar-ng-sys; if it
 is taken, this folder and the `[patch.crates-io]` entry go.
