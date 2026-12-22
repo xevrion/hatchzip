@@ -420,7 +420,7 @@ impl Journal {
             })?,
         }
         crash_point("convert-folder-made");
-        self.work_id = Some(FolderId::of(&places.work)?.saved(places.folder()));
+        self.work_id = Some(FolderId::of(&places.work)?.saved(&places.work, places.folder()));
         self.save(places)
     }
 

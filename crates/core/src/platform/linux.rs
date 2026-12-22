@@ -62,6 +62,44 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// The birth time of the item at `path`, a link itself, through the system
+/// call for the reason above. Nothing sets it on the file systems asked. On
+/// overlayfs a folder of a lower layer gets another one when something in it
+/// first changes, so that one is not asked. Microseconds, since ntfs3 keeps
+/// no more than 100 ns of it once the drive is mounted again.
+#[cfg(target_os = "linux")]
+pub(super) fn made_at(path: &Path) -> Option<u64> {
+    let path = super::unix::c_path(path).ok()?;
+    // SAFETY: all zeros is a valid `statfs`.
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is terminated and `fs` is filled.
+    if unsafe { libc::statfs(path.as_ptr(), &mut fs) } != 0
+        || !KEEPS_NUMBERS.contains(&(fs.f_type as u32))
+    {
+        return None;
+    }
+    // SAFETY: all zeros is a valid `statx`.
+    let mut st: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: the path is terminated and outlives the call, and `st` is
+    // filled.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_BTIME,
+            &mut st as *mut libc::statx,
+        )
+    };
+    if r != 0 || st.stx_mask & libc::STATX_BTIME == 0 {
+        return None;
+    }
+    let secs = u64::try_from(st.stx_btime.tv_sec).ok()?;
+    secs.checked_mul(1_000_000)?
+        .checked_add(u64::from(st.stx_btime.tv_nsec) / 1000)
+}
+
 /// `$XDG_STATE_HOME/hatchzip`, defaulting to `~/.local/state/hatchzip`.
 #[cfg(target_os = "linux")]
 pub fn state_dir() -> Option<std::path::PathBuf> {
@@ -215,19 +253,6 @@ pub fn unreliable_filesystem(dir: &Path) -> Option<&'static str> {
 pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     const MSDOS: u32 = 0x4D44;
     const EXFAT: u32 = 0x2011_BAB0;
-    // From the kernel's magic.h, and bcachefs and ZFS's own.
-    const KEEPS: [u32; 10] = [
-        0xEF53,      // ext2, ext3, ext4
-        0x5846_5342, // XFS
-        0x9123_683E, // Btrfs
-        0xF2F5_2010, // F2FS, Android's own storage
-        0x0102_1994, // tmpfs
-        0x8584_58F6, // ramfs
-        0x2FC1_2FC1, // ZFS
-        0xCA45_1A4E, // bcachefs
-        0x3153_464A, // JFS
-        0x7366_746E, // ntfs3
-    ];
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: `st` is a valid `statfs` for the call to fill.
     if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
@@ -235,10 +260,25 @@ pub fn keeps_file_numbers(file: &File) -> io::Result<Option<bool>> {
     }
     Ok(match st.f_type as u32 {
         MSDOS | EXFAT => Some(false),
-        kind if KEEPS.contains(&kind) => Some(true),
+        kind if KEEPS_NUMBERS.contains(&kind) => Some(true),
         _ => None,
     })
 }
+
+/// Local file systems whose file numbers are inodes on disk. From the
+/// kernel's magic.h, and bcachefs and ZFS's own.
+const KEEPS_NUMBERS: [u32; 10] = [
+    0xEF53,      // ext2, ext3, ext4
+    0x5846_5342, // XFS
+    0x9123_683E, // Btrfs
+    0xF2F5_2010, // F2FS, Android's own storage
+    0x0102_1994, // tmpfs
+    0x8584_58F6, // ramfs
+    0x2FC1_2FC1, // ZFS
+    0xCA45_1A4E, // bcachefs
+    0x3153_464A, // JFS
+    0x7366_746E, // ntfs3
+];
 
 // From statfs(2) and the kernel's magic.h.
 const NETWORK: [u32; 14] = [

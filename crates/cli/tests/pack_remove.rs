@@ -738,6 +738,35 @@ fn a_resume_refuses_another_folder_put_at_the_path() {
     assert_packed(&t, "after the original folder came back");
 }
 
+/// Linux can give a folder made at the path the file number of the one that
+/// was there, once that is deleted. The journal is given the new folder's
+/// number here, so this does not depend on which one the file system picks.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_resume_refuses_another_folder_with_the_old_file_number() {
+    use std::os::unix::fs::MetadataExt;
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    fs::remove_dir_all(&t.src).unwrap();
+    fs::create_dir(&t.src).unwrap();
+    fs::write(t.src.join("letter.txt"), b"mine").unwrap();
+    let number = fs::metadata(&t.src).unwrap().ino();
+    common::edit_folder_id(&t.journal, |id| id["file"] = number.into());
+
+    let out = pack(&t, &[], &[]);
+    assert_eq!(
+        fs::read(t.src.join("letter.txt")).ok().as_deref(),
+        Some(&b"mine"[..]),
+        "the letter is gone: {out:?}"
+    );
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("is not the folder this pack was taking files from"),
+        "{out:?}"
+    );
+    assert!(t.journal.exists() && t.work.exists());
+}
+
 #[test]
 fn killed_after_an_entry_is_compressed() {
     let last = files_and_links(&tree()) - 1;

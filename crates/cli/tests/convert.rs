@@ -1420,27 +1420,39 @@ fn restore_takes_the_zips_password_without_a_terminal() {
     assert!(!zip.exists() && !journal(&zip).exists());
 }
 
-/// Gives the folder ids in a journal another device number, as a drive
-/// mounted again has. The file is JSON on its first line, for a pack's with
-/// records after it.
+/// Gives the folder id in a journal another device number, as a drive
+/// mounted again has.
 fn renumber_device(path: &Path) {
-    let bytes = fs::read(path).unwrap();
-    let end = bytes
-        .iter()
-        .position(|&b| b == b'\n')
-        .unwrap_or(bytes.len());
-    let mut json: serde_json::Value = serde_json::from_slice(&bytes[..end]).unwrap();
-    let mut changed = false;
-    for id in ["work_id", "source_id"] {
-        if let Some(v) = json.get_mut(id).and_then(|id| id.get_mut("volume")) {
-            *v = (v.as_u64().unwrap() ^ 0x55).into();
-            changed = true;
+    edit_folder_id(path, |id| {
+        id["volume"] = (id["volume"].as_u64().unwrap() ^ 0x55).into();
+    });
+}
+
+/// Journals written before the folder's id held a time are followed by its
+/// numbers alone, in both halves.
+#[test]
+fn journals_without_the_folders_time_still_resume() {
+    let files = sample_files();
+    let strip = |path: &Path| {
+        edit_folder_id(path, |id| {
+            let made = id.as_object_mut().unwrap().remove("made");
+            assert_eq!(made.is_some(), cfg!(target_os = "linux"), "{made:?}");
+        });
+    };
+    for (point, after) in [("after-journal", "0"), ("pack-after-remove", "2")] {
+        let tmp = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let archive = tar_of(tmp.path(), "game.tar", &files);
+        let zip = tmp.path().join("game.zip");
+        crash_at(&archive, point, after);
+        strip(&journal(&zip));
+        let pack = suffixed(&zip, ".hatchzip-pack");
+        assert_eq!(pack.exists(), point == "pack-after-remove");
+        if pack.exists() {
+            strip(&pack);
         }
+        assert_ok(&convert(&archive, &[], &[]));
+        assert_converted(&archive, &zip, &files);
     }
-    assert!(changed, "no folder id in {}", path.display());
-    let mut out = serde_json::to_vec(&json).unwrap();
-    out.extend_from_slice(&bytes[end..]);
-    fs::write(path, out).unwrap();
 }
 
 /// A drive mounted again can have another device number, which says nothing
@@ -1816,6 +1828,34 @@ fn pack_restore_into_someones_folder_does_not_make_it_ours() {
     fs::rename(work(&zip), tmp.path().join("theirs")).unwrap();
     assert_ok(&convert(&archive, &["--restore"], &[]));
     assert!(!journal(&zip).exists());
+}
+
+/// Linux can give that folder the file number the work folder had. The
+/// journal is given the new folder's number here, so this does not depend on
+/// which one the file system picks.
+#[cfg(target_os = "linux")]
+#[test]
+fn someones_folder_with_the_old_file_number_is_not_ours() {
+    use std::os::unix::fs::MetadataExt;
+    let files = sample_files();
+    let tmp = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files);
+    let zip = tmp.path().join("game.zip");
+    crash_with_the_work_folder_gone(&archive, &zip);
+    fs::create_dir(work(&zip)).unwrap();
+    fs::write(work(&zip).join("letter.txt"), b"mine").unwrap();
+    let number = fs::metadata(work(&zip)).unwrap().ino();
+    edit_folder_id(&journal(&zip), |id| id["file"] = number.into());
+
+    assert_ok(&hatchzip(
+        &["pack", "--restore", s(&zip), "--keep-free", "0"],
+        &[],
+    ));
+    let run = convert(&archive, &[], &[]);
+    assert_not_converted(&run, &zip, "someone's folder");
+    assert_eq!(fs::read(work(&zip).join("letter.txt")).unwrap(), b"mine");
+    assert_holds(&work(&zip), &files);
+    assert!(!zip.exists());
 }
 
 /// `sample_files` in a ZIP with one byte of one stored entry flipped.

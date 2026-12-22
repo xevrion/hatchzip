@@ -133,15 +133,22 @@ impl FolderId {
         })
     }
 
-    /// This id for a journal in the folder `near`.
-    pub(crate) fn saved(self, near: &Path) -> SavedId {
+    /// This id, which is of the folder at `path`, for a journal in the
+    /// folder `near`.
+    pub(crate) fn saved(self, path: &Path, near: &Path) -> SavedId {
         SavedId {
             id: self,
-            beside: Self::of(near)
-                .ok()
-                .filter(|n| n.volume == self.volume)
-                .map(|n| n.file),
+            beside: self.beside(near),
+            made: platform::made_at(path),
         }
+    }
+
+    /// The file number of `near`, if it is on this folder's volume.
+    fn beside(self, near: &Path) -> Option<u64> {
+        Self::of(near)
+            .ok()
+            .filter(|n| n.volume == self.volume)
+            .map(|n| n.file)
     }
 }
 
@@ -157,17 +164,24 @@ pub(crate) struct SavedId {
     /// number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside: Option<u64>,
+    /// When the folder was made, where another one can get its file number
+    /// once it is gone; see [`platform::made_at`]. Journals written before
+    /// this hold none, and are followed by the numbers alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made: Option<u64>,
 }
 
 impl SavedId {
     /// Whether `path` names this folder now, with its journal in `near`.
     pub fn is(&self, path: &Path, near: &Path) -> bool {
-        FolderId::of(path).is_ok_and(|now| {
+        let numbers = FolderId::of(path).is_ok_and(|now| {
             now == self.id
                 || (now.file == self.id.file
                     && self.beside.is_some()
-                    && now.saved(near).beside == self.beside)
-        })
+                    && now.beside(near) == self.beside)
+        });
+        let times = || self.made.zip(platform::made_at(path));
+        numbers && times().is_none_or(|(then, now)| then == now)
     }
 }
 
@@ -652,6 +666,7 @@ mod tests {
                 SavedId {
                     id: FolderId { file: 1, volume: 1 },
                     beside: None,
+                    made: None,
                 },
             ),
             Path::new("/data/site.zip"),
@@ -701,7 +716,7 @@ mod tests {
         for d in [&near, &elsewhere, &ours, &other] {
             std::fs::create_dir(d).unwrap();
         }
-        let id = FolderId::of(&ours).unwrap().saved(&near);
+        let id = FolderId::of(&ours).unwrap().saved(&ours, &near);
         assert!(id.is(&ours, &near));
         assert!(!id.is(&other, &near));
         let moved = SavedId {

@@ -2385,7 +2385,10 @@ pub fn run(
             crash_point("pack-after-record");
             let journal = Journal::new(
                 id,
-                (&places.source, plan.source_id.saved(places.folder())),
+                (
+                    &places.source,
+                    plan.source_id.saved(&places.source, places.folder()),
+                ),
                 &places.archive,
                 plan.method,
                 plan.zip64,
@@ -3151,7 +3154,10 @@ mod tests {
         };
         let journal = Journal::new(
             "id".into(),
-            (&source, FolderId::of(&source).unwrap().saved(tmp.path())),
+            (
+                &source,
+                FolderId::of(&source).unwrap().saved(&source, tmp.path()),
+            ),
             &archive,
             crate::pack::Method::Store,
             true,

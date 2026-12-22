@@ -111,6 +111,26 @@ pub fn dangling_link(target: &Path, path: &Path) -> bool {
     return false;
 }
 
+/// Changes the id of the folder that a conversion's or a pack's journal
+/// holds. The file is JSON on its first line, for a pack's with records
+/// after it.
+pub fn edit_folder_id(journal: &Path, edit: impl Fn(&mut serde_json::Value)) {
+    let bytes = fs::read(journal).unwrap();
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len());
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes[..end]).unwrap();
+    let key = ["work_id", "source_id"]
+        .into_iter()
+        .find(|k| json.get(k).is_some())
+        .unwrap_or_else(|| panic!("no folder id in {}", journal.display()));
+    edit(&mut json[key]);
+    let mut out = serde_json::to_vec(&json).unwrap();
+    out.extend_from_slice(&bytes[end..]);
+    fs::write(journal, out).unwrap();
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Node {
     Dir {

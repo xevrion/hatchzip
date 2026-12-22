@@ -32,6 +32,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Fixed
 
+- **Linux: `pack --remove-sources` no longer mistakes a new folder for the one it was packing.** If a pack was stopped, its folder deleted and another one made with the same name, running the pack again could put the new folder's files into the ZIP and remove them from the folder. It now stops and changes nothing. (#796)
 - **`--keep-both` names stay within the filename limit.** (#645, thanks @samyyy2311)
 - **Restoring an ISO 9660 / UDF image** after folders were embedded in their entries, and the UDF partition now ends where the restored image ends. (#616, thanks @Xnick417x)
 - **`--salvage` opens a numbered split set past a missing part** and recovers the entries in the parts before the gap, instead of refusing the set. A normal extract still stops at the gap. (#669)
