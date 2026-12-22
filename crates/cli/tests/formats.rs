@@ -218,6 +218,67 @@ fn resumes_tar_after_a_crash() {
     crash_and_resume(|d| build_tar(d, &files), &files, &[0, 5, 30]);
 }
 
+/// `tar --label` puts a name for the archive in front of its files. It is
+/// no file, and GNU tar, bsdtar and 7-Zip extract the rest without it.
+#[test]
+fn a_labelled_tar_extracts_without_its_label() {
+    let files = tar_files();
+    let tar = labelled_tar_of(&files);
+    crash_and_resume(
+        |d| {
+            let path = d.join("backup.tar");
+            fs::write(&path, &tar).unwrap();
+            path
+        },
+        &files,
+        &[0, 5],
+    );
+    let gz = |d: &Path| {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+        e.write_all(&tar).unwrap();
+        let path = d.join("backup.tar.gz");
+        fs::write(&path, e.finish().unwrap()).unwrap();
+        path
+    };
+    let tmp = TempDir::new().unwrap();
+    let archive = gz(tmp.path());
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// No tar writes a label with data, and in place that data would go with the
+/// archive, so one is refused with the archive as it was.
+#[test]
+fn a_label_with_data_is_refused() {
+    use std::io::Write;
+    let mut h = tar::Header::new_gnu();
+    h.set_path("backup").unwrap();
+    h.set_entry_type(tar::EntryType::new(b'V'));
+    h.set_size(5);
+    h.set_cksum();
+    let mut data = [0; 512];
+    data[..5].copy_from_slice(b"hello");
+    let tar = [&h.as_bytes()[..], &data, &tar_bytes_of(&tar_files())].concat();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    gz.write_all(&tar).unwrap();
+    for (name, bytes) in [("backup.tar", tar), ("backup.tar.gz", gz.finish().unwrap())] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join(name);
+        fs::write(&archive, &bytes).unwrap();
+        let run = extract(&archive, &tmp.path().join("out"), &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{name}: {stderr}");
+        assert!(
+            stderr.contains("'backup' is a volume label"),
+            "{name}: {stderr}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), bytes, "{name}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn tar_links_are_made_after_their_targets() {

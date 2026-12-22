@@ -100,6 +100,8 @@ pub(crate) fn header_notes(headers: &[u8]) -> Notes {
         }
         at += 512 + records.len();
     }
+    // A volume label's text, which is in no file.
+    notes.attributes |= headers.get(at + 156) == Some(&b'V');
     notes
 }
 
@@ -190,6 +192,13 @@ mod tests {
         // The name of no entry.
         assert_eq!(said(record_notes(b"10 path=a\n", false)), (false, false));
         assert_eq!(said(record_notes(b"10 path=a\n", true)), (false, true));
+    }
+
+    #[test]
+    fn a_volume_label_is_in_no_file() {
+        let mut label = ::tar::Header::new_gnu();
+        label.set_entry_type(::tar::EntryType::new(b'V'));
+        assert_eq!(said(header_notes(label.as_bytes())), (false, true));
     }
 
     #[test]

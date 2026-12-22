@@ -160,6 +160,15 @@ fn reads_bsdtar_style_pax_attributes_with_newlines() {
     assert_eq!(fs::read(out.join("from-pax.txt")).unwrap(), payload);
 }
 
+#[test]
+fn a_labelled_tar_extracts_without_its_label() {
+    let files = sample_files();
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&pipe(&labelled_tar_of(&files), &out, &[], &[]));
+    assert_tree(&out, &files);
+}
+
 fn assert_folder_time(path: &Path, seconds: u64) {
     assert_eq!(
         fs::metadata(path).unwrap().modified().unwrap(),

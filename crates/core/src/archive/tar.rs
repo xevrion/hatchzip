@@ -219,6 +219,23 @@ fn has_tar_header(mut r: impl Read) -> std::io::Result<bool> {
     }
 }
 
+/// GNU tar leaves a volume label's size blank, which the tar crate can't read
+/// as a number. A label has no data, so a blank size in the last of `headers`
+/// is written out as zero, once its checksum shows it is a header.
+pub(crate) fn settle_label(headers: &mut [u8]) {
+    let Some(block) = headers.last_chunk_mut::<512>() else {
+        return;
+    };
+    let blank = block[124..136].iter().all(|b| matches!(b, 0 | b' '));
+    if block[156] != b'V' || !blank || !has_valid_tar_checksum(block) {
+        return;
+    }
+    let mut header = ::tar::Header::from_byte_slice(block).clone();
+    header.set_size(0);
+    header.set_cksum();
+    block.copy_from_slice(header.as_bytes());
+}
+
 fn has_valid_tar_checksum(block: &[u8; 512]) -> bool {
     let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
         return false;
@@ -253,7 +270,10 @@ fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>, resuming: bool) -
     headers.clear();
     loop {
         match group(headers)? {
-            Group::Complete => return Ok(true),
+            Group::Complete => {
+                settle_label(headers);
+                return Ok(true);
+            }
             Group::End => return Ok(false),
             Group::Need(needed) => {
                 let n = reader
@@ -318,6 +338,10 @@ pub(crate) fn describe<R: Read>(
             })?)
         }
         EntryType::XGlobalHeader => return Ok(None),
+        // GNU tar's `--label` names the archive, not a file in it. GNU tar,
+        // bsdtar and 7-Zip extract such a tar without it. One with data is
+        // refused below, or in place its data would go with the archive.
+        t if t.as_byte() == b'V' && e.size() == 0 => return Ok(None),
         EntryType::GNUSparse => {
             bail!("'{name}' is a sparse file{SPARSE}")
         }
