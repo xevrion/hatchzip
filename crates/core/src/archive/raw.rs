@@ -11,12 +11,14 @@
 //! output, but the journal still counts the full length.
 
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use anyhow::{Result, anyhow, bail};
 
 use super::accounted::Notes;
 use super::targz::{BUF, Event, Feed, TarAt, TarStream};
 use super::{Item, Kind};
+use crate::fsutil;
 use crate::journal::Resume;
 
 /// The one file a raw stream extracts to.
@@ -29,6 +31,11 @@ pub(super) struct Raw {
     /// size). The scan counts it as it decodes, every check verified, and
     /// [`counted`] sets it before anything is extracted.
     pub size: Option<u64>,
+    /// The compressed file's own modification time, which gzip, bzip2, xz
+    /// and zstd give the file they unpack. In place it would be lost with the
+    /// archive. A resumed run takes it from its journal, since the archive's
+    /// time changes with the first byte that is freed.
+    pub mtime: Option<SystemTime>,
 }
 
 impl Raw {
@@ -38,7 +45,7 @@ impl Raw {
             size: self.size.unwrap_or(0),
             kind: Kind::File,
             mode: None,
-            mtime: None,
+            mtime: self.mtime,
         }
     }
 }
@@ -127,6 +134,7 @@ pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
     let TarAt::File {
         path,
         size: journaled,
+        mtime,
         data_start: 0,
         ..
     } = &s.at
@@ -146,6 +154,7 @@ pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
     Ok(Raw {
         path: path.clone(),
         size: Some(*journaled),
+        mtime: mtime.and_then(fsutil::from_epoch_secs),
     })
 }
 
@@ -281,7 +290,7 @@ impl<F: Feed> RawStream<F> {
             path: self.item.path.clone(),
             size,
             mode: None,
-            mtime: None,
+            mtime: self.item.mtime.and_then(fsutil::epoch_secs),
             data_start: 0,
         };
         self.feed.point(self.out, at, self.out)

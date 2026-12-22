@@ -7,6 +7,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -483,6 +484,12 @@ impl Storage {
             .metadata()
             .with_context(|| format!("reading {}", self.primary().display()))?
             .len())
+    }
+
+    /// When the first volume was last modified. Freeing its space changes
+    /// that, so it is only the archive's own date before a run cuts it.
+    pub(super) fn modified(&self) -> Option<SystemTime> {
+        self.first().metadata().ok()?.modified().ok()
     }
 
     /// Reads `buf.len()` bytes of the first volume at `offset`, as they are

@@ -569,6 +569,7 @@ impl Solid {
             None => Raw {
                 path: raw::output_name(solid.storage.primary(), &[".zst", ".zstd"]),
                 size: declared,
+                mtime: solid.storage.modified(),
             },
         });
         Ok(solid)
