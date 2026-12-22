@@ -184,9 +184,7 @@ jobs:
           sed -i '/^lzma-rust2 = { path = "vendor\/lzma-rust2" }$/d' Cargo.toml
           sed -i '/^ruzstd = { path = "vendor\/ruzstd" }$/d' Cargo.toml
           sed -i '/^unrar-ng-sys = { path = "vendor\/unrar-ng-sys" }$/d' Cargo.toml
-          ! grep -q 'vendor/lzma-rust2" }' Cargo.toml
-          ! grep -q 'vendor/ruzstd" }' Cargo.toml
-          ! grep -q 'vendor/unrar-ng-sys" }' Cargo.toml
+          if grep -E 'vendor/(lzma-rust2|ruzstd|unrar-ng-sys)" }' Cargo.toml; then exit 1; fi
           cargo clippy -p hatchzip-core --all-targets --features rar -- -D warnings
           cargo test -p hatchzip-core --lib -- tarxz:: tarzst::
 
