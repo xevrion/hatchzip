@@ -2361,6 +2361,38 @@ impl Job {
         replay(&self.units, self.top, fresh, reclaims, alloc, streamed)
     }
 
+    /// `in_place`, the `(peak, end)` of a run that frees the archive, when a
+    /// copy or a snapshot shares `shared` bytes of it, which freeing them
+    /// does not give back. At no moment is more than that missing from what
+    /// the replay counted as freed. Nor does it cost more than freeing
+    /// nothing at all: `kept`, the same for a run that keeps the archive,
+    /// and what only a stream that frees its input asks for on top, its
+    /// snapshot files and headroom.
+    pub(crate) fn sharing(
+        &self,
+        in_place: (u64, i128),
+        kept: (u64, i128),
+        shared: u64,
+    ) -> (u64, i128) {
+        if shared == 0 {
+            return in_place;
+        }
+        let on_top = (0..self.units.len())
+            .filter_map(|i| match self.streams_solid(i, true) {
+                Some(solid) => Some(solid.profile().side),
+                None => self.streams(i, true).map(|_| 0),
+            })
+            .max()
+            .map_or(0, |side| side.saturating_add(STREAM_HEADROOM));
+        let (peak, end) = in_place;
+        (
+            peak.saturating_add(shared)
+                .min(kept.0.saturating_add(on_top))
+                .max(peak),
+            (end + i128::from(shared)).min(kept.1).max(end),
+        )
+    }
+
     /// Replays whole units of a selected set against the destination drive.
     /// A unit can span several volumes, so the bytes freed at commit may land
     /// on more than one drive, and only those on the destination's count.
@@ -4193,7 +4225,9 @@ impl Run<'_> {
                 next += 1;
                 continue;
             }
-            let end = self.next_batch(next, &out, reclaims)?;
+            let end = self
+                .next_batch(next, &out, reclaims)
+                .map_err(|e| self.say_shared(e))?;
             // The space check plans one unit at a time. A disk can give
             // writes less room than it reports free (APFS holds some back),
             // so after a batch of several fills it the run goes on as
@@ -4377,7 +4411,23 @@ impl Run<'_> {
     /// An error from extracting `what`, before any commit: says so when the
     /// disk filled up or antivirus software refused a file.
     fn not_written(&self, e: anyhow::Error, what: &str) -> anyhow::Error {
-        blocked(out_of_space(e, what), what, self.journal.resume.is_none())
+        let e = self.say_shared(out_of_space(e, what));
+        blocked(e, what, self.journal.resume.is_none())
+    }
+
+    /// A stop for want of space says so when a copy or a snapshot shares the
+    /// archive's data: what the run freed is then still in use.
+    fn say_shared(&self, mut e: anyhow::Error) -> anyhow::Error {
+        if !self.journal.keep
+            && let Some(stop) = e.downcast_mut::<NoRoom>()
+            && self.job.storage.shared_with_others(&self.journal.output) > 0
+        {
+            stop.message.push_str(
+                "\nA copy of the archive or a snapshot shares its data, so removing the archive \
+                 does not free all of its space. Deleting the copy or the snapshot does.",
+            );
+        }
+        e
     }
 
     /// Commits `units[start..end]`, all extracted, and truncates the archive
@@ -4578,7 +4628,7 @@ impl Run<'_> {
             let what = describe(batch);
             let more = more.checked_next_multiple_of(4096).unwrap_or(u64::MAX);
             crash_point("journal-not-saved");
-            return Err(e.context(NoRoom {
+            return Err(self.say_shared(e.context(NoRoom {
                 message: format!(
                     "not enough disk space to continue: {what} was written, but the disk has no \
                      room left to save the progress file.\nAt least {} more is required. Progress \
@@ -4586,7 +4636,7 @@ impl Run<'_> {
                     human(more)
                 ),
                 more: Some(more),
-            }));
+            })));
         }
         crash_point("after-journal");
 

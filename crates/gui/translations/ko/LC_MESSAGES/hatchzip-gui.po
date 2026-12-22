@@ -496,6 +496,12 @@ msgstr "필요한 공간 대부분이 솔리드 블록 하나여서, 이 블록�
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "풀 위치가 다른 드라이브에 있어서, 압축 파일을 지워도 그곳의 공간은 늘지 않습니다."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "압축 파일의 복사본이나 스냅샷이 데이터 {}를 함께 쓰고 있어서, 압축 파일을 지워도 그만큼의 공간은 늘지 않습니다."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "압축 파일의 데이터를 함께 쓰는 복사본이나 스냅샷이 없으면 공간이 충분합니다. 그것을 지우거나 다른 드라이브에 푸세요."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "이 드라이브는 파일 안의 공간을 비울 수 없어서, 압축 파일이 압축 풀기가 끝날 때까지 그대로 남습니다."
 

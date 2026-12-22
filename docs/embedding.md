@@ -46,6 +46,7 @@ The `space_plan` object answers for both ways of extracting:
 |---|---|
 | `in_place_needed_bytes` | Free space needed while the archive is removed as it is extracted |
 | `archive_kept_needed_bytes` | Free space needed while the archive is kept (`--keep-archive`) |
+| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`; `0` when the system does not tell |
 | `available_bytes` | Free space on the destination's drive |
 | `reserved_bytes` | Space left free on top (`--keep-free`, 2 GB by default) |
 | `fits_in_place`, `fits_with_archive_kept` | Whether `available_bytes` is at least the needed amount plus `reserved_bytes` |
@@ -104,6 +105,7 @@ The space plan, once the archive is opened and before anything is changed.
 | `needed_bytes` | Free space this run needs at its peak, in the mode it runs in |
 | `in_place_needed_bytes` | Same, for extracting in place; `null` when that mode cannot be used |
 | `archive_kept_needed_bytes` | Same, for keeping the archive; `null` when that mode cannot be used |
+| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`; `0` when the system does not tell |
 | `archive_kept` | Whether this run keeps the archive |
 | `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and this run changed nothing; with `--wait-for-space`, a resumed run sends `waiting_for_space` instead and waits |
 

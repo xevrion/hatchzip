@@ -517,6 +517,12 @@ msgstr "Большую часть нужного места занимает о�
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "Папка назначения находится на другом диске, поэтому удаление архива не освобождает место на нём."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "Копия архива или снимок диска использует {} тех же данных, поэтому удаление архива не освобождает это место."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "Без копии или снимка, которые используют данные архива, места хватило бы. Удалите их или извлеките архив на другой диск."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "Этот диск не поддерживает освобождение места внутри файла, поэтому сжатый архив остаётся целым до завершения извлечения."
 

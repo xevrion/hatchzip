@@ -931,6 +931,12 @@ fn report_short(
                 "  {DIM}note: this drive cannot release space inside a file, so the compressed archive remains whole until extraction completes and room is required for the archive and every extracted file{DIM:#}"
             );
         }
+        if plan.shared > 0 {
+            say!(
+                "  {DIM}note: a copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space{DIM:#}",
+                human(plan.shared)
+            );
+        }
     }
     if plan.fits {
         say!("  available after              {}", human(plan.free_after));
@@ -949,6 +955,12 @@ fn report_short(
             tell!(
                 "Without --keep-archive, the archive is removed during extraction and only {} is required.",
                 human(plan.in_place_needs)
+            );
+        }
+        if plan.shared_bound {
+            tell!(
+                "Without the copy or the snapshot that shares the archive's data, there would be \
+                 enough space. Delete it, or extract to another drive."
             );
         }
         if plan.solid_block_bound {
@@ -1059,6 +1071,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                         .is_none()
                                         .then_some(plan.in_place_needs),
                                     archive_kept_needed_bytes: Some(plan.normal_needs),
+                                    archive_shared_bytes: plan.shared,
                                     available_bytes: plan.free,
                                     reserved_bytes: plan.keep_free,
                                     fits_in_place: if refusal.is_some() {
@@ -1110,6 +1123,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
                                             needed_bytes: plan.needed,
                                             in_place_needed_bytes: (!keep).then_some(plan.needed),
                                             archive_kept_needed_bytes: keep.then_some(plan.needed),
+                                            archive_shared_bytes: plan.shared,
                                             available_bytes: plan.free,
                                             reserved_bytes: plan.keep_free,
                                             fits_in_place: if keep {
@@ -2050,6 +2064,13 @@ fn pack_remove(
         human(plan.largest),
         human(plan.reserve)
     );
+    if plan.shared > 0 {
+        say!(
+            "  {DIM}note: copies of these files or a snapshot share {} of their data, so removing \
+             the files does not free that space{DIM:#}",
+            human(plan.shared)
+        );
+    }
     for note in &plan.notes {
         say!("  {DIM}note: {note}{DIM:#}");
     }

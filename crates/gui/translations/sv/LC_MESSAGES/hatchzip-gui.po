@@ -508,6 +508,12 @@ msgstr "Större delen av utrymmet behövs för ett enda sammanhängande komprime
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "Målmappen ligger på en annan enhet. Att ta bort arkivet frigör därför inget utrymme där."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "En kopia av arkivet eller en ögonblicksbild delar {} av dess data. Att ta bort arkivet frigör därför inte det utrymmet."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "Utan kopian eller ögonblicksbilden som delar arkivets data skulle utrymmet räcka. Ta bort den eller packa upp till en annan enhet."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "Den här enheten kan inte frigöra utrymme inuti en fil. Det komprimerade arkivet ligger därför kvar i sin helhet tills uppackningen är klar."
 

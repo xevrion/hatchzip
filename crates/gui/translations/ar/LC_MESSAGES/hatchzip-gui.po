@@ -556,6 +556,12 @@ msgstr "معظم المساحة المطلوبة كتلة مصمتة واحدة 
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "الوجهة على محرك أقراص آخر، لذا لا يحرر حذف الأرشيف أي مساحة فيه."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "تشترك نسخة من الأرشيف أو لقطة في {} من بياناته، لذا لا يحرر حذف الأرشيف تلك المساحة."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "لولا النسخة أو اللقطة التي تشترك في بيانات الأرشيف لكانت المساحة كافية. احذفها، أو استخرج إلى محرك أقراص آخر."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "لا يستطيع محرك الأقراص هذا تحرير مساحة داخل ملف، لذا يبقى الأرشيف المضغوط كاملًا حتى اكتمال الاستخراج."
 

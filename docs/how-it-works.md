@@ -565,6 +565,8 @@ The real run never needs more than the check promised: it uses larger batches on
 
 When the output folder is on a different disk from the archive, freeing the archive does not help the output disk, and the check says so.
 
+Freeing the archive does not help either when something else holds the same blocks: a copy made on the same APFS, btrfs or XFS volume, which often shares them until one of the two changes, or a snapshot, such as the local ones Time Machine makes. The cut succeeds and the archive's allocated size falls, but no space comes back. So the check asks how much of every volume on the output's disk is shared: on APFS its allocated size less its private size (`ATTR_CMNEXT_PRIVATESIZE`), and on btrfs and XFS the extents `FIEMAP` marks as shared. It adds those bytes to what in-place extraction needs, up to what keeping the archive would need, and says why. A file system that does not tell counts as sharing nothing, as before: ZFS, ReFS, and NTFS, whose shadow copies only an administrator can list. A copy or a snapshot made while the run is going is not seen by the check. The run then stops when the next part does not fit, with its progress saved, and says that the data is shared. `pack --remove-sources` counts the files it removes the same way.
+
 For a RAR set with explicitly selected volumes, the in-place plan only credits bytes freed on the output filesystem. This mode frees space once a whole batch commits.
 
 ## Rejected before starting

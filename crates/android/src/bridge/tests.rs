@@ -329,6 +329,8 @@ fn typed_core_errors_carry_a_detail_code() {
         archive_kept_whole: false,
         file_bound: None,
         in_place_estimated: false,
+        shared: 0,
+        shared_bound: false,
     })
     .unwrap_err();
     assert_eq!(

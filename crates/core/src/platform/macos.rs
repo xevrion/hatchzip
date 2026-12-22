@@ -600,10 +600,6 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
 /// shared is flushed and asked again.
 ///
 /// HFS+ has neither clones nor snapshots of its own.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
-)]
 pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     use super::Held;
     match file_system_of(file)?.0.as_str() {

@@ -217,6 +217,13 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
         note_solid: !plan.fits && plan.solid_block_bound,
         note_other_drive: !plan.reclaims && !plan.keep_archive,
         note_kept_whole: plan.archive_kept_whole,
+        note_shared: if plan.shared > 0 && !plan.keep_archive {
+            human(plan.shared)
+        } else {
+            String::new()
+        }
+        .into(),
+        note_shared_bound: plan.shared_bound,
         note_file: plan
             .file_bound
             .filter(|_| !plan.fits)
@@ -658,6 +665,8 @@ mod tests {
             archive_kept_whole: false,
             file_bound: None,
             in_place_estimated: false,
+            shared: 0,
+            shared_bound: false,
         }
     }
 
@@ -860,5 +869,19 @@ mod tests {
         assert!(v.note_solid);
         assert!(v.note_other_drive);
         assert_eq!(v.meter, 1.0);
+        assert!(v.note_shared.is_empty() && !v.note_shared_bound);
+    }
+
+    #[test]
+    fn a_plan_names_the_data_a_copy_shares() {
+        let mut p = plan(4_000_000_000, 3_000_000_000, 2_000_000_000);
+        p.shared = 1_500_000_000;
+        p.shared_bound = true;
+        let v = plan_view(&p);
+        assert_eq!(v.note_shared, "1.5 GB");
+        assert!(v.note_shared_bound);
+        // A kept archive is not counted on, so there is nothing to say.
+        p.shared_bound = false;
+        assert!(plan_view(&kept(p)).note_shared.is_empty());
     }
 }

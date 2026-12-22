@@ -717,7 +717,7 @@ What it cannot guarantee:
 - On Linux and macOS, nothing keeps another program from writing to a file while it is packed. A change that alters the file's size or its times is noticed and the file kept. A change that alters neither is not, and a file renamed over a source in the instant between its last check and its removal is removed in its place.
 - A flush is as good as the drive's own promise that the data is on it. The comparison reads the archive back through the system, which may answer from memory. Only process kills are tested, not power cuts.
 - Sync folders are recognised by where they are: iCloud Drive, `~/Library/CloudStorage`, and the folders OneDrive names in its environment variables. Desktop and Documents kept in iCloud, and on Windows folders carrying the attributes of cloud files, are looked for too, but that could not be tried against a live sync client. Dropbox, Google Drive and others in a folder of their own are not recognised. Do not pack inside a synced folder.
-- Snapshots (Time Machine, APFS, Volume Shadow Copy, btrfs, ZFS) keep removed files, so space may not be freed. The run then stops when the next file does not fit, with everything packed so far kept.
+- Snapshots (Time Machine, APFS, Volume Shadow Copy, btrfs, ZFS) keep removed files, and copies on the same drive can share their data, so space may not be freed. On APFS, btrfs and XFS the space check counts that. Elsewhere, or for a snapshot made later, the run stops when the next file does not fit, with everything packed so far kept.
 
 [How it works](docs/how-it-works.md#removing-sources) has the journal, the order of every step and what the tests kill.
 
@@ -816,6 +816,7 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 | `needed_bytes` | Space required by the selected extraction mode |
 | `in_place_needed_bytes` | Space required to extract while removing the archive, or `null` when that mode cannot be selected |
 | `archive_kept_needed_bytes` | Space required to extract while keeping the archive, or `null` when that mode cannot be selected |
+| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. `in_place_needed_bytes` counts them. `0` when nothing shares them, when the system does not tell, or when the destination is on another drive |
 | `available_bytes` | Usable available space |
 | `reserved_bytes` | Space reserved by `--keep-free` |
 | `fits_in_place` | Whether extraction fits while removing the archive |
@@ -926,7 +927,7 @@ HatchZip destroys the archive as it extracts, so it is built around never losing
 - **A kept archive stays as it was.** With `--keep-archive`, the code that shrinks, frees or deletes archive bytes refuses to run for the whole extraction, and its progress file has a format older versions refuse, so none of them can resume it in place.
 - **A replaced file is never deleted early.** With `--replace`, existing files are moved aside, and the moves flushed to disk, before the first file is extracted, and they are deleted only when the extraction completes. The progress file records the move in a format older versions refuse, since they would not put the files back.
 
-What it cannot protect against: if the download itself is damaged, the files before the damaged spot are extracted and the archive is partly gone. Use `--verify-first` when the archive can't be downloaded again and has no `.sfv` file. A run that stopped at damage can be turned back into an archive with `restore` (unless it stopped inside a large entry whose archive bytes were already being freed), or taken past the damage with `--skip-damaged`, which saves what decodes of the damaged files and then removes their data from the archive with the rest. On btrfs or APFS, space held by a snapshot that includes the archive is not freed until the snapshot is deleted.
+What it cannot protect against: if the download itself is damaged, the files before the damaged spot are extracted and the archive is partly gone. Use `--verify-first` when the archive can't be downloaded again and has no `.sfv` file. A run that stopped at damage can be turned back into an archive with `restore` (unless it stopped inside a large entry whose archive bytes were already being freed), or taken past the damage with `--skip-damaged`, which saves what decodes of the damaged files and then removes their data from the archive with the rest. On btrfs, XFS or APFS, space that a snapshot or a copy sharing the archive's data holds is not freed until that is deleted too. The space check counts it and says so.
 
 ### Antivirus warnings
 

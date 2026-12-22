@@ -535,10 +535,6 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 /// extents btrfs and XFS mark as shared (`FIEMAP_EXTENT_SHARED`). The other
 /// file systems named here share no blocks between files. ZFS and bcachefs
 /// do, and were not found to tell for one file.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
-)]
 pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     use super::Held;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };

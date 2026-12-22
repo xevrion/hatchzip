@@ -508,6 +508,12 @@ msgstr "La mayor parte del espacio necesario es un bloque sólido, que solo se p
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "El destino está en otra unidad, así que eliminar el archivo no libera espacio allí."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "Una copia del archivo o una instantánea comparte {} de sus datos, así que eliminar el archivo no libera ese espacio."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "Sin la copia o la instantánea que comparte los datos del archivo habría espacio suficiente. Elimínela o extraiga en otra unidad."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "Esta unidad no puede liberar espacio dentro de un archivo, así que el archivo comprimido permanece entero hasta que termina la extracción."
 

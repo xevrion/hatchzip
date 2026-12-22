@@ -172,7 +172,12 @@ pub struct Plan {
     /// Room kept for the folder entries, the central directory and the
     /// journal, which grow with the number of entries.
     pub reserve: u64,
-    /// Free space the run needs to make progress: `largest` plus `reserve`.
+    /// Bytes of the files still to pack that a copy or a snapshot shares,
+    /// which removing the files does not free. 0 where the system does not
+    /// tell.
+    pub shared: u64,
+    /// Free space the run needs to make progress: `largest`, `reserve` and
+    /// `shared`, and no more than keeping every file would take.
     pub needed: u64,
     /// What an archive of everything still to pack takes at most, which is
     /// what a pack that keeps the folder needs.
@@ -452,6 +457,7 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
         packed: journal.entries.len() as u64,
         largest: 0,
         reserve: 0,
+        shared: 0,
         needed: 0,
         whole: 0,
         outside: Vec::new(),
@@ -741,6 +747,22 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         .sum::<u64>()
         + index;
 
+    // Removing a file whose data a copy or a snapshot shares frees none of
+    // that data, so the archive grows next to it. At worst nothing is freed
+    // before the end.
+    let shared = todo
+        .iter()
+        .filter(|e| matches!(e.kind, Kind::File(_)))
+        .filter_map(|e| platform::open_source(&e.path).ok())
+        .map(|file| match platform::held_elsewhere(&file) {
+            Ok(platform::Held::Bytes(n)) => n,
+            _ => 0,
+        })
+        .sum::<u64>();
+    let needed = (largest + reserve)
+        .saturating_add(shared)
+        .min(whole.saturating_add(reserve));
+
     let limit = match kind.as_deref() {
         Some("fat") => Some(u32::MAX as u64),
         _ => platform::max_file_size(folder),
@@ -831,7 +853,8 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         packed,
         largest,
         reserve,
-        needed: largest + reserve,
+        shared,
+        needed,
         whole,
         outside,
         notes: said,

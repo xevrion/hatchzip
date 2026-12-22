@@ -95,6 +95,7 @@ enum Event<'a> {
         needed_bytes: u64,
         in_place_needed_bytes: Option<u64>,
         archive_kept_needed_bytes: Option<u64>,
+        archive_shared_bytes: u64,
         archive_kept: bool,
         fits: bool,
     },
@@ -195,6 +196,7 @@ pub fn planned(p: Plan) {
         needed_bytes: plan.needed,
         in_place_needed_bytes: in_place,
         archive_kept_needed_bytes: kept,
+        archive_shared_bytes: plan.shared,
         archive_kept: plan.keep_archive,
         fits: plan.fits,
     });

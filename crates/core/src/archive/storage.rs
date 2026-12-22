@@ -992,6 +992,30 @@ impl Storage {
         }
     }
 
+    /// How many bytes of the volumes on the file system of `out` a copy or a
+    /// snapshot shares, so that freeing them gives no space back. A volume
+    /// the system can't answer for counts as not shared.
+    pub(crate) fn shared_with_others(&self, out: &Path) -> u64 {
+        let out = crate::fsutil::existing_ancestor(out);
+        let shared = |file: &File| {
+            if !platform::file_on_filesystem_of(file, &out) {
+                return 0;
+            }
+            match platform::held_elsewhere(file) {
+                Ok(platform::Held::Bytes(n)) => n,
+                _ => 0,
+            }
+        };
+        let later = (1..self.parts.len())
+            .filter_map(|i| {
+                self.later_file(i)
+                    .unwrap_or_else(|| File::open(&self.parts[i].path))
+                    .ok()
+            })
+            .map(|file| shared(&file));
+        shared(&self.first()) + later.sum::<u64>()
+    }
+
     /// The file's identity from when it was opened, if it is one file.
     pub(crate) fn identity(&self) -> Option<platform::Identity> {
         self.identity

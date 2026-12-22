@@ -520,6 +520,12 @@ msgstr "ज़रूरी जगह का ज़्यादातर हि�
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "गंतव्य दूसरी ड्राइव पर है, इसलिए आर्काइव हटाने से वहाँ जगह खाली नहीं होगी।"
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "आर्काइव की कोई कॉपी या स्नैपशॉट उसका {} डेटा साझा करता है, इसलिए आर्काइव हटाने से वह जगह खाली नहीं होगी।"
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "आर्काइव का डेटा साझा करने वाली कॉपी या स्नैपशॉट न हो तो जगह पर्याप्त होगी। उसे हटाएँ, या दूसरी ड्राइव पर एक्सट्रैक्ट करें।"
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "यह ड्राइव किसी फ़ाइल के अंदर जगह खाली नहीं कर सकती, इसलिए एक्सट्रैक्शन पूरा होने तक संपीड़ित आर्काइव पूरा रहता है।"
 

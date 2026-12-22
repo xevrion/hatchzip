@@ -1904,6 +1904,12 @@ pub struct SpacePlan {
     /// frame's size and window. The run checks the free space again at
     /// every point it takes.
     pub in_place_estimated: bool,
+    /// Bytes of the archive a copy or a snapshot shares, which removing the
+    /// archive does not free; `in_place_needs` counts them. 0 when the
+    /// system does not tell, or `reclaims` is false.
+    pub shared: u64,
+    /// The shortfall comes from `shared`: without it the plan would fit.
+    pub shared_bound: bool,
 }
 
 /// One file that has to be extracted whole before any of the archive space
@@ -2119,6 +2125,17 @@ pub fn plan(
         let reclaims = job.storage.on_filesystem_of(out);
         (job.space_needed(!resuming, reclaims, alloc), reclaims)
     };
+    let shared = if reclaims {
+        job.storage.shared_with_others(out)
+    } else {
+        0
+    };
+    let alone = in_place_needs + side;
+    let (in_place_needs, in_place_end) = job.sharing(
+        (in_place_needs, in_place_end),
+        (normal_needs, normal_end),
+        shared,
+    );
     let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
     let (needed, end) = if keep_archive {
         (normal_needs, normal_end)
@@ -2128,8 +2145,10 @@ pub fn plan(
     // Saturating: a reserve of u64::MAX, which a library caller could
     // still pass, means nothing fits rather than everything.
     let fits = free >= needed.saturating_add(keep_free);
+    let shared_bound = !fits && !keep_archive && free >= alone.saturating_add(keep_free);
     let solid_block_bound = !fits
         && !keep_archive
+        && !shared_bound
         && !job.is_stream()
         // A block that frees its space while it is extracted is not
         // what holds the space.
@@ -2143,6 +2162,7 @@ pub fn plan(
         && reclaims
         && !selected_volumes
         && !job.is_stream()
+        && !shared_bound
         && !solid_block_bound)
         .then(|| job.file_bound(free, reclaims))
         .flatten();
@@ -2161,6 +2181,8 @@ pub fn plan(
         archive_kept_whole: !keep_archive && job.kept_whole(reclaims),
         file_bound,
         in_place_estimated: reclaims && job.space_estimated(),
+        shared,
+        shared_bound,
     })
 }
 
