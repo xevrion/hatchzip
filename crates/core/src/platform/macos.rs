@@ -599,13 +599,20 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
 /// Data not yet on disk is allocated but not private, so a file that looks
 /// shared is flushed and asked again.
 ///
+/// A file the system compressed keeps its data in the resource fork, which
+/// has no private size, so for one there is no answer.
+///
 /// HFS+ has neither clones nor snapshots of its own.
 pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     use super::Held;
+    use std::os::macos::fs::MetadataExt;
     match file_system_of(file)?.0.as_str() {
         "apfs" => {}
         "hfs" => return Ok(Held::Bytes(0)),
         _ => return Ok(Held::Unknown),
+    }
+    if file.metadata()?.st_flags() & libc::UF_COMPRESSED != 0 {
+        return Ok(Held::Unknown);
     }
     match shared_bytes(file)? {
         Some(0) => return Ok(Held::Bytes(0)),
@@ -1020,6 +1027,18 @@ mod tests {
         let file = File::open(&path).unwrap();
         if super::on_apfs(&file) {
             assert_eq!(super::held_elsewhere(&file).unwrap(), Held::Bytes(0));
+        }
+    }
+
+    /// The private size leaves out the compressed data of a file APFS
+    /// compresses, so all of it would pass for shared.
+    #[test]
+    fn a_compressed_file_is_not_taken_for_shared() {
+        use super::super::Held;
+        use std::os::macos::fs::MetadataExt;
+        let file = File::open("/bin/ls").unwrap();
+        if file.metadata().unwrap().st_flags() & libc::UF_COMPRESSED != 0 {
+            assert_eq!(super::held_elsewhere(&file).unwrap(), Held::Unknown);
         }
     }
 
