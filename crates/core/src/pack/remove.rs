@@ -2061,8 +2061,13 @@ impl Run<'_> {
     /// Writes the folder entries, the central directory and the end records
     /// after the last committed entry, from the journal, flushes them and
     /// reads the index back. Returns the archive's length.
+    ///
+    /// The central directory lists the folders ahead of what is in them.
+    /// Info-ZIP `unzip` goes by its order, and sets no permissions or time
+    /// on a folder it already made for a file inside it.
     fn write_index(&mut self) -> Result<u64> {
         self.writer.reposition()?;
+        let (_, folders_at) = self.writer.mark();
         for f in &self.journal.folders {
             self.writer
                 .add_dir(&Meta {
@@ -2072,27 +2077,25 @@ impl Run<'_> {
                 })
                 .context("writing the archive's folder entries")?;
         }
-        let len = self.writer.index().context("writing the archive's index")?;
+        let len = self
+            .writer
+            .index(folders_at)
+            .context("writing the archive's index")?;
         let archive = self.writer.file();
         archive.sync_all().context("flushing the archive to disk")?;
         let expected: Vec<(&str, ArchiveKind)> = self
             .journal
-            .entries
+            .folders
             .iter()
-            .map(|e| {
+            .map(|f| (f.name.as_str(), ArchiveKind::Dir))
+            .chain(self.journal.entries.iter().map(|e| {
                 let kind = if e.link {
                     ArchiveKind::Symlink
                 } else {
                     ArchiveKind::File
                 };
                 (e.name.as_str(), kind)
-            })
-            .chain(
-                self.journal
-                    .folders
-                    .iter()
-                    .map(|f| (f.name.as_str(), ArchiveKind::Dir)),
-            )
+            }))
             .collect();
         super::verify_index(archive, &expected)?;
         Ok(len)

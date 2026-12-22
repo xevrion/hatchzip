@@ -579,6 +579,57 @@ fn folder_times_come_back() {
     assert_eq!(times(&t.src), before);
 }
 
+/// The index lists a folder ahead of what is in it, whether the pack ran
+/// through, was resumed or was finished early.
+#[test]
+fn the_index_lists_a_folder_before_its_files() {
+    let whole = tree();
+    assert_ok(&pack(&whole, &[], &[]));
+    let resumed = tree();
+    crashed(&resumed, "pack-after-index", 0);
+    assert_ok(&pack(&resumed, &[], &[]));
+    let finished = tree();
+    crashed(&finished, "pack-after-journal", 1);
+    assert_ok(&finish(&finished));
+    for t in [&whole, &resumed, &finished] {
+        let names: Vec<String> = entries_of(&t.archive).into_iter().map(|e| e.0).collect();
+        for (i, dir) in names.iter().enumerate().filter(|(_, n)| n.ends_with('/')) {
+            let early = names[..i].iter().find(|n| n.starts_with(dir.as_str()));
+            assert_eq!(early, None, "listed before {dir}");
+        }
+    }
+}
+
+/// Info-ZIP `unzip` goes by the index's order. It leaves a folder it made
+/// for a file with default permissions and the time it was made.
+#[cfg(unix)]
+#[test]
+fn unzip_gives_folders_their_permissions_and_times() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let (src, archive) = (tmp.path().join("src"), tmp.path().join("src.zip"));
+    let dir = src.join("private");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("key"), b"key").unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    set_folder_time(&dir, 1_500_000_000);
+    let args = ["pack", s(&src), "-o", s(&archive), "--remove-sources", "-y"];
+    assert_ok(&hatchzip(&[&args[..], &["--keep-free", "0"]].concat(), &[]));
+
+    let out = tmp.path().join("out");
+    let unzip = std::process::Command::new("unzip")
+        .args(["-q", s(&archive), "-d", s(&out)])
+        .output();
+    let Ok(run) = unzip else {
+        return skipped("unzip_gives_folders", "no unzip", false);
+    };
+    assert_ok(&run);
+    let dir = out.join("private");
+    let mode = fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    assert_eq!(folder_time(&dir), 1_500_000_000);
+}
+
 #[cfg(unix)]
 fn set_folder_time(dir: &Path, secs: u64) {
     fs::File::open(dir)

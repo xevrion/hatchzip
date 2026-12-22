@@ -674,7 +674,7 @@ A save of the journal can fail after the new journal is already in place, when t
 
 When every file is packed:
 
-9. The folder entries, the central directory and the end records are written after `committed_len` from the journal, flushed, and read back: the zip crate must list every entry under its name, and `archive::read_back_zip` must give every entry the path and kind it was packed from. Then the journal records `done`.
+9. The folder entries, the central directory and the end records are written after `committed_len` from the journal, flushed, and read back (the central directory lists the folders first, since Info-ZIP `unzip` goes by its order and sets no permissions or time on a folder it already made for a file): the zip crate must list every entry under its name, and `archive::read_back_zip` must give every entry the path and kind it was packed from. Then the journal records `done`.
 10. The archive is renamed to its name with `platform::rename_no_replace`, and its folder flushed.
 11. The folders the run emptied are removed, from the deepest up, then the folder that was packed, each only if it is empty. A folder that holds anything stays.
 12. The journal is deleted, then the record.
