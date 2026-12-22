@@ -20,9 +20,9 @@
 //! as it does for tar.
 //!
 //! A solid archive compresses every file against the ones before it and
-//! decodes only front to back, and UnRAR can't save its decoder's state, so
-//! a crash could never resume. It is one unit, extracted only while the
-//! archive is kept.
+//! decodes only front to back. It is one unit, extracted only while the
+//! archive is kept: a crash could not resume without the decoder's state,
+//! which the patched UnRAR can save (see `snapshot`) but no run uses yet.
 //!
 //! An archive made with "Encrypt file names" (`rar -hp`) encrypts its
 //! headers too. They are decrypted here with the password (see `crypt`), so
@@ -31,6 +31,8 @@
 //! truncation cuts.
 
 mod crypt;
+#[cfg(rar_snapshot)]
+pub(super) mod snapshot;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsString, c_int, c_uint};

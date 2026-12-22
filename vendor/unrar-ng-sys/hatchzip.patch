@@ -1,8 +1,19 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index cc24804..f5acd63 100644
+index cc24804..6febc1c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -33,7 +33,9 @@ autotests = false
+@@ -19,6 +19,10 @@ authors = [
+     "ttys3 <41882455+ttys3@users.noreply.github.com>",
+ ]
+ build = "build.rs"
++# HatchZip: lets a crate that depends on this copy see that it can save the
++# decoder of a solid RAR 5 archive (DEP_UNRAR_NG_SYS_SNAPSHOT_API, see
++# build.rs).
++links = "unrar_ng_sys_snapshot"
+ exclude = [
+     "vendor/patches/**",
+     "vendor/patches.txt",
+@@ -33,7 +37,9 @@ autotests = false
  autobenches = false
  description = "FFI bindings to unrar (with minimal abstractions). Actively maintained fork of unrar_sys."
  readme = false
@@ -14,10 +25,22 @@ index cc24804..f5acd63 100644
  
  [features]
 diff --git a/build.rs b/build.rs
-index 4f56257..00905e7 100644
+index 4f56257..624cdc4 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -15,6 +15,12 @@ fn main() {
+@@ -1,4 +1,11 @@
+ fn main() {
++    // HatchZip: this copy has `RARSaveState`, `RARLoadState` and
++    // `RARSeekHeader`. A crate that depends on it directly sees
++    // `DEP_UNRAR_NG_SYS_SNAPSHOT_API=1` in its own build script; the copy on
++    // crates.io has no `links`, so a build against it sees nothing and
++    // leaves the code that calls them out.
++    println!("cargo::metadata=api=1");
++
+     // Watch the whole vendored UnRAR tree so additions/removals — and edits
+     // to files outside the `#include` graph that `cc` already tracks via
+     // its own per-source `rerun-if-changed` emissions — trigger a rebuild.
+@@ -15,6 +22,12 @@ fn main() {
          if cfg!(target_env = "gnu") {
              println!("cargo:rustc-link-lib=pthread");
          }
@@ -30,6 +53,50 @@ index 4f56257..00905e7 100644
      } else {
          println!("cargo:rustc-link-lib=pthread");
      }
+diff --git a/src/lib.rs b/src/lib.rs
+index 13ee128..df07b6a 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -153,6 +153,9 @@ pub const ROADOF_KEEPBROKEN: c_uint = 0x0001;
+ pub type ChangeVolProc = extern "C" fn(*mut c_char, c_int) -> c_int;
+ pub type ProcessDataProc = extern "C" fn(*mut c_uchar, c_int) -> c_int;
+ pub type Callback = extern "C" fn(UINT, LPARAM, LPARAM, LPARAM) -> c_int;
++/// HatchZip: takes (`RARSaveState`) or fills (`RARLoadState`) the given number
++/// of bytes at the pointer, and returns 1 if it did.
++pub type StateProc = extern "C" fn(LPARAM, *mut c_uchar, usize) -> c_int;
+ 
+ #[repr(C)]
+ pub struct Handle { _private: [u8; 0] }
+@@ -372,6 +375,29 @@ unsafe extern "C" {
+         handle: *const Handle,
+         dest_path: *const wchar_t,
+     ) -> c_int;
++
++    /// HatchZip: saves the decoder of a solid RAR 5 archive between two
++    /// files, in pieces handed to `proc` with `user_data`.
++    pub fn RARSaveState(
++        handle: *const Handle,
++        proc: StateProc,
++        user_data: LPARAM,
++    ) -> c_int;
++
++    /// HatchZip: restores a decoder that has decoded nothing yet from the
++    /// `state_size` bytes `proc` gives. A window over `max_window` is refused
++    /// before it is allocated.
++    pub fn RARLoadState(
++        handle: *const Handle,
++        state_size: u64,
++        max_window: u64,
++        proc: StateProc,
++        user_data: LPARAM,
++    ) -> c_int;
++
++    /// HatchZip: makes the header at `offset` of the open volume the next
++    /// one read. Nothing before it is read or decoded.
++    pub fn RARSeekHeader(handle: *const Handle, offset: i64) -> c_int;
+ }
+ 
+ // ----------------- MINIMAL ABSTRACTIONS ----------------- //
 diff --git a/vendor/unrar/archive.cpp b/vendor/unrar/archive.cpp
 index 4fc2a89..12d46a2 100644
 --- a/vendor/unrar/archive.cpp
@@ -72,15 +139,102 @@ index 4fc2a89..12d46a2 100644
    return File::Open(Name,Mode);
  }
  
+diff --git a/vendor/unrar/dll.cpp b/vendor/unrar/dll.cpp
+index 723e6fb..344149d 100644
+--- a/vendor/unrar/dll.cpp
++++ b/vendor/unrar/dll.cpp
+@@ -1,3 +1,18 @@
++// Modified for HatchZip: the decoder's state can be saved between two files
++// of a solid RAR 5 archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md).
++// The UnRAR license asks for this paragraph in the source comments of
++// modified UnRAR source:
++//
++//   UnRAR source code may be used in any software to handle
++//   RAR archives without limitations free of charge, but cannot be
++//   used to develop RAR (WinRAR) compatible archiver and to
++//   re-create RAR compression algorithm, which is proprietary.
++//   Distribution of modified UnRAR source code in separate form
++//   or as a part of other software is permitted, provided that
++//   full text of this paragraph, starting from "UnRAR source code"
++//   words, is included in license, or in documentation if license
++//   is not available, and in source code comments of resulting package.
++
+ #include "rar.hpp"
+ 
+ static int RarErrorToDll(RAR_EXIT ErrCode);
+@@ -493,6 +508,61 @@ void PASCAL RARSetPassword(HANDLE hArcData,char *Password)
+ }
+ 
+ 
++// HatchZip: the decoder of a solid RAR 5 archive, between two files.
++int PASCAL RARSaveState(HANDLE hArcData,RARSTATEPROC Proc,LPARAM UserData)
++{
++  DataSet *Data=(DataSet *)hArcData;
++  if (Data->Arc.Format!=RARFMT50)
++    return ERAR_UNKNOWN_FORMAT;
++  if (Data->Cmd.DllError!=0) // The last file did not unpack as it should.
++    return Data->Cmd.DllError;
++  return Data->Extract.GetUnpack()->SaveState(Proc,UserData);
++}
++
++
++int PASCAL RARLoadState(HANDLE hArcData,unsigned long long StateSize,unsigned long long MaxWindow,RARSTATEPROC Proc,LPARAM UserData)
++{
++  DataSet *Data=(DataSet *)hArcData;
++  try
++  {
++    if (Data->Arc.Format!=RARFMT50)
++      return ERAR_UNKNOWN_FORMAT;
++    return Data->Extract.GetUnpack()->LoadState(StateSize,MaxWindow,Proc,UserData);
++  }
++  catch (std::bad_alloc&)
++  {
++    return ERAR_NO_MEMORY;
++  }
++}
++
++
++// HatchZip: makes the header at Offset of the volume that is open the next
++// one RARReadHeaderEx reads. What lies before it is neither read nor decoded,
++// as RARProcessFile with RAR_SKIP would in a solid archive.
++int PASCAL RARSeekHeader(HANDLE hArcData,long long Offset)
++{
++  DataSet *Data=(DataSet *)hArcData;
++  if (Offset<0)
++    return ERAR_BAD_DATA;
++  try
++  {
++    // The quick open record holds copies of headers, which would be read in
++    // place of the ones in the archive.
++    Data->Arc.QOpenUnload();
++    // Opening the volume read on to its first file header, which may be in
++    // a hole by now. A wrong password has failed the opening already.
++    Data->Arc.BrokenHeader=false;
++    Data->Arc.FailedHeaderDecryption=false;
++    Data->Arc.Seek(Offset,SEEK_SET);
++  }
++  catch (RAR_EXIT ErrCode)
++  {
++    return RarErrorToDll(ErrCode);
++  }
++  return ERAR_SUCCESS;
++}
++
++
+ int PASCAL RARGetDllVersion()
+ {
+   return RAR_DLL_VERSION;
 diff --git a/vendor/unrar/dll.hpp b/vendor/unrar/dll.hpp
-index ce4e469..65c025b 100644
+index ce4e469..db09f3a 100644
 --- a/vendor/unrar/dll.hpp
 +++ b/vendor/unrar/dll.hpp
-@@ -1,3 +1,18 @@
+@@ -1,3 +1,20 @@
 +// Modified for HatchZip: an archive volume can be read from a descriptor
-+// the caller already holds, which Android's document storage requires (see
-+// vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR license asks for this
-+// paragraph in the source comments of modified UnRAR source:
++// the caller already holds, which Android's document storage requires, and
++// the decoder's state can be saved between two files of a solid RAR 5
++// archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR
++// license asks for this paragraph in the source comments of modified UnRAR
++// source:
 +//
 +//   UnRAR source code may be used in any software to handle
 +//   RAR archives without limitations free of charge, but cannot be
@@ -95,7 +249,7 @@ index ce4e469..65c025b 100644
  #ifndef _UNRAR_DLL_
  #define _UNRAR_DLL_
  
-@@ -169,9 +184,19 @@ enum UNRARCALLBACK_MESSAGES {
+@@ -169,11 +186,24 @@ enum UNRARCALLBACK_MESSAGES {
    // with UCM_LARGEDICT.
    UCM_EXTRACTFILE = 100, // File extraction started,   P1=filename (wchar_t*), P2=file size
    UCM_EXTRACTFILE_OK,    // File extraction succeeded, P1=filename (wchar_t*), P2=0
@@ -115,7 +269,53 @@ index ce4e469..65c025b 100644
 +
  typedef int (PASCAL *CHANGEVOLPROC)(char *ArcName,int Mode);
  typedef int (PASCAL *PROCESSDATAPROC)(unsigned char *Addr,int Size);
++// HatchZip: takes (RARSaveState) or fills (RARLoadState) Size bytes at Addr,
++// and returns 1 if it did. It must not throw or unwind.
++typedef int (PASCAL *RARSTATEPROC)(LPARAM UserData,unsigned char *Addr,size_t Size);
  
+ #ifdef __cplusplus
+ extern "C" {
+@@ -193,6 +223,9 @@ void   PASCAL RARSetPassword(HANDLE hArcData,char *Password);
+ int    PASCAL RARGetDllVersion();
+ int    PASCAL RARExtractAll(HANDLE hArcData,char *DestPath);
+ int    PASCAL RARExtractAllW(HANDLE hArcData,wchar_t *DestPath);
++int    PASCAL RARSaveState(HANDLE hArcData,RARSTATEPROC Proc,LPARAM UserData);
++int    PASCAL RARLoadState(HANDLE hArcData,unsigned long long StateSize,unsigned long long MaxWindow,RARSTATEPROC Proc,LPARAM UserData);
++int    PASCAL RARSeekHeader(HANDLE hArcData,long long Offset);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/vendor/unrar/extract.hpp b/vendor/unrar/extract.hpp
+index 18d8f8c..f712b62 100644
+--- a/vendor/unrar/extract.hpp
++++ b/vendor/unrar/extract.hpp
+@@ -1,3 +1,18 @@
++// Modified for HatchZip: the decoder's state can be saved between two files
++// of a solid RAR 5 archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md).
++// The UnRAR license asks for this paragraph in the source comments of
++// modified UnRAR source:
++//
++//   UnRAR source code may be used in any software to handle
++//   RAR archives without limitations free of charge, but cannot be
++//   used to develop RAR (WinRAR) compatible archiver and to
++//   re-create RAR compression algorithm, which is proprietary.
++//   Distribution of modified UnRAR source code in separate form
++//   or as a part of other software is permitted, provided that
++//   full text of this paragraph, starting from "UnRAR source code"
++//   words, is included in license, or in documentation if license
++//   is not available, and in source code comments of resulting package.
++
+ #ifndef _RAR_EXTRACT_
+ #define _RAR_EXTRACT_
+ 
+@@ -91,6 +106,7 @@ class CmdExtract
+     void ExtractArchiveInit(Archive &Arc);
+     bool ExtractCurrentFile(Archive &Arc,size_t HeaderSize,bool &Repeat);
+     static void UnstoreFile(ComprDataIO &DataIO,int64 DestUnpSize);
++    Unpack* GetUnpack() {return Unp;} // HatchZip.
+ };
+ 
+ #endif
 diff --git a/vendor/unrar/file.cpp b/vendor/unrar/file.cpp
 index c6fab17..9043557 100644
 --- a/vendor/unrar/file.cpp
@@ -220,3 +420,304 @@ index 67c1754..1ac8610 100644
      void TOpen(const std::wstring &Name);
      bool WOpen(const std::wstring &Name);
      bool Create(const std::wstring &Name,uint Mode=FMF_UPDATE|FMF_SHAREREAD);
+diff --git a/vendor/unrar/unpack.cpp b/vendor/unrar/unpack.cpp
+index a5950ea..768419b 100644
+--- a/vendor/unrar/unpack.cpp
++++ b/vendor/unrar/unpack.cpp
+@@ -1,3 +1,18 @@
++// Modified for HatchZip: the decoder's state can be saved between two files
++// of a solid RAR 5 archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md).
++// The UnRAR license asks for this paragraph in the source comments of
++// modified UnRAR source:
++//
++//   UnRAR source code may be used in any software to handle
++//   RAR archives without limitations free of charge, but cannot be
++//   used to develop RAR (WinRAR) compatible archiver and to
++//   re-create RAR compression algorithm, which is proprietary.
++//   Distribution of modified UnRAR source code in separate form
++//   or as a part of other software is permitted, provided that
++//   full text of this paragraph, starting from "UnRAR source code"
++//   words, is included in license, or in documentation if license
++//   is not available, and in source code comments of resulting package.
++
+ #include "rar.hpp"
+ 
+ #include "coder.cpp"
+@@ -14,6 +29,9 @@
+ #endif
+ #include "unpack50.cpp"
+ #include "unpack50frag.cpp"
++#ifdef RARDLL
++#include "unpackstate.cpp"
++#endif
+ 
+ Unpack::Unpack(ComprDataIO *DataIO)
+ :Inp(true),VMCodeInp(true)
+diff --git a/vendor/unrar/unpack.hpp b/vendor/unrar/unpack.hpp
+index 397480a..a0c3dfb 100644
+--- a/vendor/unrar/unpack.hpp
++++ b/vendor/unrar/unpack.hpp
+@@ -1,3 +1,18 @@
++// Modified for HatchZip: the decoder's state can be saved between two files
++// of a solid RAR 5 archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md).
++// The UnRAR license asks for this paragraph in the source comments of
++// modified UnRAR source:
++//
++//   UnRAR source code may be used in any software to handle
++//   RAR archives without limitations free of charge, but cannot be
++//   used to develop RAR (WinRAR) compatible archiver and to
++//   re-create RAR compression algorithm, which is proprietary.
++//   Distribution of modified UnRAR source code in separate form
++//   or as a part of other software is permitted, provided that
++//   full text of this paragraph, starting from "UnRAR source code"
++//   words, is included in license, or in documentation if license
++//   is not available, and in source code comments of resulting package.
++
+ #ifndef _RAR_UNPACK_
+ #define _RAR_UNPACK_
+ 
+@@ -389,6 +404,11 @@ class Unpack:PackDef
+     void SetDestSize(int64 DestSize) {DestUnpSize=DestSize;FileExtracted=false;}
+     void SetSuspended(bool Suspended) {Unpack::Suspended=Suspended;}
+ 
++#ifdef RARDLL // HatchZip.
++    int SaveState(RARSTATEPROC Proc,LPARAM UserData);
++    int LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM UserData);
++#endif
++
+ #ifdef RAR_SMP
+     void SetThreads(uint Threads);
+     void UnpackDecode(UnpackThreadData &D);
+diff --git a/vendor/unrar/unpackstate.cpp b/vendor/unrar/unpackstate.cpp
+new file mode 100644
+index 0000000..463b590
+--- /dev/null
++++ b/vendor/unrar/unpackstate.cpp
+@@ -0,0 +1,227 @@
++// Written for HatchZip: saves the RAR 5.0 decoder between two files of a
++// solid archive and restores it (see vendor/unrar-ng-sys/HATCHZIP.md).
++// It only reads and sets the state of the decompressor. The UnRAR license
++// asks for this paragraph in the source comments of modified UnRAR source:
++//
++//   UnRAR source code may be used in any software to handle
++//   RAR archives without limitations free of charge, but cannot be
++//   used to develop RAR (WinRAR) compatible archiver and to
++//   re-create RAR compression algorithm, which is proprietary.
++//   Distribution of modified UnRAR source code in separate form
++//   or as a part of other software is permitted, provided that
++//   full text of this paragraph, starting from "UnRAR source code"
++//   words, is included in license, or in documentation if license
++//   is not available, and in source code comments of resulting package.
++
++// The format, every number little endian:
++//
++//   magic      8 bytes "HZRAR5S1"
++//   window     8 bytes, the window's size, 0 when no file was decoded yet
++//              and nothing follows
++//   position   8 bytes, where the next byte goes in the window
++//   held       8 bytes, how much of the window is saved: all of it once it
++//              was filled, otherwise the bytes before the position
++//   distances  4 * 8 bytes
++//   length     4 bytes, the last match length
++//   tables     1 byte, 0 when no Huffman table was read, otherwise 1
++//   lengths    306 + 64 + 16 + 44 bytes, the code lengths the four tables
++//              are built from: literals, distances, low distances, repeated
++//              distances
++//   the window's bytes from its start, `held` of them
++//
++// The RAR 7.0 algorithm has no place in it: `rar` uses that one only for
++// dictionaries over 4 GiB, and no test covers a window it wrapped. So
++// SaveState refuses it, and its larger distance alphabet does not fit here.
++
++static const byte StateMagic[8]={'H','Z','R','A','R','5','S','1'};
++static const uint StateHeadSize=16;
++static const uint StateFixedSize=8+8+4*8+4+1;
++
++
++static void StatePut(byte *&P,uint64 V,uint Size)
++{
++  for (uint I=0;I<Size;I++)
++    *P++=byte(V>>(8*I));
++}
++
++
++static uint64 StateGet(const byte *&P,uint Size)
++{
++  uint64 V=0;
++  for (uint I=0;I<Size;I++)
++    V|=uint64(*P++)<<(8*I);
++  return V;
++}
++
++
++// Gets back the code lengths MakeDecodeTables built the table from. Symbols
++// of the same length are neighbours in DecodeNum, and DecodeLen gives how
++// many there are of each length.
++static bool StateTableLengths(const DecodeTable &Dec,byte *Lengths,uint Size)
++{
++  memset(Lengths,0,Size);
++  if (Dec.MaxNum!=Size)
++    return false;
++  uint Pos=0,PrevLimit=0;
++  for (uint I=1;I<16;I++)
++  {
++    uint Limit=Dec.DecodeLen[I]>>(16-I);
++    if (Limit<2*PrevLimit || Limit-2*PrevLimit>Size-Pos || Dec.DecodePos[I]!=Pos)
++      return false;
++    for (uint Count=Limit-2*PrevLimit;Count>0;Count--)
++    {
++      if (Dec.DecodeNum[Pos]>=Size)
++        return false;
++      Lengths[Dec.DecodeNum[Pos++]]=I;
++    }
++    PrevLimit=Limit;
++  }
++  return true;
++}
++
++
++// Transfers the window in pieces, so a caller can hash and write it without
++// another copy of it in memory.
++static bool StateMoveWindow(RARSTATEPROC Proc,LPARAM UserData,byte *Data,size_t Size)
++{
++  const size_t MaxPiece=0x100000;
++  while (Size>0)
++  {
++    size_t Piece=Min(Size,MaxPiece);
++    if (Proc(UserData,Data,Piece)!=1)
++      return false;
++    Data+=Piece;
++    Size-=Piece;
++  }
++  return true;
++}
++
++
++// Must be called only between two files, after the last one was unpacked
++// with a valid checksum. Everything else UnpInitData resets for each file.
++int Unpack::SaveState(RARSTATEPROC Proc,LPARAM UserData)
++{
++  byte Buf[StateHeadSize+StateFixedSize+HUFF_TABLE_SIZEB],*P=Buf;
++  memcpy(P,StateMagic,sizeof(StateMagic));
++  P+=sizeof(StateMagic);
++
++  if (Fragmented || ExtraDist)
++    return ERAR_UNKNOWN_FORMAT;
++  if (Window==nullptr)
++  {
++    // Init lost the window it had when it could not allocate a larger one.
++    if (AllocWinSize!=0)
++      return ERAR_NO_MEMORY;
++    StatePut(P,0,8);
++    return Proc(UserData,Buf,P-Buf)==1 ? ERAR_SUCCESS:ERAR_EWRITE;
++  }
++
++  // A file that ended as it should has written out everything it decoded.
++  if (WrPtr!=UnpPtr || UnpPtr>=MaxWinSize || LastLength>MAX_INC_LZ_MATCH)
++    return ERAR_BAD_DATA;
++
++  // FirstWinDone lags one step behind the position.
++  size_t Held=FirstWinDone || PrevPtr>UnpPtr ? MaxWinSize:UnpPtr;
++
++  StatePut(P,MaxWinSize,8);
++  StatePut(P,UnpPtr,8);
++  StatePut(P,Held,8);
++  for (uint I=0;I<ASIZE(OldDist);I++)
++    StatePut(P,OldDist[I]==(size_t)-1 ? ~uint64(0):OldDist[I],8);
++  StatePut(P,LastLength,4);
++  StatePut(P,TablesRead5,1);
++
++  memset(P,0,HUFF_TABLE_SIZEB);
++  if (TablesRead5 && (!StateTableLengths(BlockTables.LD,P,NC) ||
++      !StateTableLengths(BlockTables.DD,P+NC,DCB) ||
++      !StateTableLengths(BlockTables.LDD,P+NC+DCB,LDC) ||
++      !StateTableLengths(BlockTables.RD,P+NC+DCB+LDC,RC)))
++    return ERAR_BAD_DATA;
++  P+=HUFF_TABLE_SIZEB;
++
++  return Proc(UserData,Buf,P-Buf)==1 &&
++         StateMoveWindow(Proc,UserData,Window,Held) ? ERAR_SUCCESS:ERAR_EWRITE;
++}
++
++
++// Treats what it reads as hostile: StateSize is the length of all of it, and
++// no window above MaxWindow is allocated. Whatever passes the checks leaves
++// a decoder that stays inside its window whatever it then decodes. After an
++// error the decoder must not be used.
++int Unpack::LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM UserData)
++{
++  // Only a decoder that has not decoded anything takes a state. Without a
++  // window but with its size, Init would return before allocating one.
++  if (Window!=nullptr || AllocWinSize!=0 || Fragmented)
++    return ERAR_UNKNOWN;
++
++  byte Buf[StateFixedSize+HUFF_TABLE_SIZEB];
++  if (StateSize<StateHeadSize)
++    return ERAR_BAD_DATA;
++  if (Proc(UserData,Buf,StateHeadSize)!=1)
++    return ERAR_EREAD;
++  if (memcmp(Buf,StateMagic,sizeof(StateMagic))!=0)
++    return ERAR_UNKNOWN_FORMAT;
++  const byte *P=Buf+sizeof(StateMagic);
++  uint64 WinSize=StateGet(P,8);
++  if (WinSize==0)
++    return StateSize==StateHeadSize ? ERAR_SUCCESS:ERAR_BAD_DATA;
++  if (WinSize>MaxWindow)
++    return ERAR_LARGE_DICT;
++  // Init never makes a smaller window, and rejects one it cannot address.
++  if (WinSize<0x40000 || StateSize<StateHeadSize+sizeof(Buf))
++    return ERAR_BAD_DATA;
++
++  if (Proc(UserData,Buf,sizeof(Buf))!=1)
++    return ERAR_EREAD;
++  P=Buf;
++  uint64 Position=StateGet(P,8);
++  uint64 Held=StateGet(P,8);
++  uint64 Dist[ASIZE(OldDist)];
++  for (uint I=0;I<ASIZE(Dist);I++)
++    Dist[I]=StateGet(P,8);
++  uint64 Length=StateGet(P,4);
++  uint64 Tables=StateGet(P,1);
++
++  // CopyString refuses a distance that leaves the window, but takes 0, which
++  // no archive can hold and which copies what the window's memory held
++  // before. It takes any length, and MakeDecodeTables any code length below
++  // 16.
++  for (uint I=0;I<ASIZE(Dist);I++)
++    if (Dist[I]==0)
++      return ERAR_BAD_DATA;
++  if (Position>=WinSize || Held!=Position && Held!=WinSize ||
++      StateSize!=StateHeadSize+sizeof(Buf)+Held ||
++      Length>MAX_INC_LZ_MATCH || Tables>1)
++    return ERAR_BAD_DATA;
++  for (uint I=0;I<HUFF_TABLE_SIZEB;I++)
++    if (P[I]>15 || P[I]!=0 && Tables==0)
++      return ERAR_BAD_DATA;
++
++  Init(WinSize,false); // Throws std::bad_alloc.
++  if (Fragmented)
++    return ERAR_NO_MEMORY;
++  UnpInitData(false);
++
++  if (!StateMoveWindow(Proc,UserData,Window,(size_t)Held))
++    return ERAR_EREAD;
++
++  UnpPtr=WrPtr=PrevPtr=(size_t)Position;
++  FirstWinDone=Held==WinSize;
++  // What UnpWriteBuf leaves once everything is written.
++  WriteBorder=WrapUp(UnpPtr+Min(MaxWinSize,UNPACK_MAX_WRITE));
++  for (uint I=0;I<ASIZE(OldDist);I++)
++    OldDist[I]=Dist[I]>(size_t)-1 ? (size_t)-1:(size_t)Dist[I];
++  LastLength=(uint)Length;
++  if (Tables!=0)
++  {
++    byte Lengths[HUFF_TABLE_SIZEB];
++    memcpy(Lengths,P,sizeof(Lengths));
++    MakeDecodeTables(Lengths,&BlockTables.LD,NC);
++    MakeDecodeTables(Lengths+NC,&BlockTables.DD,DCB);
++    MakeDecodeTables(Lengths+NC+DCB,&BlockTables.LDD,LDC);
++    MakeDecodeTables(Lengths+NC+DCB+LDC,&BlockTables.RD,RC);
++    TablesRead5=true;
++  }
++  return ERAR_SUCCESS;
++}

@@ -57,7 +57,8 @@ strip = false
 
 # UnRAR with a hook to read a volume from a descriptor the caller holds, for
 # the Android app: vendor/unrar-ng-sys/HATCHZIP.md. Desktop builds read
-# volumes by name as before.
+# volumes by name as before. Also with a way to save the decoder of a solid
+# RAR 5 archive between two files and restore it.
 #
 # lzma-rust2 with a way to save an LZMA2 decoder between two chunks and
 # restore it, so a one-block .tar.xz can be freed as it extracts:

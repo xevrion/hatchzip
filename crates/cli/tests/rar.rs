@@ -4,8 +4,9 @@
 //! Two kinds of archives: sets made by the real RAR (`tests/fixtures/rar/`),
 //! and archives of stored files written here, for layouts a fixture can't
 //! cover cheaply (big files, hostile names, many volumes). The fixtures hold
-//! `sample()` or `small()`; they are rebuilt from the trees the ignored test
-//! `write_sample_trees` writes (`HATCHZIP_RAR_SAMPLE_DIR=<empty folder>
+//! `sample()`, `small()`, `solid()` or `repeats()`; they are rebuilt from the
+//! trees the ignored test `write_sample_trees` writes
+//! (`HATCHZIP_RAR_SAMPLE_DIR=<empty folder>
 //! cargo test -p hatchzip --features rar --test rar -- --ignored`), with RAR
 //! 6.24 for Linux, from inside `<folder>/sample` or `<folder>/small`:
 //!
@@ -19,6 +20,24 @@
 //!   small:  rar a -r -idq -ma5 -m3 -hpsecret <fixtures>/rar5-hp/set.rar game
 //!   small:  rar a -r -idq -ma5 -m3 -v4k -hpsecret <fixtures>/rar5-hp-set/set.rar game
 //!   small:  rar a -r -idq -ma4 -m3 -v4k -hpsecret <fixtures>/rar4-hp-set/set.rar game
+//!
+//! The `rar5-solid-*` sets hold `solid()`, made with RAR 7.00 for Linux from
+//! inside `<folder>/solid`, with a 256 KiB dictionary that the tree fills
+//! almost three times. `crates/core/src/archive/rar/snapshot.rs` restores
+//! UnRAR's decoder at every file of them:
+//!
+//!   rar a -r -idq -s -m3 -md256k                <fixtures>/rar5-solid-one/set.rar game
+//!   rar a -r -idq -s -m3 -md256k -v6k           <fixtures>/rar5-solid-set/set.rar game
+//!   rar a -r -idq -s -m3 -md256k -v6k -psecret  <fixtures>/rar5-solid-pw/set.rar game
+//!   rar a -r -idq -s -m3 -md256k -v6k -hpsecret <fixtures>/rar5-solid-hp/set.rar game
+//!
+//! RAR numbers those volumes `part001`; they are renamed to `part1`, which
+//! it does not store.
+//!
+//! `rar5-solid-repeats` holds `repeats()`, made the same way from inside
+//! `<folder>/repeats`:
+//!
+//!   rar a -r -idq -s -m3 -md256k <fixtures>/rar5-solid-repeats/set.rar game
 //!
 //! `rar5-hp-extras` is the small tree archived with RAR 7.23 for Android:
 //! RAR 5, normal compression, password `hi123` with encrypted file names
@@ -88,11 +107,80 @@ fn small() -> Files {
     files
 }
 
+/// The tree of the `rar5-solid-*` sets, 700 KB that pack to about 20 KB:
+/// 216 KiB that hold a slice of noise every 9 KiB, over and over. Every
+/// slice is found again only 216 KiB back, across the end of a 256 KiB
+/// window, so a file decodes only with the window the files before it left.
+fn solid() -> Files {
+    let mut world = Vec::new();
+    for i in 0..78u64 {
+        world.extend(noise(512, 100 + i % 24));
+        let line = format!("line {:02} fills the window up to the next slice\n", i % 24);
+        world.extend(line.bytes().cycle().take(9 * 1024 - 512));
+    }
+    let mut files = Files::new();
+    let mut at = 0;
+    for i in 0.. {
+        // Uneven, so that the files start all over the window.
+        let end = (at + 31_000 + i * 2_777).min(world.len());
+        let mut data = world[at..end].to_vec();
+        // Something of its own, so later volumes hold files too.
+        data.extend(noise(400, 200 + i as u64));
+        files.insert(format!("game/world/{i:02}.dat"), data);
+        at = end;
+        if at == world.len() {
+            break;
+        }
+    }
+    // A stereo triangle wave, which RAR packs with its delta filter.
+    let wave = |i: i32, period: i32| ((i % period - period / 2).abs() * 200 - 6_000) as i16;
+    let sound = (0..6_000).flat_map(|i| [wave(i, 131), wave(i, 97)]);
+    files.insert(
+        "game/sound.wav".into(),
+        sound.flat_map(i16::to_le_bytes).collect(),
+    );
+    files.insert("game/empty.txt".into(), Vec::new());
+    files.insert("game/one.txt".into(), b"x".to_vec());
+    files.insert("game/twin-a.dat".into(), noise(700, 9));
+    files.insert("game/twin-b.dat".into(), noise(700, 9));
+    files.insert("game/world/zz.txt".into(), b"the last of it\n".to_vec());
+    files
+}
+
+/// The tree of `rar5-solid-repeats`: records cut into files between two of
+/// them, so that RAR could start a file with the distance and the length of a
+/// match in the file before. In `length` that would be the last match. In
+/// `turns` four fields come back after 5, 7, 8 and 9 records, so four
+/// distances take turns. RAR 7.00 gives them again in every file instead.
+fn repeats() -> Files {
+    let mut files = Files::new();
+    for (name, periods) in [("length", &[1][..]), ("turns", &[5, 7, 8, 9])] {
+        for file in 0..5 {
+            let mut data = Vec::new();
+            for record in file * 40..(file + 1) * 40 {
+                for (field, period) in (1..).zip(periods) {
+                    data.extend(noise(24, field * 100 + record % period));
+                    // Different every time, so the match ends here.
+                    data.extend(noise(3, field * 1_000 + record));
+                }
+            }
+            // One folder: RAR sorts by name before folder.
+            files.insert(format!("game/{name}{file}.dat"), data);
+        }
+    }
+    files
+}
+
 #[test]
 #[ignore = "regenerates the fixtures' source trees"]
 fn write_sample_trees() {
     let dir = PathBuf::from(std::env::var("HATCHZIP_RAR_SAMPLE_DIR").unwrap());
-    for (tree, files) in [("sample", sample()), ("small", small())] {
+    for (tree, files) in [
+        ("sample", sample()),
+        ("small", small()),
+        ("solid", solid()),
+        ("repeats", repeats()),
+    ] {
         for (name, data) in files {
             let path = dir.join(tree).join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2655,7 +2743,13 @@ fn assert_no_password(path: &Path) {
 
 #[test]
 fn solid_archives_are_refused_in_place_and_extract_when_kept() {
-    for set in ["rar5-solid", "rar4-solid"] {
+    for (set, files) in [
+        ("rar5-solid", small()),
+        ("rar4-solid", small()),
+        ("rar5-solid-one", solid()),
+        ("rar5-solid-set", solid()),
+        ("rar5-solid-repeats", repeats()),
+    ] {
         let tmp = TempDir::new().unwrap();
         let archive = copy_set(set, tmp.path());
         let before = snapshot_dir(tmp.path());
@@ -2682,7 +2776,7 @@ fn solid_archives_are_refused_in_place_and_extract_when_kept() {
             &[],
         );
         assert_ok(&kept);
-        assert_tree(&tmp.path().join("out"), &small());
+        assert_tree(&tmp.path().join("out"), &files);
         assert_unchanged(&before);
         assert_no_side_files(&archive);
     }

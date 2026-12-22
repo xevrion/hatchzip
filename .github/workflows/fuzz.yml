@@ -49,6 +49,8 @@ jobs:
           # the fuzzer is guided through UnRAR's decoder too.
           - target: rar
             features: rar
+          - target: rar_restore
+            features: rar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +69,7 @@ jobs:
       # whenever the compiler accepts the flag, which clang does even where
       # libc++ isn't installed; the flags here come last, so libstdc++, which
       # the release builds use, wins.
-      - if: matrix.target == 'rar'
+      - if: matrix.features == 'rar'
         run: |
           {
             echo "CC=clang"

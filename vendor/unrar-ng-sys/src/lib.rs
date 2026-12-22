@@ -153,6 +153,9 @@ pub const ROADOF_KEEPBROKEN: c_uint = 0x0001;
 pub type ChangeVolProc = extern "C" fn(*mut c_char, c_int) -> c_int;
 pub type ProcessDataProc = extern "C" fn(*mut c_uchar, c_int) -> c_int;
 pub type Callback = extern "C" fn(UINT, LPARAM, LPARAM, LPARAM) -> c_int;
+/// HatchZip: takes (`RARSaveState`) or fills (`RARLoadState`) the given number
+/// of bytes at the pointer, and returns 1 if it did.
+pub type StateProc = extern "C" fn(LPARAM, *mut c_uchar, usize) -> c_int;
 
 #[repr(C)]
 pub struct Handle { _private: [u8; 0] }
@@ -372,6 +375,29 @@ unsafe extern "C" {
         handle: *const Handle,
         dest_path: *const wchar_t,
     ) -> c_int;
+
+    /// HatchZip: saves the decoder of a solid RAR 5 archive between two
+    /// files, in pieces handed to `proc` with `user_data`.
+    pub fn RARSaveState(
+        handle: *const Handle,
+        proc: StateProc,
+        user_data: LPARAM,
+    ) -> c_int;
+
+    /// HatchZip: restores a decoder that has decoded nothing yet from the
+    /// `state_size` bytes `proc` gives. A window over `max_window` is refused
+    /// before it is allocated.
+    pub fn RARLoadState(
+        handle: *const Handle,
+        state_size: u64,
+        max_window: u64,
+        proc: StateProc,
+        user_data: LPARAM,
+    ) -> c_int;
+
+    /// HatchZip: makes the header at `offset` of the open volume the next
+    /// one read. Nothing before it is read or decoded.
+    pub fn RARSeekHeader(handle: *const Handle, offset: i64) -> c_int;
 }
 
 // ----------------- MINIMAL ABSTRACTIONS ----------------- //

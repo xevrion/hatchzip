@@ -1,7 +1,9 @@
 // Modified for HatchZip: an archive volume can be read from a descriptor
-// the caller already holds, which Android's document storage requires (see
-// vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR license asks for this
-// paragraph in the source comments of modified UnRAR source:
+// the caller already holds, which Android's document storage requires, and
+// the decoder's state can be saved between two files of a solid RAR 5
+// archive and restored (see vendor/unrar-ng-sys/HATCHZIP.md). The UnRAR
+// license asks for this paragraph in the source comments of modified UnRAR
+// source:
 //
 //   UnRAR source code may be used in any software to handle
 //   RAR archives without limitations free of charge, but cannot be
@@ -199,6 +201,9 @@ enum UNRARCALLBACK_MESSAGES {
 
 typedef int (PASCAL *CHANGEVOLPROC)(char *ArcName,int Mode);
 typedef int (PASCAL *PROCESSDATAPROC)(unsigned char *Addr,int Size);
+// HatchZip: takes (RARSaveState) or fills (RARLoadState) Size bytes at Addr,
+// and returns 1 if it did. It must not throw or unwind.
+typedef int (PASCAL *RARSTATEPROC)(LPARAM UserData,unsigned char *Addr,size_t Size);
 
 #ifdef __cplusplus
 extern "C" {
@@ -218,6 +223,9 @@ void   PASCAL RARSetPassword(HANDLE hArcData,char *Password);
 int    PASCAL RARGetDllVersion();
 int    PASCAL RARExtractAll(HANDLE hArcData,char *DestPath);
 int    PASCAL RARExtractAllW(HANDLE hArcData,wchar_t *DestPath);
+int    PASCAL RARSaveState(HANDLE hArcData,RARSTATEPROC Proc,LPARAM UserData);
+int    PASCAL RARLoadState(HANDLE hArcData,unsigned long long StateSize,unsigned long long MaxWindow,RARSTATEPROC Proc,LPARAM UserData);
+int    PASCAL RARSeekHeader(HANDLE hArcData,long long Offset);
 
 #ifdef __cplusplus
 }

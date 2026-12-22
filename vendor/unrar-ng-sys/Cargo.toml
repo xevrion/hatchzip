@@ -19,6 +19,10 @@ authors = [
     "ttys3 <41882455+ttys3@users.noreply.github.com>",
 ]
 build = "build.rs"
+# HatchZip: lets a crate that depends on this copy see that it can save the
+# decoder of a solid RAR 5 archive (DEP_UNRAR_NG_SYS_SNAPSHOT_API, see
+# build.rs).
+links = "unrar_ng_sys_snapshot"
 exclude = [
     "vendor/patches/**",
     "vendor/patches.txt",

@@ -1,4 +1,11 @@
 fn main() {
+    // HatchZip: this copy has `RARSaveState`, `RARLoadState` and
+    // `RARSeekHeader`. A crate that depends on it directly sees
+    // `DEP_UNRAR_NG_SYS_SNAPSHOT_API=1` in its own build script; the copy on
+    // crates.io has no `links`, so a build against it sees nothing and
+    // leaves the code that calls them out.
+    println!("cargo::metadata=api=1");
+
     // Watch the whole vendored UnRAR tree so additions/removals — and edits
     // to files outside the `#include` graph that `cc` already tracks via
     // its own per-source `rerun-if-changed` emissions — trigger a rebuild.
