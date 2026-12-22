@@ -545,8 +545,22 @@ fn an_entry_for_the_top_folder_is_the_output_folder() {
 
     for archive in [zip, sevenz] {
         let out = tmp.path().join(archive.extension().unwrap()).join("out");
-        let run = extract(&archive, &out, &[]);
+        let log = archive.with_extension("log");
+        let run = extract(
+            &archive,
+            &out,
+            &[("HATCHZIP_STEP_LOG", log.to_str().unwrap())],
+        );
         assert_ok(&run);
+        // No folder above the ones this run made is flushed. Android refuses
+        // to open those, which stopped the run.
+        let depth = |p: &Path| p.components().count();
+        let top = depth(&fs::canonicalize(tmp.path()).unwrap());
+        for step in fs::read_to_string(&log).unwrap().lines() {
+            if let Some(dir) = step.strip_prefix("fsync ") {
+                assert!(depth(Path::new(dir)) >= top, "{dir} was flushed");
+            }
+        }
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(!stderr.contains("warning"), "{stderr}");
         assert_eq!(fs::read(out.join("docs/a.txt")).unwrap(), data);
