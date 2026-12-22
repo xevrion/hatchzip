@@ -687,6 +687,9 @@ impl Walk {
                 platform::meta_identity(path, &meta)
                     .with_context(|| format!("reading {}", platform::shown_path(path)))?,
             ),
+            // Keep-source packing also needs the identity: size and mtime
+            // alone miss same-size rewrites that preserve the timestamp.
+            None if meta.is_file() => platform::meta_identity(path, &meta).ok(),
             None => None,
         };
         let mtime = meta.modified().ok();
@@ -1020,6 +1023,13 @@ fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result
     if m.len() != size || m.modified().ok() != e.mtime {
         return Err(format!("it changed {when}"));
     }
+    if let Some(listed) = &e.id {
+        let now = platform::file_identity(src)
+            .map_err(|err| format!("checking the file's identity: {err}"))?;
+        if now != *listed {
+            return Err(format!("it changed {when}"));
+        }
+    }
     Ok(())
 }
 
@@ -1350,9 +1360,25 @@ mod tests {
         set_old_mtime(path);
     }
 
+    fn overwrite_preserving_mtime(path: &Path) {
+        let mtime = fs::metadata(path).unwrap().modified().unwrap();
+        fs::write(path, b"modified").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
     #[test]
     fn keep_source_skips_a_same_size_edit() {
         keep_source_change(overwrite);
+    }
+
+    #[test]
+    fn keep_source_skips_a_same_size_edit_that_preserves_mtime() {
+        keep_source_change(overwrite_preserving_mtime);
     }
 
     #[test]
@@ -1445,6 +1471,11 @@ mod tests {
     #[test]
     fn keep_source_checks_the_file_after_reading() {
         change_during_read(overwrite, b"modified", true);
+    }
+
+    #[test]
+    fn keep_source_checks_the_file_after_reading_when_mtime_is_preserved() {
+        change_during_read(overwrite_preserving_mtime, b"modified", true);
     }
 
     #[test]
