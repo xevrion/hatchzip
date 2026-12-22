@@ -72,6 +72,9 @@ struct Iso {
     associated: bool,
     /// Every file record gets a file unit size, as interleaved files have.
     interleaved: bool,
+    /// An empty file's record points at the last sector, as mkisofs points
+    /// it at data of another file.
+    empty_placed: bool,
 }
 
 /// One directory record. `extent` is a sector number.
@@ -205,6 +208,11 @@ fn iso_of(files: &Files, opts: Iso) -> Vec<u8> {
         }
     }
     let volume = next;
+    if opts.empty_placed {
+        for at in data_at.values_mut().filter(|at| **at == 0) {
+            *at = volume - 1;
+        }
+    }
     let mut image = vec![0u8; volume * SECTOR];
     for joliet_tree in [false, true] {
         for dir in &dirs {
@@ -834,6 +842,37 @@ fn udf_descriptors(image: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((find(5)?, find(6)?))
 }
 
+/// The names of the ISO 9660 records, in every tree, that point past the
+/// end the image's descriptor gives.
+fn records_past_the_end(image: &[u8]) -> Vec<String> {
+    let volume = u32_at(image, 16 * SECTOR + 80) as usize;
+    let mut past = Vec::new();
+    let mut stack: Vec<(usize, usize)> = (16..)
+        .map(|n| &image[n * SECTOR..(n + 1) * SECTOR])
+        .take_while(|d| d[0] != 255)
+        .filter(|d| matches!(d[0], 1 | 2))
+        .map(|d| (u32_at(d, 158) as usize, u32_at(d, 166) as usize))
+        .collect();
+    while let Some((extent, size)) = stack.pop() {
+        for sector in image[extent * SECTOR..extent * SECTOR + size].chunks(SECTOR) {
+            let mut at = 0;
+            while at < SECTOR && sector[at] != 0 {
+                let r = &sector[at..at + sector[at] as usize];
+                at += r.len();
+                let name = &r[33..33 + r[32] as usize];
+                let (extent, size) = (u32_at(r, 2) as usize, u32_at(r, 10) as usize);
+                if extent + size.div_ceil(SECTOR) > volume || (size == 0 && extent == volume) {
+                    past.push(String::from_utf8_lossy(name).into_owned());
+                }
+                if r[25] & 2 != 0 && name != [0] && name != [1] {
+                    stack.push((extent, size));
+                }
+            }
+        }
+    }
+    past
+}
+
 /// The files `z` lists in the ISO 9660 side of an image, reading it as
 /// ISO 9660 only.
 fn iso_files_by(z: &str, image: &Path) -> BTreeSet<String> {
@@ -1100,6 +1139,27 @@ fn an_iso_resumes_after_a_kill() {
         &files,
         &[1, 3],
     );
+}
+
+/// mkisofs records an empty file at a sector that holds another file's
+/// data. With that data cut, bsdtar refuses to list past such a record.
+#[test]
+fn a_restored_iso_has_no_record_past_its_end() {
+    let files = disc_files();
+    let opts = Iso {
+        empty_placed: true,
+        ..Iso::default()
+    };
+    for after in 1..4 {
+        let tmp = TempDir::new().unwrap();
+        let image = iso_of(&files, opts);
+        assert_eq!(records_past_the_end(&image), [""; 0]);
+        let archive = write(tmp.path(), "game.iso", &image);
+        crash_restore_extract(&archive, &files, after);
+        let restored = fs::read(archive.with_extension("restored")).unwrap();
+        assert!(restored.len() < image.len(), "nothing was cut");
+        assert_eq!(records_past_the_end(&restored), [""; 0], "after {after}");
+    }
 }
 
 #[test]

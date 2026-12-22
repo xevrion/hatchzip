@@ -1065,6 +1065,14 @@ pub fn rebuild(storage: &Storage, keep: u64) -> Result<(Vec<u8>, Patches)> {
                     changed = true;
                 } else {
                     out.extend_from_slice(raw);
+                    // mkisofs gives an empty file or a link the sector the
+                    // next file's data starts at. Once that is cut, bsdtar
+                    // refuses the image for it, so it points nowhere.
+                    if r.flags & DIR == 0 && r.size == 0 && r.extent >= keep {
+                        let kept = out.len() - n;
+                        out[kept + 2..kept + 10].fill(0);
+                        changed = true;
+                    }
                 }
                 at += n;
             }
