@@ -96,6 +96,19 @@ fn every_tar_format_extracts_from_a_pipe() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_is_part_of_it() {
+    let files = Files::from([
+        (r"system/a\x2db.mount".to_string(), b"unit".to_vec()),
+        ("system/a/x2db.mount".into(), b"file".to_vec()),
+    ]);
+    let tmp = TempDir::new().unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&pipe(&tar_bytes_of(&files), &out, &[], &[]));
+    assert_tree(&out, &files);
+}
+
 fn append_entry(
     tar: &mut tar::Builder<Vec<u8>>,
     path: &str,

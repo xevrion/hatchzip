@@ -30,7 +30,9 @@ use serde::{Deserialize, Serialize};
 use super::accounted::{Accounted, Notes, header_notes, record_notes};
 use super::resumable::{GzPoint, Gzip};
 use super::storage::Storage;
-use super::{Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker, safe_path};
+use super::{
+    Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker, safe_unix_path,
+};
 use crate::fsutil;
 use crate::journal::Resume;
 
@@ -776,7 +778,7 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
             data_start,
         } => {
             let done = s.tar_pos.checked_sub(*data_start);
-            let safe = safe_path(&path.to_string_lossy()).as_ref() == Some(path);
+            let safe = safe_unix_path(&path.to_string_lossy()).as_ref() == Some(path);
             if done != Some(written) || written > *size || !safe {
                 bail!(
                     "the journal's resume point is inconsistent; the archive will not be modified"

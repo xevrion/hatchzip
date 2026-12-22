@@ -549,6 +549,70 @@ fn refuses_tar_paths_that_escape() {
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
 
+/// A `\` in a tar name is part of the name, as `tar` reads it: systemd's
+/// unit files have one. Read as a folder, the first two files here would
+/// also land on one path.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_tar_name_is_part_of_it() {
+    const UNIT: &str = r"system/dev-disk-by\x2duuid.swap";
+    let files = Files::from([
+        (UNIT.to_string(), b"unit".to_vec()),
+        ("system/dev-disk-by/x2duuid.swap".into(), b"file".to_vec()),
+        ("system/z.txt".into(), noise(20_000, 3)),
+    ]);
+    type Build = fn(&Path, &str, &Files) -> PathBuf;
+    let builds: [(Build, &str); 4] = [
+        (tar_of, "root.tar"),
+        (targz_of, "root.tar.gz"),
+        (tarxz_of, "root.tar.xz"),
+        (tarzst_of, "root.tar.zst"),
+    ];
+    for (build, name) in builds {
+        crash_and_resume(|d| build(d, name, &files), &files, &[0]);
+
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path(), name, &files);
+        let a = archive.to_str().unwrap();
+        let run = hatchzip(&["list", a, "--json"], &[]);
+        assert_ok(&run);
+        let document: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        let listed = document["archives"][0]["entries"].as_array().unwrap();
+        assert!(listed.iter().any(|e| e["path"] == UNIT), "{listed:?}");
+
+        // The name as listed picks the entry.
+        let out = tmp.path().join("one");
+        let o = out.to_str().unwrap();
+        let args = ["extract", a, "-o", o, "--keep-archive", "--only", UNIT];
+        assert_ok(&hatchzip(&args, &[]));
+        assert_eq!(fs::read(out.join(UNIT)).unwrap(), b"unit");
+        assert!(!out.join("system/dev-disk-by").exists());
+    }
+}
+
+/// A hard link names its target the same way.
+#[cfg(unix)]
+#[test]
+fn a_tar_link_to_a_name_with_a_backslash_is_made() {
+    let tmp = TempDir::new().unwrap();
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(6);
+    h.set_mode(0o644);
+    b.append_data(&mut h, r"a\x2db", &b"hello\n"[..]).unwrap();
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Link);
+    link.set_size(0);
+    b.append_link(&mut link, r"c\x2dd", r"a\x2db").unwrap();
+    let archive = tmp.path().join("links.tar");
+    fs::write(&archive, b.into_inner().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join(r"a\x2db")).unwrap(), b"hello\n");
+    assert_eq!(fs::read(out.join(r"c\x2dd")).unwrap(), b"hello\n");
+}
+
 fn split_into(dir: &Path, archive: PathBuf, parts: usize) -> PathBuf {
     let bytes = fs::read(&archive).unwrap();
     fs::remove_file(&archive).unwrap();

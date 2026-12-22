@@ -24,7 +24,9 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::storage::{Reader, Storage, Tail};
-use super::{Codec, Damaged, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
+use super::{
+    Codec, Damaged, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_unix_path,
+};
 use crate::fsutil;
 
 pub const NAME: &str = "iso";
@@ -657,7 +659,7 @@ fn walk(
 
 fn checked(path: &Path) -> Result<PathBuf> {
     let text = path.to_string_lossy();
-    safe_path(&text).ok_or_else(|| {
+    safe_unix_path(&text).ok_or_else(|| {
         anyhow!("'{text}' would be written outside the destination folder; extraction refused")
     })
 }
@@ -1245,6 +1247,16 @@ mod tests {
         let storage = Arc::new(Storage::open(&path, false)?);
         let opened = open(&storage, None)?;
         Ok((opened, path, dir))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_rock_ridge_name_is_part_of_it() -> Result<()> {
+        let name = r"a\x2db.mount";
+        let iso = two_tree_iso(&[("A.TXT;1", 23, b"unit", rr_nm(name))], &[], true);
+        let (opened, _path, _dir) = open_iso(&iso)?;
+        assert_eq!(opened.units[0].items[0].path, Path::new(name));
+        Ok(())
     }
 
     #[test]

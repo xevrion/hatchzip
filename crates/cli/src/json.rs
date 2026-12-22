@@ -369,7 +369,9 @@ pub fn archive_path(path: &Path) -> String {
 }
 
 pub fn member_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    // Only Windows separates folders with `\`. Elsewhere it is part of a name.
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
 }
 
 fn format_modified_at(value: SystemTime) -> Option<String> {
@@ -457,7 +459,7 @@ mod tests {
             (Kind::Dir, "directory", Value::Null),
             (Kind::Symlink, "symlink", Value::Null),
             (
-                Kind::HardLink(PathBuf::from("dir\\target")),
+                Kind::HardLink(Path::new("dir").join("target")),
                 "hard_link",
                 json!("dir/target"),
             ),
@@ -472,7 +474,7 @@ mod tests {
     #[test]
     fn damaged_entry_names_its_saved_file_only_when_bytes_were_saved() {
         let mut entry = DamagedEntry {
-            path: PathBuf::from("dir\\big.bin"),
+            path: Path::new("dir").join("big.bin"),
             size: 1000,
             saved: 600,
             why: Damage::Decode,
@@ -595,6 +597,13 @@ mod tests {
             assert_eq!(value["max_restart_spacing_bytes"], Value::Null);
             assert_eq!(value["no_restart_points_reason"], reason);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_unix_name_is_kept() {
+        let name = r"system/dev-disk-by\x2duuid.swap";
+        assert_eq!(member_path(Path::new(name)), name);
     }
 
     #[cfg(unix)]

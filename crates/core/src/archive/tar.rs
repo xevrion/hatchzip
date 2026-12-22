@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use super::accounted::{Accounted, header_notes, record_notes};
 use super::storage::{Reader, Storage, Tail};
 use super::targz::{Group, MAX_HEADER, group};
-use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
+use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_unix_path};
 use crate::fsutil;
 
 /// Ends the refusal of a sparse entry. It is refused while the headers are
@@ -311,7 +311,7 @@ pub(crate) fn describe<R: Read>(
                 .link_name()?
                 .map(|t| t.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            Kind::HardLink(safe_path(&target).ok_or_else(|| {
+            Kind::HardLink(safe_unix_path(&target).ok_or_else(|| {
                 anyhow!(
                     "hard link '{name}' points outside the destination folder; extraction refused"
                 )
@@ -326,7 +326,7 @@ pub(crate) fn describe<R: Read>(
     if pax_sparse {
         bail!("'{name}' is a sparse file{SPARSE}");
     }
-    let Some(path) = safe_path(&name) else {
+    let Some(path) = safe_unix_path(&name) else {
         // "./" at the top of many tarballs names the output folder itself.
         if kind == Kind::Dir {
             return Ok(None);

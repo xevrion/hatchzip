@@ -94,3 +94,17 @@ fn a_link_whose_file_never_comes_is_damaged() {
     assert!(stderr.contains("never holds"), "{stderr}");
     assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
+
+/// systemd's own package ships such names.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_is_part_of_it() {
+    let name = r"./usr/lib/systemd/system/system-systemd\x2dcryptsetup.slice";
+    let payload = newc(name, 0o100644, 7, 1, b"unit\n");
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("systemd.rpm");
+    fs::write(&archive, rpm_of(&payload)).unwrap();
+    let out = tmp.path().join("out");
+    extract_kept(&archive, &out);
+    assert_eq!(fs::read(out.join(name)).unwrap(), b"unit\n");
+}
