@@ -856,6 +856,7 @@ pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
             PIPE_PART_SUFFIX,
             crate::pack::TEMP_SUFFIX,
             crate::pack::remove::WORK_SUFFIX,
+            crate::convert::WORK_SUFFIX,
         ]
         .into_iter()
         .find(|s| name.ends_with(*s))
@@ -1455,6 +1456,13 @@ impl Job {
     /// hands over in order; see [`crate::writers`].
     pub fn set_writers(&mut self, writers: Writers) {
         self.writers = writers;
+    }
+
+    /// Gives no extracted file the archive's download mark. `convert` gives
+    /// it to the ZIP it makes instead: `pack --remove-sources` refuses files
+    /// with a stream it would not keep.
+    pub fn without_download_mark(&mut self) {
+        self.mark = Arc::new(Mark::default());
     }
 
     /// Makes this an extraction into a folder its person goes on using.
@@ -2979,12 +2987,14 @@ pub(crate) const PIPE_PART_SUFFIX: &str = ".hatchzip-pipe";
 /// Added to an archive's name for its journal, saved tail and folder list,
 /// and to a split ZIP's `.zip` for its stub; see [`crate::journal::Paths`].
 /// `.hatchzip-pack` is kept for the journal of a pack that removes its
-/// sources, so no archive can bring one along before that exists.
-pub(crate) const PROGRESS_SUFFIXES: [&str; 8] = [
+/// sources, so no archive can bring one along before that exists, and
+/// `.hatchzip-convert` for the journal of `convert`.
+pub(crate) const PROGRESS_SUFFIXES: [&str; 9] = [
     ".hatchzip",
     ".hatchzip-tail",
     ".hatchzip-folders",
     ".hatchzip-pack",
+    ".hatchzip-convert",
     ".hatchzip-state-0",
     ".hatchzip-state-1",
     // Where a snapshot file is written before it is renamed into place.

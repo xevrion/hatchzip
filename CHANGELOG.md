@@ -14,6 +14,7 @@ When a version is tagged, the release workflow publishes its section below as th
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)
 - **A note before the first in-place extraction says what a crash does:** archive data is deleted only after what came out of it is saved and read back, a stopped run resumes where it stopped, and Restore archive puts back what is left in most cases. The app shows it once as a prompt, the command line as two lines on a terminal, and Android on the Check screen. With `--verify-first`, the two passes are named "Step 1 of 2" and "Step 2 of 2". (#679)
+- **`hatchzip convert`** turns an archive into a ZIP on a disk without room for both: it extracts in place into a work folder, then packs that folder, removing each file once it is in the ZIP and compared. Stopped at any point, the same command goes on, and `--restore` stops for good and leaves the files in a folder. (#796)
 - **`extract --progress-json`** (with `--yes`) writes one versioned JSON object per line for launchers: the space plan, checks, progress, warnings, the result and the exit code. (#683)
 - **7z solid blocks with a filter before LZMA2 free their space as they extract,** as LZMA2 alone did in 0.2.0: BCJ (x86, ARM, ARM Thumb, ARM64, PowerPC, SPARC, IA-64) and Delta. (#681)
 - **7z BCJ2 blocks free their space as they extract** (7-Zip's Ultra level for executables): the MAIN stream's bytes are freed behind each of its restart points, while the CALL, JUMP and RC streams stay until the block is done. (#703, #706)
@@ -31,6 +32,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Fixed
 
+- **Linux: `pack --remove-sources` no longer mistakes a new folder for the one it was packing.** If a pack was stopped, its folder deleted and another one made with the same name, running the pack again could put the new folder's files into the ZIP and remove them from the folder. It now stops and changes nothing. (#796)
 - **`--keep-both` names stay within the filename limit.** (#645, thanks @samyyy2311)
 - **Restoring an ISO 9660 / UDF image** after folders were embedded in their entries, and the UDF partition now ends where the restored image ends. (#616, thanks @Xnick417x)
 - **`--salvage` opens a numbered split set past a missing part** and recovers the entries in the parts before the gap, instead of refusing the set. A normal extract still stops at the gap. (#669)

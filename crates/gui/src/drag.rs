@@ -567,7 +567,7 @@ fn clean_stale_in(dir: &Path, age: Duration) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
@@ -589,7 +589,7 @@ mod tests {
 
     /// Where the engine notes the folders extractions were started in while
     /// these tests run, away from the profile of whoever runs them.
-    fn state_dir() -> PathBuf {
+    pub(crate) fn state_dir() -> PathBuf {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let dir = std::env::temp_dir().join(format!("hatchzip-drag-tests-{}", std::process::id()));
         // SAFETY: set once, before any test of this binary reads it.

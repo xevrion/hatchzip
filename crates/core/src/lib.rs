@@ -16,6 +16,7 @@
 
 pub mod archive;
 mod chosen;
+pub mod convert;
 mod download_mark;
 pub mod engine;
 pub mod extracted;

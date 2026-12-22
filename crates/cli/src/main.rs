@@ -65,6 +65,9 @@ macro_rules! tell {
     };
 }
 
+// After the macros, which it uses.
+mod convert;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     QUIET.store(cli.quiet, Ordering::Relaxed);
@@ -121,7 +124,13 @@ fn fail(e: &anyhow::Error) -> u8 {
         return EXIT_PASSWORD;
     }
     error(e);
-    if e.is::<PasswordNeeded>() {
+    if e.is::<convert::ZipPasswordNeeded>() {
+        eprintln!(
+            "Pass --encrypt-password-file with a file that holds it. HATCHZIP_PASSWORD and the \
+             other password options are for the archive, never for the ZIP."
+        );
+        EXIT_PASSWORD
+    } else if e.is::<PasswordNeeded>() {
         if !io::stdin().is_terminal() {
             eprintln!(
                 "Pass --password, --password-file or --password-stdin, or set HATCHZIP_PASSWORD \
@@ -145,6 +154,8 @@ fn resolve(secret: &mut Secret) -> Result<()> {
         // Given on the command line already.
     } else if let Some(file) = &secret.password_file {
         secret.password = Some(session::password_from_file(file)?);
+    } else if secret.for_zip {
+        // Standard input and the variable hold the archive's, if any.
     } else if secret.password_stdin {
         let mut line = String::new();
         io::stdin()
@@ -181,14 +192,22 @@ fn given(secret: &Secret) -> bool {
     secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin
 }
 
-/// The password a new pack encrypts with: as given, from HATCHZIP_PASSWORD,
-/// or typed twice at the prompt. Never echoed and never stored.
-fn new_pack_password(mut secret: Secret) -> Result<pack::Password> {
+/// The password a pack encrypts its first file with: as given, from
+/// HATCHZIP_PASSWORD, or typed twice at the prompt, since nothing could tell
+/// a mistyped one. Never echoed and never stored. `resuming` a pack that
+/// was stopped before that file, it need not be the one it began with.
+fn new_pack_password(mut secret: Secret, resuming: bool) -> Result<pack::Password> {
     resolve(&mut secret)?;
+    if resuming {
+        eprintln!("No file is encrypted yet, so every file gets the password given now.");
+    }
     if let Some(p) = secret.password.take() {
         return pack::Password::new(&p);
     }
     if !can_prompt(&secret) {
+        if resuming {
+            return Err(pack_password_needed(&secret));
+        }
         bail!(
             "--encrypt asks for the password on a terminal. Pass --password-file or \
              --password-stdin, or set HATCHZIP_PASSWORD. Nothing was written"
@@ -202,6 +221,14 @@ fn new_pack_password(mut secret: Secret) -> Result<pack::Password> {
         bail!("the two passwords typed differ. Nothing was written");
     }
     pack::Password::new(&first)
+}
+
+/// The password of a pack that was begun is needed and cannot be asked for.
+fn pack_password_needed(secret: &Secret) -> anyhow::Error {
+    match secret.for_zip {
+        true => convert::ZipPasswordNeeded.into(),
+        false => PasswordNeeded.into(),
+    }
 }
 
 /// The password of a pack that encrypts, for going on with it or putting
@@ -219,12 +246,12 @@ fn known_pack_password(
         return Ok(p);
     }
     if !can_prompt(&secret) {
-        return Err(PasswordNeeded.into());
+        return Err(pack_password_needed(&secret));
     }
     eprintln!("This pack encrypts its files. Enter the password it began with.");
     for tries in 1..=3 {
         let Some(typed) = prompt_password() else {
-            return Err(PasswordNeeded.into());
+            return Err(pack_password_needed(&secret));
         };
         let p = pack::Password::new(&typed)?;
         match check(&p) {
@@ -519,6 +546,7 @@ fn run(mut command: Command) -> Result<u8> {
                 wait_for_space,
                 parts,
                 writers: writers.unwrap_or_default(),
+                converting: None,
             };
             extract_all(target, opts)
         }
@@ -576,6 +604,7 @@ fn run(mut command: Command) -> Result<u8> {
                 typed: Default::default(),
                 saved_passwords,
                 saved: Default::default(),
+                for_zip: false,
                 name_encoding: None,
             };
             restore(&archive, output.as_deref(), secret)
@@ -611,6 +640,7 @@ fn run(mut command: Command) -> Result<u8> {
                 // typed or given each time.
                 saved_passwords: false,
                 saved: Default::default(),
+                for_zip: false,
                 name_encoding: None,
             };
             // A password given any way means to encrypt with it; one taken
@@ -668,6 +698,46 @@ fn run(mut command: Command) -> Result<u8> {
             } else {
                 pack_folder(&folder, output, method.into(), check, encrypt, secret)
             }
+        }
+        Command::Convert {
+            archive,
+            output,
+            level,
+            store,
+            encrypt,
+            no_encrypt,
+            encrypt_password_file,
+            mut secret,
+            no_checksum_file,
+            check,
+            yes,
+            space,
+            restore,
+        } => {
+            resolve(&mut secret)?;
+            let encrypt = if encrypt || encrypt_password_file.is_some() {
+                Some(true)
+            } else if no_encrypt {
+                Some(false)
+            } else {
+                None
+            };
+            convert::convert(convert::Args {
+                archive,
+                output,
+                method: match store {
+                    true => Some(pack::Method::Store),
+                    false => level.map(pack::Method::Deflate),
+                },
+                encrypt,
+                encrypt_password_file,
+                secret,
+                no_checksum_file,
+                check,
+                yes,
+                keep_free: space.keep_free,
+                restore,
+            })
         }
         Command::Passwords(action) => passwords(action),
         Command::Completions { shell } => {
@@ -1877,7 +1947,7 @@ fn pack_folder(
         );
     }
     let password = if plan.encrypted {
-        Some(new_pack_password(secret)?)
+        Some(new_pack_password(secret, false)?)
     } else {
         None
     };
@@ -2146,14 +2216,13 @@ fn pack_remove(
         confirm_pack(&plan)?;
     }
     // A resume goes on with the password the pack began with, checked
-    // against what it already packed; a new pack asks for one twice.
-    let password = if !plan.resuming() {
-        plan.encrypted
-            .then(|| new_pack_password(secret))
-            .transpose()?
+    // against what it already packed. With nothing to check it against, it
+    // is asked for twice, as for a new pack.
+    let password = if plan.password_is_new() {
+        Some(new_pack_password(secret, plan.resuming())?)
     } else if plan.needs_password() {
         Some(known_pack_password(secret, |p| plan.check_password(p))?)
-    } else if let Some(p) = secret.password.as_deref() {
+    } else if let Some(p) = secret.password.as_deref().filter(|_| plan.resuming()) {
         // Refused by the run, before anything is changed, for a pack that
         // began without one.
         Some(pack::Password::new(p)?)
@@ -2170,6 +2239,7 @@ fn pack_remove(
              what is packed so far is kept. Press Ctrl+C again to exit immediately."
         );
     })
+    .or_else(already_handled)
     .context("installing Ctrl+C handler")?;
     let bar = progress_bar(plan.bytes, "Packing");
     let (b1, b2) = (bar.clone(), bar.clone());
@@ -2235,6 +2305,15 @@ fn pack_remove(
     Ok(if whole { 0 } else { EXIT_FAILURE })
 }
 
+/// A Ctrl+C handler set already, by `convert`, which runs a pack after an
+/// extraction in one process, is the one that stays.
+fn already_handled(e: ctrlc::Error) -> Result<(), ctrlc::Error> {
+    match e {
+        ctrlc::Error::MultipleHandlers => Ok(()),
+        e => Err(e),
+    }
+}
+
 /// `pack --finish`: complete the archive as it is and remove nothing more.
 fn pack_finish(archive: &Path, into: Option<&Path>) -> Result<u8> {
     let done = pack::remove::finish(archive, into, &STOP)?;
@@ -2279,6 +2358,7 @@ fn pack_restore(archive: &Path, into: Option<&Path>, keep_free: u64, secret: Sec
              again to exit immediately."
         );
     })
+    .or_else(already_handled)
     .context("installing Ctrl+C handler")?;
     let bar = if QUIET.load(Ordering::Relaxed) {
         ProgressBar::hidden()
@@ -3004,6 +3084,8 @@ struct Options {
     parts: Vec<PathBuf>,
     /// Threads that write the large files of a unit decoded on one.
     writers: Writers,
+    /// The extraction is the first half of this conversion.
+    converting: Option<Arc<convert::Converting>>,
 }
 
 fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
@@ -3531,6 +3613,9 @@ fn extract(
             (job, journal)
         }
         State::Fresh(mut job, out) => {
+            if let Some(c) = &opts.converting {
+                c.planned.check(&job)?;
+            }
             in_place_possible(&job, opts.keep)?;
             if opts.implied_keep {
                 say!(
@@ -3741,6 +3826,10 @@ fn extract(
     let (t1, t2) = (ticker.clone(), ticker.clone());
     let mut job = job;
     job.set_writers(opts.writers);
+    if opts.converting.is_some() {
+        // The conversion gives it to the ZIP instead.
+        job.without_download_mark();
+    }
     let run = Run {
         job,
         journal,
@@ -3827,7 +3916,10 @@ fn extract(
                 let partly = locate(archive)
                     .and_then(|(_, paths)| Journal::load(&paths))
                     .is_ok_and(|(journal, _)| journal.resume.is_some());
-                damaged_advice(archive, &output, keep, partly, solid);
+                match &opts.converting {
+                    Some(c) => convert::damaged_advice(archive, &c.zip, &output, partly),
+                    None => damaged_advice(archive, &output, keep, partly, solid),
+                }
             } else if !opts.several {
                 eprintln!("Progress is saved. Run the same command to resume.");
             }

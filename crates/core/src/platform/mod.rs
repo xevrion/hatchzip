@@ -53,6 +53,16 @@ pub(crate) fn hole_before(_file: &fs::File, _end: u64) -> std::io::Result<Option
     Ok(None)
 }
 
+/// When the item at `path` was made, in microseconds since 1970, on the one
+/// system that gives a new folder the file number of a deleted one. `None`
+/// elsewhere, and where the file system keeps no such time.
+pub(crate) fn made_at(_path: &Path) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    return linux::made_at(_path);
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 #[cfg(unix)]
 mod unix;
 #[cfg(all(test, unix))]

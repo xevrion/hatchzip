@@ -14,6 +14,49 @@ pub type Files = BTreeMap<String, Vec<u8>>;
 /// Every builder also adds this as an explicit directory entry.
 pub const EMPTY_DIR: &str = "game/saves";
 
+/// A password for a test, made when the tests run: each run gets a fresh
+/// random part, so none is written in the source, and a run never reuses
+/// another's.
+pub struct Secret {
+    base: &'static str,
+    made: std::sync::OnceLock<String>,
+}
+
+impl Secret {
+    pub const fn new(base: &'static str) -> Self {
+        Self {
+            base,
+            made: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The random part added to the base, which a journal must not hold
+    /// either.
+    pub fn tail(&self) -> &str {
+        &self[self.base.len()..]
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.made.get_or_init(|| {
+            use std::hash::{BuildHasher, Hasher};
+            let n = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            format!("{}{n:016x}", self.base)
+        })
+    }
+}
+
+impl std::fmt::Display for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
 pub fn noise(len: usize, seed: u64) -> Vec<u8> {
     // xorshift, so the data doesn't compress and tests stay deterministic.
     let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -66,6 +109,26 @@ pub fn dangling_link(target: &Path, path: &Path) -> bool {
     return std::os::windows::fs::symlink_file(target, path).is_ok();
     #[cfg(not(any(unix, windows)))]
     return false;
+}
+
+/// Changes the id of the folder that a conversion's or a pack's journal
+/// holds. The file is JSON on its first line, for a pack's with records
+/// after it.
+pub fn edit_folder_id(journal: &Path, edit: impl Fn(&mut serde_json::Value)) {
+    let bytes = fs::read(journal).unwrap();
+    let end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(bytes.len());
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes[..end]).unwrap();
+    let key = ["work_id", "source_id"]
+        .into_iter()
+        .find(|k| json.get(k).is_some())
+        .unwrap_or_else(|| panic!("no folder id in {}", journal.display()));
+    edit(&mut json[key]);
+    let mut out = serde_json::to_vec(&json).unwrap();
+    out.extend_from_slice(&bytes[end..]);
+    fs::write(journal, out).unwrap();
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -49,6 +49,7 @@ FEATURES = [
     "held-extract",
     "rar-extract",
     "tar-compressed-extract",
+    "convert",
     "cleanup-report",
 ]
 # Driven through the desktop app's own window, headless, not the CLI.
@@ -1741,6 +1742,93 @@ def drive_tar_compressed_extract(r: Run) -> dict:
     plain.unlink()
     return {"files_generated": len(tree), "comparison": results}
 
+def convert_flow(r: Run, label: str, volumes: list, crash: str | None = None) -> dict:
+    """`convert --check` leaves the archive untouched; `convert` (killed once
+    at `crash` if given, then run again) removes every volume and leaves a ZIP
+    that independent readers accept, holding the generating files byte for
+    byte."""
+    hz = str(binary())
+    first = volumes[0]
+    folder = first.parent
+    zip_path = folder / "converted.zip"
+    shas = {v.name: sha256_file(v) for v in volumes}
+    r.notes.append(f"{label}: {len(volumes)} file(s), {sum(v.stat().st_size for v in volumes)} bytes")
+    cmd = [hz, "convert", first, "-o", zip_path, "-y", "--keep-free", "1MB"]
+    r.run(f"{label}: convert --check", [hz, "convert", first, "-o", zip_path, "--check", "--keep-free", "1MB"])
+    r.check(f"{label}: untouched by --check", all(v.exists() and sha256_file(v) == shas[v.name] for v in volumes) and not zip_path.exists())
+    if crash:
+        r.run(f"{label}: convert, killed at {crash}", cmd, env_extra={"HATCHZIP_CRASH_AT": crash}, expect="nonzero")
+        journal = folder / "converted.zip.hatchzip-convert"
+        r.check(f"{label}: the convert journal survives the kill", journal.exists())
+        if journal.exists():
+            r.save(f"{label}-convert-journal-after-crash.json", journal.read_text())
+        work = folder / "converted.zip.hatchzip-converting"
+        r.save(f"{label}-work-manifest-after-crash.txt", manifest(work) if work.exists() else "")
+    r.run(f"{label}: convert", cmd)
+    left = [v.name for v in volumes if v.exists()]
+    r.check(f"{label}: every archive file is gone", left == [], left)
+    rest = sorted(p.name for p in folder.iterdir() if p.name != "converted.zip")
+    r.check(f"{label}: nothing but the ZIP is left (no work folder, no journal)", rest == [], rest)
+    if shutil.which("unzip"):
+        r.run(f"{label}: unzip -t (independent reader)", ["unzip", "-t", zip_path])
+    out = r.work / f"out-{label}"
+    with zipfile.ZipFile(zip_path) as z:
+        bad = z.testzip()
+        r.check(f"{label}: python zipfile reads every entry and CRC", bad is None, bad)
+        z.extractall(out)
+    cmp = compare_trees(r.src, out)
+    r.check(f"{label}: ZIP content equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save(f"{label}-output-manifest.txt", manifest(out))
+    return {"zip_bytes": zip_path.stat().st_size, "comparison": cmp}
+
+
+def drive_convert(r: Run) -> dict:
+    """ZIP, 7z in 1 MiB solid blocks, .tar.gz and, when the build reads RAR, a
+    RAR 5 volume set, each converted into a ZIP. The 7z is killed in the gap
+    after its extraction removed the archive and before the convert journal
+    says packing; the .tar.gz is killed inside the pack. A third .tar.gz is
+    killed inside the pack and restored, and its files come back."""
+    hz = str(binary())
+    tree = make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    results = {}
+    for label, make, crash in [
+        ("zip", lambda f: make_zip(r.src, f / "sample.zip"), None),
+        ("7z", lambda f: make_7z(r.src, f / "sample.7z"), "convert-before-packing"),
+        ("tar.gz", lambda f: make_tar_packed(r.src, f / "sample.tar.gz", "w:gz"), "pack-after-journal"),
+    ]:
+        folder = r.work / label
+        folder.mkdir()
+        how = make(folder)
+        r.notes.append(f"{label} written by {how}")
+        results[label] = convert_flow(r, label, sorted(folder.iterdir()), crash)
+    rar_dir = r.work / "rar"
+    rar_dir.mkdir()
+    volumes = make_rar5(r.src, rar_dir, "sample", 1 << 20)
+    probe = r.run("rar: list (does this build read RAR?)", [hz, "list", volumes[0]], expect=(0, 1))
+    if "does not include RAR support" in probe.stdout + probe.stderr:
+        r.notes.append("rar skipped: the binary was built without RAR support (launch --features rar), so not verified")
+        results["rar"] = "skipped: no RAR support in this build"
+        shutil.rmtree(rar_dir)
+    else:
+        results["rar"] = convert_flow(r, "rar", volumes)
+    # Stopped for good inside the pack: the files come back in `sample`.
+    folder = r.work / "restore"
+    folder.mkdir()
+    archive = folder / "sample.tar.gz"
+    make_tar_packed(r.src, archive, "w:gz")
+    zip_path = folder / "converted.zip"
+    cmd = [hz, "convert", archive, "-o", zip_path, "-y", "--keep-free", "1MB"]
+    r.run("restore: convert, killed inside the pack", cmd, env_extra={"HATCHZIP_CRASH_AT": "pack-after-journal"}, expect="nonzero")
+    r.run("restore: convert --restore", [hz, "convert", archive, "-o", zip_path, "--restore", "--keep-free", "1MB"])
+    left = sorted(p.name for p in folder.iterdir())
+    r.check("restore: only the folder named after the archive is left", left == ["sample"], left)
+    cmp = compare_trees(r.src, folder / "sample")
+    r.check("restore: every file is back byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    results["restore"] = {"comparison": cmp}
+    return {"files_generated": len(tree), "comparison": results}
+
+
 def drive_tar_links_and_stray_part(r: Run) -> dict:
     """A hard link made as a copy (the FAT32 and exFAT path) next to a file of
     another run's at its part name, then a `.tar.001` set with a stray part."""
@@ -1989,6 +2077,7 @@ DRIVERS = {
     "tar-links-and-stray-part": drive_tar_links_and_stray_part,
     "rar-extract": drive_rar_extract,
     "tar-compressed-extract": drive_tar_compressed_extract,
+    "convert": drive_convert,
     "cleanup-report": drive_cleanup_report,
 }
 

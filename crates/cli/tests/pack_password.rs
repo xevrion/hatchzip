@@ -14,11 +14,9 @@ use std::process::Output;
 
 use tempfile::TempDir;
 
-use common::{assert_ok, hatchzip, hatchzip_input, manifest, sample, seven_zip};
+use common::{Secret, assert_ok, hatchzip, hatchzip_input, manifest, sample, seven_zip};
 
-/// The passwords the tests use, made when the tests run: each run gets a
-/// fresh random part, so none is written in the source, and a run never
-/// reuses another's. The right one keeps a letter outside ASCII.
+/// The passwords the tests use. The right one keeps a letter outside ASCII.
 static PW: Secret = Secret::new("caf\u{e9} hunter2 ");
 static OTHER: Secret = Secret::new("not the one ");
 /// A password with a letter that Central European Windows writes in its
@@ -33,46 +31,6 @@ fn central_1250() -> Vec<u8> {
         .chars()
         .map(|c| if c == '\u{151}' { 0xf5 } else { c as u8 })
         .collect()
-}
-
-struct Secret {
-    base: &'static str,
-    made: std::sync::OnceLock<String>,
-}
-
-impl Secret {
-    const fn new(base: &'static str) -> Self {
-        Self {
-            base,
-            made: std::sync::OnceLock::new(),
-        }
-    }
-
-    /// The random part added to the base, which a journal must not hold
-    /// either.
-    fn tail(&self) -> &str {
-        &self[self.base.len()..]
-    }
-}
-
-impl std::ops::Deref for Secret {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.made.get_or_init(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let n = std::collections::hash_map::RandomState::new()
-                .build_hasher()
-                .finish();
-            format!("{}{n:016x}", self.base)
-        })
-    }
-}
-
-impl std::fmt::Display for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self)
-    }
 }
 
 /// The bytes HatchZip encrypts `password` with on this system, which is
@@ -441,6 +399,92 @@ fn every_crash_point_resumes_with_the_password() {
         assert_ok(&extract(&t.archive, &t.src, &pw(&PW)));
         assert_eq!(manifest(&t.src), before, "{point}");
     }
+}
+
+/// Until an encrypted file is committed, nothing can tell a mistyped
+/// password from the one the pack began with, so it is asked for twice. One
+/// given another way is taken, and the output says every file gets it.
+#[test]
+fn a_typo_before_the_first_commit_does_not_encrypt_the_pack() {
+    let ask = [("HATCHZIP_ASK_ANYWAY", "1")];
+    for point in ["pack-after-start", "pack-after-entry", "pack-after-verify"] {
+        let begun = || {
+            let t = tree();
+            let out = remove(
+                &t,
+                &["--encrypt"],
+                &[
+                    ("HATCHZIP_PASSWORD", &*PW),
+                    ("HATCHZIP_BATCH_ENTRIES", "3"),
+                    ("HATCHZIP_CRASH_AT", point),
+                ],
+            );
+            assert!(!out.status.success(), "{point} should have crashed");
+            t
+        };
+        let t = begun();
+        let before = manifest(&t.src);
+        let files = files_of(&t.src);
+        let halfway = state(&t);
+        let args = [
+            "pack",
+            s(&t.src),
+            "-o",
+            s(&t.archive),
+            "--remove-sources",
+            "--yes",
+            "--keep-free",
+            "0",
+        ];
+        assert_status(&remove(&t, &[], &[]), 5, "no password");
+        for typed in [format!("{OTHER}\n"), format!("{OTHER}\n{PW}\n")] {
+            let out = hatchzip_input(&args, &ask, &typed);
+            assert!(!out.status.success(), "{point}: {out:?}");
+            assert!(!text(&out.stderr).contains("it began with"), "{out:?}");
+            assert_eq!(state(&t), halfway, "{point}: {typed:?}");
+        }
+        assert_ok(&hatchzip_input(&args, &ask, &format!("{PW}\n{PW}\n")));
+        assert_encrypted(&t.archive, &files);
+        assert_ok(&extract(&t.archive, &t.src, &pw(&PW)));
+        assert_eq!(manifest(&t.src), before, "{point}");
+
+        let t = begun();
+        let out = remove(&t, &[], &pw(&OTHER));
+        assert_ok(&out);
+        assert!(
+            text(&out.stderr).contains("every file gets the password given now"),
+            "{out:?}"
+        );
+        assert_ok(&extract(&t.archive, &t.src, &pw(&OTHER)));
+        assert_eq!(manifest(&t.src), before, "{point}");
+
+        // Nothing is encrypted, so putting the files back needs none.
+        let t = begun();
+        assert_ok(&restore(&t, &[]));
+        assert_eq!(manifest(&t.src), before, "{point}");
+        assert!(!t.work.exists() && !t.journal.exists());
+    }
+}
+
+/// A restore killed when the pack had already removed the folder: the pack
+/// says to go on with the restore, not that the folder cannot be opened.
+#[test]
+fn a_pack_whose_restore_was_killed_names_the_restore() {
+    let t = tree();
+    let before = manifest(&t.src);
+    for _ in 0..50 {
+        if !t.src.exists() {
+            break;
+        }
+        remove(&t, &[], &[("HATCHZIP_CRASH_AT", "pack-after-rmdir")]);
+    }
+    assert!(!t.src.exists() && t.journal.exists());
+    restore(&t, &[("HATCHZIP_CRASH_AT", "pack-restore-marked")]);
+    let out = remove(&t, &[], &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("pack --restore"), "{out:?}");
+    assert_ok(&restore(&t, &[]));
+    assert_eq!(manifest(&t.src), before);
 }
 
 #[test]
