@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::accounted::{Accounted, Notes};
 use super::raw::{self, Body, Raw};
 use super::storage::{Reader, Storage};
 use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
@@ -718,6 +719,37 @@ impl Format for TarZst {
         Some(&self.solid)
     }
 
+    /// Between its frames a stream may hold skippable ones, with anything in
+    /// them. `pzstd` puts one of 4 bytes, the frame's size, before each;
+    /// any other is left out here.
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
+        let len = self.solid.storage.original_len();
+        let Some(mut whole) = self.solid.profile.notes.of_stream(len) else {
+            return Ok(None);
+        };
+        whole.spans = self.solid.frames.iter().map(|f| f.start..f.end).collect();
+        let mut reader = self.solid.storage.reader(None);
+        let mut sizes = Vec::new();
+        let mut at = 0;
+        for next in whole.spans.iter().cloned().chain(std::iter::once(len..len)) {
+            while next.start.saturating_sub(at) >= 12 {
+                let mut head = [0; 8];
+                reader.seek(SeekFrom::Start(at))?;
+                reader.read_exact(&mut head)?;
+                let [m, s] = [0, 4]
+                    .map(|i| u32::from_le_bytes(head[i..i + 4].try_into().expect("four bytes")));
+                if m & !0xF != SKIPPABLE_MAGIC || s != 4 {
+                    break;
+                }
+                sizes.push(at..at + 12);
+                at += 12;
+            }
+            at = next.end;
+        }
+        whole.spans.extend(sizes);
+        Ok(Some(whole))
+    }
+
     fn refuses_in_place(&self) -> Option<String> {
         let frames = &self.solid.frames;
         // On a resume, frames before the point were punched away, but the
@@ -1201,6 +1233,10 @@ impl SolidWalker for Walker {
 
     fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.inner.keep_state(keep)
+    }
+
+    fn notes(&self) -> Notes {
+        self.inner.notes()
     }
 }
 

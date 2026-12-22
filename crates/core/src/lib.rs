@@ -18,6 +18,7 @@ pub mod archive;
 mod chosen;
 mod download_mark;
 pub mod engine;
+pub mod extracted;
 mod folders;
 mod fsutil;
 pub mod journal;

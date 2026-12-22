@@ -116,7 +116,7 @@ pub fn inspect_volumes_encrypted(
     })
 }
 
-fn with_password<T>(
+pub(crate) fn with_password<T>(
     password: &mut Option<String>,
     mut ask: impl FnMut(bool) -> Option<String>,
     mut open: impl FnMut(Option<&str>) -> Result<T>,

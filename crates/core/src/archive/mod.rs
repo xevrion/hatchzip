@@ -2,6 +2,7 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+pub(crate) mod accounted;
 mod ar;
 pub(crate) mod bound_volume;
 pub(crate) mod iso;
@@ -140,6 +141,10 @@ pub trait SolidWalker {
     /// may always be taken.
     fn keep_state(&mut self, _keep: Keep<'_>) -> Result<bool> {
         Ok(true)
+    }
+    /// What the walk passed over so far that no event told of.
+    fn notes(&self) -> accounted::Notes {
+        accounted::Notes::UNKNOWN
     }
     /// Has the walk itself stop with [`OverBudget`] once everything it
     /// decoded, events or not, passes `budget`'s bytes or its deadline. A
@@ -790,6 +795,15 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// What every byte of the archive is, for `cleanup`, which calls an
+    /// archive extracted only when nothing in it is somewhere else: see
+    /// [`accounted`]. `None` when the format can't say, or knows of data
+    /// that is none of the entries in `units`. Only a freshly opened archive
+    /// is asked, and no extraction asks.
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<accounted::Accounted>> {
+        Ok(None)
+    }
+
     /// What names the archive does not mark as UTF-8 were read as, if it
     /// has any. Only a ZIP can say nothing of its names' encoding.
     fn name_encoding(&self) -> Option<names::NameEncoding> {
@@ -1165,6 +1179,7 @@ fn walk_scan(
     }
     p.gap = p.gap.max(out.saturating_sub(last));
     p.files = out;
+    p.notes = w.notes();
     size_links(&mut items);
     p.links = items
         .iter()

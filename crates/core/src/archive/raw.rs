@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
+use super::accounted::Notes;
 use super::targz::{BUF, Event, Feed, TarAt, TarStream};
 use super::{Item, Kind};
 use crate::journal::Resume;
@@ -293,6 +294,13 @@ impl<F: Feed> RawStream<F> {
     pub(super) fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.feed.keep_state(keep)
     }
+
+    pub(super) fn notes(&self) -> Notes {
+        Notes {
+            unlisted: self.feed.passed_over(),
+            attributes: false,
+        }
+    }
 }
 
 /// What a walk parses its decoded stream as: a tar, or one file.
@@ -343,6 +351,14 @@ impl<F: Feed> Body<F> {
         match self {
             Body::Tar(t) => t.keep_state(keep),
             Body::Raw(r) => r.keep_state(keep),
+        }
+    }
+
+    /// See [`super::SolidWalker::notes`].
+    pub(super) fn notes(&self) -> Notes {
+        match self {
+            Body::Tar(t) => t.notes(),
+            Body::Raw(r) => r.notes(),
         }
     }
 }

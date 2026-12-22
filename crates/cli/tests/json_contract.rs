@@ -242,3 +242,15 @@ fn unreadable_archive_keeps_the_documented_fields() {
     assert!(result["error"].is_string(), "check {b}: expected an error");
     assert_keys("check of a broken archive", result, &doc.check_archive);
 }
+
+#[test]
+fn cleanup_json_has_exactly_the_documented_fields() {
+    let documented = table_after(&section(), "`cleanup --json` reports");
+    let tmp = TempDir::new().unwrap();
+    zip_of(tmp.path(), "a.zip", &sample_files());
+    let out = hatchzip(&["cleanup", tmp.path().to_str().unwrap(), "--json"], &[]);
+    assert_ok(&out);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["version"], 1);
+    assert_eq!(keys(&v["archives"][0]), documented);
+}

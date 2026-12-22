@@ -2657,6 +2657,9 @@ impl Job {
             rels,
             zeroed,
             same: HashMap::new(),
+            starts: None,
+            on_bytes: &|_| {},
+            stop: None,
             ours: vec![0; BUF_SIZE],
             theirs: vec![0; BUF_SIZE],
         };
@@ -2671,6 +2674,73 @@ impl Job {
             }
         }
         Ok(sink.same)
+    }
+
+    /// [`Self::compare_existing`] over the whole archive, on as many threads
+    /// as [`Self::verify`] takes: every unit is decoded to its end, so an
+    /// archive with damage anywhere is an error, and an entry not in `rels`
+    /// is read without being compared. `on_bytes` hears of every byte
+    /// decoded, and `stop` ends the pass with an [`is_interrupt`] error.
+    pub(crate) fn compare_all(
+        &self,
+        out: &Path,
+        rels: &HashSet<PathBuf>,
+        on_bytes: &(dyn Fn(u64) + Sync),
+        stop: &AtomicBool,
+    ) -> Result<Compared> {
+        let sink = || CompareSink {
+            out,
+            renamed: &self.renamed,
+            rels,
+            zeroed: false,
+            same: HashMap::new(),
+            starts: Some(HashMap::new()),
+            on_bytes,
+            stop: Some(stop),
+            ours: vec![0; BUF_SIZE],
+            theirs: vec![0; BUF_SIZE],
+        };
+        let take = |sink: &mut CompareSink| Compared {
+            same: std::mem::take(&mut sink.same),
+            starts: sink.starts.replace(HashMap::new()).unwrap_or_default(),
+        };
+        if self.format.serial() {
+            let mut worker = self.format.worker(1)?;
+            let mut sink = sink();
+            for unit in self.units.iter().rev() {
+                worker.extract(self.decodable(unit), &mut sink)?;
+            }
+            return Ok(take(&mut sink));
+        }
+        let threads = threads_per_unit(self.units.len());
+        self.units
+            .par_iter()
+            .map_init(
+                || (self.format.worker(threads), sink()),
+                |(worker, sink), unit| {
+                    let worker = worker.as_mut().map_err(|e| anyhow!("{e:#}"))?;
+                    worker.extract(self.decodable(unit), sink)?;
+                    Ok(take(sink))
+                },
+            )
+            .try_reduce(Compared::default, |mut a, b| {
+                a.same.extend(b.same);
+                a.starts.extend(b.starts);
+                Ok(a)
+            })
+    }
+
+    /// Whether every byte of the archive is an entry, the format's own
+    /// structure or a zero, and then whether its headers hold extended
+    /// attributes: see [`Format::accounted`]. `None` when some byte is none
+    /// of those, or can't be read.
+    pub(crate) fn accounts_for_itself(&self) -> Option<archive::accounted::Accounted> {
+        let reads = self.storage.reads();
+        let gaps = reads.gaps.load(Ordering::Relaxed);
+        let mut found = self.format.accounted(&self.units).ok()??;
+        let spans = std::mem::take(&mut found.spans);
+        let zeros = archive::accounted::zeros_outside(&self.storage, spans).ok()?;
+        (zeros && reads.gaps.load(Ordering::Relaxed) == gaps).then_some(found)
     }
 
     /// Output a crashed stream wrote past its last resume point. It is cut
@@ -3774,7 +3844,7 @@ impl Open<'_> {
 /// Whether two files hold the same bytes, read in chunks so a big target
 /// is not held in memory: the copy fallback for hard links makes a file
 /// that is the run's own without sharing its index.
-fn same_content(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_content(a: &Path, b: &Path) -> bool {
     holds_start_of(a, b, true)
 }
 
@@ -7827,6 +7897,16 @@ impl Sink for ProbeSink {
     }
 }
 
+/// What [`Job::compare_all`] found.
+#[derive(Default)]
+pub(crate) struct Compared {
+    /// As [`Job::compare_existing`] returns it.
+    pub same: HashMap<PathBuf, platform::Identity>,
+    /// The first bytes, up to 4, of every entry that was read without being
+    /// compared. A folder's or a hard link's should have none.
+    pub starts: HashMap<PathBuf, Vec<u8>>,
+}
+
 /// Compares entries with what is at their paths; see
 /// [`Job::compare_existing`].
 struct CompareSink<'a> {
@@ -7836,6 +7916,11 @@ struct CompareSink<'a> {
     /// See [`Job::compare_written`].
     zeroed: bool,
     same: HashMap<PathBuf, platform::Identity>,
+    /// With a map here, see [`Compared::starts`].
+    starts: Option<HashMap<PathBuf, Vec<u8>>>,
+    on_bytes: &'a (dyn Fn(u64) + Sync),
+    /// As [`VerifySink::stop`].
+    stop: Option<&'a AtomicBool>,
     ours: Vec<u8>,
     theirs: Vec<u8>,
 }
@@ -7848,10 +7933,14 @@ impl CompareSink<'_> {
         // The file ended before the entry, which only `zeroed` allows.
         let mut ended = false;
         loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
             let n = read_full(data, &mut self.ours)?;
             if n == 0 {
                 break;
             }
+            (self.on_bytes)(n as u64);
             if equal
                 && !ended
                 && let Some(f) = file.as_mut()
@@ -7898,6 +7987,12 @@ impl Sink for CompareSink<'_> {
         let what = || format!("reading '{}' from the archive", item.path.display());
         let path = self.out.join(&item.path);
         if !self.rels.contains(&item.path) {
+            if let Some(starts) = &mut self.starts {
+                let mut start = [0; 4];
+                let n = read_full(data, &mut start).with_context(what)?;
+                starts.insert(item.path.clone(), start[..n].to_vec());
+                (self.on_bytes)(n as u64);
+            }
             self.file(data, None).with_context(what)?;
             return Ok(());
         }
@@ -8053,7 +8148,7 @@ fn renamed_item<'a>(renamed: &Renames, item: &'a Item) -> Cow<'a, Item> {
     })
 }
 
-fn is_interrupt(e: &anyhow::Error) -> bool {
+pub(crate) fn is_interrupt(e: &anyhow::Error) -> bool {
     e.chain()
         .filter_map(|c| c.downcast_ref::<io::Error>())
         .any(|io| io.kind() == io::ErrorKind::Interrupted)
@@ -9037,6 +9132,7 @@ mod tests {
             gap: 0,
             side: 0,
             estimated: false,
+            notes: Default::default(),
         };
         // The unit's one file takes its record on top of what the profile
         // measured.

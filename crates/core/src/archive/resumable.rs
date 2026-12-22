@@ -428,6 +428,9 @@ pub struct Gzip {
     crc: crc32fast::Hasher,
     len: u64,
     done: bool,
+    /// A member header had an extra field other than the block size that
+    /// BGZF (`bgzip`) writes, which says nothing of the data.
+    pub(super) extra: bool,
 }
 
 impl Gzip {
@@ -449,6 +452,7 @@ impl Gzip {
             crc: crc32fast::Hasher::new_with_initial(at.crc),
             len: at.len,
             done: false,
+            extra: false,
         })
     }
 
@@ -565,10 +569,16 @@ impl Gzip {
         if flags & 4 != 0 {
             let (a, b) = (self.byte()?, self.byte()?);
             head.update(&[a, b]);
-            for _ in 0..u16::from_le_bytes([a, b]) {
+            let len = u16::from_le_bytes([a, b]);
+            let mut start = [0; 4];
+            for i in 0..len {
                 let b = self.byte()?;
                 head.update(&[b]);
+                if let Some(s) = start.get_mut(usize::from(i)) {
+                    *s = b;
+                }
             }
+            self.extra |= len > 0 && (len, start) != (6, *b"BC\x02\x00");
         }
         // The file name, then the comment, each ending in a zero byte. Real
         // ones are short; a longer one is refused rather than read to the
