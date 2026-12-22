@@ -103,6 +103,49 @@ fn a_cloned_archive_is_refused_before_anything_is_touched() {
     assert_consumed(&archive);
 }
 
+/// What only a snapshot holds that the system deletes by itself is named and
+/// not counted, so a disk with room for the plain plan is enough.
+#[test]
+fn a_snapshot_alone_is_named_and_not_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let files = files();
+    let archive = zip_of_stored(tmp.path(), "photos.zip", &files);
+    let len = fs::metadata(&archive).unwrap().len();
+    let alone = space_plan(&archive);
+    let free = bytes(&alone, "in_place_needed_bytes").to_string();
+    let env = [
+        ("HATCHZIP_FREE", free.as_str()),
+        ("HATCHZIP_SNAPSHOT_ONLY", "1"),
+    ];
+
+    let name = archive.to_str().unwrap();
+    let check = hatchzip(&["check", "--json", name, "--keep-free", "0"], &env);
+    let json: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let plan = &json["archives"][0]["space_plan"];
+    assert_eq!(bytes(plan, "archive_shared_bytes"), len);
+    assert_eq!(
+        plan["in_place_needed_bytes"],
+        alone["in_place_needed_bytes"]
+    );
+    assert_eq!(plan["fits_in_place"], true);
+
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &env);
+    assert_ok(&run);
+    assert!(
+        said(&run).contains("macOS normally deletes it by itself"),
+        "{}",
+        said(&run)
+    );
+    assert!(
+        !said(&run).contains("does not free that space"),
+        "{}",
+        said(&run)
+    );
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
 /// With room for every file, a clone stops nothing and keeps its bytes.
 #[test]
 fn a_cloned_archive_with_enough_room_is_extracted() {

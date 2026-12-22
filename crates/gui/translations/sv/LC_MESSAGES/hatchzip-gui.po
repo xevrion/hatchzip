@@ -511,6 +511,9 @@ msgstr "Målmappen ligger på en annan enhet. Att ta bort arkivet frigör därf�
 msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
 msgstr "En kopia av arkivet eller en ögonblicksbild delar {} av dess data. Att ta bort arkivet frigör därför inte det utrymmet."
 
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "En ögonblicksbild håller kvar {} av arkivets data. macOS tar normalt bort den av sig självt när utrymmet tryter, så den räknas inte in i utrymmet som behövs."
+
 msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
 msgstr "Utan kopian eller ögonblicksbilden som delar arkivets data skulle utrymmet räcka. Ta bort den eller packa upp till en annan enhet."
 

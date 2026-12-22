@@ -46,7 +46,7 @@ The `space_plan` object answers for both ways of extracting:
 |---|---|
 | `in_place_needed_bytes` | Free space needed while the archive is removed as it is extracted |
 | `archive_kept_needed_bytes` | Free space needed while the archive is kept (`--keep-archive`) |
-| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`; `0` when the system does not tell |
+| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`, except where only a macOS snapshot holds them, which macOS normally deletes by itself when space runs short. `0` when the system does not tell |
 | `available_bytes` | Free space on the destination's drive |
 | `reserved_bytes` | Space left free on top (`--keep-free`, 2 GB by default) |
 | `fits_in_place`, `fits_with_archive_kept` | Whether `available_bytes` is at least the needed amount plus `reserved_bytes` |
@@ -85,7 +85,7 @@ Within schema 1, new event types and new fields may be added. Ignore event types
 
 Byte counts are integers. Paths are strings, with any name that is not valid Unicode shown with U+FFFD. `archive` is the archive as it was given, or its first volume for a split set.
 
-An extraction sends `planned`, then any `checking`, then `extracting` (at least twice: once at the start, then at most every 250 ms, and once at the end), then `done` or `error`. With `--wait-for-space`, a run that waits sends `waiting_for_space`, and when room is free it starts again from its progress files, with another `planned` (`state: "resuming"`) and `extracting` from there; `planned` can therefore come more than once for one archive. An archive whose earlier run extracted everything but stopped before cleaning up sends only `done`: nothing is left to plan or extract.
+An extraction sends `planned`, then any `checking`, then `extracting` (at least twice: once at the start, then at most every 250 ms, and once at the end), then `done` or `error`. A run that waits for space, with `--wait-for-space` or for a macOS snapshot, sends `waiting_for_space`, and when room is free it starts again from its progress files, with another `planned` (`state: "resuming"`) and `extracting` from there; `planned` can therefore come more than once for one archive. An archive whose earlier run extracted everything but stopped before cleaning up sends only `done`: nothing is left to plan or extract.
 
 The last line is `exit`. It is missing only when the process was killed, or after a second Ctrl+C when another line was being written and did not end within 200 ms.
 
@@ -105,9 +105,9 @@ The space plan, once the archive is opened and before anything is changed.
 | `needed_bytes` | Free space this run needs at its peak, in the mode it runs in |
 | `in_place_needed_bytes` | Same, for extracting in place; `null` when that mode cannot be used |
 | `archive_kept_needed_bytes` | Same, for keeping the archive; `null` when that mode cannot be used |
-| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`; `0` when the system does not tell |
+| `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`, except where only a macOS snapshot holds them, which macOS normally deletes by itself when space runs short. `0` when the system does not tell |
 | `archive_kept` | Whether this run keeps the archive |
-| `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and this run changed nothing; with `--wait-for-space`, a resumed run sends `waiting_for_space` instead and waits |
+| `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and this run changed nothing; a resumed run that waits for space sends `waiting_for_space` instead |
 
 #### `checking`
 
@@ -132,7 +132,7 @@ The archive is read in full before anything is changed. Can take as long as read
 
 #### `waiting_for_space`
 
-With `--wait-for-space`, the disk filled and the run waits for room. Sent once per wait. An `extracting` follows when it resumes, or an `error` when it gives up or is paused.
+With `--wait-for-space`, the disk filled and the run waits for room. Without it, this is sent only on macOS, when a run that found the archive's data held by a snapshot alone runs short: it then waits up to 60 seconds for macOS to give that space back. Sent once per wait. An `extracting` follows when it resumes, or an `error` when it gives up or is paused.
 
 | Field | Meaning |
 |---|---|

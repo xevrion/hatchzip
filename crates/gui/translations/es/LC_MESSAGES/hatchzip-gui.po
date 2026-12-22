@@ -511,6 +511,9 @@ msgstr "El destino está en otra unidad, así que eliminar el archivo no libera 
 msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
 msgstr "Una copia del archivo o una instantánea comparte {} de sus datos, así que eliminar el archivo no libera ese espacio."
 
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "Una instantánea retiene {} de los datos del archivo. macOS normalmente la elimina por sí solo cuando falta espacio, así que no se cuenta en el espacio necesario."
+
 msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
 msgstr "Sin la copia o la instantánea que comparte los datos del archivo habría espacio suficiente. Elimínela o extraiga en otra unidad."
 

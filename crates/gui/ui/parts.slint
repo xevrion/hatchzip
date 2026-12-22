@@ -49,6 +49,9 @@ export struct PlanView {
     // whether that is why it does not fit.
     note-shared: string,
     note-shared-bound: bool,
+    // How much of it only a snapshot holds that macOS deletes by itself, or
+    // empty.
+    note-snapshot: string,
     // The size of the one file that holds the space until all of it is
     // out, such as "104.9 GB", or empty. The parts of the archive it runs
     // across, and whether it is all the archive holds.
@@ -214,6 +217,14 @@ export component SpaceNotes inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
+    if root.plan.note-snapshot != "": Text {
+        horizontal-alignment: Theme.text-lead;
+        text: @tr("A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it.", root.plan.note-snapshot);
+        wrap: word-wrap;
+        height: self.preferred-height;
+        color: Theme.muted;
+        font-size: Theme.small-size;
+    }
     if root.plan.note-shared-bound: Text {
         horizontal-alignment: Theme.text-lead;
         text: @tr("Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive.");
@@ -319,7 +330,7 @@ export component SpacePanel inherits VerticalLayout {
             stale: root.stale;
         }
         // Advice about the archive no longer applies once the run is over.
-        if !root.stale && (root.plan.note-in-place != "" || root.plan.note-keep || root.plan.note-solid || root.plan.note-other-drive || root.plan.note-kept-whole || root.plan.note-shared != "" || root.plan.note-file != ""): SpaceNotes {
+        if !root.stale && (root.plan.note-in-place != "" || root.plan.note-keep || root.plan.note-solid || root.plan.note-other-drive || root.plan.note-kept-whole || root.plan.note-shared != "" || root.plan.note-snapshot != "" || root.plan.note-file != ""): SpaceNotes {
             plan: root.plan;
         }
     }

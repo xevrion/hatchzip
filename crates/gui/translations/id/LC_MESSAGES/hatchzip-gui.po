@@ -499,6 +499,9 @@ msgstr "Tujuan berada di drive lain sehingga menghapus arsip tidak mengosongkan 
 msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
 msgstr "Salinan arsip atau snapshot berbagi {} datanya sehingga menghapus arsip tidak membebaskan ruang itu."
 
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "Sebuah snapshot menahan {} data arsip. macOS biasanya menghapusnya sendiri saat ruang menipis, jadi ruang yang diperlukan tidak menghitungnya."
+
 msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
 msgstr "Tanpa salinan atau snapshot yang berbagi data arsip, ruang akan cukup. Hapus salinan atau snapshot itu, atau ekstrak ke drive lain."
 

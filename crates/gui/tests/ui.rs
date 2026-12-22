@@ -2591,6 +2591,7 @@ fn minimum_layout_flow(scheme: ColorScheme, tag: &str) {
             note_kept_whole: true,
             note_shared: "1.5 GB".into(),
             note_shared_bound: true,
+            note_snapshot: "500 MB".into(),
             ..plan.clone()
         });
         inside_window(&ui, "Extract");

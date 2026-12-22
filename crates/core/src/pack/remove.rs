@@ -763,7 +763,8 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
         .filter_map(|e| platform::open_source(&e.path).ok())
         .map(|file| match platform::held_elsewhere(&file) {
-            Ok(platform::Held::Bytes(n)) => n,
+            // A pack has no wait for the space of a deleted snapshot.
+            Ok(platform::Held::Bytes(n) | platform::Held::Snapshot(n)) => n,
             _ => 0,
         })
         .sum::<u64>();

@@ -520,6 +520,9 @@ msgstr "Папка назначения находится на другом д�
 msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
 msgstr "Копия архива или снимок диска использует {} тех же данных, поэтому удаление архива не освобождает это место."
 
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "Снимок диска удерживает {} данных архива. Обычно macOS сама удаляет его, когда места не хватает, поэтому в нужное место он не входит."
+
 msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
 msgstr "Без копии или снимка, которые используют данные архива, места хватило бы. Удалите их или извлеките архив на другой диск."
 

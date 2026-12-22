@@ -499,6 +499,9 @@ msgstr "目标位置在其他磁盘上，删除压缩包不会释放目标磁盘
 msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
 msgstr "压缩包的副本或快照与其共用 {} 数据，删除压缩包不会释放这部分空间。"
 
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "一个快照占用着压缩包的 {} 数据。空间不足时 macOS 通常会自动删除它，因此所需空间未将其计入。"
+
 msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
 msgstr "如果没有与压缩包共用数据的副本或快照，空间就足够。请删除该副本或快照，或解压到其他磁盘。"
 

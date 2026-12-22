@@ -606,6 +606,7 @@ mod tests {
             file_bound: None,
             in_place_estimated: false,
             shared: 0,
+            snapshot: 0,
             shared_bound: false,
         }
     }

@@ -854,17 +854,25 @@ fn report(
     keep_free: u64,
     keep: bool,
 ) -> Result<bool> {
-    report_short(job, out, journal, keep_free, keep).map(|(fits, _)| fits)
+    report_short(job, out, journal, keep_free, keep).map(|p| p.fits)
 }
 
-/// [`report`], also giving how many bytes more the plan needs (0 if it fits).
+struct Planned {
+    fits: bool,
+    /// How many bytes more the plan needs, 0 if it fits.
+    more: u64,
+    /// See [`session::SpacePlan::snapshot_only`].
+    snapshot_only: bool,
+}
+
+/// [`report`], also giving what a run that has to wait for space asks for.
 fn report_short(
     job: &Job,
     out: &Path,
     journal: Option<&Journal>,
     keep_free: u64,
     keep: bool,
-) -> Result<(bool, u64)> {
+) -> Result<Planned> {
     let plan = session::plan(job, out, journal.is_some(), keep_free, keep)?;
     let left = job.remaining_size();
     let more = plan
@@ -931,10 +939,16 @@ fn report_short(
                 "  {DIM}note: this drive cannot release space inside a file, so the compressed archive remains whole until extraction completes and room is required for the archive and every extracted file{DIM:#}"
             );
         }
-        if plan.shared > 0 {
+        if plan.shared > plan.snapshot {
             say!(
                 "  {DIM}note: a copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space{DIM:#}",
-                human(plan.shared)
+                human(plan.shared - plan.snapshot)
+            );
+        }
+        if plan.snapshot > 0 {
+            say!(
+                "  {DIM}note: a snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it{DIM:#}",
+                human(plan.snapshot)
             );
         }
     }
@@ -974,7 +988,11 @@ fn report_short(
             tell!("{}", file_bound_reason(file, &short));
         }
     }
-    Ok((plan.fits, more))
+    Ok(Planned {
+        fits: plan.fits,
+        more,
+        snapshot_only: !plan.keep_archive && plan.snapshot_only(),
+    })
 }
 
 /// Why one file holds the space, and what to do, in one line.
@@ -2830,13 +2848,15 @@ enum Ended {
     },
     /// Stopped with the given status; `saved` if a journal holds progress.
     Stopped { code: u8, saved: bool },
-    /// Stopped for want of disk space, with progress saved, and `--wait-for-space`
-    /// may wait for it. `more` is how much is missing, if known. Only
-    /// [`extract_waiting`] sees this: it turns it into `Stopped` when it
-    /// does not wait.
+    /// Stopped for want of disk space, with progress saved, and
+    /// [`extract_waiting`] may wait for it. `more` is how much is missing, if
+    /// known, and `snapshot` says that it may come back by itself, as
+    /// [`engine::snapshot_may_free`] does. Only [`extract_waiting`] sees
+    /// this: it turns it into `Stopped` when it does not wait.
     Full {
         code: u8,
         more: Option<u64>,
+        snapshot: bool,
         output: PathBuf,
     },
 }
@@ -2845,21 +2865,40 @@ enum Ended {
 /// for want of space, wait until that much is free (Ctrl+C or the time limit
 /// end it, with the progress saved, as if the option was not given) and run
 /// it again, which resumes from the journal as running the command would.
+/// Without the option it waits only for space a snapshot held, and not long:
+/// the system gives that back by itself, some seconds after the snapshot is
+/// gone, and by then the next attempt no longer sees one.
 fn extract_waiting(
     archive: &Path,
     output: Option<PathBuf>,
     secret: Secret,
     opts: &Options,
 ) -> Result<Ended> {
+    let mut held = false;
     loop {
         let (code, more, out) = match extract(archive, output.clone(), secret.clone(), opts)? {
-            Ended::Full { code, more, output } => (code, more, output),
+            Ended::Full {
+                code,
+                more,
+                snapshot,
+                output,
+            } => {
+                held |= snapshot;
+                (code, more, output)
+            }
             ended => return Ok(ended),
         };
         let stopped = Ended::Stopped { code, saved: true };
-        let Some(limit) = opts.wait_for_space else {
+        let asked = opts.wait_for_space;
+        let Some(limit) = asked.or_else(|| held.then(session::snapshot_wait)) else {
             return Ok(stopped);
         };
+        if asked.is_none() {
+            eprintln!(
+                "A snapshot held the archive's data. macOS normally deletes it by itself, and the \
+                 space can take some seconds to come back."
+            );
+        }
         // Announced once the wait has read the free space it counts from,
         // so space freed on seeing this line counts as freed.
         let mut said = false;
@@ -2902,7 +2941,10 @@ fn extract_waiting(
                 eprintln!(
                     "Gave up waiting for space. Progress is saved. Run the same command to resume."
                 );
-                events::note_error("gave up waiting for free space".into());
+                // A wait nobody asked for leaves the reason of the stop.
+                if asked.is_some() {
+                    events::note_error("gave up waiting for free space".into());
+                }
                 return Ok(stopped);
             }
         }
@@ -3391,6 +3433,8 @@ fn extract(
     // With --verify-first the bar fills twice, so each pass is named and
     // the second doesn't read as a restart (issue #154).
     let mut checked_first = false;
+    // Whether only a snapshot shares the archive's data as the run starts.
+    let snapshot_only;
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
             skip_sha256_note(opts, None);
@@ -3445,15 +3489,16 @@ fn extract(
             if opts.skip_damaged {
                 job.plan_skipping_damaged();
             }
-            let (fits, short) =
-                report_short(&job, &journal.output, Some(&journal), keep_free, keep)?;
-            if !fits {
+            let plan = report_short(&job, &journal.output, Some(&journal), keep_free, keep)?;
+            if !plan.fits {
                 return Ok(Ended::Full {
                     code: EXIT_NO_SPACE,
-                    more: Some(short),
+                    more: Some(plan.more),
+                    snapshot: plan.snapshot_only,
                     output: journal.output,
                 });
             }
+            snapshot_only = plan.snapshot_only;
             if opts.skip_damaged {
                 // Asked about once for an extraction, before this run
                 // deletes or writes anything.
@@ -3504,9 +3549,11 @@ fn extract(
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
                 job.plan_skipping_damaged();
             }
-            if !report(&job, &out, None, keep_free, opts.keep)? {
+            let plan = report_short(&job, &out, None, keep_free, opts.keep)?;
+            if !plan.fits {
                 return no_space;
             }
+            snapshot_only = plan.snapshot_only;
             if !found.is_empty() && opts.skip_existing {
                 say!(
                     "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
@@ -3784,6 +3831,7 @@ fn extract(
                 return Ok(Ended::Full {
                     code: EXIT_FAILURE,
                     more,
+                    snapshot: engine::snapshot_may_free(&e, snapshot_only),
                     output,
                 });
             }

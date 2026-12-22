@@ -33,6 +33,8 @@ Free up space, then run the same command again.
 
 checks the free space every few seconds, and resumes by itself once there is enough, printing "Enough space is free again. Resuming." The default limit is one hour of waiting; give another as `--wait-for-space=30m`, `--wait-for-space=2h` or a number of seconds. The limit applies to each wait, not to the whole run. When it runs out, the run prints "Gave up waiting for space. Progress is saved. Run the same command to resume." Ctrl+C stops a wait, and the run stays resumable.
 
+On macOS a run can wait without the option, for up to 60 seconds, after printing "A snapshot held the archive's data." Time Machine's local snapshots keep what the run removes. macOS normally deletes them by itself when space runs short, and the space can take some seconds to come back.
+
 ## A journal file does not match
 
 > ARCHIVE.hatchzip-tail does not match its journal

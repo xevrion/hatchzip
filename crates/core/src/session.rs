@@ -1905,9 +1905,12 @@ pub struct SpacePlan {
     /// every point it takes.
     pub in_place_estimated: bool,
     /// Bytes of the archive a copy or a snapshot shares, which removing the
-    /// archive does not free; `in_place_needs` counts them. 0 when the
-    /// system does not tell, or `reclaims` is false.
+    /// archive does not free; `in_place_needs` counts them, except those in
+    /// `snapshot`. 0 when the system does not tell, or `reclaims` is false.
     pub shared: u64,
+    /// The part of `shared` that only snapshots hold which the system
+    /// normally deletes by itself when space runs short, as macOS does.
+    pub snapshot: u64,
     /// The shortfall comes from `shared`: without it the plan would fit.
     pub shared_bound: bool,
 }
@@ -1931,6 +1934,13 @@ impl SpacePlan {
 
     pub fn in_place_fits(&self) -> bool {
         self.free >= self.in_place_needs.saturating_add(self.keep_free)
+    }
+
+    /// Whether everything that shares the archive's data is a snapshot the
+    /// system deletes by itself. A run that then runs short is worth a wait
+    /// ([`snapshot_wait`]).
+    pub fn snapshot_only(&self) -> bool {
+        self.snapshot > 0 && self.snapshot == self.shared
     }
 }
 
@@ -1984,6 +1994,21 @@ pub fn free_space(out: &Path) -> Result<u64> {
 
 /// How often free space is looked at while waiting for it.
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long a run that stopped short waits, unasked, for space a snapshot
+/// held ([`crate::engine::snapshot_may_free`]). On macOS 15 and 26, on nearly
+/// full disks, the space was back within 15 seconds of the stop.
+pub fn snapshot_wait() -> std::time::Duration {
+    // Debug builds let a test run out of it soon.
+    std::env::var("HATCHZIP_SNAPSHOT_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|_| cfg!(debug_assertions))
+        .map_or(
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis,
+        )
+}
 
 /// How much more than at the stop to wait for when the stop did not say how
 /// much it was short.
@@ -2128,13 +2153,13 @@ pub fn plan(
     let shared = if reclaims {
         job.storage.shared_with_others(out)
     } else {
-        0
+        Default::default()
     };
     let alone = in_place_needs + side;
     let (in_place_needs, in_place_end) = job.sharing(
         (in_place_needs, in_place_end),
         (normal_needs, normal_end),
-        shared,
+        shared.lasting,
     );
     let (normal_needs, in_place_needs) = (normal_needs + side, in_place_needs + side);
     let (needed, end) = if keep_archive {
@@ -2181,7 +2206,8 @@ pub fn plan(
         archive_kept_whole: !keep_archive && job.kept_whole(reclaims),
         file_bound,
         in_place_estimated: reclaims && job.space_estimated(),
-        shared,
+        shared: shared.lasting + shared.snapshot,
+        snapshot: shared.snapshot,
         shared_bound,
     })
 }

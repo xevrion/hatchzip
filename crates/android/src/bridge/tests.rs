@@ -330,6 +330,7 @@ fn typed_core_errors_carry_a_detail_code() {
         file_bound: None,
         in_place_estimated: false,
         shared: 0,
+        snapshot: 0,
         shared_bound: false,
     })
     .unwrap_err();

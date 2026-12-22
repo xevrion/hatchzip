@@ -29,6 +29,17 @@ pub struct Tail {
     pub bytes: Vec<u8>,
 }
 
+/// Bytes of an archive that something else holds too, so that freeing them
+/// gives no space back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Shared {
+    /// Until someone deletes the copy or the snapshot that holds them.
+    pub lasting: u64,
+    /// Until the system deletes the snapshots that hold them, which it
+    /// normally does by itself when space runs short.
+    pub snapshot: u64,
+}
+
 pub struct Storage {
     parts: Arc<[Part]>,
     /// The first part stays open and locked for the whole run, so two runs
@@ -992,28 +1003,38 @@ impl Storage {
         }
     }
 
-    /// How many bytes of the volumes on the file system of `out` a copy or a
-    /// snapshot shares, so that freeing them gives no space back. A volume
-    /// the system can't answer for counts as not shared.
-    pub(crate) fn shared_with_others(&self, out: &Path) -> u64 {
+    /// What of the volumes on the file system of `out` a copy or a snapshot
+    /// shares. A volume the system can't answer for counts as not shared.
+    pub(crate) fn shared_with_others(&self, out: &Path) -> Shared {
         let out = crate::fsutil::existing_ancestor(out);
-        let shared = |file: &File| {
+        // Lets a test have a snapshot, which it can't make.
+        let only_snapshot =
+            cfg!(debug_assertions) && std::env::var_os("HATCHZIP_SNAPSHOT_ONLY").is_some();
+        let mut shared = Shared::default();
+        let mut add = |file: &File| {
             if !platform::file_on_filesystem_of(file, &out) {
-                return 0;
+                return;
+            }
+            if only_snapshot {
+                shared.snapshot += file.metadata().map_or(0, |m| m.len());
+                return;
             }
             match platform::held_elsewhere(file) {
-                Ok(platform::Held::Bytes(n)) => n,
-                _ => 0,
+                Ok(platform::Held::Bytes(n)) => shared.lasting += n,
+                Ok(platform::Held::Snapshot(n)) => shared.snapshot += n,
+                _ => {}
             }
         };
-        let later = (1..self.parts.len())
-            .filter_map(|i| {
-                self.later_file(i)
-                    .unwrap_or_else(|| File::open(&self.parts[i].path))
-                    .ok()
-            })
-            .map(|file| shared(&file));
-        shared(&self.first()) + later.sum::<u64>()
+        add(&self.first());
+        for i in 1..self.parts.len() {
+            let file = self
+                .later_file(i)
+                .unwrap_or_else(|| File::open(&self.parts[i].path));
+            if let Ok(file) = file {
+                add(&file);
+            }
+        }
+        shared
     }
 
     /// The file's identity from when it was opened, if it is one file.

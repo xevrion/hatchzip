@@ -52,7 +52,7 @@ use rayon::prelude::*;
 
 use crate::archive::names::{NameEncoding, NameMode};
 use crate::archive::resumable::{self, Decoder};
-use crate::archive::storage::{Reads, Storage, Tail};
+use crate::archive::storage::{Reads, Shared, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
 use crate::archive::{
     self, BlockRestarts, Codec, DamagedData, Fault, Format, Item, Kind, PasswordCheck, Proof, Sink,
@@ -4420,12 +4420,20 @@ impl Run<'_> {
     fn say_shared(&self, mut e: anyhow::Error) -> anyhow::Error {
         if !self.journal.keep
             && let Some(stop) = e.downcast_mut::<NoRoom>()
-            && self.job.storage.shared_with_others(&self.journal.output) > 0
         {
-            stop.message.push_str(
-                "\nA copy of the archive or a snapshot shares its data, so removing the archive \
-                 does not free all of its space. Deleting the copy or the snapshot does.",
-            );
+            stop.shared = self.job.storage.shared_with_others(&self.journal.output);
+            if stop.shared.lasting > 0 {
+                stop.message.push_str(
+                    "\nA copy of the archive or a snapshot shares its data, so removing the \
+                     archive does not free all of its space. Deleting the copy or the snapshot \
+                     does.",
+                );
+            } else if stop.shared.snapshot > 0 {
+                stop.message.push_str(
+                    "\nA snapshot still holds the archive's data. The system normally deletes it \
+                     by itself, and then its space is free.",
+                );
+            }
         }
         e
     }
@@ -4636,6 +4644,7 @@ impl Run<'_> {
                     human(more)
                 ),
                 more: Some(more),
+                shared: Shared::default(),
             })));
         }
         crash_point("after-journal");
@@ -4992,6 +5001,7 @@ impl Run<'_> {
                                 human(item.size - written),
                             ),
                             more: Some(item.size - written),
+                            shared: Shared::default(),
                         }
                         .into());
                     }
@@ -5368,6 +5378,7 @@ impl Run<'_> {
                                     human(left),
                                 ),
                                 more: Some(left),
+                                shared: Shared::default(),
                             }
                             .into());
                         }
@@ -5659,6 +5670,7 @@ impl Run<'_> {
                     human(need - avail),
                 ),
                 more: Some(need - avail),
+                shared: Shared::default(),
             }
             .into());
         }
@@ -5689,6 +5701,7 @@ impl Run<'_> {
                     human(first - avail),
                 ),
                 more: Some(first - avail),
+                shared: Shared::default(),
             }
             .into());
         }
@@ -8291,6 +8304,7 @@ fn out_of_space(e: anyhow::Error, what: &str) -> anyhow::Error {
              filled up.\nProgress is saved; free up space and resume the extraction"
         ),
         more: None,
+        shared: Shared::default(),
     })
 }
 
@@ -8301,6 +8315,8 @@ fn out_of_space(e: anyhow::Error, what: &str) -> anyhow::Error {
 pub struct NoRoom {
     message: String,
     pub more: Option<u64>,
+    /// What of the archive something else held at the stop.
+    shared: Shared,
 }
 
 impl std::fmt::Display for NoRoom {
@@ -8315,6 +8331,15 @@ impl std::error::Error for NoRoom {}
 /// space (`Some(None)` when the amount is not known).
 pub fn no_room(e: &anyhow::Error) -> Option<Option<u64>> {
     e.downcast_ref::<NoRoom>().map(|n| n.more)
+}
+
+/// Whether the space the stop `e` lacks may come back by itself, because only
+/// a snapshot the system deletes held the archive's data: at the stop, or by
+/// the plan the run started with ([`crate::session::SpacePlan::snapshot_only`]).
+/// The space can come back some seconds after the snapshot is gone.
+pub fn snapshot_may_free(e: &anyhow::Error, at_start: bool) -> bool {
+    e.downcast_ref::<NoRoom>()
+        .is_some_and(|n| n.shared.lasting == 0 && (at_start || n.shared.snapshot > 0))
 }
 
 fn describe(units: &[Unit]) -> String {
