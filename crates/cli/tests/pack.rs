@@ -208,19 +208,12 @@ fn seven_z_without_data_streams_round_trips() {
 }
 
 #[test]
-fn seven_z_refuses_unsupported_options_before_reading_a_password_or_writing() {
+fn seven_z_refuses_unsupported_options_before_writing() {
     let tmp = TempDir::new().unwrap();
     let src = tmp.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("file"), b"keep").unwrap();
-    for options in [
-        &["--level", "9"][..],
-        &["--store"],
-        &["--encrypt"],
-        &["--password", "test"],
-        &["--password-file", "missing"],
-        &["--password-stdin"],
-    ] {
+    for options in [&["--level", "9"][..], &["--store"]] {
         let mut args = vec![s(&src), "--format", "7z"];
         args.extend_from_slice(options);
         assert_refused(tmp.path(), &args, &[], "require ZIP");

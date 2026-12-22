@@ -670,10 +670,8 @@ fn run(mut command: Command) -> Result<u8> {
                         "7z packing requires --keep-source without removal options. Nothing was written"
                     );
                 }
-                if encrypt || store || level.is_some() {
-                    bail!(
-                        "passwords, --encrypt, --store and --level require ZIP. Nothing was written"
-                    );
+                if store || level.is_some() {
+                    bail!("--store and --level require ZIP. Nothing was written");
                 }
                 return pack_folder(
                     &folder,
@@ -681,7 +679,7 @@ fn run(mut command: Command) -> Result<u8> {
                     output,
                     pack::Format::SevenZ,
                     check,
-                    false,
+                    encrypt,
                     secret,
                 );
             }
@@ -1986,7 +1984,12 @@ fn pack_folder(
         }
     }
     if plan.encrypted {
-        say!("  encryption                   AES-256, every file");
+        match format {
+            pack::Format::SevenZ => {
+                say!("  encryption                   AES-256, every file and the index")
+            }
+            pack::Format::Zip(_) => say!("  encryption                   AES-256, every file"),
+        }
     }
     say!("  available                    {}", human(plan.available));
     say!(
