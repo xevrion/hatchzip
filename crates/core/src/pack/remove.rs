@@ -46,6 +46,7 @@ use super::journal::{self, Folder, Journal, Kept};
 use super::writer::{self, Changed, Known, Meta, Record, SourceRead, Writer};
 use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Password, Stopped, Walk};
 use crate::archive::Kind as ArchiveKind;
+use crate::archive::storage::Shared;
 use crate::archive::{PasswordNeeded, WrongPassword};
 use crate::engine::{crash_point, human};
 use crate::platform::Identity;
@@ -172,7 +173,16 @@ pub struct Plan {
     /// Room kept for the folder entries, the central directory and the
     /// journal, which grow with the number of entries.
     pub reserve: u64,
-    /// Free space the run needs to make progress: `largest` plus `reserve`.
+    /// Bytes of the files still to pack that a copy or a snapshot shares,
+    /// which removing the files does not free. 0 where the system does not
+    /// tell.
+    pub shared: u64,
+    /// Bytes of them that only a snapshot holds which the system normally
+    /// deletes by itself, as macOS does. In neither `shared` nor `needed`.
+    pub snapshot: u64,
+    /// Free space the run needs to make progress: `reserve`, `shared`, every
+    /// file that stays in the folder and the largest of the others. No more
+    /// than keeping every file would take.
     pub needed: u64,
     /// What an archive of everything still to pack takes at most, which is
     /// what a pack that keeps the folder needs.
@@ -452,6 +462,8 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
         packed: journal.entries.len() as u64,
         largest: 0,
         reserve: 0,
+        shared: 0,
+        snapshot: 0,
         needed: 0,
         whole: 0,
         outside: Vec::new(),
@@ -741,6 +753,29 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         .sum::<u64>()
         + index;
 
+    // Removing a file whose data a copy or a snapshot shares frees none of
+    // that data, so the archive grows next to it. At worst nothing is freed
+    // before the end. A file kept for its other hard links frees nothing
+    // either, and is counted whole.
+    let room = |kept: bool| {
+        todo.iter()
+            .filter(move |e| e.keep.is_some() == kept)
+            .map(|e| worst(e, method, encrypted))
+    };
+    let next = room(false).max().unwrap_or(0);
+    let shared = todo
+        .iter()
+        .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
+        .filter_map(|e| platform::open_source(&e.path).ok())
+        .map(|file| Shared::of(&file))
+        .fold(Shared::default(), Shared::and);
+    // What only a snapshot holds that the system deletes by itself is not
+    // counted. If its space comes back too late, the run stops with
+    // everything packed so far kept.
+    let needed = (room(true).sum::<u64>() + next + reserve)
+        .saturating_add(shared.lasting)
+        .min(whole.saturating_add(reserve));
+
     let limit = match kind.as_deref() {
         Some("fat") => Some(u32::MAX as u64),
         _ => platform::max_file_size(folder),
@@ -768,7 +803,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
     };
     if notes.hard_links > 0 {
         said.push(format!(
-            "{} packed and kept in the folder",
+            "{} packed and kept in the folder, which frees no space",
             files_that(
                 notes.hard_links,
                 "has another hard link and is",
@@ -831,7 +866,9 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
         packed,
         largest,
         reserve,
-        needed: largest + reserve,
+        shared: shared.lasting,
+        snapshot: shared.snapshot,
+        needed,
         whole,
         outside,
         notes: said,

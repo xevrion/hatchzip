@@ -2581,14 +2581,17 @@ fn minimum_layout_flow(scheme: ColorScheme, tag: &str) {
         // The last note is the one to look for: only the visible part of a
         // scroll view is laid out, and after scrolling to the bottom the
         // notes above it can be out of view on some platforms.
-        let last_note = "This drive cannot release space inside a file, so the compressed \
-                         archive remains whole until extraction completes.";
+        let last_note = "Without the copy or the snapshot that shares the archive's data, there \
+                         would be enough space. Delete it, or extract to another drive.";
         ui.set_plan(PlanView {
             note_in_place: "500 MB".into(),
             note_keep: true,
             note_solid: true,
             note_other_drive: true,
             note_kept_whole: true,
+            note_shared: "1.5 GB".into(),
+            note_shared_bound: true,
+            note_snapshot: "500 MB".into(),
             ..plan.clone()
         });
         inside_window(&ui, "Extract");

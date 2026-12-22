@@ -599,20 +599,28 @@ pub(super) fn punch_blocks(file: &File, start: u64, len: u64) -> io::Result<bool
 /// Data not yet on disk is allocated but not private, so a file that looks
 /// shared is flushed and asked again.
 ///
+/// A file the system compressed keeps its data in the resource fork, which
+/// has no private size, so for one there is no answer.
+///
+/// A file that was never cloned lacks `EF_MAY_SHARE_BLOCKS`, so only a
+/// snapshot can hold its data. The flag stays after the clone is deleted, and
+/// such a file in a snapshot counts as cloned. The clone count can't tell: it
+/// is 1 again once one byte of either file changed.
+///
 /// HFS+ has neither clones nor snapshots of its own.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
-)]
 pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     use super::Held;
+    use std::os::macos::fs::MetadataExt;
     match file_system_of(file)?.0.as_str() {
         "apfs" => {}
         "hfs" => return Ok(Held::Bytes(0)),
         _ => return Ok(Held::Unknown),
     }
+    if file.metadata()?.st_flags() & libc::UF_COMPRESSED != 0 {
+        return Ok(Held::Unknown);
+    }
     match shared_bytes(file)? {
-        Some(0) => return Ok(Held::Bytes(0)),
+        Some((0, _)) => return Ok(Held::Bytes(0)),
         Some(_) => {}
         None => return Ok(Held::Unknown),
     }
@@ -620,18 +628,26 @@ pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(shared_bytes(file)?.map_or(Held::Unknown, Held::Bytes))
+    Ok(match shared_bytes(file)? {
+        Some((n, false)) if n > 0 => Held::Snapshot(n),
+        Some((n, _)) => Held::Bytes(n),
+        None => Held::Unknown,
+    })
 }
 
-/// The bytes allocated for the data of `file` that are not private to it, or
-/// `None` if the file system does not say.
-fn shared_bytes(file: &File) -> io::Result<Option<u64>> {
+/// The bytes allocated for the data of `file` that are not private to it, and
+/// whether the file was ever cloned, or `None` if the file system does not
+/// say how many.
+fn shared_bytes(file: &File) -> io::Result<Option<(u64, bool)>> {
+    // From sys/stat.h; the libc crate lacks it.
+    const EF_MAY_SHARE_BLOCKS: u64 = 1;
     #[repr(C, packed(4))]
     struct Answer {
         len: u32,
         returned: libc::attribute_set_t,
         allocated: libc::off_t,
         private: libc::off_t,
+        flags: u64,
     }
     // SAFETY: integers only, for which all zeros is a value.
     let (mut ask, mut got): (libc::attrlist, Answer) =
@@ -639,7 +655,7 @@ fn shared_bytes(file: &File) -> io::Result<Option<u64>> {
     ask.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     ask.commonattr = libc::ATTR_CMN_RETURNED_ATTRS;
     ask.fileattr = libc::ATTR_FILE_DATAALLOCSIZE;
-    ask.forkattr = libc::ATTR_CMNEXT_PRIVATESIZE;
+    ask.forkattr = libc::ATTR_CMNEXT_PRIVATESIZE | libc::ATTR_CMNEXT_EXT_FLAGS;
     // SAFETY: both point to live values, and the size is the answer's own.
     let r = unsafe {
         libc::fgetattrlist(
@@ -656,13 +672,18 @@ fn shared_bytes(file: &File) -> io::Result<Option<u64>> {
     // An attribute the file system lacks is left out, and what follows it
     // moves up.
     let returned = got.returned;
-    if returned.fileattr & ask.fileattr == 0 || returned.forkattr & ask.forkattr == 0 {
+    if returned.fileattr & ask.fileattr == 0
+        || returned.forkattr & libc::ATTR_CMNEXT_PRIVATESIZE == 0
+    {
         return Ok(None);
     }
     let bytes = |n: libc::off_t| u64::try_from(n).unwrap_or(0);
-    Ok(Some(
+    let cloned = returned.forkattr & libc::ATTR_CMNEXT_EXT_FLAGS == 0
+        || got.flags & EF_MAY_SHARE_BLOCKS != 0;
+    Ok(Some((
         bytes(got.allocated).saturating_sub(bytes(got.private)),
-    ))
+        cloned,
+    )))
 }
 
 /// Which programs have the file at `path` open, or mapped after closing it.
@@ -1024,6 +1045,18 @@ mod tests {
         let file = File::open(&path).unwrap();
         if super::on_apfs(&file) {
             assert_eq!(super::held_elsewhere(&file).unwrap(), Held::Bytes(0));
+        }
+    }
+
+    /// The private size leaves out the compressed data of a file APFS
+    /// compresses, so all of it would pass for shared.
+    #[test]
+    fn a_compressed_file_is_not_taken_for_shared() {
+        use super::super::Held;
+        use std::os::macos::fs::MetadataExt;
+        let file = File::open("/bin/ls").unwrap();
+        if file.metadata().unwrap().st_flags() & libc::UF_COMPRESSED != 0 {
+            assert_eq!(super::held_elsewhere(&file).unwrap(), Held::Unknown);
         }
     }
 

@@ -304,6 +304,9 @@ pub struct Identity {
 pub enum Held {
     /// This many bytes, zero if freeing the file gives all of it back.
     Bytes(u64),
+    /// This many bytes, by snapshots alone, which the system normally
+    /// deletes by itself when space runs short.
+    Snapshot(u64),
     /// Nothing is known to hold any of it, but the volume can have shadow
     /// copies, which Windows lists only for an administrator.
     Unlisted,

@@ -52,7 +52,7 @@ use rayon::prelude::*;
 
 use crate::archive::names::{NameEncoding, NameMode};
 use crate::archive::resumable::{self, Decoder};
-use crate::archive::storage::{Reads, Storage, Tail};
+use crate::archive::storage::{Reads, Shared, Storage, Tail};
 use crate::archive::targz::{Event, Profile};
 use crate::archive::{
     self, BlockRestarts, Codec, DamagedData, Fault, Format, Item, Kind, PasswordCheck, Proof, Sink,
@@ -2361,6 +2361,38 @@ impl Job {
         replay(&self.units, self.top, fresh, reclaims, alloc, streamed)
     }
 
+    /// `in_place`, the `(peak, end)` of a run that frees the archive, when a
+    /// copy or a snapshot shares `shared` bytes of it, which freeing them
+    /// does not give back. At no moment is more than that missing from what
+    /// the replay counted as freed. Nor does it cost more than freeing
+    /// nothing at all: `kept`, the same for a run that keeps the archive,
+    /// and what only a stream that frees its input asks for on top, its
+    /// snapshot files and headroom.
+    pub(crate) fn sharing(
+        &self,
+        in_place: (u64, i128),
+        kept: (u64, i128),
+        shared: u64,
+    ) -> (u64, i128) {
+        if shared == 0 {
+            return in_place;
+        }
+        let on_top = (0..self.units.len())
+            .filter_map(|i| match self.streams_solid(i, true) {
+                Some(solid) => Some(solid.profile().side),
+                None => self.streams(i, true).map(|_| 0),
+            })
+            .max()
+            .map_or(0, |side| side.saturating_add(STREAM_HEADROOM));
+        let (peak, end) = in_place;
+        (
+            peak.saturating_add(shared)
+                .min(kept.0.saturating_add(on_top))
+                .max(peak),
+            (end + i128::from(shared)).min(kept.1).max(end),
+        )
+    }
+
     /// Replays whole units of a selected set against the destination drive.
     /// A unit can span several volumes, so the bytes freed at commit may land
     /// on more than one drive, and only those on the destination's count.
@@ -4193,7 +4225,9 @@ impl Run<'_> {
                 next += 1;
                 continue;
             }
-            let end = self.next_batch(next, &out, reclaims)?;
+            let end = self
+                .next_batch(next, &out, reclaims)
+                .map_err(|e| self.say_shared(e))?;
             // The space check plans one unit at a time. A disk can give
             // writes less room than it reports free (APFS holds some back),
             // so after a batch of several fills it the run goes on as
@@ -4377,7 +4411,31 @@ impl Run<'_> {
     /// An error from extracting `what`, before any commit: says so when the
     /// disk filled up or antivirus software refused a file.
     fn not_written(&self, e: anyhow::Error, what: &str) -> anyhow::Error {
-        blocked(out_of_space(e, what), what, self.journal.resume.is_none())
+        let e = self.say_shared(out_of_space(e, what));
+        blocked(e, what, self.journal.resume.is_none())
+    }
+
+    /// A stop for want of space says so when a copy or a snapshot shares the
+    /// archive's data: what the run freed is then still in use.
+    fn say_shared(&self, mut e: anyhow::Error) -> anyhow::Error {
+        if !self.journal.keep
+            && let Some(stop) = e.downcast_mut::<NoRoom>()
+        {
+            stop.shared = self.job.storage.shared_with_others(&self.journal.output);
+            if stop.shared.lasting > 0 {
+                stop.message.push_str(
+                    "\nA copy of the archive or a snapshot shares its data, so removing the \
+                     archive does not free all of its space. Deleting the copy or the snapshot \
+                     does.",
+                );
+            } else if stop.shared.snapshot > 0 {
+                stop.message.push_str(
+                    "\nA snapshot still holds the archive's data. The system normally deletes it \
+                     by itself, and then its space is free.",
+                );
+            }
+        }
+        e
     }
 
     /// Commits `units[start..end]`, all extracted, and truncates the archive
@@ -4578,7 +4636,7 @@ impl Run<'_> {
             let what = describe(batch);
             let more = more.checked_next_multiple_of(4096).unwrap_or(u64::MAX);
             crash_point("journal-not-saved");
-            return Err(e.context(NoRoom {
+            return Err(self.say_shared(e.context(NoRoom {
                 message: format!(
                     "not enough disk space to continue: {what} was written, but the disk has no \
                      room left to save the progress file.\nAt least {} more is required. Progress \
@@ -4586,7 +4644,8 @@ impl Run<'_> {
                     human(more)
                 ),
                 more: Some(more),
-            }));
+                shared: Shared::default(),
+            })));
         }
         crash_point("after-journal");
 
@@ -4942,6 +5001,7 @@ impl Run<'_> {
                                 human(item.size - written),
                             ),
                             more: Some(item.size - written),
+                            shared: Shared::default(),
                         }
                         .into());
                     }
@@ -5318,6 +5378,7 @@ impl Run<'_> {
                                     human(left),
                                 ),
                                 more: Some(left),
+                                shared: Shared::default(),
                             }
                             .into());
                         }
@@ -5609,6 +5670,7 @@ impl Run<'_> {
                     human(need - avail),
                 ),
                 more: Some(need - avail),
+                shared: Shared::default(),
             }
             .into());
         }
@@ -5639,6 +5701,7 @@ impl Run<'_> {
                     human(first - avail),
                 ),
                 more: Some(first - avail),
+                shared: Shared::default(),
             }
             .into());
         }
@@ -8241,6 +8304,7 @@ fn out_of_space(e: anyhow::Error, what: &str) -> anyhow::Error {
              filled up.\nProgress is saved; free up space and resume the extraction"
         ),
         more: None,
+        shared: Shared::default(),
     })
 }
 
@@ -8251,6 +8315,8 @@ fn out_of_space(e: anyhow::Error, what: &str) -> anyhow::Error {
 pub struct NoRoom {
     message: String,
     pub more: Option<u64>,
+    /// What of the archive something else held at the stop.
+    shared: Shared,
 }
 
 impl std::fmt::Display for NoRoom {
@@ -8265,6 +8331,15 @@ impl std::error::Error for NoRoom {}
 /// space (`Some(None)` when the amount is not known).
 pub fn no_room(e: &anyhow::Error) -> Option<Option<u64>> {
     e.downcast_ref::<NoRoom>().map(|n| n.more)
+}
+
+/// Whether the space the stop `e` lacks may come back by itself, because only
+/// a snapshot the system deletes held the archive's data: at the stop, or by
+/// the plan the run started with ([`crate::session::SpacePlan::snapshot_only`]).
+/// The space can come back some seconds after the snapshot is gone.
+pub fn snapshot_may_free(e: &anyhow::Error, at_start: bool) -> bool {
+    e.downcast_ref::<NoRoom>()
+        .is_some_and(|n| n.shared.lasting == 0 && (at_start || n.shared.snapshot > 0))
 }
 
 fn describe(units: &[Unit]) -> String {

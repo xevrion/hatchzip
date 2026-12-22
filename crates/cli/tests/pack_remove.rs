@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use tempfile::TempDir;
 
-use common::{Node, assert_ok, extract, hatchzip, manifest, sample, state_dir};
+use common::{Node, assert_ok, extract, hatchzip, manifest, noise, sample, state_dir};
 
 fn s(p: &Path) -> &str {
     p.to_str().unwrap()
@@ -2149,6 +2149,44 @@ fn a_file_with_another_hard_link_is_refused_or_kept() {
         .read_to_end(&mut data)
         .unwrap();
     assert!(data == *bytes);
+}
+
+/// A file that stays in the folder gives nothing back, so the archive needs
+/// its own room for it.
+#[test]
+fn the_space_check_counts_files_kept_for_their_hard_links() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("site");
+    fs::create_dir(&src).unwrap();
+    for i in 0..6u64 {
+        fs::write(src.join(format!("{i}.jpg")), noise(500_000, i + 1)).unwrap();
+    }
+    let archive = tmp.path().join("site.zip");
+    // Room for any one file four times over, and not for all six.
+    let run = |extra: &[&str]| {
+        let mut args = vec!["pack", s(&src), "-o", s(&archive), "--remove-sources"];
+        args.extend(["--yes", "--store", "--keep-free", "0", "--keep-hard-links"]);
+        args.extend(extra);
+        hatchzip(&args, &[("HATCHZIP_FREE", "2000000")])
+    };
+    assert_ok(&run(&["--check"]));
+
+    // One kept file fits next to the largest of the others.
+    let link = |i: u64| {
+        let name = format!("{i}.jpg");
+        fs::hard_link(src.join(&name), tmp.path().join(&name)).unwrap();
+    };
+    link(0);
+    assert_ok(&run(&["--check"]));
+
+    (1..6).for_each(link);
+    let before = manifest(&src);
+    for extra in [&["--check"][..], &[]] {
+        let out = run(extra);
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(manifest(&src), before);
+        assert!(!archive.exists());
+    }
 }
 
 /// A restore leaves a file with another hard link as it is: still the same

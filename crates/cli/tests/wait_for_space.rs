@@ -32,6 +32,10 @@ fn started(tmp: &Path, files: &Files) -> (PathBuf, PathBuf) {
 }
 
 fn resume(archive: &Path, out: &Path, wait: &str, free: &Path) -> Child {
+    start(archive, out, &[wait], &[], free)
+}
+
+fn start(archive: &Path, out: &Path, extra: &[&str], env: &[(&str, &str)], free: &Path) -> Child {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hatchzip"));
     cmd.args([
         "extract",
@@ -41,8 +45,9 @@ fn resume(archive: &Path, out: &Path, wait: &str, free: &Path) -> Child {
         "--keep-free",
         "0",
         "--yes",
-        wait,
     ])
+    .args(extra)
+    .envs(env.iter().copied())
     .env("HATCHZIP_STATE_DIR", state_dir())
     .env("HATCHZIP_FREE_FILE", free)
     .env("HATCHZIP_WAIT_POLL_MS", "100")
@@ -198,6 +203,122 @@ fn ctrl_c_while_waiting_stays_resumable() {
     // A plain run from there stops with no space and changes nothing.
     assert_eq!(plain(&archive, &out, &free).status.code(), Some(3));
     assert!(after_stop == state(&archive, &out), "the state differs");
+
+    fs::write(&free, "1000000000000").unwrap();
+    assert_ok(&plain(&archive, &out, &free));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+const SNAPSHOT: (&str, &str) = ("HATCHZIP_SNAPSHOT_ONLY", "1");
+const HELD: &str = "A snapshot held the archive's data";
+
+/// Space a snapshot held comes back by itself, so a run waits for it without
+/// being asked to.
+#[test]
+fn space_a_snapshot_held_is_waited_for() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let (archive, out) = started(tmp.path(), &files);
+    let free = tmp.path().join("free");
+    fs::write(&free, "1000").unwrap();
+
+    let mut child = start(&archive, &out, &[], &[SNAPSHOT], &free);
+    let (said, err) = until_waiting(&mut child);
+    fs::write(&free, "1000000000000").unwrap();
+    let (done, said) = finish(child, err, said);
+
+    assert_ok(&done);
+    assert!(said.contains(HELD), "{said}");
+    assert!(said.contains("Giving up in 60 s"), "{said}");
+    assert!(said.contains("Resuming"), "{said}");
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// The space does not come back: the run ends as it does without a snapshot,
+/// and resumes.
+#[test]
+fn a_wait_for_a_snapshot_that_runs_out_leaves_what_a_plain_run_leaves() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let (archive, out) = started(tmp.path(), &files);
+    let free = tmp.path().join("free");
+    fs::write(&free, "1000").unwrap();
+
+    let short = ("HATCHZIP_SNAPSHOT_WAIT_MS", "300");
+    let waited = start(&archive, &out, &[], &[SNAPSHOT, short], &free)
+        .wait_with_output()
+        .unwrap();
+    assert!(text(&waited).contains(HELD), "{}", text(&waited));
+    assert!(
+        text(&waited).contains("Gave up waiting"),
+        "{}",
+        text(&waited)
+    );
+    let after_wait = state(&archive, &out);
+
+    let plain_run = plain(&archive, &out, &free);
+    assert!(
+        !text(&plain_run).contains("Waiting for"),
+        "{}",
+        text(&plain_run)
+    );
+    assert_eq!(waited.status.code(), Some(3));
+    assert_eq!(plain_run.status.code(), Some(3));
+    assert!(after_wait == state(&archive, &out), "the state differs");
+
+    fs::write(&free, "1000000000000").unwrap();
+    assert_ok(&plain(&archive, &out, &free));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// The same for a run whose disk fills while it writes, and not only for one
+/// that is short as it resumes.
+#[test]
+fn a_disk_that_fills_with_a_snapshot_is_waited_for() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let archive = zip_of(tmp.path(), "game.zip", &files);
+    let out = tmp.path().join("out");
+    let free = tmp.path().join("free");
+    fs::write(&free, "1000000000000").unwrap();
+
+    let full = ("HATCHZIP_FULL_ABOVE", "0");
+    let short = ("HATCHZIP_SNAPSHOT_WAIT_MS", "300");
+    let waited = start(&archive, &out, &[], &[SNAPSHOT, short, full], &free)
+        .wait_with_output()
+        .unwrap();
+    let said = text(&waited);
+    assert_eq!(waited.status.code(), Some(1), "{said}");
+    assert!(said.contains(HELD), "{said}");
+    assert!(said.contains("Gave up waiting"), "{said}");
+
+    assert_ok(&plain(&archive, &out, &free));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
+/// Ctrl+C ends a wait nobody asked for like any other.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_a_wait_for_a_snapshot() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let (archive, out) = started(tmp.path(), &files);
+    let free = tmp.path().join("free");
+    fs::write(&free, "1000").unwrap();
+
+    let mut child = start(&archive, &out, &[], &[SNAPSHOT], &free);
+    let (said, err) = until_waiting(&mut child);
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let (done, said) = finish(child, err, said);
+    assert_eq!(done.status.code(), Some(130), "{said}");
 
     fs::write(&free, "1000000000000").unwrap();
     assert_ok(&plain(&archive, &out, &free));

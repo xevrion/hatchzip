@@ -1933,10 +1933,6 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
 /// NTFS shares no blocks between files, but a shadow copy keeps what it
 /// covers. ReFS clones blocks, and does not tell for one file short of
 /// walking its map.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
-)]
 pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     let kind = file_system_name_of(file)?;
     Ok(if kind.eq_ignore_ascii_case("NTFS") {

@@ -496,6 +496,15 @@ msgstr "Sebagian besar ruang yang diperlukan berupa satu blok solid, yang baru d
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "Tujuan berada di drive lain sehingga menghapus arsip tidak mengosongkan ruang di sana."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "Salinan arsip atau snapshot berbagi {} datanya sehingga menghapus arsip tidak membebaskan ruang itu."
+
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "Sebuah snapshot menahan {} data arsip. macOS biasanya menghapusnya sendiri saat ruang menipis, jadi ruang yang diperlukan tidak menghitungnya."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "Tanpa salinan atau snapshot yang berbagi data arsip, ruang akan cukup. Hapus salinan atau snapshot itu, atau ekstrak ke drive lain."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "Drive ini tidak dapat membebaskan ruang di dalam berkas sehingga arsip terkompresi tetap utuh sampai ekstraksi selesai."
 

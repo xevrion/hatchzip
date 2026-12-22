@@ -174,6 +174,14 @@ pub fn gb_text(bytes: u64) -> String {
 
 pub fn plan_view(plan: &SpacePlan) -> PlanView {
     let used = plan.needed + plan.keep_free;
+    // Nothing of a kept archive is counted on, so nothing is said about it.
+    let held = |bytes: u64| {
+        if bytes > 0 && !plan.keep_archive {
+            human(bytes).into()
+        } else {
+            SharedString::new()
+        }
+    };
     PlanView {
         ready: true,
         free: human(plan.free).into(),
@@ -217,6 +225,9 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
         note_solid: !plan.fits && plan.solid_block_bound,
         note_other_drive: !plan.reclaims && !plan.keep_archive,
         note_kept_whole: plan.archive_kept_whole,
+        note_shared: held(plan.shared - plan.snapshot),
+        note_snapshot: held(plan.snapshot),
+        note_shared_bound: plan.shared_bound,
         note_file: plan
             .file_bound
             .filter(|_| !plan.fits)
@@ -658,6 +669,9 @@ mod tests {
             archive_kept_whole: false,
             file_bound: None,
             in_place_estimated: false,
+            shared: 0,
+            snapshot: 0,
+            shared_bound: false,
         }
     }
 
@@ -860,5 +874,25 @@ mod tests {
         assert!(v.note_solid);
         assert!(v.note_other_drive);
         assert_eq!(v.meter, 1.0);
+        assert!(v.note_shared.is_empty() && !v.note_shared_bound);
+    }
+
+    #[test]
+    fn a_plan_names_the_data_a_copy_shares() {
+        let mut p = plan(4_000_000_000, 3_000_000_000, 2_000_000_000);
+        p.shared = 1_500_000_000;
+        p.shared_bound = true;
+        let v = plan_view(&p);
+        assert_eq!(v.note_shared, "1.5 GB");
+        assert!(v.note_shared_bound && v.note_snapshot.is_empty());
+        // What only a snapshot holds has a note of its own.
+        p.snapshot = 500_000_000;
+        let v = plan_view(&p);
+        assert_eq!(v.note_shared, "1.0 GB");
+        assert_eq!(v.note_snapshot, "500.0 MB");
+        // A kept archive is not counted on, so there is nothing to say.
+        p.shared_bound = false;
+        let v = plan_view(&kept(p));
+        assert!(v.note_shared.is_empty() && v.note_snapshot.is_empty());
     }
 }

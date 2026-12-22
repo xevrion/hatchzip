@@ -505,6 +505,15 @@ msgstr "Gereken alanın çoğu tek bir katı blok ve bu blok ancak tamamen çık
 msgid "The destination is on another drive, so removing the archive does not free space there."
 msgstr "Hedef başka bir sürücüde, bu yüzden arşivi silmek orada yer açmaz."
 
+msgid "A copy of the archive or a snapshot shares {} of its data, so removing the archive does not free that space."
+msgstr "Arşivin bir kopyası veya bir anlık görüntü verilerinin {} kadarını paylaşıyor, bu yüzden arşivi silmek o alanı açmaz."
+
+msgid "A snapshot holds {} of the archive's data. macOS normally deletes it by itself when space runs short, so the required space does not count it."
+msgstr "Bir anlık görüntü arşivin verilerinin {} kadarını tutuyor. Yer azaldığında macOS onu genellikle kendiliğinden siler, bu yüzden gerekli alana katılmadı."
+
+msgid "Without the copy or the snapshot that shares the archive's data, there would be enough space. Delete it, or extract to another drive."
+msgstr "Arşivin verilerini paylaşan kopya veya anlık görüntü olmasaydı yeterli alan olurdu. Onu silin veya başka bir sürücüye çıkarın."
+
 msgid "This drive cannot release space inside a file, so the compressed archive remains whole until extraction completes."
 msgstr "Bu sürücü bir dosyanın içindeki alanı boşaltamaz, bu yüzden sıkıştırılmış arşiv çıkarma bitene kadar olduğu gibi kalır."
 
