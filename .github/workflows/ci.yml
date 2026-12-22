@@ -221,7 +221,7 @@ jobs:
       # longer leaves the other cores idle; on Linux and macOS that took
       # 2 to 3 minutes off. Each test runs in its own process, so
       # environment variables a test sets stay with it.
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9.151
       # Without the Microsoft package source, as above.
