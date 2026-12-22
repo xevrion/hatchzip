@@ -182,7 +182,7 @@ export component PackScreen inherits VerticalLayout {
     callback open-folder();
     callback back();
 
-    property <string> seven-note: @tr("7z keeps the source files and does not support passwords.");
+    property <string> seven-note: @tr("7z keeps the source files. Removing files from the folder requires ZIP.");
     property <bool> idle: root.pack.phase == PackPhase.idle;
     property <bool> running: root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.restoring;
     property <PlanView> chosen: root.remove ? root.pack.remove-plan : root.pack.keep-plan;
@@ -274,14 +274,14 @@ export component PackScreen inherits VerticalLayout {
                             primary: root.pack.seven;
                             accessible-checkable: true;
                             accessible-checked: root.pack.seven;
-                            enabled: !root.remove && !root.protect;
+                            enabled: !root.remove;
                             accessible-description: self.enabled ? "" : root.seven-note;
                             min-width: root.width >= 820px ? 142px : 96px;
                             min-height: root.width >= 820px ? 46px : 34px;
                             clicked => { root.format(true); }
                         }
                     }
-                    if root.pack.seven || root.remove || root.protect: Text {
+                    if root.pack.seven || root.remove: Text {
                         text: root.seven-note;
                         horizontal-alignment: Theme.text-lead;
                         wrap: word-wrap;
@@ -348,7 +348,7 @@ export component PackScreen inherits VerticalLayout {
                     }
                 }
 
-                if root.idle && !root.pack.seven && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
+                if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: VerticalLayout {
                     spacing: 6px;
                     HorizontalLayout {
                         alignment: Theme.lead;
@@ -389,7 +389,7 @@ export component PackScreen inherits VerticalLayout {
                         }
                         Text {
                             horizontal-alignment: Theme.text-lead;
-                            text: @tr("Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened.");
+                            text: root.pack.seven ? @tr("Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened.") : @tr("Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened.");
                             color: Theme.muted;
                             font-size: Theme.small-size;
                             wrap: word-wrap;

@@ -1021,6 +1021,9 @@ msgstr "Şifreler eşleşmiyor."
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "Her dosya AES-256 ile şifrelenir; 7-Zip ve WinZip bunları açabilir. Dosya ve klasör adları okunabilir kalır. Şifre hiçbir yere kaydedilmez ve şifre olmadan dosyalar açılamaz."
 
+msgid "Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Her dosya ve ad listesi AES-256 ile şifrelenir; 7-Zip bunları açabilir. Şifre hiçbir yere kaydedilmez ve şifre olmadan dosyalar açılamaz."
+
 msgid "Remember this password"
 msgstr "Bu şifreyi hatırla"
 
@@ -1146,8 +1149,8 @@ msgstr "Güncellemeleri otomatik olarak kontrol et"
 msgid "Archive format"
 msgstr "Arşiv biçimi"
 
-msgid "7z keeps the source files and does not support passwords."
-msgstr "7z kaynak dosyaları korur ve parola desteği sunmaz."
+msgid "7z keeps the source files. Removing files from the folder requires ZIP."
+msgstr "7z kaynak dosyaları korur. Klasörden dosya kaldırmak için ZIP gerekir."
 
 msgid "ZIP"
 msgstr "ZIP"
