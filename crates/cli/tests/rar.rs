@@ -4,8 +4,9 @@
 //! Two kinds of archives: sets made by the real RAR (`tests/fixtures/rar/`),
 //! and archives of stored files written here, for layouts a fixture can't
 //! cover cheaply (big files, hostile names, many volumes). The fixtures hold
-//! `sample()`, `small()` or `solid()`; they are rebuilt from the trees the ignored test
-//! `write_sample_trees` writes (`HATCHZIP_RAR_SAMPLE_DIR=<empty folder>
+//! `sample()`, `small()`, `solid()` or `repeats()`; they are rebuilt from the
+//! trees the ignored test `write_sample_trees` writes
+//! (`HATCHZIP_RAR_SAMPLE_DIR=<empty folder>
 //! cargo test -p hatchzip --features rar --test rar -- --ignored`), with RAR
 //! 6.24 for Linux, from inside `<folder>/sample` or `<folder>/small`:
 //!
@@ -32,6 +33,11 @@
 //!
 //! RAR numbers those volumes `part001`; they are renamed to `part1`, which
 //! it does not store.
+//!
+//! `rar5-solid-repeats` holds `repeats()`, made the same way from inside
+//! `<folder>/repeats`:
+//!
+//!   rar a -r -idq -s -m3 -md256k <fixtures>/rar5-solid-repeats/set.rar game
 //!
 //! `rar5-hp-extras` is the small tree archived with RAR 7.23 for Android:
 //! RAR 5, normal compression, password `hi123` with encrypted file names
@@ -141,11 +147,40 @@ fn solid() -> Files {
     files
 }
 
+/// The tree of `rar5-solid-repeats`: records cut into files between two of
+/// them, so that RAR could start a file with the distance and the length of a
+/// match in the file before. In `length` that would be the last match. In
+/// `turns` four fields come back after 5, 7, 8 and 9 records, so four
+/// distances take turns. RAR 7.00 gives them again in every file instead.
+fn repeats() -> Files {
+    let mut files = Files::new();
+    for (name, periods) in [("length", &[1][..]), ("turns", &[5, 7, 8, 9])] {
+        for file in 0..5 {
+            let mut data = Vec::new();
+            for record in file * 40..(file + 1) * 40 {
+                for (field, period) in (1..).zip(periods) {
+                    data.extend(noise(24, field * 100 + record % period));
+                    // Different every time, so the match ends here.
+                    data.extend(noise(3, field * 1_000 + record));
+                }
+            }
+            // One folder: RAR sorts by name before folder.
+            files.insert(format!("game/{name}{file}.dat"), data);
+        }
+    }
+    files
+}
+
 #[test]
 #[ignore = "regenerates the fixtures' source trees"]
 fn write_sample_trees() {
     let dir = PathBuf::from(std::env::var("HATCHZIP_RAR_SAMPLE_DIR").unwrap());
-    for (tree, files) in [("sample", sample()), ("small", small()), ("solid", solid())] {
+    for (tree, files) in [
+        ("sample", sample()),
+        ("small", small()),
+        ("solid", solid()),
+        ("repeats", repeats()),
+    ] {
         for (name, data) in files {
             let path = dir.join(tree).join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2669,6 +2704,7 @@ fn solid_archives_are_refused_in_place_and_extract_when_kept() {
         ("rar4-solid", small()),
         ("rar5-solid-one", solid()),
         ("rar5-solid-set", solid()),
+        ("rar5-solid-repeats", repeats()),
     ] {
         let tmp = TempDir::new().unwrap();
         let archive = copy_set(set, tmp.path());

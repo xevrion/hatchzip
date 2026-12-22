@@ -160,6 +160,9 @@ const FUZZ_OUTPUT: u64 = 256 * 1024;
 /// A window is 256 KiB at least, more than an input may hold, so the bytes
 /// of it the input leaves out repeat those it has.
 ///
+/// Data in which a later block has no Huffman tables is passed over
+/// ([`later_block_without_tables`]).
+///
 /// Not an API: a broken invariant panics so the fuzzer sees it. The answer
 /// is whether the input got as far as comparing two decoders.
 #[doc(hidden)]
@@ -173,6 +176,9 @@ pub fn fuzz_restore(path: &Path, data: &[u8]) -> bool {
     else {
         return false;
     };
+    if later_block_without_tables(packed) {
+        return false;
+    }
     let snapshot = whole_window(snapshot);
     let (archive, second) = solid_pair(packed, 0);
     std::fs::write(path, archive).expect("writing the fuzz archive");
@@ -211,6 +217,37 @@ pub fn fuzz_restore(path: &Path, data: &[u8]) -> bool {
         "a restored decoder decoded something else"
     );
     true
+}
+
+/// Whether a block of `packed` after the first has no Huffman tables of its
+/// own. UnRAR's threads decode such a block with the tables their slot last
+/// held, from another file perhaps, and not with the ones of the block
+/// before. A snapshot does not hold the slots, so two decoders may differ
+/// there. In none of the archives RAR made for the tests does it leave the
+/// tables out of a block other than a file's first, and that one gets the
+/// decoder's own (`docs/design/solid-rar.md`, section 1).
+fn later_block_without_tables(packed: &[u8]) -> bool {
+    // UnRAR reads zeros past the end of the data.
+    let byte = |at: usize| packed.get(at).copied().unwrap_or(0);
+    let mut at = 0;
+    while at < packed.len() {
+        let flags = byte(at);
+        let sizes = usize::from(flags >> 3 & 3) + 1;
+        let size = (0..sizes).map(|i| byte(at + 2 + i));
+        let check = size.clone().fold(0x5a ^ flags, |c, b| c ^ b);
+        if sizes == 4 || check != byte(at + 1) {
+            return false; // UnRAR stops here.
+        }
+        if at > 0 && flags & 0x80 == 0 {
+            return true;
+        }
+        if flags & 0x40 != 0 {
+            return false; // The file's last block.
+        }
+        let size = size.rev().fold(0, |n, b| n << 8 | usize::from(b));
+        at += 2 + sizes + size;
+    }
+    false
 }
 
 /// `snapshot` with its window made as long as its header says, up to
@@ -291,6 +328,10 @@ mod tests {
 
     /// Where the window's size is in a snapshot.
     const WINDOW_AT: usize = 8;
+    /// Where the four last distances are, 8 bytes each.
+    const DISTANCES_AT: usize = 32;
+    /// Where the last match length is, right behind them.
+    const LENGTH_AT: usize = 64;
 
     /// What a freed range reads as.
     type Fill = fn(&mut [u8]);
@@ -435,6 +476,7 @@ mod tests {
             ("rar5-solid-set", None),
             ("rar5-solid-pw", PASSWORD),
             ("rar5-solid-hp", PASSWORD),
+            ("rar5-solid-repeats", None),
         ] {
             let set = Set::read(name, password);
             let fills: [(&str, Fill); 3] = [
@@ -513,6 +555,52 @@ mod tests {
         assert!(volumes.len() >= 3);
     }
 
+    /// Comparing snapshots cannot show that the distances and the length were
+    /// saved right, since `RARSaveState` wrote both, and no file RAR made
+    /// for the tests uses those of the file before it, not even in
+    /// `rar5-solid-repeats`, which was made for that. But its tables have the
+    /// codes for them, so random bits use them: they are decoded once by the
+    /// decoder that went on and once by a restored one, and with any one of
+    /// the five changed some come out different.
+    #[test]
+    fn the_saved_distances_and_length_are_those_the_decoder_had() {
+        let set = Set::read("rar5-solid-repeats", None);
+        // Behind the files that repeat one match, and those that repeat four.
+        let starts = ["game/length4.dat", "game/turns4.dat"].map(|name| {
+            let i = set.files.iter().position(|f| f.name == name).unwrap();
+            &set.snapshots[i + 1]
+        });
+        let tmp = TempDir::new().unwrap();
+        let mut needed = [0; 5];
+        for (seed, start) in (1..=100).zip(starts.iter().cycle()) {
+            let (archive, second) = solid_pair(&random_block(seed), 0);
+            fs::write(tmp.path().join("set.rar"), archive).unwrap();
+            let (between, went_on) = {
+                let mut s = whole(tmp.path());
+                assert_eq!(s.read_header(), native::ERAR_SUCCESS);
+                load(&mut s, start).unwrap();
+                assert_eq!(s.decode_all().1, native::ERAR_SUCCESS, "seed {seed}");
+                let between = saved(&mut s);
+                assert_eq!(s.read_header(), native::ERAR_SUCCESS);
+                (between, s.decode_all())
+            };
+            let restored = |b: &[u8]| {
+                let mut s = whole(tmp.path());
+                s.seek_header(second).unwrap();
+                assert_eq!(s.read_header(), native::ERAR_SUCCESS);
+                load(&mut s, b).unwrap();
+                s.decode_all()
+            };
+            assert!(restored(&between) == went_on, "seed {seed}");
+            for (i, needed) in needed.iter_mut().enumerate() {
+                let mut wrong = between.clone();
+                wrong[DISTANCES_AT + 8 * i] ^= 2;
+                *needed += usize::from(restored(&wrong) != went_on);
+            }
+        }
+        assert!(needed.iter().all(|&n| n >= 3), "{needed:?}");
+    }
+
     /// Everything the loader checks, each broken on its own.
     #[test]
     fn a_damaged_snapshot_is_refused() {
@@ -574,6 +662,8 @@ mod tests {
                 "the longest match length",
                 with(&full, 64, &u32::MAX.to_le_bytes()),
             ),
+            ("a first distance of 0", with(&full, DISTANCES_AT, &n(0))),
+            ("a last distance of 0", with(&full, LENGTH_AT - 8, &n(0))),
             ("tables neither there nor not", with(&full, 68, &[2])),
             ("lengths without tables", with(&full, 68, &[0])),
             ("a literal's code of 16 bits", with(&full, 69, &[16])),
@@ -652,7 +742,11 @@ mod tests {
         // Nothing decodes to anything sensible here, and need not: the
         // decoder has run as RAR 7's, which is what is refused.
         let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("set.rar"), solid_pair(&random_block(), 1).0).unwrap();
+        fs::write(
+            tmp.path().join("set.rar"),
+            solid_pair(&random_block(7), 1).0,
+        )
+        .unwrap();
         let mut s = whole(tmp.path());
         assert_eq!(s.read_header(), native::ERAR_SUCCESS);
         assert_eq!({ s.header.unp_ver }, 70);
@@ -663,8 +757,8 @@ mod tests {
 
     /// One last block of random bits with no tables of its own, so it is
     /// decoded with those the decoder has.
-    fn random_block() -> Vec<u8> {
-        let mut x = 7u32;
+    fn random_block(seed: u32) -> Vec<u8> {
+        let mut x = seed;
         let bits: Vec<u8> = (0..3000)
             .map(|_| {
                 x ^= x << 13;
@@ -698,7 +792,7 @@ mod tests {
             ("sound", seed("game/sound.wav", None)),
             ("partial", seed("game/world/03.dat", None)),
             ("wrapped", seed("game/world/13.dat", None)),
-            ("random", seed("game/world/13.dat", Some(random_block()))),
+            ("random", seed("game/world/13.dat", Some(random_block(7)))),
         ]
     }
 
@@ -712,6 +806,35 @@ mod tests {
             let compared = fuzz_restore(&tmp.path().join("a.rar"), &input);
             assert!(compared, "{name} was refused");
         }
+    }
+
+    /// The fuzz target passes over a later block without tables, and over
+    /// nothing else.
+    #[test]
+    fn a_later_block_without_tables_is_found() {
+        let last = random_block(7);
+        // The same block with another one after it. A flag counts in the
+        // checksum too.
+        let flags = |on: u8| {
+            let mut b = last.clone();
+            b[0] ^= on;
+            b[1] ^= on;
+            b
+        };
+        let (first, tables) = (flags(0x40), flags(0x80));
+        assert!(!later_block_without_tables(&last));
+        assert!(!later_block_without_tables(&[&last[..], &last].concat()));
+        assert!(!later_block_without_tables(&[&first[..], &tables].concat()));
+        assert!(!later_block_without_tables(&[&first[..], &[0; 9]].concat()));
+        let two = [&first[..], &last].concat();
+        assert!(later_block_without_tables(&two));
+        let three = [&first[..], &flags(0xc0), &last].concat();
+        assert!(later_block_without_tables(&three));
+
+        let snapshot = Set::read("rar5-solid-one", None).snapshots.pop().unwrap();
+        let input = [&(snapshot.len() as u32).to_le_bytes(), &snapshot[..], &two].concat();
+        let tmp = TempDir::new().unwrap();
+        assert!(!fuzz_restore(&tmp.path().join("a.rar"), &input));
     }
 
     #[test]
