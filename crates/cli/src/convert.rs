@@ -365,6 +365,12 @@ fn go_on(
     args: &Args,
     mut zip_password: Option<String>,
 ) -> Result<u8> {
+    if journal.restoring(places) {
+        bail!(
+            "a --restore of this conversion was started and did not complete. Run the command \
+             with --restore again to complete it. Nothing was modified"
+        );
+    }
     match journal.zip(places) {
         Zip::Part => return Err(only_part(places)),
         Zip::Gone => bail!(
@@ -376,12 +382,12 @@ fn go_on(
         // With nothing packed yet, any password will do; asked for now, as
         // on the first run, and not once the extraction is over.
         Zip::None
-            if journal.encrypt
-                && zip_password.is_none()
-                && args.encrypt_password_file.is_none()
-                && !fs_exists(&pack_journal(places)) =>
+            if journal.encrypt && zip_password.is_none() && !fs_exists(&pack_journal(places)) =>
         {
-            eprintln!("The ZIP's password was not stored, so it has to be given again.");
+            eprintln!(
+                "The ZIP's password was not stored. No file is encrypted yet, so every file gets \
+                 the password given now."
+            );
             zip_password = Some(new_zip_password(args)?);
         }
         Zip::None | Zip::Whole => {}
@@ -425,7 +431,8 @@ fn go_on(
         journal.set_packing(places)?;
     }
     let mut code = 0;
-    if journal.zip(places) == Zip::None {
+    let packing = journal.zip(places) == Zip::None;
+    if packing {
         if !fs_exists(&pack_journal(places)) {
             // A pack that starts afresh removes every file in the folder it
             // is given, so it is given only this conversion's own.
@@ -472,15 +479,21 @@ fn go_on(
                 return Ok(if code == 0 { EXIT_FAILURE } else { code });
             }
         }
+    } else {
+        journal.remove_emptied(places);
     }
     if let Some(warning) = journal.finish(places)? {
         eprintln!("warning: {warning}");
     }
     if fs_exists(&places.work) {
-        say!(
-            "{} still holds what is listed above; it was not removed.",
-            shown_path(&places.work)
-        );
+        // Only a pack in this run listed what it left.
+        let what = if packing {
+            "still holds what is listed above; it was not removed."
+        } else {
+            "was not removed, since it is not empty. The ZIP holds every file of the archive; \
+             look at what is left before you delete it."
+        };
+        say!("{} {what}", shown_path(&places.work));
         if code == 0 {
             code = EXIT_FAILURE;
         }
@@ -533,7 +546,10 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
                         args.secret.clone(),
                         &extract_options(places, &journal, args),
                     )? {
-                        Ended::Extracted { .. } => 0,
+                        Ended::Extracted { .. } => {
+                            damaged = journal.went_past_damage(places);
+                            0
+                        }
                         Ended::Stopped { code, .. } | Ended::Full { code, .. } => code,
                     }
                 };
@@ -555,7 +571,11 @@ fn restore(places: &Places, journal: Option<Journal>, args: &Args) -> Result<u8>
             // The pack may have made the work folder again, and noted it.
             journal = Journal::load(places)?.context("another run ended this conversion")?;
         }
-        Phase::Packing if working => journal.check_work(places)?,
+        Phase::Packing if working => {
+            journal.check_work(places)?;
+            // Those that are in a ZIP of part of the files are not missing.
+            damaged = journal.zip(places) == Zip::None && journal.went_past_damage(places);
+        }
         Phase::Packing if journal.zip(places) == Zip::Whole => bail!(
             "the conversion is complete: {} holds every file. Run the command without --restore \
              to finish it. Nothing was modified",

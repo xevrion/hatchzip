@@ -212,12 +212,21 @@ impl Plan {
         self.encrypted && !self.resume.as_ref().is_some_and(|j| j.done)
     }
 
+    /// [`run`] encrypts the first file with whatever password it is given:
+    /// a new pack, or one stopped before it committed an encrypted file, so
+    /// nothing can tell a mistyped password from the one it began with. A
+    /// front end asks for it as for a new pack.
+    pub fn password_is_new(&self) -> bool {
+        self.needs_password() && !self.resume.as_ref().is_some_and(any_encrypted)
+    }
+
     /// Checks `password` is the one an interrupted pack began with, by
     /// decrypting the smallest file it already committed and checking that
     /// entry's authentication code. Reads the archive and changes nothing.
-    /// A pack with nothing encrypted committed yet takes any password: what
-    /// a crashed batch wrote past the committed length is cut off, and
-    /// nothing was encrypted with the old one that stays.
+    /// A pack with nothing encrypted committed yet takes any password (see
+    /// [`Plan::password_is_new`]): what a crashed batch wrote past the
+    /// committed length is cut off, and nothing was encrypted with the old
+    /// one that stays.
     pub fn check_password(&self, password: &Password) -> Result<()> {
         self.pin_password(password).map(drop)
     }
@@ -244,6 +253,10 @@ impl Plan {
         };
         check_password_in(file, &journal.entries, password)
     }
+}
+
+fn any_encrypted(journal: &Journal) -> bool {
+    journal.entries.iter().any(|e| e.encrypted)
 }
 
 /// [`Plan::check_password`] against the archive at `path`, whose entries up
@@ -482,6 +495,14 @@ fn in_real_folder(path: &Path) -> Option<PathBuf> {
     )
 }
 
+fn being_restored(archive: &Path) -> anyhow::Error {
+    anyhow!(
+        "a restore of this pack was started, which puts the files back. Run `hatchzip pack \
+         --restore {}` again to complete it. Nothing was modified",
+        platform::shown_path(archive)
+    )
+}
+
 /// The plan for a pack whose folder is gone because the pack removed it: a
 /// run killed after its last folder went has only its journal and record
 /// left to remove.
@@ -493,7 +514,13 @@ fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Pla
     let Some(journal) = open_journal(&places)? else {
         return Ok(None);
     };
-    if !journal.done || journal.restoring || !fsutil::same_path(&journal.source, &source) {
+    if !fsutil::same_path(&journal.source, &source) {
+        return Ok(None);
+    }
+    if journal.restoring {
+        return Err(being_restored(&archive));
+    }
+    if !journal.done {
         return Ok(None);
     }
     Ok(Some(Plan {
@@ -575,11 +602,7 @@ pub fn plan(source: &Path, archive: &Path, opts: &Options) -> Result<Plan> {
                 );
             }
             if journal.restoring {
-                bail!(
-                    "a restore of this pack was started, which puts the files back. Run \
-                     `hatchzip pack --restore {}` again to complete it. Nothing was modified",
-                    platform::shown_path(&archive)
-                );
+                return Err(being_restored(&archive));
             }
             // Asked to encrypt a pack that began in the clear: going on would
             // finish it unencrypted, files the person meant to protect.
@@ -2601,7 +2624,8 @@ pub fn packs_from(archive: &Path, source: &Path) -> bool {
 }
 
 /// Refuses a restore of a pack that encrypts without its password, or with
-/// one that does not decrypt what it packed. Changes nothing.
+/// one that does not decrypt what it packed. One that encrypted nothing yet
+/// needs none. Changes nothing.
 /// Returns the password in the form the archive was encrypted with, which
 /// the restore keeps to.
 fn restore_password(
@@ -2609,7 +2633,7 @@ fn restore_password(
     journal: &Journal,
     password: Option<&Password>,
 ) -> Result<Option<Password>> {
-    if !journal.encrypted || journal.extracted {
+    if !any_encrypted(journal) || journal.extracted {
         return Ok(password.cloned());
     }
     let Some(password) = password else {
@@ -2641,13 +2665,13 @@ pub fn check_restore_password(archive: &Path, password: &Password) -> Result<()>
     restore_password(&places, &journal, Some(password)).map(drop)
 }
 
-/// Whether the pack into `archive` encrypts its files, so that going on
-/// with it or putting its files back with [`restore`] needs the password.
+/// Whether the pack into `archive` holds encrypted files, so that putting
+/// them back with [`restore`] needs the password.
 pub fn protected(archive: &Path) -> bool {
     named(archive)
         .ok()
         .and_then(|places| Journal::load(&places.journal).ok())
-        .is_some_and(|j| j.encrypted && !j.extracted)
+        .is_some_and(|j| any_encrypted(&j) && !j.extracted)
 }
 
 /// Whether a restore of the pack into `archive` was started and has not
@@ -2692,11 +2716,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
         );
     };
     if journal.restoring {
-        bail!(
-            "a restore of this pack was started, which puts the files back. Run `hatchzip pack \
-             --restore {}` again to complete it. Nothing was modified",
-            platform::shown_path(&places.archive)
-        );
+        return Err(being_restored(&places.archive));
     }
     places.source = match into {
         Some(into) => in_real_folder(into)

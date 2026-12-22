@@ -1097,19 +1097,59 @@ fn a_pack_finished_partway_is_not_the_result() {
 }
 
 /// `pack --finish` once every file is in: the pack itself says the ZIP is
-/// whole, so the conversion ends with it.
+/// whole, so the conversion ends with it, and the empty folders it left go.
+/// What someone put there stays, and the run says so.
 #[test]
 fn a_pack_finished_whole_is_the_result() {
     let files = sample_files();
+    for theirs in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tar_of(tmp.path(), "game.tar", &files);
+        let zip = tmp.path().join("game.zip");
+        crash_at(&archive, "pack-after-done", "0");
+        assert_ok(&hatchzip(&["pack", "--finish", s(&zip)], &[]));
+        let folder = work(&zip).join("game/data");
+        assert!(folder.is_dir(), "no empty folder was left");
+        if theirs {
+            fs::write(folder.join("letter.txt"), b"mine").unwrap();
+            fs::create_dir(work(&zip).join("their folder")).unwrap();
+        }
+        let run = convert(&archive, &[], &[]);
+        assert!(text(&run).contains("Converted"), "{}", text(&run));
+        assert!(!text(&run).contains("listed above"), "{}", text(&run));
+        if theirs {
+            assert_eq!(status(&run), Some(1), "{}", text(&run));
+            assert_eq!(fs::read(folder.join("letter.txt")).unwrap(), b"mine");
+            assert!(work(&zip).join("their folder").is_dir());
+            assert!(!journal(&zip).exists());
+            assert_zip(&zip, &files, None);
+        } else {
+            assert_ok(&run);
+            assert_converted(&archive, &zip, &files);
+        }
+    }
+}
+
+/// On a disk that keeps case apart, README in the ZIP is not readme.
+#[test]
+fn a_name_in_another_case_is_another_file() {
     let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("case"), b"").unwrap();
+    if tmp.path().join("CASE").exists() {
+        return; // One file here; CI runs this on Linux.
+    }
+    let files: Files = [("d/README", "one"), ("d/readme", "two")]
+        .map(|(n, d)| (n.to_string(), d.into()))
+        .into();
     let archive = tar_of(tmp.path(), "game.tar", &files);
     let zip = tmp.path().join("game.zip");
-    crash_at(&archive, "pack-after-done", "0");
+    crash_at(&archive, "pack-after-remove", "0");
     assert_ok(&hatchzip(&["pack", "--finish", s(&zip)], &[]));
-    let run = convert(&archive, &[], &[]);
-    assert!(text(&run).contains("Converted"), "{}", text(&run));
-    assert!(!journal(&zip).exists());
-    assert_zip(&zip, &files, None);
+    // As many files as the archive had, one of them another.
+    fs::write(work(&zip).join("d/other"), b"three").unwrap();
+    assert_not_converted(&convert(&archive, &[], &[]), &zip, "one of two");
+    assert_ok(&convert(&archive, &["--restore"], &[]));
+    assert_between(&tmp.path().join("game"), &zip, &files);
 }
 
 /// A file the pack cannot read stops the conversion with the ZIP still
@@ -1251,6 +1291,81 @@ fn the_zips_password_is_never_the_archives() {
         assert!(!archive.exists());
         assert_zip(&zip, &files, Some(PW_OUT));
     }
+}
+
+/// Until the pack has committed an encrypted file, no password can be told
+/// from a mistyped one, so it is asked for twice; one from a file is taken
+/// and said to be the ZIP's now. After that only the first one goes on.
+#[test]
+fn a_typo_before_the_first_commit_does_not_encrypt_the_zip() {
+    let files = sample_files();
+    let ask = ("HATCHZIP_ASK_ANYWAY", "1");
+    // The temp folder's random name, so no password is in the source.
+    let another = |tmp: &TempDir| {
+        let name = tmp.path().file_name().unwrap();
+        name.to_string_lossy().into_owned()
+    };
+    let begin = |tmp: &TempDir, point: &str, after: &str| {
+        let archive = tar_of(tmp.path(), "game.tar", &files);
+        let pw = password_file(tmp.path(), "pw", PW_OUT);
+        let crashed = convert(
+            &archive,
+            &["--encrypt-password-file", s(&pw)],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ],
+        );
+        assert!(aborted(&crashed), "{point}: {}", text(&crashed));
+        (archive, tmp.path().join("game.zip"))
+    };
+    for point in ["pack-after-start", "pack-after-entry", "pack-after-verify"] {
+        let tmp = TempDir::new().unwrap();
+        let (archive, zip) = begin(&tmp, point, "0");
+        let before = manifest(&work(&zip));
+        let args = ["convert", s(&archive), "--keep-free", "0", "--yes"];
+        for typed in ["typo-pass\n".to_string(), format!("typo-pass\n{PW_OUT}\n")] {
+            let run = hatchzip_input(&args, &[ask], &typed);
+            assert_not_converted(&run, &zip, point);
+            assert!(!text(&run).contains("it began with"), "{}", text(&run));
+            assert_eq!(manifest(&work(&zip)), before, "{point}: {typed:?}");
+        }
+        let run = hatchzip_input(&args, &[ask], &format!("{PW_OUT}\n{PW_OUT}\n"));
+        assert_ok(&run);
+        assert!(!archive.exists() && !work(&zip).exists());
+        assert_zip(&zip, &files, Some(PW_OUT));
+
+        // Another password in the file is used, and the output says so.
+        let tmp = TempDir::new().unwrap();
+        let (archive, zip) = begin(&tmp, point, "0");
+        let new = another(&tmp);
+        let other = password_file(tmp.path(), "other", &new);
+        let run = convert(&archive, &["--encrypt-password-file", s(&other)], &[]);
+        assert_ok(&run);
+        assert!(
+            text(&run).contains("every file gets the password given now"),
+            "{point}: {}",
+            text(&run)
+        );
+        assert_zip(&zip, &files, Some(&new));
+
+        // Nothing is encrypted, so --restore needs no password.
+        let tmp = TempDir::new().unwrap();
+        let (archive, zip) = begin(&tmp, point, "0");
+        assert_ok(&convert(&archive, &["--restore"], &[]));
+        assert_tree(&tmp.path().join("game"), &files);
+        assert!(!journal(&zip).exists());
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let (archive, zip) = begin(&tmp, "pack-after-remove", "2");
+    let before = manifest(&work(&zip));
+    let other = password_file(tmp.path(), "other", &another(&tmp));
+    let run = convert(&archive, &["--encrypt-password-file", s(&other)], &[]);
+    assert_not_converted(&run, &zip, "another password");
+    assert_eq!(status(&run), Some(5), "{}", text(&run));
+    assert_eq!(manifest(&work(&zip)), before);
 }
 
 /// `--restore` of an encrypted pack takes the ZIP's password from a file,
@@ -1642,11 +1757,14 @@ fn a_work_folder_pack_restore_made_again_is_still_ours() {
         }
     }
 
-    // The same between the two steps of `convert --restore`.
+    // The same between the two steps of `convert --restore`. Without the
+    // flag, the command says that only the restore goes on.
     for point in [
+        "pack-restore-marked",
         "pack-restore-begun",
         "pack-restore-extracted",
         "pack-restore-forgotten",
+        "convert-after-give-back",
     ] {
         let tmp = TempDir::new().unwrap();
         let archive = tar_of(tmp.path(), "game.tar", &files);
@@ -1654,6 +1772,16 @@ fn a_work_folder_pack_restore_made_again_is_still_ours() {
         crash_with_the_work_folder_gone(&archive, &zip);
         let killed = convert(&archive, &["--restore"], &[("HATCHZIP_CRASH_AT", point)]);
         assert!(aborted(&killed), "{point}: {}", text(&killed));
+        // With its files back in the work folder, a conversion can go on.
+        if point != "pack-restore-forgotten" {
+            let run = convert(&archive, &[], &[]);
+            assert_not_converted(&run, &zip, point);
+            assert!(
+                text(&run).contains("with --restore again"),
+                "{point}: {}",
+                text(&run)
+            );
+        }
         let run = convert(&archive, &["--restore"], &[]);
         assert!(run.status.success(), "{point}: {}", text(&run));
         assert_tree(&tmp.path().join("game"), &files);
@@ -1783,6 +1911,41 @@ fn a_damaged_entry_has_a_way_on() {
     assert_holds(&folder, &rest);
     assert!(folder.join(format!("{bad}.damaged")).exists());
     assert!(!journal(&zip).exists());
+
+    // Nor someone who only began to, and went on with convert. One entry a
+    // commit, so the damaged one is the first the second run commits.
+    let tmp = make();
+    let archive = damaged_archive(tmp.path(), &files, bad);
+    let zip = tmp.path().join("new.zip");
+    let to = ["-o", s(&zip)];
+    let one = ("HATCHZIP_BATCH_ENTRIES", "1");
+    assert_not_converted(&convert(&archive, &to, &[one]), &zip, "damage");
+    let begun = hatchzip(
+        &[
+            "extract",
+            s(&archive),
+            "-o",
+            s(&work(&zip)),
+            "--keep-free",
+            "0",
+            "--yes",
+            "--skip-damaged",
+        ],
+        &[one, ("HATCHZIP_CRASH_AT", "after-journal")],
+    );
+    assert!(aborted(&begun), "{}", text(&begun));
+    assert!(work(&zip).join(format!("{bad}.damaged")).exists());
+    let run = convert(&archive, &to, &[]);
+    assert_not_converted(&run, &zip, "past damage partway");
+    assert!(!archive.exists(), "the extraction did not complete");
+    let run = convert(&archive, &[&to[..], &["--restore"]].concat(), &[]);
+    assert_ok(&run);
+    assert!(
+        text(&run).contains("Not among them") && text(&run).contains(&named),
+        "the missing entry is named: {}",
+        text(&run)
+    );
+    assert_holds(&tmp.path().join("game.old"), &rest);
 }
 
 /// After `--restore` the files carry the archive's download mark, as the

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::WrongPassword;
 use hatchzip_core::human;
 use hatchzip_core::pack::remove::{self, FolderId};
@@ -319,6 +319,15 @@ pub fn run(
                 false,
             )?)));
         }
+        // The prompt asks once and saved passwords answer it unasked, so it
+        // cannot choose a password that nothing checks.
+        if plan.resuming() && plan.password_is_new() {
+            bail!(
+                "this pack was stopped before it encrypted any file, so nothing can check its \
+                 password, and a mistyped one would lock every file. Put the files back, then \
+                 pack the folder again and type the password there. Nothing was modified"
+            );
+        }
         // Going on asks for the password it began with, checked against
         // what is packed; a new pack has the one typed on screen.
         let password = if plan.resuming() && plan.needs_password() {
@@ -472,5 +481,46 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let real = std::fs::canonicalize(dir.path()).unwrap();
         assert_eq!(default_archive(&folder), real.join("Photos.zip"));
+    }
+
+    /// Continue never takes a password nothing can check: a mistyped one, or
+    /// a saved one tried unasked, would encrypt every file. The way on the
+    /// message names needs none.
+    #[test]
+    fn a_pack_stopped_before_its_first_file_is_not_continued() {
+        crate::drag::tests::state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Photos");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.jpg"), b"a picture").unwrap();
+        let folder = std::fs::canonicalize(&folder).unwrap();
+        let archive = default_archive(&folder);
+        let shown = FolderId::of(&folder).unwrap();
+        // Random, so no password is in the source.
+        let password = dir.path().to_string_lossy().into_owned();
+        let stopped = Counters::default();
+        stopped.stop.store(true, Ordering::Relaxed);
+        let ran = run(
+            &folder,
+            shown,
+            &archive,
+            How::Remove,
+            0,
+            Some(password),
+            &stopped,
+        );
+        assert!(matches!(ran, Ok(Ran::Paused)));
+
+        let go = Counters::default();
+        let Err(e) = run(&folder, shown, &archive, How::Continue, 0, None, &go) else {
+            panic!("the pack went on");
+        };
+        assert!(e.to_string().contains("Put the files back"), "{e:#}");
+        assert_eq!(std::fs::read(folder.join("a.jpg")).unwrap(), b"a picture");
+
+        let back = put_back(&archive, &folder, shown, 0, &go);
+        assert!(matches!(back, Ok(Ran::Restored { both: 0 })));
+        assert_eq!(std::fs::read(folder.join("a.jpg")).unwrap(), b"a picture");
+        assert!(!archive.exists() && !resumable(&archive));
     }
 }

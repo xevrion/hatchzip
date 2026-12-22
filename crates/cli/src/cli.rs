@@ -681,7 +681,8 @@ pub enum Command {
             file before the file is removed. The password is never stored: the journal only \
             says the pack encrypts, so resuming the pack or putting the files back with \
             --restore asks for it again, and a password that does not decrypt a file already \
-            packed is refused before anything is changed.\n\n\
+            packed is refused before anything is changed. Until a file is packed any password \
+            is taken for the whole ZIP, so a resume asks for it twice.\n\n\
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {

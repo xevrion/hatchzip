@@ -11,12 +11,12 @@
 //! record. Its own record is still needed before a run starts the pack,
 //! since a fresh pack removes every file in the work folder.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::archive::Kind;
@@ -500,6 +500,9 @@ impl Journal {
         let gone = self.missing(places, false).count();
         if gone > 0 {
             let first = self.missing(places, false).next().unwrap_or(Path::new(""));
+            if self.went_past_damage(places) {
+                return Err(past_damage(first, places));
+            }
             bail!(
                 "{} is no longer in {}{}, so a ZIP of that folder would not be the archive. Put \
                  the files back and run the same command again, or run it with --restore to get \
@@ -580,23 +583,55 @@ impl Journal {
         let Some(first) = self.missing(places, true).next() else {
             return Ok(());
         };
-        let (first, work) = (
+        if self.went_past_damage(places) {
+            return Err(past_damage(first, places));
+        }
+        bail!(
+            "{} and its extraction journal are gone, but {} is not in {} as the archive listed \
+             it, so the extraction did not complete. If the archive was moved, put it back and \
+             run the same command again. Nothing was modified",
+            platform::shown_path(&self.archive),
             platform::shown_path(first),
             platform::shown_path(&places.work),
         );
-        if self.went_past_damage(places) {
-            bail!(
-                "{first} is not in {work}: the extraction went past damaged entries, and convert \
-                 makes no ZIP that lacks some of the archive. Run the command with --restore to \
-                 get the other files in a folder. Nothing was modified"
-            );
+    }
+
+    /// A `--restore` got as far as putting the pack's files back, or giving
+    /// the work folder away, so only it can go on.
+    pub fn restoring(&self, places: &Places) -> bool {
+        (self.phase == Phase::Packing && remove::restoring(&places.out))
+            || (!exists(&places.work) && self.given_back.as_ref().is_some_and(|to| exists(to)))
+    }
+
+    /// Removes the archive's folders from the work folder, and the work
+    /// folder, where nothing is left in them: `pack --finish` packs the
+    /// last file and leaves them. Follows no link and removes no file.
+    pub fn remove_emptied(&self, places: &Places) {
+        fn emptied(dir: &Path, rel: &Path, made: &HashSet<&Path>) {
+            for child in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let rel = rel.join(child.file_name());
+                if child.file_type().is_ok_and(|t| t.is_dir()) && made.contains(&*rel) {
+                    emptied(&child.path(), &rel, made);
+                    let _ = fs::remove_dir(child.path());
+                }
+            }
         }
-        bail!(
-            "{} and its extraction journal are gone, but {first} is not in {work} as the archive \
-             listed it, so the extraction did not complete. If the archive was moved, put it \
-             back and run the same command again. Nothing was modified",
-            platform::shown_path(&self.archive),
-        );
+        if !self.work_is_ours(places) {
+            return;
+        }
+        // Every folder on the way to an entry was made, listed or not.
+        let made = self
+            .planned
+            .entries
+            .iter()
+            .flat_map(|e| {
+                e.path
+                    .ancestors()
+                    .skip(usize::from(e.kind != ListedKind::Dir))
+            })
+            .collect();
+        emptied(&places.work, Path::new(""), &made);
+        let _ = fs::remove_dir(&places.work);
     }
 
     /// Gives the ZIP the archive's download mark. A mark is a courtesy: what
@@ -653,6 +688,16 @@ impl Journal {
     }
 }
 
+fn past_damage(first: &Path, places: &Places) -> anyhow::Error {
+    anyhow!(
+        "{} is not in {}: the extraction went past damaged entries, and convert makes no ZIP \
+         that lacks some of the archive. Run the command with --restore to get the other files \
+         in a folder. Nothing was modified",
+        platform::shown_path(first),
+        platform::shown_path(&places.work)
+    )
+}
+
 fn not_marked(path: &Path, e: &io::Error) -> String {
     format!(
         "the archive's download mark (its Zone.Identifier stream) could not be given to {} ({e})",
@@ -693,17 +738,27 @@ pub(crate) fn note_packed<'a>(
     let Some((places, mut journal)) = Journal::of_pack(archive, source) else {
         return Ok(());
     };
-    let held: HashSet<String> = names.map(fsutil::fold_name).collect();
+    // A disk may give a name back in another form, so names are compared
+    // folded. Where README and readme are two files, each needs its own.
+    let mut held: HashMap<String, usize> = HashMap::new();
+    for name in names {
+        *held.entry(fsutil::fold_name(name)).or_default() += 1;
+    }
     let name = |p: &Path| {
         let parts: Vec<_> = p.iter().map(|c| c.to_string_lossy()).collect();
         fsutil::fold_name(&parts.join("/"))
     };
-    let whole = journal
+    let listed: HashSet<&Path> = journal
         .planned
         .entries
         .iter()
         .filter(|e| e.kind != ListedKind::Dir)
-        .all(|e| held.contains(&name(&e.path)));
+        .map(|e| e.path.as_path())
+        .collect();
+    let whole = listed.into_iter().all(|p| {
+        held.get_mut(&name(p))
+            .is_some_and(|n| n.checked_sub(1).map(|left| *n = left).is_some())
+    });
     let id = platform::path_identity(archive)
         .with_context(|| format!("reading {}", platform::shown_path(archive)))?;
     journal.packed = Some(Packed {

@@ -191,14 +191,22 @@ fn given(secret: &Secret) -> bool {
     secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin
 }
 
-/// The password a new pack encrypts with: as given, from HATCHZIP_PASSWORD,
-/// or typed twice at the prompt. Never echoed and never stored.
-fn new_pack_password(mut secret: Secret) -> Result<pack::Password> {
+/// The password a pack encrypts its first file with: as given, from
+/// HATCHZIP_PASSWORD, or typed twice at the prompt, since nothing could tell
+/// a mistyped one. Never echoed and never stored. `resuming` a pack that
+/// was stopped before that file, it need not be the one it began with.
+fn new_pack_password(mut secret: Secret, resuming: bool) -> Result<pack::Password> {
     resolve(&mut secret)?;
+    if resuming {
+        eprintln!("No file is encrypted yet, so every file gets the password given now.");
+    }
     if let Some(p) = secret.password.take() {
         return pack::Password::new(&p);
     }
     if !can_prompt(&secret) {
+        if resuming {
+            return Err(pack_password_needed(&secret));
+        }
         bail!(
             "--encrypt asks for the password on a terminal. Pass --password-file or \
              --password-stdin, or set HATCHZIP_PASSWORD. Nothing was written"
@@ -212,6 +220,14 @@ fn new_pack_password(mut secret: Secret) -> Result<pack::Password> {
         bail!("the two passwords typed differ. Nothing was written");
     }
     pack::Password::new(&first)
+}
+
+/// The password of a pack that was begun is needed and cannot be asked for.
+fn pack_password_needed(secret: &Secret) -> anyhow::Error {
+    match secret.for_zip {
+        true => convert::ZipPasswordNeeded.into(),
+        false => PasswordNeeded.into(),
+    }
 }
 
 /// The password of a pack that encrypts, for going on with it or putting
@@ -228,17 +244,13 @@ fn known_pack_password(
         check(&p)?;
         return Ok(p);
     }
-    let needed = || match secret.for_zip {
-        true => convert::ZipPasswordNeeded.into(),
-        false => PasswordNeeded.into(),
-    };
     if !can_prompt(&secret) {
-        return Err(needed());
+        return Err(pack_password_needed(&secret));
     }
     eprintln!("This pack encrypts its files. Enter the password it began with.");
     for tries in 1..=3 {
         let Some(typed) = prompt_password() else {
-            return Err(needed());
+            return Err(pack_password_needed(&secret));
         };
         let p = pack::Password::new(&typed)?;
         match check(&p) {
@@ -1894,7 +1906,7 @@ fn pack_folder(
         );
     }
     let password = if plan.encrypted {
-        Some(new_pack_password(secret)?)
+        Some(new_pack_password(secret, false)?)
     } else {
         None
     };
@@ -2149,14 +2161,13 @@ fn pack_remove(
         confirm_pack(&plan)?;
     }
     // A resume goes on with the password the pack began with, checked
-    // against what it already packed; a new pack asks for one twice.
-    let password = if !plan.resuming() {
-        plan.encrypted
-            .then(|| new_pack_password(secret))
-            .transpose()?
+    // against what it already packed. With nothing to check it against, it
+    // is asked for twice, as for a new pack.
+    let password = if plan.password_is_new() {
+        Some(new_pack_password(secret, plan.resuming())?)
     } else if plan.needs_password() {
         Some(known_pack_password(secret, |p| plan.check_password(p))?)
-    } else if let Some(p) = secret.password.as_deref() {
+    } else if let Some(p) = secret.password.as_deref().filter(|_| plan.resuming()) {
         // Refused by the run, before anything is changed, for a pack that
         // began without one.
         Some(pack::Password::new(p)?)
