@@ -679,6 +679,23 @@ mod tests {
             in_place_refusal_reason: None,
         };
         let solid = block(Restarts::Unmapped(Unmapped::Lzma));
+        let cleanup = CleanupArchive {
+            archive_path: "a.zip".into(),
+            format: None,
+            archive_size_bytes: 0,
+            entry_count: None,
+            status: CleanupStatus::NotExtracted,
+            removable: false,
+            kept_for: None,
+            extracted_to: None,
+            contents_compared: false,
+            entries_matched: 0,
+            entries_different: 0,
+            entries_missing: 0,
+            mac_metadata_entries: 0,
+            reason: None,
+            message: None,
+        };
         assert_eq!(
             tables,
             vec![
@@ -686,6 +703,7 @@ mod tests {
                 keys(&to_json(&entry)),
                 keys(&to_json(&plan)),
                 keys(&solid),
+                keys(&to_json(&cleanup)),
             ]
         );
 
