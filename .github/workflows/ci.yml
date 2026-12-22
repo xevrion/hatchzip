@@ -175,18 +175,19 @@ jobs:
       - if: needs.changes.outputs.core == 'true'
         run: cargo clippy -p hatchzip-core --no-default-features --all-targets --locked -- -D warnings
       # The core as `cargo install` builds it, which ignores [patch.crates-io]:
-      # against crates.io's lzma-rust2 and ruzstd, with the snapshot code left
-      # out (crates/core/build.rs) and a one-block .tar.xz and a one-frame
-      # .tar.zst refused in place. Each patch line is deleted on its own and
-      # checked gone; UnRAR's stays. Last, since it changes the lock.
+      # against crates.io's lzma-rust2, ruzstd and UnRAR, with the snapshot
+      # code left out (crates/core/build.rs) and a one-block .tar.xz and a
+      # one-frame .tar.zst refused in place. Each patch line is deleted on its
+      # own and checked gone. Last, since it changes the lock.
       - if: needs.changes.outputs.core == 'true'
         run: |
           sed -i '/^lzma-rust2 = { path = "vendor\/lzma-rust2" }$/d' Cargo.toml
           sed -i '/^ruzstd = { path = "vendor\/ruzstd" }$/d' Cargo.toml
+          sed -i '/^unrar-ng-sys = { path = "vendor\/unrar-ng-sys" }$/d' Cargo.toml
           ! grep -q 'vendor/lzma-rust2" }' Cargo.toml
           ! grep -q 'vendor/ruzstd" }' Cargo.toml
-          grep -q '^unrar-ng-sys = { path = "vendor/unrar-ng-sys" }$' Cargo.toml
-          cargo clippy -p hatchzip-core --all-targets -- -D warnings
+          ! grep -q 'vendor/unrar-ng-sys" }' Cargo.toml
+          cargo clippy -p hatchzip-core --all-targets --features rar -- -D warnings
           cargo test -p hatchzip-core --lib -- tarxz:: tarzst::
 
   # Truncation, free space checks and file renames all behave differently per
