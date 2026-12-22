@@ -662,7 +662,9 @@ pub enum Command {
         long_about = "Pack a folder into a new archive (ZIP by default). One of --keep-source and \
             --remove-sources is required.\n\n\
             Several files or folders of one folder go into one archive, each at its top level, \
-            when they are named together with -o; the folder they are in stays.\n\n\
+            when they are named together with -o; the folder they are in stays. A symbolic link \
+            named alone is followed and the folder it leads to is packed; one named among \
+            several is packed as the link it is.\n\n\
             With --keep-source the folder is kept unchanged, so free space is required for the \
             whole archive. With --remove-sources each file is removed from the folder once it \
             is safely in the archive, so a folder larger than the free space can be packed: \
@@ -699,7 +701,7 @@ pub enum Command {
             the folder and listed at the end. The exit status is then 1, as it is for a file \
             --keep-hard-links kept: 0 only says the folder went into the archive whole. \
             Outside a terminal --yes is required; in one, the folder's name is typed to \
-            confirm.\n\n\
+            confirm, or the archive's name for several items.\n\n\
             --restore stops such a pack for good: the archive is completed with the files \
             packed so far and extracted in place back into the folder. Give it the archive's \
             name. If it is interrupted, run it again. A file that is in the folder where the \
@@ -765,7 +767,8 @@ pub enum Command {
         #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
         /// More files or folders in the same folder as FOLDER, packed with it
-        /// into one archive, each at its top level. Requires -o
+        /// into one archive, each at its top level. A symbolic link among
+        /// several is packed as a link; FOLDER alone is followed. Requires -o
         #[arg(value_name = "ITEM", value_hint = ValueHint::AnyPath)]
         more: Vec<PathBuf>,
         /// Archive format. 7z requires --keep-source and uses LZMA2
@@ -789,8 +792,9 @@ pub enum Command {
         /// Remove each file from the folder once it is safely in the archive
         #[arg(long)]
         remove_sources: bool,
-        /// With --remove-sources: do not ask. Without it the folder's name
-        /// has to be typed to confirm, which needs a terminal
+        /// With --remove-sources: do not ask. Without it the folder's name,
+        /// or the archive's for several items, has to be typed to confirm,
+        /// which needs a terminal
         #[arg(short, long)]
         yes: bool,
         /// Disk space left free while packing with --remove-sources, and

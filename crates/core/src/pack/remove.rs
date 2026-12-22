@@ -388,6 +388,16 @@ pub(crate) fn unsafe_place(source: &Path, folder: &Path) -> Option<Unsafe> {
     platform::sync_root(source).map(Unsafe::Synced)
 }
 
+/// Why nothing is removed from `path`, inside the cloud folder `root`.
+fn synced(path: &Path, root: &str, untouched: &str) -> String {
+    format!(
+        "{} is inside {root}, a folder a cloud service keeps in sync. Removing a file there can \
+         remove it from the cloud and from every other device, so no files are removed there. \
+         Pack with --keep-source. {untouched}",
+        platform::shown_path(path)
+    )
+}
+
 /// The most an entry can take in the archive, header included.
 fn worst(e: &Entry, method: Method, encrypted: bool) -> u64 {
     let size = match &e.kind {
@@ -615,18 +625,35 @@ fn planned(
             platform::shown_path(&source)
         );
     }
-    if let Some(items) = items {
-        super::check_items(&source, items)?;
-    } else {
-        super::check_source(&source, &meta)?;
-    }
-    let archive = super::archive_place(archive, &source, items, "zip")?;
+    let mut items = match items {
+        Some(items) => Some(super::check_items(&source, items)?),
+        None => {
+            super::check_source(&source, &meta)?;
+            None
+        }
+    };
+    let archive = super::archive_place(archive, &source, items.as_deref(), "zip")?;
     let places = Places::of(&source, &archive);
     let source_id = FolderId::of(&source)?;
     let resume = open_journal(&places)?;
+    // The folder no longer lists an item the pack removed, so the journal
+    // has its name.
+    if let (Some(items), Some(packed)) =
+        (&mut items, resume.as_ref().and_then(|j| j.items.as_ref()))
+    {
+        for item in items.iter_mut() {
+            if !present(&source.join(&*item))?
+                && let Some(name) = packed
+                    .iter()
+                    .find(|p| fsutil::fold_name(p) == fsutil::fold_name(item))
+            {
+                item.clone_from(name);
+            }
+        }
+    }
     match &resume {
         Some(journal) => {
-            if journal.items.as_deref() != items {
+            if journal.items != items {
                 bail!(
                     "{} is already being packed from {} with {}. Run that pack again to \
                      complete it, or `hatchzip pack --restore {}` to put its files back. Nothing \
@@ -732,13 +759,16 @@ fn planned(
              {untouched}",
             platform::shown_path(&source)
         ),
-        Some(Unsafe::Synced(root)) => bail!(
-            "{} is inside {root}, a folder a cloud service keeps in sync. Removing a file there \
-             can remove it from the cloud and from every other device, so no files are removed \
-             there. Pack with --keep-source. {untouched}",
-            platform::shown_path(&source)
-        ),
+        Some(Unsafe::Synced(root)) => bail!(synced(&source, &root, untouched)),
         None => {}
+    }
+    // An item can be a cloud folder in a folder that is not one, as Documents
+    // is in the home folder.
+    for item in items.iter().flatten() {
+        let path = source.join(item);
+        if let Some(root) = platform::sync_root(&path) {
+            bail!(synced(&path, &root, untouched));
+        }
     }
 
     let method = resume.as_ref().map_or(opts.method, Journal::method);
@@ -750,6 +780,7 @@ fn planned(
         .collect();
     let mut walk = Walk {
         source: source.clone(),
+        items: items.clone(),
         device: platform::device(&meta),
         entries: Vec::new(),
         outside: Vec::new(),
@@ -762,15 +793,28 @@ fn planned(
         }),
         notes: Notes::default(),
     };
-    let own = match items {
+    let own = match &items {
         // Only the items are packed and removed, and the folder stays as
-        // it is. An item a resume finds gone was removed by the pack.
+        // it is. The pack removes a file or link once it is committed, and
+        // folders only when it is done: an item gone before that was taken
+        // away by someone else, with files the archive may not have.
         Some(items) => {
             for item in items {
                 let path = source.join(item);
                 if !present(&path)? {
-                    if resume.is_some() {
-                        continue;
+                    if let Some(journal) = &resume {
+                        if journal.done || journal.entries.iter().any(|e| e.name == *item) {
+                            continue;
+                        }
+                        bail!(
+                            "{} is gone, and this pack did not remove it, so the pack did not \
+                             go on and nothing more was removed. Put it back and run the \
+                             command again, or run `hatchzip pack --finish {archive}` to keep \
+                             what is packed so far, or `hatchzip pack --restore {archive}` to \
+                             put the packed files back",
+                            platform::shown_path(&path),
+                            archive = platform::shown_path(&archive)
+                        );
                     }
                     bail!(
                         "{} does not exist. {untouched}",
@@ -1011,7 +1055,7 @@ fn planned(
         notes: said,
         lost: notes.lost.into_iter().collect(),
         own,
-        items: items.map(<[String]>::to_vec),
+        items,
         todo,
         folders,
         zip64,

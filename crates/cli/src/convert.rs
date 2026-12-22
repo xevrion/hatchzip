@@ -454,6 +454,7 @@ fn go_on(
         };
         code = pack_remove(
             &places.work,
+            None,
             Some(places.out.clone()),
             &opts,
             false,

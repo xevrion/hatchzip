@@ -683,7 +683,7 @@ hatchzip pack --finish old-site.zip                # stop where it is; nothing m
 hatchzip pack photos music notes.txt --remove-sources -o old.zip  # several items of one folder
 ```
 
-In a terminal the run says that the files are permanently removed and that the archive becomes the only copy, and goes ahead only when the folder's name is typed. `--yes` skips the question and is required outside a terminal.
+In a terminal the run says that the files are permanently removed and that the archive becomes the only copy, and goes ahead only when the folder's name is typed, or the archive's name when several items are packed. `--yes` skips the question and is required outside a terminal.
 
 It works in batches sized to the free space:
 

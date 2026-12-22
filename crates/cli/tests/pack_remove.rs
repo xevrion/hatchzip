@@ -3623,3 +3623,199 @@ fn several_items_are_refused_where_one_archive_cannot_take_them() {
         assert_eq!(holdings(root), before, "{args:?} changed something");
     }
 }
+
+/// Kills a pack of [`ITEMS`] once `a` is committed and nothing else is.
+fn kill_after_a(t: &Items) {
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "2"),
+        ("HATCHZIP_CRASH_AT", "pack-after-journal"),
+        ("HATCHZIP_CRASH_AFTER", "0"),
+    ];
+    assert!(!pack_items(t, ITEMS, &removing(&[]), &env).status.success());
+}
+
+/// A resume does not take an item someone moved away for one the pack
+/// removed: the archive has nothing of it.
+#[test]
+fn an_item_moved_away_stops_the_resume() {
+    for item in ["b", "c.txt"] {
+        let t = items_tree();
+        kill_after_a(&t);
+        let there = t.tmp.path().join(item);
+        let moved = TempDir::new().unwrap();
+        let away = moved.path().join("away");
+        fs::rename(&there, &away).unwrap();
+        let before = holdings(t.tmp.path());
+        let out = pack_items(&t, ITEMS, &removing(&[]), &[]);
+        assert!(!out.status.success(), "{item}: {out:?}");
+        assert!(
+            text(&out.stderr).contains("this pack did not remove it"),
+            "{out:?}"
+        );
+        assert_eq!(holdings(t.tmp.path()), before, "{item}");
+        fs::rename(&away, &there).unwrap();
+        assert_ok(&pack_items(&t, ITEMS, &removing(&[]), &[]));
+        assert_items_archived(&t);
+        assert_bystander(&t);
+    }
+}
+
+/// On a disk that ignores case an item is packed under the name its folder
+/// lists, however it is typed, and a resume finds it by any of them, also
+/// once the pack removed it.
+#[test]
+fn items_are_packed_under_their_names_on_disk() {
+    let typed = &["A", "B", "C.TXT"];
+    let t = items_tree();
+    if !t.tmp.path().join("A").exists() {
+        return;
+    }
+    assert_ok(&pack_items(&t, typed, &["--keep-source"], &[]));
+    assert_items_archived(&t);
+    for (point, after) in [("pack-after-journal", "1"), ("pack-after-rmdir", "1")] {
+        let t = items_tree();
+        let env = [
+            ("HATCHZIP_BATCH_ENTRIES", "2"),
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", after),
+        ];
+        let out = pack_items(&t, typed, &removing(&[]), &env);
+        assert!(!out.status.success(), "{point} should have crashed");
+        assert_items_kept(&t, point);
+        assert_ok(&pack_items(&t, ITEMS, &removing(&[]), &[]));
+        assert_items_archived(&t);
+        assert_bystander(&t);
+    }
+}
+
+/// So is an accented name typed in the other Unicode form, and the archive
+/// does not get inside an item that way.
+#[test]
+fn an_item_typed_in_another_unicode_form_is_the_one_on_disk() {
+    let (on_disk, typed) = ("caf\u{e9}", "cafe\u{301}");
+    let t = items_tree();
+    let root = t.tmp.path();
+    fs::rename(root.join("b"), root.join(on_disk)).unwrap();
+    if !root.join(typed).exists() {
+        return;
+    }
+    let inside = root.join(typed).join("out.zip");
+    let (a, b) = (root.join("a"), root.join(typed));
+    let mut args = vec!["pack", s(&a), s(&b), "-o", s(&inside)];
+    args.extend_from_slice(&removing(&[]));
+    let out = hatchzip(&args, &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("inside the folder being packed"),
+        "{out:?}"
+    );
+    let listed = fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .find(|n| n.starts_with("caf"))
+        .unwrap();
+    assert_ok(&pack_items(&t, &["a", typed], &["--keep-source"], &[]));
+    let zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+    assert!(
+        zip.file_names()
+            .any(|n| n.unwrap() == format!("{listed}/z.txt")),
+        "not packed as {listed:?}"
+    );
+}
+
+/// The folder several items are in can have no name to type, as `/` and
+/// `D:\` have none, so the archive's name confirms them.
+#[test]
+fn the_archives_name_confirms_a_pack_of_several_items() {
+    let answering = |t: &Items, answer: &str| -> Output {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+            .arg("pack")
+            .args(ITEMS.iter().map(|i| t.tmp.path().join(i)))
+            .args(["-o", s(&t.archive), "--remove-sources"])
+            .args(["--keep-free", "0"])
+            .env("HATCHZIP_STATE_DIR", state_dir())
+            .env("HATCHZIP_ASK_ANYWAY", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let t = items_tree();
+    let folder = t.tmp.path().file_name().unwrap().to_str().unwrap();
+    let before = holdings(t.tmp.path());
+    for answer in ["y", "", "out", folder] {
+        let out = answering(&t, &format!("{answer}\n"));
+        assert!(!out.status.success(), "{answer:?}: {out:?}");
+        assert!(
+            text(&out.stderr).contains("not the archive's name"),
+            "{out:?}"
+        );
+        assert_eq!(holdings(t.tmp.path()), before, "{answer:?}");
+    }
+    assert_ok(&answering(&t, "out.zip\n"));
+    assert_items_archived(&t);
+    assert_bystander(&t);
+}
+
+#[test]
+fn check_names_the_items() {
+    let t = items_tree();
+    for mode in ["--keep-source", "--remove-sources"] {
+        let out = pack_items(&t, ITEMS, &[mode, "--check"], &[]);
+        assert!(text(&out.stdout).contains("a, b, c.txt in "), "{out:?}");
+    }
+}
+
+/// `Documents` kept in iCloud is a cloud folder in a home folder that is
+/// not one, so every item is looked at.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_item_that_is_a_cloud_folder_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let drive = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    let (music, documents) = (home.join("Music"), home.join("Documents"));
+    for dir in [&drive, &music, &documents] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(music.join("a.txt"), b"a").unwrap();
+    fs::write(documents.join("b.txt"), b"b").unwrap();
+    std::os::unix::fs::symlink(&documents, drive.join("Documents")).unwrap();
+    let before = holdings(&home);
+    let archive = home.join("out.zip");
+    let typed = home.join("documents");
+    for item in [&documents, &typed] {
+        if !item.exists() {
+            continue;
+        }
+        let mut args = vec!["pack", s(&music), s(item), "-o", s(&archive)];
+        args.extend_from_slice(&removing(&[]));
+        let out = hatchzip(&args, &[("HOME", s(&home))]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
+        assert_eq!(holdings(&home), before);
+    }
+}
+
+/// OneDrive's folder in a Windows home folder is the same.
+#[cfg(windows)]
+#[test]
+fn an_item_that_is_a_cloud_folder_is_refused() {
+    let t = items_tree();
+    let before = holdings(t.tmp.path());
+    let cloud = t.tmp.path().join("b");
+    let out = pack_items(&t, ITEMS, &removing(&[]), &[("OneDrive", s(&cloud))]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
+    assert_eq!(holdings(t.tmp.path()), before);
+}

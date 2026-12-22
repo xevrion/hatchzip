@@ -1966,7 +1966,7 @@ fn pack_folder(
     };
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
-        shown_path(&plan.source),
+        what_goes(&plan.source, plan.items.as_deref()),
         human(plan.bytes),
         count(plan.files, "file", "files"),
         count(plan.folders, "folder", "folders"),
@@ -2003,7 +2003,7 @@ fn pack_folder(
             shown_path(&plan.temp)
         );
     }
-    note_outside(&plan.outside);
+    note_outside(&plan.outside, plan.items.is_some());
     if check {
         if plan.fits() {
             say!("Nothing was written.");
@@ -2097,18 +2097,19 @@ fn packed_counts(files: u64, folders: u64, links: u64) -> String {
 }
 
 /// Links stored whose targets the archive does not hold.
-fn note_outside(outside: &[pack::Outside]) {
+fn note_outside(outside: &[pack::Outside], items: bool) {
     if outside.is_empty() {
         return;
     }
     eprintln!(
-        "{DIM}note:{DIM:#} {} outside the folder. Stored as links, never followed; the \
+        "{DIM}note:{DIM:#} {} outside the {}. Stored as links, never followed; the \
          archive does not hold what they point to:",
         if outside.len() == 1 {
             "1 symbolic link points".to_string()
         } else {
             format!("{} symbolic links point", outside.len())
-        }
+        },
+        if items { "items packed" } else { "folder" }
     );
     for s in outside.iter().take(10) {
         eprintln!("  {} -> {}", s.name, shown_path(&s.target));
@@ -2135,11 +2136,19 @@ fn list_files(heading: &str, items: &[(String, String)]) {
     }
 }
 
-/// Whether what was typed is the folder's name, which is what confirms a
-/// pack that removes it. A `y` is not enough: the answer has to show that
-/// the person read which folder goes.
-fn names_folder(answer: &str, source: &Path) -> bool {
-    let name = source.file_name().map(|n| n.to_string_lossy());
+/// What a pack takes: the folder, or the items of it by name.
+fn what_goes(source: &Path, items: Option<&[String]>) -> String {
+    match items {
+        Some(items) => format!("{} in {}", items.join(", "), shown_path(source)),
+        None => shown_path(source).to_string(),
+    }
+}
+
+/// Whether what was typed is the last name of `path`, which is what confirms
+/// a pack that removes its sources. A `y` is not enough: the answer has to
+/// show that the person read what goes, or where.
+fn names_path(answer: &str, path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy());
     name.is_some_and(|name| answer.trim_end_matches(['\r', '\n']) == name)
 }
 
@@ -2153,26 +2162,28 @@ fn confirm_pack(plan: &pack::remove::Plan) -> Result<()> {
              pass --yes to confirm, or --keep-source to keep them"
         );
     }
-    let name = plan
-        .source
+    // Several items can be at the top of a drive, which has no name to type,
+    // and their folder stays: the archive's name is asked for instead.
+    let (what, named) = match plan.items() {
+        Some(_) => ("archive", &plan.archive),
+        None => ("folder", &plan.source),
+    };
+    let name = named
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let from = match plan.items() {
-        Some(items) => format!("{} in {}", items.join(", "), shown_path(&plan.source)),
-        None => shown_path(&plan.source).to_string(),
-    };
+    let from = what_goes(&plan.source, plan.items());
     print!(
         "\n{BOLD}This is not a backup.{BOLD:#} Each file is permanently removed from {from} as \
          it is packed, not moved to the trash, and {} becomes the only copy.\nTo go ahead, type \
-         the folder's name ({BOLD}{name}{BOLD:#}): ",
+         the {what}'s name ({BOLD}{name}{BOLD:#}): ",
         shown_path(&plan.archive),
     );
     io::stdout().flush()?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;
-    if !names_folder(&answer, &plan.source) {
-        bail!("that is not the folder's name, so the pack was cancelled. Nothing was modified");
+    if !names_path(&answer, named) {
+        bail!("that is not the {what}'s name, so the pack was cancelled. Nothing was modified");
     }
     Ok(())
 }
@@ -2196,7 +2207,7 @@ fn pack_remove(
     };
     say!(
         "{BOLD}{}{BOLD:#}  {} in {}, {}, {}",
-        shown_path(&plan.source),
+        what_goes(&plan.source, plan.items()),
         human(plan.bytes),
         count(plan.files, "file", "files"),
         count(plan.folders_listed, "folder", "folders"),
@@ -2271,7 +2282,7 @@ fn pack_remove(
             eprintln!("  {}: {kind}", count(*items, "item", "items"));
         }
     }
-    note_outside(&plan.outside);
+    note_outside(&plan.outside, plan.items().is_some());
     let short = human(
         plan.needed
             .saturating_add(plan.keep_free)

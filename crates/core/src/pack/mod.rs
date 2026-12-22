@@ -149,6 +149,8 @@ pub struct Outside {
 pub struct Plan {
     /// The folder, canonical.
     pub source: PathBuf,
+    /// The only items of it that are packed, when it was given several.
+    pub items: Option<Vec<String>>,
     /// The archive to create, in its folder's canonical form.
     pub archive: PathBuf,
     /// Where the archive is written until it is complete.
@@ -226,11 +228,14 @@ fn planned(
             platform::shown_path(&source)
         );
     }
-    match items {
-        Some(items) => check_items(&source, items)?,
-        None => check_source(&source, &meta)?,
-    }
-    let archive = archive_path(archive, &source, items, format.extension())?;
+    let items = match items {
+        Some(items) => Some(check_items(&source, items)?),
+        None => {
+            check_source(&source, &meta)?;
+            None
+        }
+    };
+    let archive = archive_path(archive, &source, items.as_deref(), format.extension())?;
     remove::refuse_if_packing(&archive)?;
     let mut temp = archive.as_os_str().to_owned();
     temp.push(TEMP_SUFFIX);
@@ -246,6 +251,7 @@ fn planned(
 
     let mut walk = Walk {
         source: source.clone(),
+        items: items.clone(),
         device: platform::device(&meta),
         entries: Vec::new(),
         outside: Vec::new(),
@@ -253,7 +259,7 @@ fn planned(
         checks: None,
         notes: Notes::default(),
     };
-    match items {
+    match &items {
         Some(items) => {
             for item in items {
                 walk.item(&source.join(item), &mut vec![item.clone()])?;
@@ -316,6 +322,7 @@ fn planned(
         available: fsutil::available_space(folder)?,
         same_disk: fsutil::same_filesystem(&source, folder),
         source,
+        items,
         archive,
         temp,
         leftover,
@@ -332,13 +339,22 @@ fn planned(
 }
 
 /// Items of one folder packed together: each a name directly in it, once,
-/// and each checked as a folder packed whole is. An item that is gone is
-/// left to the walk, which knows whether a resume removed it.
-fn check_items(folder: &Path, items: &[String]) -> Result<()> {
+/// and each checked as a folder packed whole is. Returns them under the
+/// names the folder lists them by, which are the ones to use from then on.
+/// An item that is gone keeps the name given and is left to the walk, which
+/// knows whether a resume removed it.
+fn check_items(folder: &Path, items: &[String]) -> Result<Vec<String>> {
     if items.is_empty() {
         bail!("no items to pack in {}", platform::shown_path(folder));
     }
+    let listed: Vec<String> = fs::read_dir(folder)
+        .and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
+        .with_context(|| format!("reading the folder {}", platform::shown_path(folder)))?
+        .into_iter()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     let mut seen = std::collections::HashSet::new();
+    let mut real = Vec::with_capacity(items.len());
     for item in items {
         if item.is_empty()
             || item == "."
@@ -350,18 +366,63 @@ fn check_items(folder: &Path, items: &[String]) -> Result<()> {
                 platform::shown_path(folder)
             );
         }
-        if !seen.insert(fsutil::fold_name(item)) {
+        let name = listed_name(folder, item, &listed)?;
+        if !seen.insert(fsutil::fold_name(&name)) {
             bail!(
                 "'{item}' is given twice, or with another name that differs only in case. \
                  Nothing was written"
             );
         }
-        let path = folder.join(item);
+        let path = folder.join(&name);
         if let Ok(meta) = fs::symlink_metadata(&path) {
             check_source(&path, &meta)?;
+            // A system folder may be a link, as /etc is on macOS and /bin
+            // on many Linux systems, and the list has where it leads.
+            if meta.is_symlink()
+                && let Ok(target) = fs::canonicalize(&path)
+            {
+                check_system(&target)?;
+            }
+        }
+        real.push(name);
+    }
+    Ok(real)
+}
+
+/// The name `folder` lists `item` by. Where the disk ignores case or how an
+/// accent is written, what was typed opens an item listed under another
+/// name, and the archive would bring it back under the one typed.
+fn listed_name(folder: &Path, item: &str, listed: &[String]) -> Result<String> {
+    let path = folder.join(item);
+    if listed.iter().any(|n| n == item) {
+        return Ok(item.to_owned());
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(item.to_owned()),
+        Err(e) => {
+            return Err(e).with_context(|| format!("reading {}", platform::shown_path(&path)));
         }
     }
-    Ok(())
+    let key = fsutil::fold_name(item);
+    let mut alike = listed.iter().filter(|n| fsutil::fold_name(n) == key);
+    if let (Some(name), None) = (alike.next(), alike.next()) {
+        return Ok(name.clone());
+    }
+    // A short name on Windows, or several names that fold alike: the system
+    // says which one it is, and its answer has to be a name in the folder.
+    fs::canonicalize(&path)
+        .ok()
+        .filter(|p| p.parent() == Some(folder))
+        .and_then(|p| p.file_name()?.to_str().map(str::to_owned))
+        .filter(|name| listed.contains(name))
+        .with_context(|| {
+            format!(
+                "{} is listed in its folder under another name. Give the name as the folder \
+                 lists it. Nothing was written",
+                platform::shown_path(&path)
+            )
+        })
 }
 
 /// A drive's root, a mount point, and the system's own folders are never
@@ -381,6 +442,12 @@ fn check_source(source: &Path, meta: &fs::Metadata) -> Result<()> {
             platform::shown_path(source)
         );
     }
+    check_system(source)
+}
+
+/// Refuses one of the system's own folders, the home folder, and a folder
+/// that holds one.
+fn check_system(source: &Path) -> Result<()> {
     for system in platform::system_folders() {
         let system = fs::canonicalize(&system).unwrap_or(system);
         if system.ancestors().any(|a| fsutil::same_path(a, source)) {
@@ -505,10 +572,16 @@ fn archive_place(
         Some(items) => items.iter().map(|i| source.join(i)).collect(),
         None => vec![source.to_path_buf()],
     };
-    if packed
-        .iter()
-        .any(|p| folder.ancestors().any(|a| fsutil::same_path(a, p)))
-    {
+    // Also by what the paths open: on Linux a folder that ignores case or
+    // Unicode form keeps the spelling typed in a canonical path.
+    let above: Vec<_> = folder
+        .ancestors()
+        .filter_map(|a| journal::FolderId::of(a).ok())
+        .collect();
+    if packed.iter().any(|p| {
+        folder.ancestors().any(|a| fsutil::same_path(a, p))
+            || journal::FolderId::of(p).is_ok_and(|id| above.contains(&id))
+    }) {
         bail!(
             "{} is inside the folder being packed. Put the archive somewhere else, such as next \
              to the folder. Nothing was written",
@@ -541,6 +614,8 @@ fn missing_folder(folder: &Path) -> String {
 struct Walk {
     /// The folder, canonical.
     source: PathBuf,
+    /// The only items of it that are packed, if not all of it.
+    items: Option<Vec<String>>,
     device: Option<u64>,
     entries: Vec<Entry>,
     outside: Vec<Outside>,
@@ -787,7 +862,12 @@ impl Walk {
                 ));
                 return Ok(());
             };
-            if !inside(&self.source, &rel[..rel.len() - 1], &target) {
+            if !inside(
+                &self.source,
+                self.items.as_deref(),
+                &rel[..rel.len() - 1],
+                &target,
+            ) {
                 self.outside.push(Outside {
                     name: name.clone(),
                     target,
@@ -905,8 +985,12 @@ fn unreadable_name(name: &str) -> Option<String> {
 /// Whether a link in the folder `parent` (components below `source`, the
 /// canonical folder) pointing at `target` stays inside the folder, judged
 /// by its text alone. An absolute target counts as inside when it names a
-/// path under the folder.
-fn inside(source: &Path, parent: &[String], target: &Path) -> bool {
+/// path under the folder. With `items` only what is in one of them counts,
+/// since the archive holds nothing else of the folder.
+fn inside(source: &Path, items: Option<&[String]>, parent: &[String], target: &Path) -> bool {
+    let packed = |first: Option<&std::ffi::OsStr>| {
+        items.is_none_or(|items| first.is_some_and(|f| items.iter().any(|i| f == i.as_str())))
+    };
     if target.as_os_str().is_empty() {
         return false;
     }
@@ -921,21 +1005,25 @@ fn inside(source: &Path, parent: &[String], target: &Path) -> bool {
                 c => path.push(c),
             }
         }
-        return path.starts_with(source) && path != source;
+        return path != source
+            && path
+                .strip_prefix(source)
+                .is_ok_and(|rel| packed(rel.iter().next()));
     }
-    let mut depth = parent.len();
+    let mut path: Vec<&std::ffi::OsStr> = parent.iter().map(AsRef::as_ref).collect();
     for c in target.components() {
         match c {
             Component::CurDir => {}
-            Component::ParentDir => match depth.checked_sub(1) {
-                Some(d) => depth = d,
-                None => return false,
-            },
-            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if path.pop().is_none() {
+                    return false;
+                }
+            }
+            Component::Normal(name) => path.push(name),
             Component::RootDir | Component::Prefix(_) => return false,
         }
     }
-    true
+    packed(path.first().copied())
 }
 
 /// Test knobs, read only by debug builds: every ZIP64 field written whether
@@ -1323,7 +1411,8 @@ mod tests {
     #[test]
     fn links_inside_the_folder_are_told_from_links_out_of_it() {
         let src = std::env::temp_dir().join("site");
-        let inside = |parent: &[String], target: &str| inside(&src, parent, Path::new(target));
+        let inside =
+            |parent: &[String], target: &str| inside(&src, None, parent, Path::new(target));
         assert!(inside(&[], "a"));
         assert!(inside(&parts(&["d"]), "../a"));
         assert!(inside(&parts(&["d", "e"]), "./../../x/y"));
@@ -1349,6 +1438,7 @@ mod tests {
         let gone = source.join("gone");
         let mut walk = Walk {
             source: source.clone(),
+            items: None,
             device: None,
             entries: Vec::new(),
             outside: Vec::new(),
@@ -1769,6 +1859,41 @@ mod tests {
         assert!(reserved("x.zip.hatchzip-packing").is_some());
         assert!(reserved(".hatchzip-replaced").is_some());
         assert!(reserved("hatchzip.txt").is_none());
+    }
+
+    /// With items, a link to something else in their folder points out of
+    /// what the archive holds.
+    #[test]
+    fn a_link_to_an_item_that_is_not_packed_points_outside() {
+        let src = std::env::temp_dir().join("folder");
+        let items = parts(&["a", "b"]);
+        let inside = |parent: &[String], target: &Path| inside(&src, Some(&items), parent, target);
+        assert!(inside(&parts(&["a"]), Path::new("../b/x")));
+        assert!(inside(&parts(&["a"]), Path::new("x")));
+        assert!(inside(&[], Path::new("b")));
+        assert!(inside(&[], &src.join("b").join("x")));
+        assert!(!inside(&parts(&["a"]), Path::new("../c")));
+        assert!(!inside(&parts(&["a"]), Path::new("..")));
+        assert!(!inside(&[], Path::new("c/../../b")));
+        assert!(!inside(&[], Path::new("c")));
+        assert!(!inside(&[], &src.join("c")));
+        assert!(!inside(&[], &src));
+    }
+
+    /// A link to a system folder is refused as an item, by what it leads to:
+    /// /etc on macOS and /bin on many Linux systems are such links.
+    #[cfg(unix)]
+    #[test]
+    fn an_item_that_links_to_a_system_folder_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir(root.join("a")).unwrap();
+        std::os::unix::fs::symlink("a", root.join("plain")).unwrap();
+        std::os::unix::fs::symlink("gone", root.join("dangling")).unwrap();
+        std::os::unix::fs::symlink("/etc", root.join("system")).unwrap();
+        check_items(&root, &parts(&["a", "plain", "dangling"])).unwrap();
+        let e = check_items(&root, &parts(&["a", "system"])).unwrap_err();
+        assert!(format!("{e:#}").contains("system folder"), "{e:#}");
     }
 
     /// Items are checked one by one as a folder packed whole is, so the
