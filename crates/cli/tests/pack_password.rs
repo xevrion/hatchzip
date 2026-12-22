@@ -14,11 +14,9 @@ use std::process::Output;
 
 use tempfile::TempDir;
 
-use common::{assert_ok, hatchzip, hatchzip_input, manifest, sample, seven_zip};
+use common::{Secret, assert_ok, hatchzip, hatchzip_input, manifest, sample, seven_zip};
 
-/// The passwords the tests use, made when the tests run: each run gets a
-/// fresh random part, so none is written in the source, and a run never
-/// reuses another's. The right one keeps a letter outside ASCII.
+/// The passwords the tests use. The right one keeps a letter outside ASCII.
 static PW: Secret = Secret::new("caf\u{e9} hunter2 ");
 static OTHER: Secret = Secret::new("not the one ");
 /// A password with a letter that Central European Windows writes in its
@@ -33,46 +31,6 @@ fn central_1250() -> Vec<u8> {
         .chars()
         .map(|c| if c == '\u{151}' { 0xf5 } else { c as u8 })
         .collect()
-}
-
-struct Secret {
-    base: &'static str,
-    made: std::sync::OnceLock<String>,
-}
-
-impl Secret {
-    const fn new(base: &'static str) -> Self {
-        Self {
-            base,
-            made: std::sync::OnceLock::new(),
-        }
-    }
-
-    /// The random part added to the base, which a journal must not hold
-    /// either.
-    fn tail(&self) -> &str {
-        &self[self.base.len()..]
-    }
-}
-
-impl std::ops::Deref for Secret {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.made.get_or_init(|| {
-            use std::hash::{BuildHasher, Hasher};
-            let n = std::collections::hash_map::RandomState::new()
-                .build_hasher()
-                .finish();
-            format!("{}{n:016x}", self.base)
-        })
-    }
-}
-
-impl std::fmt::Display for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self)
-    }
 }
 
 /// The bytes HatchZip encrypts `password` with on this system, which is

@@ -14,6 +14,49 @@ pub type Files = BTreeMap<String, Vec<u8>>;
 /// Every builder also adds this as an explicit directory entry.
 pub const EMPTY_DIR: &str = "game/saves";
 
+/// A password for a test, made when the tests run: each run gets a fresh
+/// random part, so none is written in the source, and a run never reuses
+/// another's.
+pub struct Secret {
+    base: &'static str,
+    made: std::sync::OnceLock<String>,
+}
+
+impl Secret {
+    pub const fn new(base: &'static str) -> Self {
+        Self {
+            base,
+            made: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The random part added to the base, which a journal must not hold
+    /// either.
+    pub fn tail(&self) -> &str {
+        &self[self.base.len()..]
+    }
+}
+
+impl std::ops::Deref for Secret {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.made.get_or_init(|| {
+            use std::hash::{BuildHasher, Hasher};
+            let n = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish();
+            format!("{}{n:016x}", self.base)
+        })
+    }
+}
+
+impl std::fmt::Display for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
 pub fn noise(len: usize, seed: u64) -> Vec<u8> {
     // xorshift, so the data doesn't compress and tests stay deterministic.
     let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;

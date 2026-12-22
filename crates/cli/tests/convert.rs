@@ -869,8 +869,10 @@ fn a_journal_without_a_record_is_not_followed() {
     assert!(!zip.exists());
 }
 
-const PW_IN: &str = "archive pass";
-const PW_OUT: &str = "zip pass";
+static PW_IN: Secret = Secret::new("archive pass ");
+static PW_OUT: Secret = Secret::new("zip pass ");
+static WRONG: Secret = Secret::new("not it ");
+static TYPO: Secret = Secret::new("typo-pass ");
 
 fn aes_zip(dir: &Path, files: &Files) -> PathBuf {
     use zip::write::{SimpleFileOptions, ZipWriter};
@@ -880,7 +882,7 @@ fn aes_zip(dir: &Path, files: &Files) -> PathBuf {
     for (name, data) in files {
         w.start_file(
             name,
-            SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, PW_IN),
+            SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, &PW_IN),
         )
         .unwrap();
         w.write_all(data).unwrap();
@@ -897,7 +899,7 @@ fn an_encrypted_archive_needs_a_choice_for_the_zip() {
     let archive = aes_zip(tmp.path(), &files);
     let before = snapshot(&archive);
     let zip = tmp.path().join("locked.zip.zip");
-    let run = convert(&archive, &["-o", s(&zip), "--password", PW_IN], &[]);
+    let run = convert(&archive, &["-o", s(&zip), "--password", &*PW_IN], &[]);
     assert!(!run.status.success());
     assert!(text(&run).contains("--no-encrypt"), "{}", text(&run));
     assert_unchanged(&before);
@@ -905,7 +907,7 @@ fn an_encrypted_archive_needs_a_choice_for_the_zip() {
 
     let run = convert(
         &archive,
-        &["-o", s(&zip), "--password", PW_IN, "--no-encrypt"],
+        &["-o", s(&zip), "--password", &*PW_IN, "--no-encrypt"],
         &[],
     );
     assert_ok(&run);
@@ -931,7 +933,7 @@ fn encrypt_protects_every_file_with_the_new_password() {
         &archive,
         &["-o", s(&zip), "--encrypt-password-file", s(&pw_file)],
         &[
-            ("HATCHZIP_PASSWORD", PW_IN),
+            ("HATCHZIP_PASSWORD", &*PW_IN),
             ("HATCHZIP_CRASH_AT", "pack-after-journal"),
         ],
     );
@@ -939,11 +941,11 @@ fn encrypt_protects_every_file_with_the_new_password() {
     let run = convert(
         &archive,
         &["-o", s(&zip), "--encrypt-password-file", s(&pw_file)],
-        &[("HATCHZIP_PASSWORD", PW_IN)],
+        &[("HATCHZIP_PASSWORD", &*PW_IN)],
     );
     assert_ok(&run);
     assert!(!archive.exists());
-    assert_zip(&zip, &files, Some(PW_OUT));
+    assert_zip(&zip, &files, Some(&PW_OUT));
     let mut z = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
     for i in 0..z.len() {
         if !z.by_index_raw(i).unwrap().is_dir() {
@@ -1193,7 +1195,7 @@ fn a_resume_that_asks_for_something_else_is_refused() {
         let tmp = TempDir::new().unwrap();
         let archive = tar_of(tmp.path(), "game.tar", &files);
         let zip = tmp.path().join("game.zip");
-        let pw = password_file(tmp.path(), "pw", PW_OUT);
+        let pw = password_file(tmp.path(), "pw", &PW_OUT);
         crash_at(&archive, point, "0");
         let before = fs::read(journal(&zip)).unwrap();
         for extra in [
@@ -1219,14 +1221,14 @@ fn a_resume_that_asks_for_something_else_is_refused() {
     let tmp = TempDir::new().unwrap();
     let archive = tar_of(tmp.path(), "game.tar", &files);
     let zip = tmp.path().join("game.zip");
-    let pw = password_file(tmp.path(), "pw", PW_OUT);
+    let pw = password_file(tmp.path(), "pw", &PW_OUT);
     let start = ["--encrypt-password-file", s(&pw)];
     let crashed = convert(&archive, &start, &[("HATCHZIP_CRASH_AT", "after-journal")]);
     assert!(aborted(&crashed), "{}", text(&crashed));
     let run = convert(&archive, &["--no-encrypt"], &[]);
     assert_not_converted(&run, &zip, "--no-encrypt");
     assert_ok(&convert(&archive, &start, &[]));
-    assert_zip(&zip, &files, Some(PW_OUT));
+    assert_zip(&zip, &files, Some(&PW_OUT));
 }
 
 /// The ZIP's password is the one chosen for it: never HATCHZIP_PASSWORD or
@@ -1234,7 +1236,7 @@ fn a_resume_that_asks_for_something_else_is_refused() {
 #[test]
 fn the_zips_password_is_never_the_archives() {
     let files = sample_files();
-    let env = ("HATCHZIP_PASSWORD", PW_IN);
+    let env = ("HATCHZIP_PASSWORD", &*PW_IN);
     let ask = ("HATCHZIP_ASK_ANYWAY", "1");
     for (point, after) in [
         ("after-journal", "0"),
@@ -1268,7 +1270,7 @@ fn the_zips_password_is_never_the_archives() {
 
         // Nothing to ask on: the run stops before it changes anything, and
         // names the flag that works here.
-        for extra in [&[][..], &["--password", PW_IN]] {
+        for extra in [&[][..], &["--password", &*PW_IN]] {
             let env = extra.is_empty().then_some(env);
             let run = hatchzip(&[&args[..], extra].concat(), env.as_slice());
             assert_not_converted(&run, &zip, point);
@@ -1289,7 +1291,7 @@ fn the_zips_password_is_never_the_archives() {
         let run = hatchzip_input(&args, &[env, ask], &format!("{PW_OUT}\n{PW_OUT}\n"));
         assert_ok(&run);
         assert!(!archive.exists());
-        assert_zip(&zip, &files, Some(PW_OUT));
+        assert_zip(&zip, &files, Some(&PW_OUT));
     }
 }
 
@@ -1307,7 +1309,7 @@ fn a_typo_before_the_first_commit_does_not_encrypt_the_zip() {
     };
     let begin = |tmp: &TempDir, point: &str, after: &str| {
         let archive = tar_of(tmp.path(), "game.tar", &files);
-        let pw = password_file(tmp.path(), "pw", PW_OUT);
+        let pw = password_file(tmp.path(), "pw", &PW_OUT);
         let crashed = convert(
             &archive,
             &["--encrypt-password-file", s(&pw)],
@@ -1325,7 +1327,7 @@ fn a_typo_before_the_first_commit_does_not_encrypt_the_zip() {
         let (archive, zip) = begin(&tmp, point, "0");
         let before = manifest(&work(&zip));
         let args = ["convert", s(&archive), "--keep-free", "0", "--yes"];
-        for typed in ["typo-pass\n".to_string(), format!("typo-pass\n{PW_OUT}\n")] {
+        for typed in [format!("{TYPO}\n"), format!("{TYPO}\n{PW_OUT}\n")] {
             let run = hatchzip_input(&args, &[ask], &typed);
             assert_not_converted(&run, &zip, point);
             assert!(!text(&run).contains("it began with"), "{}", text(&run));
@@ -1334,7 +1336,7 @@ fn a_typo_before_the_first_commit_does_not_encrypt_the_zip() {
         let run = hatchzip_input(&args, &[ask], &format!("{PW_OUT}\n{PW_OUT}\n"));
         assert_ok(&run);
         assert!(!archive.exists() && !work(&zip).exists());
-        assert_zip(&zip, &files, Some(PW_OUT));
+        assert_zip(&zip, &files, Some(&PW_OUT));
 
         // Another password in the file is used, and the output says so.
         let tmp = TempDir::new().unwrap();
@@ -1376,8 +1378,8 @@ fn restore_takes_the_zips_password_without_a_terminal() {
     let tmp = TempDir::new().unwrap();
     let archive = tar_of(tmp.path(), "game.tar", &files);
     let zip = tmp.path().join("game.zip");
-    let pw = password_file(tmp.path(), "pw", PW_OUT);
-    let wrong = password_file(tmp.path(), "wrong", "not it");
+    let pw = password_file(tmp.path(), "pw", &PW_OUT);
+    let wrong = password_file(tmp.path(), "wrong", &WRONG);
     let crashed = convert(
         &archive,
         &["--encrypt-password-file", s(&pw)],
@@ -1390,8 +1392,8 @@ fn restore_takes_the_zips_password_without_a_terminal() {
     assert!(aborted(&crashed), "{}", text(&crashed));
     for (extra, env) in [
         (&["--restore"][..], None),
-        (&["--restore", "--password", PW_OUT], None),
-        (&["--restore"], Some(("HATCHZIP_PASSWORD", PW_OUT))),
+        (&["--restore", "--password", &*PW_OUT], None),
+        (&["--restore"], Some(("HATCHZIP_PASSWORD", &*PW_OUT))),
     ] {
         let run = convert(&archive, extra, env.as_slice());
         assert_eq!(status(&run), Some(5), "{extra:?}: {}", text(&run));
@@ -1612,7 +1614,7 @@ fn an_archive_changed_before_its_extraction_began_is_refused() {
         let tmp = TempDir::new().unwrap();
         let archive = zip_of(tmp.path(), "game.old.zip", &files);
         let zip = tmp.path().join("new.zip");
-        let to = ["-o", s(&zip), "--password", PW_IN];
+        let to = ["-o", s(&zip), "--password", &*PW_IN];
         let crashed = convert(
             &archive,
             &to,
