@@ -514,6 +514,162 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     }
 }
 
+/// How much of `file` a reflinked copy or a snapshot holds too, by the
+/// extents btrfs and XFS mark as shared (`FIEMAP_EXTENT_SHARED`). The other
+/// file systems named here share no blocks between files. ZFS and bcachefs
+/// do, and were not found to tell for one file.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "packing one file in place will ask")
+)]
+pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
+    use super::Held;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a valid `statfs` for the call to fill.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    match st.f_type as u32 {
+        0x9123_683E | 0x5846_5342 => shared_extents(file), // btrfs, XFS
+        0xEF53 | 0xF2F5_2010 | 0x0102_1994 | 0x8584_58F6 | 0x3153_464A => {
+            Ok(Held::Bytes(0)) // ext4, F2FS, tmpfs, ramfs, JFS
+        }
+        _ => Ok(Held::Unknown),
+    }
+}
+
+fn shared_extents(file: &File) -> io::Result<super::Held> {
+    const FS_IOC_FIEMAP: u32 = 0xC020_660B;
+    /// Flush first, so that every extent has its place on disk.
+    const FLAG_SYNC: u32 = 1;
+    const EXTENT_LAST: u32 = 1;
+    const EXTENT_SHARED: u32 = 0x2000;
+    const COUNT: usize = 256;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Extent {
+        logical: u64,
+        physical: u64,
+        length: u64,
+        reserved: [u64; 2],
+        flags: u32,
+        reserved_too: [u32; 3],
+    }
+    #[repr(C)]
+    struct Map {
+        start: u64,
+        length: u64,
+        flags: u32,
+        mapped: u32,
+        count: u32,
+        reserved: u32,
+        extents: [Extent; COUNT],
+    }
+
+    // SAFETY: integers only, for which all zeros is a value.
+    let mut map: Box<Map> = Box::new(unsafe { std::mem::zeroed() });
+    let (mut start, mut shared) = (0u64, 0u64);
+    loop {
+        map.start = start;
+        map.length = u64::MAX - start;
+        map.flags = FLAG_SYNC;
+        map.mapped = 0;
+        map.count = COUNT as u32;
+        // SAFETY: the kernel fills at most `count` extents behind the header.
+        if unsafe { libc::ioctl(file.as_raw_fd(), FS_IOC_FIEMAP as _, &mut *map) } != 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::EOPNOTSUPP | libc::ENOTTY | libc::ENOSYS) => Ok(super::Held::Unknown),
+                _ => Err(e),
+            };
+        }
+        let extents = &map.extents[..(map.mapped as usize).min(COUNT)];
+        let shares = extents.iter().filter(|e| e.flags & EXTENT_SHARED != 0);
+        shared = shares.fold(shared, |sum, e| sum.saturating_add(e.length));
+        let Some(last) = extents.last() else { break };
+        let next = last.logical.saturating_add(last.length);
+        if last.flags & EXTENT_LAST != 0 || next <= start {
+            break;
+        }
+        start = next;
+    }
+    Ok(super::Held::Bytes(shared))
+}
+
+/// Whether anything has the file at `path` open, or mapped after closing it.
+/// This process counts too, so the caller must hold no handle to it.
+///
+/// Asked with a write lease, which the kernel grants only on a file nothing
+/// else has open, whoever has it. It takes the file's owner or
+/// `CAP_LEASE` and a file system with leases. The lease is given up at once:
+/// a program opening the file in that moment waits for it.
+///
+/// The names come from `/proc`, which shows only this user's processes.
+/// Where there is no lease, finding one there still answers yes.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "packing one file in place will ask")
+)]
+pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
+    use super::OpenElsewhere;
+    // Of fcntl.h; the libc crate lacks it here.
+    const F_SETSIG: libc::c_int = 10;
+
+    let file = open_read_no_follow(path)?;
+    let fd = file.as_raw_fd();
+    // An open that breaks the lease raises a signal here, by default SIGIO,
+    // which ends the process. SIGURG is ignored unless someone asks for it.
+    // SAFETY: plain calls on an open descriptor.
+    let set = unsafe {
+        libc::fcntl(fd, F_SETSIG, libc::SIGURG) == 0
+            && libc::fcntl(fd, libc::F_SETLEASE, libc::F_WRLCK as libc::c_int) == 0
+    };
+    if set {
+        // SAFETY: as above.
+        unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK as libc::c_int) };
+        return Ok(OpenElsewhere::No);
+    }
+    let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
+    let names = holders(&file)?;
+    Ok(match (refused, names.is_empty()) {
+        (false, true) => OpenElsewhere::Unknown,
+        _ => OpenElsewhere::Yes(names),
+    })
+}
+
+/// The names of the other processes that have `file` open, of those whose
+/// descriptors `/proc` lets this user see.
+fn holders(file: &File) -> io::Result<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let ours = file.metadata()?;
+    let same = |m: std::fs::Metadata| (m.dev(), m.ino()) == (ours.dev(), ours.ino());
+    let mut names = Vec::new();
+    for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let pid = process.file_name();
+        let pid = pid.to_str().and_then(|n| n.parse::<u32>().ok());
+        if pid.is_none_or(|pid| pid == std::process::id()) {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        if fds
+            .flatten()
+            .any(|fd| std::fs::metadata(fd.path()).is_ok_and(same))
+        {
+            let name = std::fs::read(process.path().join("comm")).unwrap_or_default();
+            names.push(String::from_utf8_lossy(&name).trim_end().to_owned());
+        }
+    }
+    names.retain(|n| !n.is_empty());
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
 const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
 const NFS_MAGIC: i64 = 0x6969;
@@ -1612,6 +1768,45 @@ pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
 
 #[cfg(test)]
 mod tests {
+    /// Runs on whatever holds the temporary folder: `TMPDIR` on btrfs or XFS
+    /// shows the sharing, ext4 that there is none.
+    #[test]
+    fn a_reflinked_copy_holds_the_blocks() {
+        use super::super::Held;
+        use std::os::fd::AsRawFd;
+        const FICLONE: u32 = 0x4004_9409;
+        const LEN: u64 = 4 << 20;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let noise: Vec<u8> = (0..LEN).map(|i| (i * i % 251) as u8).collect();
+        std::fs::write(&path, noise).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let alone = super::held_elsewhere(&file).unwrap();
+        if alone == Held::Unknown {
+            return;
+        }
+        assert_eq!(alone, Held::Bytes(0));
+        let copy = std::fs::File::create(dir.path().join("copy")).unwrap();
+        // SAFETY: two open descriptors.
+        let cloned = unsafe { libc::ioctl(copy.as_raw_fd(), FICLONE as _, file.as_raw_fd()) } == 0;
+        let all = if cloned { LEN } else { 0 };
+        assert_eq!(super::held_elsewhere(&file).unwrap(), Held::Bytes(all));
+        // XFS has reflinks since 4.16 and mkfs turns them on, so a run there
+        // that shares nothing tests nothing.
+        if std::env::var_os("HATCHZIP_EXPECT_REFLINK").is_some() {
+            assert!(cloned);
+        }
+        drop(copy);
+        std::fs::remove_file(dir.path().join("copy")).unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(super::held_elsewhere(&file).unwrap(), Held::Bytes(0));
+    }
+
     /// On 32-bit Android (armeabi-v7a) the C library's `off_t` is 32 bits,
     /// so a file offset past 2 GiB given to `fallocate`, `ftruncate` and the
     /// like is cut short. The code Android builds must call their 64-bit

@@ -292,6 +292,38 @@ pub struct Identity {
     pub volume: u64,
 }
 
+/// What of a file's space freeing its bytes would not give back, because
+/// something other than the file holds the same blocks: a clone, as a copy
+/// made on the same volume of APFS, btrfs or XFS often is, or a snapshot.
+/// Freeing them succeeds all the same, and the file's allocated size falls,
+/// so only asking beforehand or watching the free space tells.
+///
+/// No system gives every answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Held {
+    /// This many bytes, zero if freeing the file gives all of it back.
+    Bytes(u64),
+    /// Nothing is known to hold any of it, but the volume can have shadow
+    /// copies, which Windows lists only for an administrator.
+    Unlisted,
+    /// The file system shares blocks, or may, and cannot be asked.
+    Unknown,
+}
+
+/// Whether anything but this process has a file open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum OpenElsewhere {
+    /// Nothing the system tells this user about.
+    No,
+    /// Something has it, with the names of the programs the system gave,
+    /// which can be none.
+    Yes(Vec<String>),
+    /// The system cannot tell.
+    Unknown,
+}
+
 /// Why pack removes no files on a network file system, in the words each
 /// system's `unreliable_filesystem` gives.
 pub const NETWORK: &str =
@@ -649,5 +681,66 @@ pub fn flush_files(files: &[PathBuf], out: &Path) -> Result<(), (usize, std::io:
     match failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
         Some(failure) => Err(failure),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use std::fs;
+
+    /// A child is given the file as its standard input, so it holds it
+    /// without having opened it by name.
+    #[test]
+    fn a_file_another_program_has_open_is_seen() {
+        use super::OpenElsewhere;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, b"data").unwrap();
+        // A scanner can hold a new file for a moment.
+        let settled = |want: fn(&OpenElsewhere) -> bool| {
+            let mut seen = super::open_elsewhere(&path).unwrap();
+            for _ in 0..50 {
+                if want(&seen) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                seen = super::open_elsewhere(&path).unwrap();
+            }
+            seen
+        };
+        let before = settled(|s| *s == OpenElsewhere::No);
+        if before == OpenElsewhere::Unknown {
+            return;
+        }
+        assert_eq!(before, OpenElsewhere::No);
+
+        let mut child = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("60");
+            c
+        }
+        .stdin(fs::File::open(&path).unwrap())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+        let during = settled(|s| *s != OpenElsewhere::No);
+        // Asked again: the check itself left nothing behind.
+        let again = super::open_elsewhere(&path);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let OpenElsewhere::Yes(names) = during else {
+            panic!("{during:?}");
+        };
+        let program = if cfg!(windows) { "ping" } else { "sleep" };
+        assert!(
+            names.iter().any(|n| n.to_lowercase().contains(program)),
+            "{names:?}"
+        );
+        assert!(matches!(again.unwrap(), OpenElsewhere::Yes(_)));
+        assert_eq!(settled(|s| *s == OpenElsewhere::No), OpenElsewhere::No);
     }
 }
