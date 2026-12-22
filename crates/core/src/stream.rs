@@ -37,8 +37,9 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
+use crate::archive::tar::{describe, settle_label};
 use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
-use crate::archive::{Damaged, Item, Kind, tar::describe};
+use crate::archive::{Damaged, Item, Kind};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
 use crate::journal::Link;
 use crate::one_line;
@@ -390,6 +391,7 @@ fn next_header(input: &mut impl Read, headers: &mut Vec<u8>, first: bool) -> Res
                         ));
                     }
                 }
+                settle_label(headers);
                 return Ok(true);
             }
             Group::End => return Ok(false),

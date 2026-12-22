@@ -218,6 +218,37 @@ fn resumes_tar_after_a_crash() {
     crash_and_resume(|d| build_tar(d, &files), &files, &[0, 5, 30]);
 }
 
+/// `tar --label` puts a name for the archive in front of its files. It is
+/// no file, and GNU tar, bsdtar and 7-Zip extract the rest without it.
+#[test]
+fn a_labelled_tar_extracts_without_its_label() {
+    let files = tar_files();
+    let tar = labelled_tar_of(&files);
+    crash_and_resume(
+        |d| {
+            let path = d.join("backup.tar");
+            fs::write(&path, &tar).unwrap();
+            path
+        },
+        &files,
+        &[0, 5],
+    );
+    let gz = |d: &Path| {
+        use std::io::Write;
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+        e.write_all(&tar).unwrap();
+        let path = d.join("backup.tar.gz");
+        fs::write(&path, e.finish().unwrap()).unwrap();
+        path
+    };
+    let tmp = TempDir::new().unwrap();
+    let archive = gz(tmp.path());
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
+}
+
 #[cfg(unix)]
 #[test]
 fn tar_links_are_made_after_their_targets() {

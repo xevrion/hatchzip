@@ -572,6 +572,19 @@ pub fn tar_bytes_of(files: &Files) -> Vec<u8> {
     b.into_inner().unwrap()
 }
 
+/// [`tar_bytes_of`] behind a label, as `tar --label=backup` writes it: a
+/// header of type `V` with a name and a time, and every other field blank,
+/// the size and the magic too.
+pub fn labelled_tar_of(files: &Files) -> Vec<u8> {
+    let mut h = tar::Header::new_gnu();
+    h.as_mut_bytes().fill(0);
+    h.set_path("backup").unwrap();
+    h.set_entry_type(tar::EntryType::new(b'V'));
+    h.set_mtime(1_700_000_000);
+    h.set_cksum();
+    [h.as_bytes().to_vec(), tar_bytes_of(files)].concat()
+}
+
 pub fn tar_of(dir: &Path, name: &str, files: &Files) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, tar_bytes_of(files)).unwrap();

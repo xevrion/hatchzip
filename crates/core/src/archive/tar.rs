@@ -219,6 +219,23 @@ fn has_tar_header(mut r: impl Read) -> std::io::Result<bool> {
     }
 }
 
+/// GNU tar leaves a volume label's size blank, which the tar crate can't read
+/// as a number. A label has no data, so a blank size in the last of `headers`
+/// is written out as zero, once its checksum shows it is a header.
+pub(crate) fn settle_label(headers: &mut [u8]) {
+    let Some(block) = headers.last_chunk_mut::<512>() else {
+        return;
+    };
+    let blank = block[124..136].iter().all(|b| matches!(b, 0 | b' '));
+    if block[156] != b'V' || !blank || !has_valid_tar_checksum(block) {
+        return;
+    }
+    let mut header = ::tar::Header::from_byte_slice(block).clone();
+    header.set_size(0);
+    header.set_cksum();
+    block.copy_from_slice(header.as_bytes());
+}
+
 fn has_valid_tar_checksum(block: &[u8; 512]) -> bool {
     let Ok(stored) = ::tar::Header::from_byte_slice(block).cksum() else {
         return false;
@@ -253,7 +270,10 @@ fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>, resuming: bool) -
     headers.clear();
     loop {
         match group(headers)? {
-            Group::Complete => return Ok(true),
+            Group::Complete => {
+                settle_label(headers);
+                return Ok(true);
+            }
             Group::End => return Ok(false),
             Group::Need(needed) => {
                 let n = reader
@@ -318,6 +338,9 @@ pub(crate) fn describe<R: Read>(
             })?)
         }
         EntryType::XGlobalHeader => return Ok(None),
+        // GNU tar's `--label` names the archive, not a file in it. GNU tar,
+        // bsdtar and 7-Zip extract such a tar without it.
+        t if t.as_byte() == b'V' => return Ok(None),
         EntryType::GNUSparse => {
             bail!("'{name}' is a sparse file{SPARSE}")
         }
@@ -375,7 +398,6 @@ fn entry_kind(t: EntryType) -> String {
         }
         EntryType::XHeader => "a pax extended header with no entry after it".into(),
         other => match other.as_byte() {
-            b'V' => "a volume label".into(),
             b'M' => "the continuation of a file from the previous volume".into(),
             b if b.is_ascii_graphic() => format!("an entry of unknown type '{}'", b as char),
             b => format!("an entry of unknown type {b}"),
@@ -610,7 +632,6 @@ mod tests {
             (b'3', "a character device"),
             (b'4', "a block device"),
             (b'6', "a named pipe (FIFO)"),
-            (b'V', "a volume label"),
             (b'M', "the continuation of a file from the previous volume"),
             (b'Q', "an entry of unknown type 'Q'"),
             (0x01, "an entry of unknown type 1"),

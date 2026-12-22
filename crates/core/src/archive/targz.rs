@@ -684,6 +684,8 @@ pub(super) fn begin_entry(
     state: &mut State,
     held: &[u8],
 ) -> Result<Option<Event<'static>>> {
+    let mut held = held.to_vec();
+    super::tar::settle_label(&mut held);
     let last = &held[held.len() - 512..];
     if last[156] == b'S' {
         let name = ::tar::Header::from_byte_slice(last)
@@ -694,7 +696,7 @@ pub(super) fn begin_entry(
             String::from_utf8_lossy(&name)
         );
     }
-    let mut archive = ::tar::Archive::new(Cursor::new(held));
+    let mut archive = ::tar::Archive::new(Cursor::new(&held));
     let mut entries = archive.entries().context("reading the tar headers")?;
     let mut e = entries
         .next()
