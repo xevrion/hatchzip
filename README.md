@@ -596,14 +596,14 @@ hatchzip cleanup Downloads
 ```
 
 ```
-game.zip  41.2 MB
-  identical: all 1204 entries are in game
-tools.7z  3.1 MB
-  different: 3 differ, such as tools/config.ini; 211 identical, in tools
-private.zip  2.1 MB
+game.zip  276.1 MB
+  identical: all 2061 entries are in game
+tools.7z  188.6 KB
+  different: 1 differs, such as d1/f1.json; 122 identical, in tools
+private.zip  109.4 KB
   skipped: give its password to check it
 
-41.2 MB in 1 archive, whose contents are all on disk. Nothing was removed.
+276.1 MB in 1 archive, whose contents are all on disk. Nothing was removed.
 ```
 
 People extract an archive, with any program, and keep it. `cleanup` finds those archives in a folder (the current one if none is given) and proves it: every entry is decoded and compared byte for byte with the file on disk. An archive is identical only when every entry passed. Nothing is modified or removed.
