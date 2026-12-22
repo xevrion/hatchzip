@@ -32,7 +32,6 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Fixed
 
-- **A mistyped password on resuming `pack --remove-sources --encrypt` no longer encrypts the whole ZIP.** A pack stopped before its first batch was finished took any password, typed once, and then removed the files. It now asks twice, or says that every file gets the password given now; the app has you put the files back and pack again. (#796)
 - **`--keep-both` names stay within the filename limit.** (#645, thanks @samyyy2311)
 - **Restoring an ISO 9660 / UDF image** after folders were embedded in their entries, and the UDF partition now ends where the restored image ends. (#616, thanks @Xnick417x)
 - **`--salvage` opens a numbered split set past a missing part** and recovers the entries in the parts before the gap, instead of refusing the set. A normal extract still stops at the gap. (#669)
