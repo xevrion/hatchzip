@@ -1,7 +1,11 @@
 // The HatchZip Android app. docs/android.md is the design.
 //
-// Versions are pinned close to the ones Paparazzi (the screenshot tests) is
-// built against, since its layout renderer follows AGP and Compose closely.
+// Paparazzi (the screenshot tests) follows AGP and Compose closely, so an
+// update of either has to pass verifyPaparazzi. It is held at alpha05.1, which
+// still renders these screens as recorded. alpha06, the first release built
+// for API 37 and Compose 1.13, came out on 2026-12-18 and is inside the 7 day
+// cooldown (.github/dependabot.yml) until 2026-12-25. Its layoutlib 17 may
+// change the images.
 plugins {
     id("com.android.application") version "9.5.3"
     // AGP 9 compiles Kotlin itself; this only pins the Kotlin version it uses.
@@ -12,8 +16,8 @@ plugins {
 
 android {
     namespace = "dev.hatchzip.app"
-    // Compose 1.13 needs 37.1 to compile against. targetSdk below is what
-    // decides how the app behaves on a phone.
+    // Compose 1.13 refuses to build against anything older than 37.1. How the
+    // app behaves on a phone follows targetSdk, not this.
     compileSdk {
         version = release(37) {
             minorApiLevel = 1
@@ -93,7 +97,7 @@ android {
 // With RAR: UnRAR's C++ is compiled by the NDK's clang and linked with its
 // static libc++ (vendor/unrar-ng-sys/HATCHZIP.md).
 val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-val cargoNdk by tasks.registering(Exec::class) {
+val cargoNdk = tasks.register<Exec>("cargoNdk") {
     description = "Builds libhatchzip_android.so for each ABI"
     workingDir = rootDir.resolve("../..")
     commandLine(
