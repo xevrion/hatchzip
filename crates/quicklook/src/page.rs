@@ -98,8 +98,9 @@ h1 { font-size: 17px; font-weight: 600; margin: 0 0 2px; overflow-wrap: anywhere
 .head { display: flex; color: var(--dim); font-size: 11px; font-weight: 600;
   border-bottom: 1px solid var(--line); padding: 18px 0 4px; margin-bottom: 2px; }
 .row { display: flex; align-items: baseline; gap: 12px; padding: 2px 0; }
-.name { flex: 1; min-width: 0; display: flex; white-space: nowrap; }
+.name { flex: 1; min-width: 0; display: flex; white-space: nowrap; overflow: hidden; }
 .name .text { display: flex; min-width: 0; white-space: pre; unicode-bidi: isolate; }
+.name .whole { display: block; overflow: hidden; text-overflow: ellipsis; }
 .name .start { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .name .end { flex: none; }
 .size { color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
@@ -301,14 +302,41 @@ fn write_folder(out: &mut String, f: &Folder, depth: usize, shown: &mut usize) {
 /// name can't push its real extension out of sight.
 const NAME_CHARS: usize = 64;
 
-/// The end of a name that is never cut off, however narrow the pane.
+/// The end of a name that the pane cuts last.
 const END_CHARS: usize = 12;
 
-/// An entry's name, shortened in the middle when long, with the whole name
-/// as its tooltip. It is two spans: a start the pane may cut short with an
-/// ellipsis and an end it never cuts, so the extension always shows. Its
-/// direction comes from the name itself.
+/// Whether a name can be cut anywhere and laid out in two boxes: every
+/// character is a narrow left-to-right letter, digit or sign that stands on
+/// its own (Latin, Greek, Cyrillic but its combining signs). A cut there
+/// splits no combined character, joined letters or emoji, and two boxes
+/// keep the order a single run would have.
+fn cuttable(name: &str) -> bool {
+    name.chars().all(|c| {
+        matches!(c,
+            ' '..='~'
+            | '\u{A0}'..='\u{24F}'
+            | '\u{370}'..='\u{3FF}'
+            | '\u{400}'..='\u{482}'
+            | '\u{48A}'..='\u{52F}'
+            | '\u{1E00}'..='\u{1EFF}')
+    })
+}
+
+/// An entry's name, with the whole name as its tooltip. A [`cuttable`] one
+/// is shortened in the middle when long, and is two spans: a start the pane
+/// cuts first, with an ellipsis, and the last characters, so the extension
+/// shows unless the pane is narrower than those. Any other name, one with
+/// right-to-left letters, combining marks, emoji or wide characters, is one
+/// run in its own direction, cut at its end with an ellipsis when it does
+/// not fit; the ellipsis shows it was cut.
 fn name_span(name: &str) -> String {
+    if !cuttable(name) {
+        return format!(
+            "<span class=\"name\" title=\"{}\"><span class=\"text whole\" dir=\"auto\">{}</span></span>",
+            esc(name),
+            esc(name)
+        );
+    }
     let count = name.chars().count();
     let shown = if count > NAME_CHARS {
         let head: String = name.chars().take(NAME_CHARS - 24).collect();
@@ -327,7 +355,7 @@ fn name_span(name: &str) -> String {
         format!("<span class=\"start\">{}</span>", esc(&start))
     };
     format!(
-        "<span class=\"name\" title=\"{}\"><span class=\"text\" dir=\"auto\">{start}\
+        "<span class=\"name\" title=\"{}\"><span class=\"text\" dir=\"ltr\">{start}\
          <span class=\"end\">{}</span></span></span>",
         esc(name),
         esc(&end)
@@ -343,12 +371,16 @@ fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
-            // Controls, and the direction overrides and marks that could
+            // Controls and line and paragraph separators, which would break
+            // a row in two, and the direction overrides and marks that could
             // show "gpj.exe" as "exe.jpg". No catalog uses the marks.
             c if c.is_control()
                 || ('\u{202A}'..='\u{202E}').contains(&c)
                 || ('\u{2066}'..='\u{2069}').contains(&c)
-                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}') =>
+                || matches!(
+                    c,
+                    '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{2028}' | '\u{2029}'
+                ) =>
             {
                 out.push('\u{FFFD}')
             }
@@ -393,6 +425,51 @@ mod tests {
         // The end, which the pane never cuts, holds the extension.
         assert!(page.contains("<span class=\"end\">____.pdf.exe</span></span>"));
         assert!(!page.contains(&format!(">{name}<")));
+    }
+
+    /// The page for one file called `name`.
+    fn page_with(name: &str) -> String {
+        let mut tree = Folder::default();
+        tree.files.push(file(name, 1));
+        render("x.zip", &listed(tree, 1, None), &Tr::english())
+    }
+
+    /// Names that two boxes would reorder, or a cut would break, are one
+    /// run, whole, in their own direction.
+    #[test]
+    fn names_a_cut_could_garble_stay_one_run() {
+        for name in [
+            // Starts right to left, ends in Latin: as two boxes, the end
+            // went to the left of the start.
+            "\u{5F3}holiday photo.jpg     setup.exe",
+            "\u{645}\u{644}\u{641} \u{627}\u{644}\u{62A}\u{642}\u{631}\u{64A}\u{631} final_report.pdf",
+            // Latin with Hebrew in the middle.
+            "report \u{5D3}\u{5D5}\u{5D7} \u{5E9}\u{5E0}\u{5EA}\u{5D9} \u{5E1}\u{5D5}\u{5E4}\u{5D9}.pdf",
+            // A combining mark, and an emoji joined by ZWJ, near the cut.
+            "resume\u{301}456789a.pdf",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family photos.zip",
+            // Wide characters.
+            "photo.jpg \u{1242B}\u{1242B}\u{1242B}\u{1242B}\u{1242B}\u{1242B}\u{1242B}\u{1242B}.exe",
+            "\u{FDFD}\u{FDFD}\u{FDFD}\u{FDFD}\u{FDFD}\u{FDFD}\u{FDFD}\u{FDFD}",
+        ] {
+            let page = page_with(name);
+            assert!(
+                page.contains(&format!(
+                    "<span class=\"text whole\" dir=\"auto\">{}</span>",
+                    esc(name)
+                )),
+                "{name:?} is not one whole run"
+            );
+            assert!(!page.contains("class=\"start\""), "{name:?} was cut");
+            assert!(!page.contains("class=\"end\""), "{name:?} was cut");
+        }
+        let long = format!("\u{5D0}{}.exe", "b".repeat(100));
+        assert!(page_with(&long).contains(&esc(&long)), "not shortened");
+    }
+
+    #[test]
+    fn line_separators_are_replaced() {
+        assert!(page_with("a\u{2028}b\u{2029}c.txt").contains("a\u{FFFD}b\u{FFFD}c.txt"));
     }
 
     #[test]
