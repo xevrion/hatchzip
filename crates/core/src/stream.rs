@@ -187,6 +187,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         Ok(v) => v,
         Err(e) => return Err(stopped(e, &done)),
     };
+    let links = engine::as_made(&links);
     if let Some(unnamed) = &mut unnamed {
         finish_unnamed(unnamed, &links, &made, out, &mut done).map_err(|e| stopped(e, &done))?;
         return Ok(done);

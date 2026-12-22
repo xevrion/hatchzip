@@ -544,13 +544,19 @@ impl Seen {
             mac: HashSet::new(),
         };
         let own: HashSet<_> = volumes.iter().map(|v| file_key(&v.id)).collect();
-        for item in job.units.iter().flat_map(|u| &u.items) {
+        let items = || job.units.iter().flat_map(|u| &u.items);
+        let symlinks: HashSet<&Path> = items()
+            .filter(|i| i.kind == Kind::Symlink)
+            .map(|i| i.path.as_path())
+            .collect();
+        for item in items() {
             let tally = &mut seen.tally;
             let there = match item.kind {
                 Kind::Dir => disk.folder(&item.path).then_some(true),
                 _ => disk.meta(&item.path).map(|(path, meta)| {
-                    let same = match item.kind {
+                    let same = match &item.kind {
                         Kind::Symlink => meta.is_symlink(),
+                        Kind::HardLink(to) if symlinks.contains(to.as_path()) => meta.is_symlink(),
                         _ => meta.is_file() && meta.len() == item.size,
                     };
                     // An archive is no proof of itself.
@@ -786,8 +792,9 @@ impl Comparison {
 }
 
 /// The hard link entries that are on disk, as a link to their target or as a
-/// copy of it. The archive holds no data for them, only the target's name,
-/// and the target is in `same` only once it was compared.
+/// copy of it, which for a symbolic link is another to the same place. The
+/// archive holds no data for them, only the target's name, and the target is
+/// in `same` only once it was compared.
 fn hard_links(
     job: &Job,
     root: &Path,
@@ -803,10 +810,12 @@ fn hard_links(
             continue;
         };
         let linked = file_key(of) == file_key(&id);
-        if linked
-            || engine::same_content(&path, &root.join(target))
-                && platform::path_identity(&path).is_ok_and(|now| now == id)
-        {
+        let target = root.join(target);
+        let copied = || match fs::read_link(&target) {
+            Ok(to) => fs::read_link(&path).is_ok_and(|t| t == to),
+            Err(_) => engine::same_content(&path, &target),
+        };
+        if linked || copied() && platform::path_identity(&path).is_ok_and(|now| now == id) {
             found.push((item.path.clone(), id));
         }
     }

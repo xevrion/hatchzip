@@ -918,8 +918,8 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             folders.entry(parent).or_insert(Some(&item.path));
         }
     }
-    let files: HashSet<&Path> = items()
-        .filter(|i| i.kind == Kind::File)
+    let linkable: HashSet<&Path> = items()
+        .filter(|i| matches!(i.kind, Kind::File | Kind::Symlink))
         .map(|i| i.path.as_path())
         .collect();
     for item in items() {
@@ -943,7 +943,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             None => {}
         }
         if let Kind::HardLink(target) = &item.kind
-            && !files.contains(target.as_path())
+            && !linkable.contains(target.as_path())
         {
             bail!(
                 "hard link '{}' points to '{}', which is not a file in the archive; \
@@ -1805,7 +1805,7 @@ impl Job {
     /// Refuses entries that can't all be created where the archive puts
     /// them: a file or link at a path where another entry needs a folder,
     /// which includes any entry inside a link, and a hard link to anything
-    /// but a file in the archive. Links are only made at the very end, once
+    /// but a file or symbolic link in the archive. Links are only made at the very end, once
     /// the archive is gone, so without this such an archive fails after it
     /// has been consumed. Paths that differ only in case depend on the
     /// destination, so they are returned for [`Job::check_case`]. Names
@@ -6908,6 +6908,30 @@ fn finish_orphaned_with(
     Ok(done)
 }
 
+/// `links` as they are made. A tar of a tree copied with `cp -al`, or by a
+/// backup tool that links what did not change, has hard links to symbolic
+/// links. Such a name is made as a symbolic link of its own to the same
+/// target, which reads the same and is found again by a resumed run as
+/// every other symbolic link is.
+pub(crate) fn as_made(links: &[Link]) -> Vec<Link> {
+    let soft: HashMap<&Path, &Path> = links
+        .iter()
+        .filter(|l| !l.hard)
+        .map(|l| (l.path.as_path(), l.target.as_path()))
+        .collect();
+    links
+        .iter()
+        .map(|l| match soft.get(l.target.as_path()).filter(|_| l.hard) {
+            Some(target) => Link {
+                path: l.path.clone(),
+                target: target.to_path_buf(),
+                hard: false,
+            },
+            None => l.clone(),
+        })
+        .collect()
+}
+
 /// Makes the links and puts the replaced files back, unless an earlier run
 /// got past them. With folders still to set, the journal then says only
 /// they are left, so a resume never makes a link again inside a folder
@@ -6934,12 +6958,8 @@ fn make_links_and_settle(
                     && !replace::set_aside_holds(out, rel)
             })
         };
-        let links: Vec<Link> = journal
-            .links
-            .iter()
-            .filter(|l| !put_back(&l.path))
-            .cloned()
-            .collect();
+        let mut links = as_made(&journal.links);
+        links.retain(|l| !put_back(&l.path));
         make_final_links(&links, out, false)?;
     }
     // Before the journal goes, so a crash in between deletes the rest on

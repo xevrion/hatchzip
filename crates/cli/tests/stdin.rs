@@ -685,9 +685,15 @@ fn hard_links_on_fallback_path_go_only_to_files_this_run_wrote() {
         assert_eq!(fs::read(out.join("l1")).unwrap(), b"hello", "{extra_env:?}");
         assert!(!out.join("chain").exists(), "{extra_env:?}");
         assert!(!out.join("pre").exists(), "{extra_env:?}");
-        assert!(!out.join("hl").exists(), "{extra_env:?}");
+        // The name of a symbolic link, never a copy of what it leads to.
+        #[cfg(unix)]
+        assert_eq!(
+            fs::read_link(out.join("hl")).unwrap(),
+            Path::new("../secret.txt"),
+            "{extra_env:?}"
+        );
         assert!(
-            stdout(&run).contains("Did not make 3 hard links"),
+            stdout(&run).contains("Did not make 2 hard links"),
             "{extra_env:?}\n{}",
             stdout(&run)
         );
