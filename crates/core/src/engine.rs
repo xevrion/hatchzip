@@ -4488,6 +4488,10 @@ impl Run<'_> {
                 .iter()
                 .flat_map(|u| &u.items)
                 .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
+                // An entry for the output folder itself, as `bsdtar` writes
+                // for `.`: walking up from it starts above that folder and
+                // would go on to the root.
+                .filter(|it| !it.path.as_os_str().is_empty())
                 .filter(|it| !lost(it))
             {
                 for parent in out.join(&it.path).ancestors().skip(1) {
