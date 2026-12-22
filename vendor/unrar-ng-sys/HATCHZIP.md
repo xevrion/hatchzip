@@ -46,13 +46,16 @@ the callback answers with that volume's descriptor, by its file name.
   the position in it, the last four distances and match length, and the
   Huffman tables, saved as code lengths and rebuilt on load.
   `LoadState` checks everything it reads: the window's size against the
-  caller's limit, the position, the saved length, the match length (which
-  `CopyString` does not check) and every code length.
-- `vendor/unrar/dll.cpp`, `dll.hpp`, `dll.def`: `RARSaveState` and
-  `RARLoadState`, which hand the snapshot over in pieces through a callback,
-  and `RARSeekHeader`, which starts reading at a header behind a hole.
+  caller's limit, the position, the saved length, the distances (0 is the one
+  bad value `CopyString` accepts), the match length (which it does not check)
+  and every code length. Neither call works on a decoder that lost its
+  window because a larger one could not be allocated.
+- `vendor/unrar/dll.cpp`, `dll.hpp`: `RARSaveState` and `RARLoadState`,
+  which hand the snapshot over in pieces through a callback, and
+  `RARSeekHeader`, which starts reading at a header behind a hole.
   They work on RAR 5 archives only, and not after a file packed with the
-  RAR 7 algorithm, whose window no test covers once it wraps.
+  RAR 7 algorithm, whose window no test covers once it wraps. They are not in
+  `dll.def`, which only a Windows DLL needs: the crate links UnRAR statically.
 - `vendor/unrar/unpack.hpp`, `extract.hpp`: the declarations, and access to
   the decoder.
 - `src/lib.rs`: the bindings of the three functions.

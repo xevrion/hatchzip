@@ -13,6 +13,3 @@ EXPORTS
   RARGetDllVersion
   RARExtractAll
   RARExtractAllW
-  RARSaveState
-  RARLoadState
-  RARSeekHeader

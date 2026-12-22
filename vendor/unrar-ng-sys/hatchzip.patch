@@ -224,17 +224,6 @@ index 723e6fb..344149d 100644
  int PASCAL RARGetDllVersion()
  {
    return RAR_DLL_VERSION;
-diff --git a/vendor/unrar/dll.def b/vendor/unrar/dll.def
-index c59306b..1fd4119 100644
---- a/vendor/unrar/dll.def
-+++ b/vendor/unrar/dll.def
-@@ -13,3 +13,6 @@ EXPORTS
-   RARGetDllVersion
-   RARExtractAll
-   RARExtractAllW
-+  RARSaveState
-+  RARLoadState
-+  RARSeekHeader
 diff --git a/vendor/unrar/dll.hpp b/vendor/unrar/dll.hpp
 index ce4e469..db09f3a 100644
 --- a/vendor/unrar/dll.hpp
@@ -501,10 +490,10 @@ index 397480a..a0c3dfb 100644
      void UnpackDecode(UnpackThreadData &D);
 diff --git a/vendor/unrar/unpackstate.cpp b/vendor/unrar/unpackstate.cpp
 new file mode 100644
-index 0000000..635c55c
+index 0000000..463b590
 --- /dev/null
 +++ b/vendor/unrar/unpackstate.cpp
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,227 @@
 +// Written for HatchZip: saves the RAR 5.0 decoder between two files of a
 +// solid archive and restores it (see vendor/unrar-ng-sys/HATCHZIP.md).
 +// It only reads and sets the state of the decompressor. The UnRAR license
@@ -616,6 +605,9 @@ index 0000000..635c55c
 +    return ERAR_UNKNOWN_FORMAT;
 +  if (Window==nullptr)
 +  {
++    // Init lost the window it had when it could not allocate a larger one.
++    if (AllocWinSize!=0)
++      return ERAR_NO_MEMORY;
 +    StatePut(P,0,8);
 +    return Proc(UserData,Buf,P-Buf)==1 ? ERAR_SUCCESS:ERAR_EWRITE;
 +  }
@@ -654,8 +646,9 @@ index 0000000..635c55c
 +// error the decoder must not be used.
 +int Unpack::LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM UserData)
 +{
-+  // Only a decoder that has not decoded anything takes a state.
-+  if (Window!=nullptr || Fragmented)
++  // Only a decoder that has not decoded anything takes a state. Without a
++  // window but with its size, Init would return before allocating one.
++  if (Window!=nullptr || AllocWinSize!=0 || Fragmented)
 +    return ERAR_UNKNOWN;
 +
 +  byte Buf[StateFixedSize+HUFF_TABLE_SIZEB];
@@ -686,8 +679,13 @@ index 0000000..635c55c
 +  uint64 Length=StateGet(P,4);
 +  uint64 Tables=StateGet(P,1);
 +
-+  // CopyString checks a distance before it uses it, but takes any length,
-+  // and MakeDecodeTables takes any code length below 16.
++  // CopyString refuses a distance that leaves the window, but takes 0, which
++  // no archive can hold and which copies what the window's memory held
++  // before. It takes any length, and MakeDecodeTables any code length below
++  // 16.
++  for (uint I=0;I<ASIZE(Dist);I++)
++    if (Dist[I]==0)
++      return ERAR_BAD_DATA;
 +  if (Position>=WinSize || Held!=Position && Held!=WinSize ||
 +      StateSize!=StateHeadSize+sizeof(Buf)+Held ||
 +      Length>MAX_INC_LZ_MATCH || Tables>1)

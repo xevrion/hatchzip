@@ -109,6 +109,9 @@ int Unpack::SaveState(RARSTATEPROC Proc,LPARAM UserData)
     return ERAR_UNKNOWN_FORMAT;
   if (Window==nullptr)
   {
+    // Init lost the window it had when it could not allocate a larger one.
+    if (AllocWinSize!=0)
+      return ERAR_NO_MEMORY;
     StatePut(P,0,8);
     return Proc(UserData,Buf,P-Buf)==1 ? ERAR_SUCCESS:ERAR_EWRITE;
   }
@@ -147,8 +150,9 @@ int Unpack::SaveState(RARSTATEPROC Proc,LPARAM UserData)
 // error the decoder must not be used.
 int Unpack::LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM UserData)
 {
-  // Only a decoder that has not decoded anything takes a state.
-  if (Window!=nullptr || Fragmented)
+  // Only a decoder that has not decoded anything takes a state. Without a
+  // window but with its size, Init would return before allocating one.
+  if (Window!=nullptr || AllocWinSize!=0 || Fragmented)
     return ERAR_UNKNOWN;
 
   byte Buf[StateFixedSize+HUFF_TABLE_SIZEB];
@@ -179,8 +183,13 @@ int Unpack::LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM
   uint64 Length=StateGet(P,4);
   uint64 Tables=StateGet(P,1);
 
-  // CopyString checks a distance before it uses it, but takes any length,
-  // and MakeDecodeTables takes any code length below 16.
+  // CopyString refuses a distance that leaves the window, but takes 0, which
+  // no archive can hold and which copies what the window's memory held
+  // before. It takes any length, and MakeDecodeTables any code length below
+  // 16.
+  for (uint I=0;I<ASIZE(Dist);I++)
+    if (Dist[I]==0)
+      return ERAR_BAD_DATA;
   if (Position>=WinSize || Held!=Position && Held!=WinSize ||
       StateSize!=StateHeadSize+sizeof(Buf)+Held ||
       Length>MAX_INC_LZ_MATCH || Tables>1)
