@@ -346,10 +346,11 @@ impl Writer {
 
     /// Writes the central directory and the end records after the last
     /// entry, cuts the file there and returns its length. The writer stays
-    /// where it was, so the index can be cut off and written again.
-    pub(super) fn index(&mut self) -> io::Result<u64> {
+    /// where it was, so the index can be cut off and written again. The
+    /// entries from `first` on are listed ahead of the others.
+    pub(super) fn index(&mut self, first: usize) -> io::Result<u64> {
         self.out.seek(SeekFrom::Start(self.pos))?;
-        let len = self.write_index()?;
+        let len = self.write_index(first)?;
         self.out.flush()?;
         crate::platform::set_len_now(self.out.get_ref(), len)?;
         Ok(len)
@@ -577,7 +578,7 @@ impl Writer {
     /// Writes the central directory and the end records after the last
     /// entry, cuts the file there, and hands it back unflushed to disk.
     pub fn finish(mut self) -> io::Result<File> {
-        let len = self.write_index()?;
+        let len = self.write_index(0)?;
         let file = self.out.into_inner().map_err(|e| e.into_error())?;
         // A deflated entry written again stored left bytes past the end
         // only when it was the last one, but cutting is always right.
@@ -586,11 +587,13 @@ impl Writer {
     }
 
     /// The central directory and the end records, written at the cursor,
-    /// which is where the last entry ends. Returns where they end.
-    fn write_index(&mut self) -> io::Result<u64> {
+    /// which is where the last entry ends. The entries from `first` on are
+    /// listed ahead of the others. Returns where they end.
+    fn write_index(&mut self, first: usize) -> io::Result<u64> {
         let cd_start = self.pos;
         let mut cd = Vec::new();
-        for r in &self.records {
+        let (others, listed_first) = self.records.split_at(first);
+        for r in listed_first.iter().chain(others) {
             let dir = r.name.ends_with(b"/");
             let sizes64 = r.zip64_sizes || r.size >= U32_MAX || r.compressed >= U32_MAX;
             let offset64 = self.force_zip64 || r.offset >= U32_MAX;
