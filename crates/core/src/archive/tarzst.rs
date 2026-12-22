@@ -1187,6 +1187,10 @@ impl SolidWalker for Walker {
         self.next(max)
     }
 
+    fn limit(&mut self, budget: super::storage::Budget) {
+        self.inner.limit(budget);
+    }
+
     fn point(&self) -> Result<Resume> {
         self.point()
     }

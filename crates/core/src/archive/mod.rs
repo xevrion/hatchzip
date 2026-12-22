@@ -141,6 +141,11 @@ pub trait SolidWalker {
     fn keep_state(&mut self, _keep: Keep<'_>) -> Result<bool> {
         Ok(true)
     }
+    /// Has the walk itself stop with [`OverBudget`] once everything it
+    /// decoded, events or not, passes `budget`'s bytes or its deadline. A
+    /// tar's skipped entries, dropped headers and trailer are decoded with
+    /// no event to count them by.
+    fn limit(&mut self, _budget: storage::Budget) {}
 }
 
 /// What writes a decoder state for [`SolidWalker::keep_state`], if a state
@@ -1112,6 +1117,9 @@ fn walk_scan(
     let from_byte = from.map_or(0, |r| r.bit / 8);
     let mut decoded = 0u64;
     let mut w = solid.walk(from)?;
+    if let Some(budget) = budget {
+        w.limit(budget);
+    }
     let mut items = Vec::new();
     let mut p = Profile::default();
     let (mut out, mut last) = (0u64, 0u64);
