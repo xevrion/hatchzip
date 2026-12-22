@@ -786,14 +786,25 @@ With `--remove-sources`, the comparison in step 3 reads each entry through the s
 
 ## Finding archives that are already extracted
 
-`hatchzip cleanup` (`crates/core/src/extracted.rs`) finds archives whose contents are already on disk, whatever program put them there. It only reads: it takes no lock, writes no file and keeps nothing between runs. The rule: **an archive is identical only if every byte its entries hold was just compared with a file that is still there.** A checksum, a size or an earlier run proves nothing here.
+`hatchzip cleanup` (`crates/core/src/extracted.rs`) finds archives whose contents are already on disk, whatever program put them there. It only reads: it takes no lock, writes no file and keeps nothing between runs. The rule: **an archive is identical only if every byte its files and links hold was just compared with a file that is still there, and every other byte in it is structure of its format or zero.** A checksum, a size or an earlier run proves nothing here.
 
 1. **Find.** In a folder, the archives directly inside it are taken by name (`archive::named_format`, and the `.z01` of a split ZIP), each split set once by its first volume. An archive given by path is always taken.
 2. **Rule out** before anything is read: progress files of an extraction or a pack next to it, a volume that is a link, has another hard link (removing one name frees nothing), is a cloud placeholder, was modified less than a minute ago, or has a partial download's file next to it (`.part`, `.crdownload`, `.aria2` and the like). The identity of every volume (size, times, file number and volume) is taken here.
-3. **Open** it as an extraction does, with the same refusals. Skipped as well: an archive with one name twice, since which of the two is on disk can't be known, and one that holds data besides its entries (`Format::holds_unlisted`): an index that lists fewer entries than there are, more than a data descriptor between two ZIP entries, a second tar after the first one's end, an ISO boot image.
+3. **Open** it as an extraction does, with the same refusals. Skipped as well: an archive with one name twice, since which of the two is on disk can't be known.
 4. **Look** for the entries by name, kind and size in the folder extraction would use, the archive's own folder, and each `--into` folder. No link is followed below that folder, and names count only as the disk spells them, both decomposed: where case is ignored, `makefile` would open a `Makefile`, and two entries would open one file. The folder that holds the most of the archive is taken. If anything is missing there, or has another size, the archive is different and is not decoded.
-5. **Compare.** Every unit is decoded to its end, on as many threads as `test` uses, and every file is read through a handle opened without following a link. A file counts only if its bytes and its length are the entry's and its identity is the same before and after the read. A link counts by its target. A tar's hard link holds no data: the file at its path has to be the target's, or hold the same bytes. A decoder that fails anywhere makes the archive damaged, whatever matched before, and a volume that went away, which reads as zeros, voids the comparison.
-6. **Look again.** Every volume and every compared file must still have the identity it was compared with, every folder must still be a folder and not a link.
+5. **Account for the rest:** every byte that is no entry's (below).
+6. **Compare.** Every unit is decoded to its end, on as many threads as `test` uses, and every file is read through a handle opened without following a link. A file counts only if its bytes and its length are the entry's and its identity is the same before and after the read. A link counts by its target. A tar's hard link holds no data: the file at its path has to be the target's, or hold the same bytes. A decoder that fails anywhere makes the archive damaged, whatever matched before, and a volume that went away, which reads as zeros, voids the comparison.
+7. **Look again.** Every volume and every compared file must still have the identity it was compared with, every folder must still be a folder and not a link.
+
+**Every byte is accounted for.** A comparison of entries says nothing of bytes no entry holds. A tar whose header for a 5 MB video was lost to a bad sector ends there for every reader: its other files are all on disk, and the video is only in the archive. So each format names the ranges it can account for (`Format::accounted`, `archive/accounted.rs`): entries' data, headers, indexes, end records. Whatever lies outside them is read and has to be zeros, or the archive is skipped as `unlisted`. A format that can't name its ranges is skipped too, which today is ISO and RPM. What that finds:
+
+- **tar:** anything after the last entry, after a file's data in its last block, and data stored under a folder or a link. In a compressed tar the walk that lists it looks for the same.
+- **ZIP:** bytes in front of the first entry, between entries unless they are a data descriptor that matches the index, between the index and the end records, after them, and data under a folder. An extra field in a header counts when it is not a known one for sizes, times, owners, permissions, AES or a name in Unicode.
+- **7z:** bytes between the packed data and the header, or after it, and a start header that says there are no files in front of some.
+- **RAR:** bytes after the end header, blocks of an unknown type, and services other than the comment, the quick open copy, recovery data, permissions and owners. An NTFS stream (`STM`) is data no file holds.
+- **gzip and zstd:** an extra field other than `bgzip`'s, and a skippable frame other than the 4 bytes `pzstd` writes.
+
+A tar whose headers give files extended attributes (`SCHILY.xattr.`, `LIBARCHIVE.xattr.`, or any pax key not known here) is compared and then skipped as `attributes`. Only `cleanup` asks for any of this: `extract` takes the same archives as before.
 
 **Archives that prove each other.** `backup.zip` can hold `game.zip`, which is also next to it, extracted. Each of the two is on disk as long as the other stays. Compared files and volumes are matched by file number, and of two archives where one is among the files the other was compared with, only the larger counts as removable (`extracted::settle`). Two copies of one archive have no such tie, and both count.
 
@@ -801,20 +812,20 @@ With `--remove-sources`, the comparison in step 3 reads each entry through the s
 
 **In the cloud.** Reading a file whose data is not on this disk downloads it, and so does listing such a folder. Files and folders are asked first (`platform::is_placeholder`: the dataless flag on macOS, the offline and recall attributes on Windows), and on macOS the process also asks the system to fail such a read rather than download (`setiopolicy_np`), for a file that leaves the disk in between. On Linux nothing tells a placeholder of a FUSE client from any other file.
 
-**Not compared:** times, permissions, owners, extended attributes a tar keeps in its headers, comments. **Not noticed:** a change to a file during the comparison that alters neither its size nor its times, such as a write through a memory mapping, and on FAT and exFAT, which keep times to two seconds, a change of the same length within them.
+**Not compared,** and gone with the archive: times, permissions, owners, access control lists, file flags and comments. **Not noticed:** bytes inside an entry's own compressed data past where its stream ends, since the decoder stops there; properties of a 7z header or records of a RAR 5 file header that the parser passes over; a change to a file during the comparison that alters neither its size nor its times, such as a write through a memory mapping, and on FAT and exFAT, which keep times to two seconds, a change of the same length within them.
 
-A comparison costs what `test` costs plus reading the extracted files, and a compressed tar is decoded once more to list it. Measured on an Apple M6 (12 cores, macOS 27.0, internal SSD, release build, archives and files in the page cache, load 12 to 16 from other work) with one tree of 2,010 files (four of 50 MB of random data, six of 25 MB of word-like text, 2,000 small ones; 350 MB), both commands in turn, five times each, medians with the range in brackets:
+A comparison costs what `test` costs plus reading the extracted files, and a compressed tar is decoded once more to list it. Measured on an Apple M6 (12 cores, macOS 27.0, internal SSD, release build, archives and files in the page cache, load 20 to 22 from other work) with one tree of 2,010 files (four of 50 MB of random data, six of 25 MB of word-like text, 2,000 small ones; 350 MB), both commands in turn, five times each, medians with the range in brackets:
 
 | Archive | `hatchzip test` | `hatchzip cleanup` |
 |---|---|---|
-| ZIP, Info-ZIP `zip`, 276.1 MB | 0.08 s (0.08 to 0.09) | 0.11 s (0.10 to 0.12) |
-| 7z, `7zz -mx1 -ms=32m`, 259.1 MB | 0.30 s (0.29 to 0.32) | 0.32 s (0.31 to 0.33) |
-| tar, 362.7 MB | 0.02 s (0.02 to 0.02) | 0.05 s (0.05 to 0.06) |
-| `.tar.xz`, `xz -T4 -1`, 258.6 MB | 0.84 s (0.68 to 1.27) | 0.76 s (0.72 to 1.74) |
+| ZIP, Info-ZIP `zip`, 271.1 MB | 0.16 s (0.16 to 0.27) | 0.21 s (0.18 to 0.26) |
+| 7z, `7zz -mx1 -ms=32m`, 257.7 MB | 0.46 s (0.31 to 0.66) | 0.44 s (0.33 to 0.60) |
+| tar, 352.1 MB | 0.02 s (0.02 to 0.02) | 0.07 s (0.07 to 0.07) |
+| `.tar.xz`, `xz -T4 -1`, 257.0 MB | 0.85 s (0.70 to 1.45) | 0.90 s (0.74 to 1.26) |
 
 Not measured: files out of the page cache, where a comparison reads the archive and the files from the disk and a test only the archive; a hard disk; Linux and Windows.
 
-`crates/cli/tests/cleanup.rs` checks every format in both places with files of the person's own beside them, and that the folder is unchanged after every run; one byte changed, another length, a missing file and folder, another spelling, a link in a file's and in a folder's place; a file and an archive changed between the comparison and the last look; placeholders, by a debug knob and on Windows by the offline attribute; encrypted, damaged, doubled and unlisted entries; two archives that prove each other; Mac metadata; and hard links.
+`crates/cli/tests/cleanup.rs` checks every format in both places with files of the person's own beside them, and that the folder is unchanged after every run; one byte changed, another length, a missing file and folder, another spelling, a link in a file's and in a folder's place; a file and an archive changed between the comparison and the last look; placeholders, by a debug knob and on Windows by the offline attribute; encrypted, damaged, doubled and unlisted entries; bytes in each of the places above, for ISO and RAR in `disc_images.rs` and `rar.rs`; two archives that prove each other; Mac metadata; and hard links.
 
 ## Checking a listing
 

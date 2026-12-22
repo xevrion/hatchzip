@@ -2721,10 +2721,17 @@ impl Job {
             })
     }
 
-    /// Whether the archive holds data that is none of its entries: see
-    /// [`Format::holds_unlisted`].
-    pub(crate) fn holds_unlisted(&self) -> bool {
-        self.format.holds_unlisted()
+    /// Whether every byte of the archive is an entry, the format's own
+    /// structure or a zero, and then whether its headers hold extended
+    /// attributes: see [`Format::accounted`]. `None` when some byte is none
+    /// of those, or can't be read.
+    pub(crate) fn accounts_for_itself(&self) -> Option<archive::accounted::Accounted> {
+        let reads = self.storage.reads();
+        let gaps = reads.gaps.load(Ordering::Relaxed);
+        let mut found = self.format.accounted(&self.units).ok()??;
+        let spans = std::mem::take(&mut found.spans);
+        let zeros = archive::accounted::zeros_outside(&self.storage, spans).ok()?;
+        (zeros && reads.gaps.load(Ordering::Relaxed) == gaps).then_some(found)
     }
 
     /// Output a crashed stream wrote past its last resume point. It is cut
@@ -7886,8 +7893,8 @@ impl Sink for ProbeSink {
 pub(crate) struct Compared {
     /// As [`Job::compare_existing`] returns it.
     pub same: HashMap<PathBuf, platform::Identity>,
-    /// The first bytes, up to 4, of every file entry that was read without
-    /// being compared.
+    /// The first bytes, up to 4, of every entry that was read without being
+    /// compared. A folder's or a hard link's should have none.
     pub starts: HashMap<PathBuf, Vec<u8>>,
 }
 
@@ -7971,9 +7978,7 @@ impl Sink for CompareSink<'_> {
         let what = || format!("reading '{}' from the archive", item.path.display());
         let path = self.out.join(&item.path);
         if !self.rels.contains(&item.path) {
-            if let Some(starts) = &mut self.starts
-                && item.kind == Kind::File
-            {
+            if let Some(starts) = &mut self.starts {
                 let mut start = [0; 4];
                 let n = read_full(data, &mut start).with_context(what)?;
                 starts.insert(item.path.clone(), start[..n].to_vec());
@@ -9057,6 +9062,7 @@ mod tests {
             gap: 0,
             side: 0,
             estimated: false,
+            notes: Default::default(),
         };
         // The unit's one file takes its record on top of what the profile
         // measured.

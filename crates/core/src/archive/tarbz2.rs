@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::accounted::{Accounted, Notes};
 use super::storage::{Reader, Storage};
 use super::targz::{BUF, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
 use super::{Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker};
@@ -199,6 +200,10 @@ impl SolidWalker for Walker {
     fn point_byte(&self) -> Option<u64> {
         self.point_byte()
     }
+
+    fn notes(&self) -> Notes {
+        self.inner.notes()
+    }
 }
 
 /// Walks the archive from `from`, or from its start, listing what is left
@@ -297,6 +302,11 @@ impl Format for TarBz2 {
 
     fn solid(&self) -> Option<&dyn SolidStream> {
         Some(&self.solid)
+    }
+
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
+        let len = self.solid.storage.original_len();
+        Ok(self.solid.profile.notes.of_stream(len))
     }
 }
 

@@ -19,6 +19,7 @@ use sevenz_rust2::{
     Archive, ArchiveEntry, ArchiveWriter, Block, BlockDecoder, Password, SIGNATURE_HEADER_SIZE,
 };
 
+use super::accounted::Accounted;
 use super::lzma2;
 use super::sevenz_filter;
 use super::sevenz_walk;
@@ -1183,7 +1184,47 @@ fn item(f: &ArchiveEntry) -> Result<Item> {
     })
 }
 
+/// The header the start header points at, and the packed data of the header
+/// inside it when it is an encoded one.
+fn header_spans(reader: &mut Reader) -> Result<Vec<Range<u64>>> {
+    const SIZE: u8 = 0x09;
+    let end = archive_end(reader)?;
+    if end == SIGNATURE_HEADER_SIZE {
+        return Ok(Vec::new());
+    }
+    let starts = header_starts(reader)?;
+    let mut encoded = None;
+    if let Some(&packed) = starts.get(1) {
+        // Past the two ids and the position `header_starts` read.
+        reader.seek(SeekFrom::Start(starts[0] + 2))?;
+        number(reader)?;
+        let streams = number(reader)?;
+        let mut id = [0];
+        reader.read_exact(&mut id)?;
+        if id != [SIZE] {
+            return Err(inconsistent());
+        }
+        let mut at = packed;
+        for _ in 0..streams {
+            at = at.checked_add(number(reader)?).ok_or_else(inconsistent)?;
+        }
+        encoded = Some(packed..at);
+    }
+    Ok(std::iter::once(starts[0]..end).chain(encoded).collect())
+}
+
 impl Format for SevenZ {
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
+        let (_, data_end) = block_starts(&self.archive)?;
+        let mut spans = header_spans(&mut self.storage.reader(None))?;
+        spans.push(0..SIGNATURE_HEADER_SIZE);
+        spans.push(SIGNATURE_HEADER_SIZE + self.archive.pack_pos()..data_end);
+        Ok(Some(Accounted {
+            spans,
+            attributes: false,
+        }))
+    }
+
     fn worker(&self, threads: u32) -> Result<Box<dyn Worker + '_>> {
         Ok(Box::new(SevenZWorker {
             fmt: self,

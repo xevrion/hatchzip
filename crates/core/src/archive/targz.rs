@@ -27,6 +27,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use super::accounted::{Accounted, Notes, pax_attributes};
 use super::resumable::{GzPoint, Gzip};
 use super::storage::Storage;
 use super::{Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker, safe_path};
@@ -250,6 +251,7 @@ pub struct Profile {
     /// had no points where a run that frees the archive takes them (inside
     /// a zstd frame).
     pub estimated: bool,
+    pub notes: Notes,
 }
 
 pub struct Solid {
@@ -329,9 +331,18 @@ pub(super) trait Feed {
     fn keep_state(&mut self, _keep: super::Keep<'_>) -> Result<bool> {
         Ok(true)
     }
+    /// Whether the compressed stream held something besides the data it
+    /// decodes to.
+    fn passed_over(&self) -> bool {
+        false
+    }
 }
 
 impl Feed for Gzip {
+    fn passed_over(&self) -> bool {
+        self.extra
+    }
+
     fn fill(&mut self, buf: &mut [u8]) -> Result<usize> {
         self.read(buf)
     }
@@ -385,9 +396,26 @@ pub(super) struct TarStream<F: Feed> {
     restartable: bool,
     /// A file a resumed run continues, announced by the first event.
     resumed: Option<(Item, u64)>,
+    notes: Notes,
+    /// What is skipped now is a pax global header's own data.
+    in_global: bool,
 }
 
 impl<F: Feed> TarStream<F> {
+    /// What the walk passed over so far; see [`Notes`].
+    pub(super) fn notes(&self) -> Notes {
+        Notes {
+            unlisted: self.notes.unlisted || self.feed.passed_over(),
+            ..self.notes
+        }
+    }
+
+    fn begin(&mut self, held: &[u8]) -> Result<Option<Event<'static>>> {
+        self.notes.attributes |= pax_attributes(held);
+        self.in_global = held[held.len() - 512 + 156] == b'g';
+        begin_entry(&mut self.tar_pos, &mut self.state, held)
+    }
+
     /// Builds the tar side of a walk from `from`, or from the start. `from`
     /// must belong to `feed`'s kind of stream; the caller checks that.
     pub(super) fn new(feed: F, from: Option<&Resume>) -> Result<Self> {
@@ -410,6 +438,8 @@ impl<F: Feed> TarStream<F> {
             state,
             restartable: false,
             resumed,
+            notes: Notes::default(),
+            in_global: false,
         })
     }
 
@@ -432,7 +462,7 @@ impl<F: Feed> TarStream<F> {
                     State::Header(held) => held,
                     _ => unreachable!("held_header saw a header state"),
                 };
-                begin_entry(&mut self.tar_pos, &mut self.state, &held)
+                self.begin(&held)
             }
         }
     }
@@ -489,6 +519,10 @@ impl<F: Feed> TarStream<F> {
                 State::Skip(left) => {
                     let n = (*left).min(avail);
                     *left -= n;
+                    let passed = &self.buf[self.pos..self.pos + n as usize];
+                    if !self.in_global && !self.notes.unlisted {
+                        self.notes.unlisted = passed.iter().any(|&b| b != 0);
+                    }
                     self.pos += n as usize;
                     self.tar_pos += n;
                 }
@@ -513,8 +547,7 @@ impl<F: Feed> TarStream<F> {
                     Group::End => self.state = State::Trailer,
                     Group::Complete => {
                         let held = std::mem::take(held);
-                        if let Some(event) = begin_entry(&mut self.tar_pos, &mut self.state, &held)?
-                        {
+                        if let Some(event) = self.begin(&held)? {
                             return Ok(event);
                         }
                     }
@@ -835,6 +868,10 @@ impl SolidWalker for Walker {
     fn point_byte(&self) -> Option<u64> {
         self.point_byte()
     }
+
+    fn notes(&self) -> Notes {
+        self.inner.notes()
+    }
 }
 
 /// Walks the archive from `from`, or from its start, listing what is left
@@ -934,6 +971,11 @@ impl Format for TarGz {
 
     fn solid(&self) -> Option<&dyn SolidStream> {
         Some(&self.solid)
+    }
+
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
+        let len = self.solid.storage.original_len();
+        Ok(self.solid.profile.notes.of_stream(len))
     }
 }
 

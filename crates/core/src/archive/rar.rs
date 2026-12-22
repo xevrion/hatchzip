@@ -35,6 +35,7 @@ mod crypt;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsString, c_int, c_uint};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -45,6 +46,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 use unrar_ng_sys as native;
 
+use super::accounted::Accounted;
 use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
     Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded,
@@ -64,6 +66,11 @@ const MAX_HEADER: u64 = 2 << 20;
 /// UnRAR refuses a larger dictionary unless asked, and decoding with one
 /// takes that much memory. RAR 7 can write up to 64 GB.
 const MAX_DICT: u64 = 4 << 30;
+
+/// The service headers that hold nothing `cleanup` compares: the archive
+/// comment, the quick open copy of the headers, recovery data, permissions
+/// and Unix owners. NTFS streams (`STM`) are data no file holds.
+const SERVICES: [&str; 5] = ["CMT", "QO", "RR", "ACL", "UOW"];
 
 /// UnRAR keeps a password to this many characters, terminator included.
 const MAX_PASSWORD: usize = 128;
@@ -206,6 +213,9 @@ struct Parsed {
     /// volume flags, service headers and, in RAR 4, its `0x7A` and `0x7B`
     /// blocks. UnRAR reads them on the way to a file's pieces.
     others: Vec<(u64, Vec<u8>)>,
+    /// Where everything known lies, in the joined archive: the signatures,
+    /// the headers, the files' data and the services in [`SERVICES`].
+    spans: Vec<Range<u64>>,
     /// Some volume says the archive is solid.
     solid: bool,
     /// The last volume read says more volumes follow.
@@ -441,6 +451,8 @@ struct Rar {
     /// Every other header as the archive was opened ([`Parsed::others`]),
     /// compared the same way.
     others: Vec<(u64, Vec<u8>)>,
+    /// See [`Parsed::spans`].
+    spans: Vec<Range<u64>>,
     /// Which file each volume's name named when the archive was opened,
     /// by file ID and volume: see [`Rar::file_holds`].
     ids: Vec<Option<(u64, u64)>>,
@@ -547,6 +559,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                     rar4: false,
                     headers: Vec::new(),
                     others: Vec::new(),
+                    spans: Vec::new(),
                     ids: Vec::new(),
                 }),
                 units: Vec::new(),
@@ -663,6 +676,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             rar4: parsed.rar4,
             headers: parsed.headers,
             others: parsed.others,
+            spans: parsed.spans,
             ids,
         }),
         units,
@@ -899,8 +913,10 @@ fn parse_volume(
     };
     let sig = vol.read(0, 8.min(live))?;
     if sig.starts_with(SIG5) {
+        out.spans.push(part.start..part.start + 8);
         parse5(&mut vol, v, password, out)
     } else if sig.starts_with(SIG4) {
+        out.spans.push(part.start..part.start + 7);
         out.rar4 = true;
         parse4(&mut vol, v, password, out)
     } else {
@@ -1064,6 +1080,15 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         if kind != 2 {
             out.others.push((vol.start + pos, block.clone()));
         }
+        // A service header is laid out like a file's.
+        let service = kind == 3
+            && file5(v, flags, &body[p..extra_at], &body[extra_at..])
+                .is_ok_and(|h| SERVICES.contains(&h.name.as_str()));
+        if matches!(kind, 1 | 2 | 4 | 5) {
+            out.spans.push(vol.start + pos..vol.start + data_at);
+        } else if service {
+            out.spans.push(vol.start + pos..vol.start + next);
+        }
         match kind {
             1 => {
                 let archive = vint(body, &mut p)?;
@@ -1099,6 +1124,9 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
                 h.start = vol.start + pos;
                 h.data = vol.start + data_at;
                 h.packed = data;
+                if !h.dir {
+                    out.spans.push(vol.start + data_at..vol.start + next);
+                }
                 out.headers.push(h);
             }
             4 => {
@@ -1621,6 +1649,17 @@ fn parse4(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         if kind != 0x74 {
             out.others.push((vol.start + pos, block.clone()));
         }
+        // 0x7A is a service header, laid out like a file's; 0x75, 0x76, 0x78
+        // and 0x79 are what RAR 2 had for a comment, a signature and
+        // recovery data.
+        let service = matches!(kind, 0x75 | 0x76 | 0x78 | 0x79)
+            || kind == 0x7A
+                && file4(v, flags, &block).is_ok_and(|h| SERVICES.contains(&h.name.as_str()));
+        if matches!(kind, 0x73 | 0x74 | 0x7B) {
+            out.spans.push(vol.start + pos..vol.start + end);
+        } else if service {
+            out.spans.push(vol.start + pos..vol.start + next);
+        }
         match kind {
             0x73 => {
                 if saw_main {
@@ -1643,6 +1682,9 @@ fn parse4(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
                 h.start = vol.start + pos;
                 h.data = vol.start + end;
                 h.packed = data;
+                if !h.dir {
+                    out.spans.push(vol.start + end..vol.start + next);
+                }
                 out.headers.push(h);
             }
             0x7B => {
@@ -1996,10 +2038,11 @@ impl Format for Rar {
         }))
     }
 
-    /// What is refused in place is about how the data is compressed: every
-    /// byte is read when it is decoded.
-    fn holds_unlisted(&self) -> bool {
-        false
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
+        Ok(Some(Accounted {
+            spans: self.spans.clone(),
+            attributes: false,
+        }))
     }
 
     fn refuses_in_place(&self) -> Option<String> {

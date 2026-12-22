@@ -12,14 +12,18 @@ use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::extracted::{self, Look, Outcome, Report, Tally};
 use hatchzip_core::{human, one_line, shown_path};
 
-use crate::cli::{EXIT_PAUSED, Secret};
+use crate::cli::{EXIT_FAILURE, EXIT_PAUSED, Secret};
 use crate::{BOLD, DIM, GOOD, QUIET, Reading, STOP, count, json, progress_bar};
 
 pub fn run(mut paths: Vec<PathBuf>, into: &[PathBuf], secret: &Secret, json: bool) -> Result<u8> {
     if paths.is_empty() {
         paths.push(PathBuf::from("."));
     }
-    let mut archives = extracted::find(&paths)?;
+    extracted::check_into(into)?;
+    let (mut archives, failed) = extracted::find(&paths);
+    // A path that can't be read is listed with the rest, and only fails the
+    // command.
+    let code = if failed.is_empty() { 0 } else { EXIT_FAILURE };
     // The smallest first, so that the first results come soon.
     archives.sort_by_cached_key(|a| std::fs::metadata(a).map_or(0, |m| m.len()));
     ctrlc::set_handler(|| {
@@ -38,6 +42,7 @@ pub fn run(mut paths: Vec<PathBuf>, into: &[PathBuf], secret: &Secret, json: boo
         }
     }
     extracted::settle(&mut reports);
+    reports.extend(failed);
     reports.sort_by_key(|r| (rank(r), std::cmp::Reverse(r.size)));
 
     if json {
@@ -45,13 +50,13 @@ pub fn run(mut paths: Vec<PathBuf>, into: &[PathBuf], secret: &Secret, json: boo
         let mut out = io::stdout().lock();
         serde_json::to_writer(&mut out, &json::JsonDocument::new(all))?;
         writeln!(out)?;
-        return Ok(0);
+        return Ok(code);
     }
     for report in &reports {
         show(report);
     }
     sum_up(&reports);
-    Ok(0)
+    Ok(code)
 }
 
 /// One archive from first look to verdict. `None` when stopped.

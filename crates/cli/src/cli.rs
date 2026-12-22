@@ -551,7 +551,8 @@ pub enum Command {
             reported as different without being decoded.\n\n\
             Files besides the archive's own do not matter. A file changed since it was \
             extracted makes the archive different: the archive may be the only original copy. \
-            Times, permissions and extended attributes are not compared.\n\n\
+            Not compared, and gone with the archive if it is removed: times, permissions, \
+            owners, access control lists and comments.\n\n\
             Archives made on a Mac can hold ._ files, which carry extended attributes and \
             resource forks. Apple's extractors turn them back into attributes, so they are not \
             on disk as files. An archive identical but for those is listed on its own: what \
@@ -560,13 +561,26 @@ pub enum Command {
             would download them), an archive changed within the last minute or with a partial \
             download next to it, one HatchZip is extracting, a link, one with another hard \
             link, an encrypted one no password given opens, a damaged one, one that holds data \
-            besides the files it lists, and anything that changes while it is compared. HatchZip \
-            never asks for a password here.\n\n\
+            besides the files it lists, a tar with extended attributes in its headers, and \
+            anything that changes while it is compared. An .iso and an .rpm are always skipped: \
+            HatchZip can't tell what all of their bytes are.\n\n\
             When one archive is among the files another was compared with, only the larger one \
             counts as space to free: the other one is then the copy that stays.\n\n\
             A comparison decodes the whole archive and reads every extracted file, and a \
             compressed tar is decoded once more to list it. Ctrl+C stops at once. The exit \
-            status is 0 whatever was found, 1 when a path cannot be read and 130 when stopped."
+            status is 0 whatever was found, 1 when a path cannot be read and 130 when stopped.",
+        // The shared texts speak of a prompt, which cleanup has none of.
+        mut_arg("password", |a| a.help(
+            "Password to try on every encrypted archive, which is skipped when none given \
+             opens it. Visible to other programs, unlike --password-file. The \
+             HATCHZIP_PASSWORD environment variable is read when no password option is given"
+        )),
+        mut_arg("password_stdin", |a| a.help(
+            "Read the password from the first line of standard input"
+        )),
+        mut_arg("saved_passwords", |a| a.help(
+            "Also try the passwords saved with `hatchzip passwords add`"
+        ))
     )]
     Cleanup {
         /// Folders to look in, and archives to check. The current folder if

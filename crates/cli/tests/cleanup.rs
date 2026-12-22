@@ -515,3 +515,286 @@ fn a_folder_is_scanned_one_level_deep_and_by_name() {
     assert_ok(&out);
     assert_eq!(out.stdout, b"No archives found.\n");
 }
+
+/// `bytes` with `more` put in at `at`.
+fn insert(bytes: &[u8], at: usize, more: &[u8]) -> Vec<u8> {
+    [&bytes[..at], more, &bytes[at..]].concat()
+}
+
+fn gzipped(bytes: &[u8]) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(bytes).unwrap();
+    gz.finish().unwrap()
+}
+
+/// What cleanup says of an archive called `name` with these bytes, next to
+/// the files of [`small`].
+fn beside_its_files(name: &str, bytes: &[u8]) -> Value {
+    let tmp = TempDir::new().unwrap();
+    put(tmp.path(), &small());
+    let archive = tmp.path().join(name);
+    fs::write(&archive, bytes).unwrap();
+    set_mtime(&archive, OLD);
+    one(tmp.path(), &[archive.to_str().unwrap()], &[])
+}
+
+/// A tar's entries end at the first header that is none. What follows can
+/// be the rest of the archive, behind a header lost to a bad sector.
+#[test]
+fn a_tar_with_anything_after_its_end_is_not_vouched_for() {
+    let whole = tar_bytes_of(&small());
+    assert_status(&beside_its_files("a.tar", &whole), "identical");
+    let mut more = small();
+    more.insert("zz/video.bin".into(), noise(200_000, 7));
+    let mut holed = tar_bytes_of(&more);
+    let header = holed
+        .windows(12)
+        .position(|w| w == b"zz/video.bin")
+        .unwrap();
+    holed[header..header + 16 * 1024].fill(0);
+    assert_skipped(&beside_its_files("a.tar", &holed), "unlisted");
+    for n in [100, 1_024, 300_000] {
+        let junk = [&whole[..], &noise(n, 3)].concat();
+        assert_skipped(&beside_its_files("a.tar", &junk), "unlisted");
+    }
+}
+
+/// Where a ZIP keeps nothing but its entries and its index, any other byte
+/// is something no comparison sees.
+#[test]
+fn a_zip_with_bytes_outside_its_entries_is_not_vouched_for() {
+    let tmp = TempDir::new().unwrap();
+    let whole = fs::read(zip_of(tmp.path(), "a.zip", &small())).unwrap();
+    assert_status(&beside_its_files("a.zip", &whole), "identical");
+    let end = whole.len() - 22;
+    let index = u32::from_le_bytes(whole[end + 16..end + 20].try_into().unwrap());
+    let moved = |mut bytes: Vec<u8>, by: u32| {
+        let at = bytes.len() - 6;
+        bytes[at..at + 4].copy_from_slice(&(index + by).to_le_bytes());
+        bytes
+    };
+    let junk = noise(60_000, 4);
+    for (what, bytes) in [
+        ("after the end", [&whole[..], &junk[..1_000]].concat()),
+        ("60 KB after it", [&whole[..], &junk].concat()),
+        ("before the end record", insert(&whole, end, &junk[..500])),
+        (
+            "before the index",
+            moved(insert(&whole, index as usize, &junk[..24]), 24),
+        ),
+        ("in front", insert(&whole, 0, &junk[..4])),
+    ] {
+        let v = beside_its_files("a.zip", &bytes);
+        assert_eq!(v["removable"], false, "{what}: {v}");
+        assert_eq!(v["reason"], "unlisted", "{what}: {v}");
+    }
+}
+
+#[test]
+fn a_7z_with_bytes_outside_its_blocks_is_not_vouched_for() {
+    let tmp = TempDir::new().unwrap();
+    let whole = fs::read(sevenz_of(tmp.path(), "a.7z", &small(), true)).unwrap();
+    assert_status(&beside_its_files("a.7z", &whole), "identical");
+    let junk = noise(1_000, 4);
+    let after = [&whole[..], &junk].concat();
+    assert_skipped(&beside_its_files("a.7z", &after), "unlisted");
+    let offset = u64::from_le_bytes(whole[12..20].try_into().unwrap());
+    let mut between = insert(&whole, 32 + offset as usize, &junk);
+    between[12..20].copy_from_slice(&(offset + 1_000).to_le_bytes());
+    let crc = crc32fast::hash(&between[12..32]);
+    between[8..12].copy_from_slice(&crc.to_le_bytes());
+    assert_skipped(&beside_its_files("a.7z", &between), "unlisted");
+    // As a write that never finished leaves it: the data is there and the
+    // header says there is none.
+    let mut blank = whole.clone();
+    blank[12..32].fill(0);
+    let crc = crc32fast::hash(&blank[12..32]);
+    blank[8..12].copy_from_slice(&crc.to_le_bytes());
+    assert_skipped(&beside_its_files("a.7z", &blank), "unlisted");
+}
+
+/// Data stored under an entry that is a folder or a link is written nowhere
+/// by an extraction.
+#[test]
+fn data_under_a_folder_or_a_link_is_not_vouched_for() {
+    let lost = noise(700, 6);
+    for (kind, name, target) in [
+        (tar::EntryType::Directory, "folder/", None),
+        (tar::EntryType::Link, "again.txt", Some("game/readme.txt")),
+        #[cfg(unix)]
+        (tar::EntryType::Symlink, "link.txt", Some("game/readme.txt")),
+    ] {
+        let mut h = tar::Header::new_ustar();
+        h.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        if let Some(t) = target {
+            h.as_mut_bytes()[157..157 + t.len()].copy_from_slice(t.as_bytes());
+        }
+        h.set_entry_type(kind);
+        h.set_mode(0o755);
+        h.set_size(lost.len() as u64);
+        h.set_cksum();
+        let mut bytes = tar_bytes_of(&small());
+        bytes.truncate(bytes.len() - 1_024);
+        bytes.extend(h.as_bytes());
+        bytes.extend(&lost);
+        bytes.resize(bytes.len().next_multiple_of(512) + 1_024, 0);
+        let gz = gzipped(&bytes);
+        for (archive, bytes) in [("a.tar", &bytes), ("a.tar.gz", &gz)] {
+            let tmp = TempDir::new().unwrap();
+            put(tmp.path(), &small());
+            fs::create_dir(tmp.path().join("folder")).unwrap();
+            fs::write(tmp.path().join("again.txt"), &small()["game/readme.txt"]).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("game/readme.txt", tmp.path().join("link.txt")).unwrap();
+            fs::write(tmp.path().join(archive), bytes).unwrap();
+            age(tmp.path());
+            let v = one(tmp.path(), &[], &[]);
+            assert_eq!(v["removable"], false, "{archive} {name}: {v}");
+            assert_eq!(v["reason"], "unlisted", "{archive} {name}: {v}");
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("a.zip");
+    zip_with(&archive, &[("a.txt", b"text"), ("pq", b"data nobody sees")]);
+    let mut bytes = fs::read(&archive).unwrap();
+    while let Some(at) = bytes.windows(2).position(|w| w == b"pq") {
+        bytes[at + 1] = b'/';
+    }
+    fs::write(&archive, bytes).unwrap();
+    fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+    fs::create_dir(tmp.path().join("p")).unwrap();
+    age(tmp.path());
+    assert_skipped(&one(tmp.path(), &[], &[]), "unlisted");
+}
+
+/// Extended attributes in a tar's own headers, as `bsdtar --xattrs` and GNU
+/// tar write them, are no less the archive's than those in a `._` file.
+#[test]
+fn attributes_in_tar_headers_are_not_vouched_for() {
+    let build = |key: &str| {
+        let mut b = tar::Builder::new(Vec::new());
+        b.append_pax_extensions([(key, &b"value"[..])]).unwrap();
+        let mut h = tar::Header::new_ustar();
+        h.set_size(4);
+        h.set_mode(0o644);
+        b.append_data(&mut h, "a.txt", &b"text"[..]).unwrap();
+        b.into_inner().unwrap()
+    };
+    let check = |name: &str, bytes: &[u8]| {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join(name), bytes).unwrap();
+        fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+        age(tmp.path());
+        one(tmp.path(), &[], &[])
+    };
+    for key in ["SCHILY.xattr.user.note", "LIBARCHIVE.xattr.user.note"] {
+        let tar = build(key);
+        assert_skipped(&check("a.tar", &tar), "attributes");
+        assert_skipped(&check("a.tar.gz", &gzipped(&tar)), "attributes");
+    }
+    assert_status(&check("a.tar", &build("comment")), "identical");
+}
+
+/// Fields a format leaves for anyone's use, which readers pass over.
+#[test]
+fn data_in_fields_readers_skip_is_not_vouched_for() {
+    let hidden = noise(3_000, 8);
+    let tmp = TempDir::new().unwrap();
+    let zst = fs::read(tarzst_of(tmp.path(), "a.tar.zst", &small())).unwrap();
+    let mut skippable = 0x184D_2A53u32.to_le_bytes().to_vec();
+    skippable.extend((hidden.len() as u32).to_le_bytes());
+    skippable.extend(&hidden);
+    let with = [&zst[..], &skippable].concat();
+    assert_skipped(&beside_its_files("a.tar.zst", &with), "unlisted");
+    // The size `pzstd` writes in front of each frame.
+    let size = [&0x184D_2A50u32.to_le_bytes()[..], &[4, 0, 0, 0, 9, 9, 9, 9]];
+    let with = [&size.concat()[..], &zst].concat();
+    assert_status(&beside_its_files("a.tar.zst", &with), "identical");
+
+    let gz = fs::read(targz_of(tmp.path(), "a.tar.gz", &small())).unwrap();
+    assert_eq!(gz[3], 0, "a header without fields");
+    let mut with = insert(&gz, 10, &hidden);
+    with.splice(10..10, (hidden.len() as u16).to_le_bytes());
+    with[3] |= 4;
+    assert_skipped(&beside_its_files("a.tar.gz", &with), "unlisted");
+
+    let zip = tmp.path().join("x.zip");
+    zip_with(&zip, &[("a.txt", b"text")]);
+    let bytes = fs::read(&zip).unwrap();
+    let field = [&0x4242u16.to_le_bytes()[..], &[200, 0], &hidden[..200]].concat();
+    let mut with = insert(&bytes, 35, &field);
+    with[28..30].copy_from_slice(&(field.len() as u16).to_le_bytes());
+    let at = with.len() - 6;
+    let index = u32::from_le_bytes(with[at..at + 4].try_into().unwrap());
+    with[at..at + 4].copy_from_slice(&(index + field.len() as u32).to_le_bytes());
+    fs::write(&zip, with).unwrap();
+    fs::write(tmp.path().join("a.txt"), b"text").unwrap();
+    set_mtime(&zip, OLD);
+    let v = one(tmp.path(), &[zip.to_str().unwrap()], &[]);
+    assert_skipped(&v, "unlisted");
+}
+
+#[test]
+fn a_path_that_cannot_be_read_loses_nothing_else() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "a.zip", &small());
+    put(&tmp.path().join("a"), &small());
+    age(tmp.path());
+    let good = archive.to_str().unwrap();
+    let gone = tmp.path().join("gone.zip");
+    let out = hatchzip(&["cleanup", gone.to_str().unwrap(), good, "--json"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["archives"].as_array().unwrap().len(), 2, "{v}");
+    assert_status(&v["archives"][0], "identical");
+    assert_skipped(&v["archives"][1], "unreadable");
+}
+
+#[test]
+fn a_folder_to_look_in_has_to_be_there() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "a.zip", &small());
+    age(tmp.path());
+    for into in [&tmp.path().join("gone"), &archive] {
+        let (good, into) = (archive.to_str().unwrap(), into.to_str().unwrap());
+        let out = hatchzip(&["cleanup", good, "--into", into, "--json"], &[]);
+        assert_eq!(out.status.code(), Some(1), "{into}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+/// macOS puts a `._a.zip` next to `a.zip` on exFAT.
+#[test]
+fn a_mac_metadata_file_is_no_archive() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("._a.zip"), b"\0\x05\x16\x07").unwrap();
+    age(tmp.path());
+    assert!(cleanup_with(tmp.path(), &[], &[]).is_empty());
+}
+
+#[test]
+fn the_help_does_not_promise_a_password_prompt() {
+    let help = hatchzip(&["cleanup", "--help"], &[]);
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(!help.contains("prompts for it"), "{help}");
+}
+
+/// A Mac's disk is also mounted at another path.
+#[test]
+fn one_archive_through_two_paths_counts_once() {
+    let tmp = TempDir::new().unwrap();
+    let archive = zip_of(tmp.path(), "a.zip", &small());
+    age(tmp.path());
+    let real = fs::canonicalize(&archive).unwrap();
+    let Ok(below) = real.strip_prefix("/") else {
+        return;
+    };
+    let other = Path::new("/System/Volumes/Data").join(below);
+    if !other.exists() {
+        return;
+    }
+    let args = [real.to_str().unwrap(), other.to_str().unwrap()];
+    let out = hatchzip(&["cleanup", args[0], args[1], "--json"], &[]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["archives"].as_array().unwrap().len(), 1, "{v}");
+}

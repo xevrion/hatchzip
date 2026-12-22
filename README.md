@@ -610,7 +610,9 @@ People extract an archive, with any program, and keep it. `cleanup` finds those 
 
 - The contents are looked for in the folder named after the archive, then in the archive's own folder, then in each `--into FOLDER` and the folder named after the archive inside it.
 - Only archives directly in the folder are checked, not those in folders below. A `.jar`, a `.docx` or a bare `.gz` is left alone, but any archive can be given by its path.
-- Files of your own next to the extracted ones do not matter. A file you changed since makes the archive different, since the archive may hold the only original. Times, permissions and extended attributes are not compared.
+- Files of your own next to the extracted ones do not matter. A file you changed since makes the archive different, since the archive may hold the only original.
+- Not compared, and gone with the archive if you delete it: times, permissions, owners, access control lists and comments.
+- An archive that holds anything besides its files is skipped, such as data after a tar's end or between a ZIP's entries, an NTFS stream in a RAR, or extended attributes in a tar's headers. So is every `.iso` and `.rpm`, since HatchZip can't tell what all of their bytes are.
 - Files that are only in the cloud are not read, since that would download them. An archive that changed within the last minute, has a partial download next to it, is being extracted, is damaged or is encrypted without its password (`--password`, `--password-file`, `--saved-passwords`) is skipped with the reason.
 - When `backup.zip` holds `game.zip` and `game.zip` is also next to it, only the larger one counts as space to free: the other is then the copy that stays.
 - Archives made on a Mac often hold `._` files, which carry extended attributes and resource forks. Apple's extractors turn them back into attributes, so an archive extracted that way is listed as identical but for its Mac metadata, which was not compared.
@@ -855,7 +857,7 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | `archive_size_bytes` | The size of every volume together |
 | `entry_count` | How many entries it holds, or `null` when it was not opened |
 | `status` | `identical`, `mac_metadata` (identical but for `._` files that are not on disk), `different`, `not_extracted` or `skipped` |
-| `removable` | `true` when everything in it was compared with files that stay |
+| `removable` | `true` when the contents of every file and link in it were compared with files that stay, and nothing else was found in it but times, permissions, owners, access control lists and comments. [What is not noticed](docs/how-it-works.md#finding-archives-that-are-already-extracted) |
 | `kept_for` | For an `identical` archive that is not `removable`, the archive that counts instead, because one of the two is among the files the other was compared with. Otherwise `null` |
 | `extracted_to` | The folder it was compared with, or `null` |
 | `contents_compared` | `false` when names and sizes already ruled the folder out, so the counts below go by those |
@@ -863,7 +865,7 @@ JSON output is written only to stdout. Progress messages and errors are written 
 | `entries_different` | Entries whose file differs |
 | `entries_missing` | Entries that are not there |
 | `mac_metadata_entries` | `._` entries of Mac metadata that are not on disk as files |
-| `reason` | Why a `skipped` archive was: `placeholder`, `in_progress`, `recent`, `link`, `hard_linked`, `encrypted`, `wrong_password`, `damaged`, `unlisted`, `same_name`, `empty`, `changed` or `unreadable`. Otherwise `null` |
+| `reason` | Why a `skipped` archive was: `placeholder`, `in_progress`, `recent`, `link`, `hard_linked`, `encrypted`, `wrong_password`, `damaged`, `unlisted` (it holds bytes that are none of its files, or its format can't say), `attributes` (extended attributes in a tar's headers), `same_name`, `empty`, `changed` or `unreadable`. Otherwise `null` |
 | `message` | The same in words, or `null` |
 
 `extract --progress-json` reports an extraction as it runs, one JSON object per line: the plan, the checks, the bytes extracted and the archive bytes freed, and how each archive ended. [docs/embedding.md](docs/embedding.md) documents it field by field, with how a launcher or installer should bundle and run HatchZip.

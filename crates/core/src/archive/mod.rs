@@ -2,6 +2,7 @@
 //! units, byte ranges that can be truncated away once every file in them is
 //! safely on disk, and a way to decode one unit.
 
+pub(crate) mod accounted;
 mod ar;
 pub(crate) mod bound_volume;
 pub(crate) mod iso;
@@ -140,6 +141,10 @@ pub trait SolidWalker {
     /// may always be taken.
     fn keep_state(&mut self, _keep: Keep<'_>) -> Result<bool> {
         Ok(true)
+    }
+    /// What the walk passed over so far that no event told of.
+    fn notes(&self) -> accounted::Notes {
+        accounted::Notes::UNKNOWN
     }
 }
 
@@ -785,13 +790,13 @@ pub trait Format: Send + Sync {
         None
     }
 
-    /// Whether the archive holds data that is none of its entries, as far as
-    /// opening it showed, so that every entry being on disk would not mean
-    /// that everything in it is. What keeps an archive from being cut in
-    /// place is most often just that, so it counts unless a format whose
-    /// reasons are others says so.
-    fn holds_unlisted(&self) -> bool {
-        self.refuses_in_place().is_some()
+    /// What every byte of the archive is, for `cleanup`, which calls an
+    /// archive extracted only when nothing in it is somewhere else: see
+    /// [`accounted`]. `None` when the format can't say, or knows of data
+    /// that is none of the entries in `units`. Only a freshly opened archive
+    /// is asked, and no extraction asks.
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<accounted::Accounted>> {
+        Ok(None)
     }
 
     /// What names the archive does not mark as UTF-8 were read as, if it
@@ -1166,6 +1171,7 @@ fn walk_scan(
     }
     p.gap = p.gap.max(out.saturating_sub(last));
     p.files = out;
+    p.notes = w.notes();
     size_links(&mut items);
     p.links = items
         .iter()

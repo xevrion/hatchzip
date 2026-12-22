@@ -12,6 +12,7 @@ use ::zip::result::ZipError;
 use ::zip::{CompressionMethod, ZipArchive};
 use anyhow::{Context, Result, anyhow, bail};
 
+use super::accounted::Accounted;
 use super::names::{NameEncoding, NameMode};
 use super::storage::{self, Part, Reader, Storage, Tail};
 use super::{
@@ -32,8 +33,6 @@ struct Zip {
     /// Why this archive may not be extracted at all, though it can be
     /// listed: a name its index holds twice.
     duplicate: Option<String>,
-    /// The file holds more between its entries than a data descriptor.
-    gaps: bool,
     /// What names that are not UTF-8 were read as, if there are any.
     names: Option<NameEncoding>,
     /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII names
@@ -136,7 +135,7 @@ pub(crate) fn open(
     };
     let refusals = Refusals {
         refusal: refusals.refusal.or(doubt),
-        ..refusals
+        duplicate: refusals.duplicate,
     };
     listing("zip", storage, zip, tail_start, password, refusals, names)
 }
@@ -146,7 +145,6 @@ pub(crate) fn open(
 struct Refusals {
     refusal: Option<String>,
     duplicate: Option<String>,
-    gaps: bool,
 }
 
 /// Refusals made before anything is touched, and where the tail starts:
@@ -171,30 +169,12 @@ fn fresh_checks<R: Read + Seek>(
             zip.len()
         )
     });
-    let mut spans = Vec::with_capacity(zip.len());
+    let mut end = 0;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i)?;
-        let data = f.data_start().unwrap_or(f.header_start());
-        spans.push((f.header_start(), data + f.compressed_size()));
+        end = end.max(f.data_start().unwrap_or(f.header_start()) + f.compressed_size());
     }
-    spans.sort_unstable();
-    let end = spans.iter().map(|s| s.1).max().unwrap_or(0);
-    // A split ZIP's marker in front, and a ZIP64 data descriptor after each
-    // entry's data.
-    const MARKER: u64 = 4;
-    const DESCRIPTOR: u64 = 24;
-    let next = spans.iter().skip(1).map(|s| s.0);
-    let gaps = spans.first().is_some_and(|s| s.0 > MARKER)
-        || spans
-            .iter()
-            .zip(next.chain([zip.central_directory_start()]))
-            .any(|(s, next)| next.saturating_sub(s.1) > DESCRIPTOR);
-    let refusals = Refusals {
-        refusal,
-        duplicate,
-        gaps,
-    };
-    Ok((end, refusals))
+    Ok((end, Refusals { refusal, duplicate }))
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
@@ -217,7 +197,6 @@ fn listing<R: Read + Seek>(
             known: OnceLock::new(),
             refusal: refusals.refusal,
             duplicate: refusals.duplicate,
-            gaps: refusals.gaps,
             names,
             names_explicit,
         }),
@@ -443,19 +422,151 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
         .then_some(path)
 }
 
+impl Zip {
+    /// What every byte of the archive is, for `cleanup`: the entries as
+    /// their local headers place them, the central directory, and the end
+    /// records after it. `None` when a header holds a field that could be
+    /// anything.
+    fn account(&self, units: &[Unit]) -> Result<Option<Accounted>> {
+        // Safety: as for workers.
+        let zip = unsafe {
+            ZipArchive::unsafe_new_with_metadata(self.storage.reader(None), self.meta.clone())
+        };
+        let len = self.storage.original_len();
+        let mut r = self.storage.reader(None);
+        let mut spans = Vec::with_capacity(units.len() * 2);
+        // The marker of a split ZIP, or of one that needed no split.
+        if units.iter().map(|u| u.start).min() == Some(4)
+            && matches!(&read_at(&mut r, 0, 4)?[..], b"PK\x07\x08" | b"PK00")
+        {
+            spans.push(0..4);
+        }
+        for u in units {
+            let e = self.meta.entry(u.key)?;
+            let fixed = read_at(&mut r, u.start, 30)?;
+            let field = |at| u16_at(&fixed, at).map_or(0, usize::from);
+            let (name, extra) = (field(26), field(28));
+            let fields = read_at(&mut r, u.start + 30 + name as u64, extra)?;
+            if u32_at(&fixed, 0) != Some(LOCAL) || !known_fields(&fields) {
+                return Ok(None);
+            }
+            let data = u.start + 30 + (name + extra) as u64;
+            let end = data + e.compressed_size();
+            spans.push(u.start..data);
+            // A folder has no data. Some writers deflate it all the same,
+            // to the two bytes of an empty stream.
+            let folder = u.items[0].kind == Kind::Dir;
+            if !folder || (e.size() == 0 && e.compressed_size() <= 2) {
+                spans.push(data..end);
+            }
+            if field(6) & 1 << 3 != 0 {
+                let after = read_at(&mut r, end, len.saturating_sub(end).min(24) as usize)?;
+                let n = descriptor_len(&after, e.crc32(), e.compressed_size(), e.size());
+                spans.push(end..end + n);
+            }
+        }
+        let start = zip.central_directory_start();
+        let mut at = start;
+        for _ in 0..zip.len() {
+            let fixed = read_at(&mut r, at, 46)?;
+            let field = |at| u16_at(&fixed, at).map_or(0, usize::from);
+            let (name, extra, comment) = (field(28), field(30), field(32));
+            let fields = read_at(&mut r, at + 46 + name as u64, extra)?;
+            if u32_at(&fixed, 0) != Some(CDFH) || !known_fields(&fields) {
+                return Ok(None);
+            }
+            at += 46 + (name + extra + comment) as u64;
+        }
+        let t = read_at(
+            &mut r,
+            at,
+            len.saturating_sub(at).min(56 + 20 + 22) as usize,
+        )?;
+        let mut p = 0;
+        // 44 is the size of the record's fixed part, after this field.
+        if u32_at(&t, p) == Some(ZIP64_EOCD) && u64_at(&t, p + 4) == Some(44) {
+            p += 56;
+        }
+        if u32_at(&t, p) == Some(ZIP64_LOCATOR) {
+            p += 20;
+        }
+        if u32_at(&t, p) == Some(EOCD) {
+            p += 22 + u16_at(&t, p + 20).map_or(0, usize::from);
+        }
+        spans.push(start..at + p as u64);
+        Ok(Some(Accounted {
+            spans,
+            attributes: false,
+        }))
+    }
+}
+
+/// How long the data descriptor `after` an entry's data is, with or without
+/// its signature and with 8 or 4 bytes for each size. 0 when what is there
+/// does not say what the index says of the entry.
+fn descriptor_len(after: &[u8], crc: u32, packed: u64, size: u64) -> u64 {
+    for sig in [4, 0] {
+        if sig == 4 && u32_at(after, 0) != Some(DESCRIPTOR) {
+            continue;
+        }
+        if u32_at(after, sig) != Some(crc) {
+            continue;
+        }
+        let at = sig + 4;
+        if (u64_at(after, at), u64_at(after, at + 8)) == (Some(packed), Some(size)) {
+            return at as u64 + 16;
+        }
+        let four = |at| u32_at(after, at).map(u64::from);
+        if (four(at), four(at + 4)) == (Some(packed), Some(size)) {
+            return at as u64 + 8;
+        }
+    }
+    0
+}
+
+/// Whether every extra field in `extra` is one that says nothing `cleanup`
+/// compares: sizes, times, owners, permissions, a name in Unicode, and
+/// alignment padding of zeros.
+fn known_fields(mut extra: &[u8]) -> bool {
+    while let (Some(id), Some(len)) = (u16_at(extra, 0), u16_at(extra, 2)) {
+        let Some(data) = extra.get(4..4 + usize::from(len)) else {
+            return false;
+        };
+        let known = match id {
+            0x0001 // ZIP64 sizes
+            | 0x000a // NTFS times
+            | 0x000d | 0x5855 | 0x7855 | 0x7875 // Unix times and owners
+            | 0x5455 // times
+            | 0x4453 // NTFS permissions
+            | 0x9901 // AES
+            | 0x7075 | 0x6375 // name and comment in Unicode
+            | 0xcafe => true, // marks a .jar
+            // Android's alignment, a size and zeros.
+            0xd935 => data.iter().skip(2).all(|&b| b == 0),
+            _ => data.iter().all(|&b| b == 0),
+        };
+        if !known {
+            return false;
+        }
+        extra = &extra[4 + data.len()..];
+    }
+    extra.iter().all(|&b| b == 0)
+}
+
 impl Format for Zip {
     fn refuses_in_place(&self) -> Option<String> {
         self.refusal.clone()
     }
 
-    /// Bytes between two entries can be an entry another program deleted
-    /// from the index, or replaced by appending a newer one.
-    fn holds_unlisted(&self) -> bool {
-        self.refusal.is_some() || self.gaps
-    }
-
     fn refuses_extraction(&self) -> Option<String> {
         self.duplicate.clone()
+    }
+
+    fn accounted(&self, units: &[Unit]) -> Result<Option<Accounted>> {
+        if self.refusal.is_some() {
+            return Ok(None);
+        }
+        self.account(units)
     }
 
     fn name_encoding(&self) -> Option<NameEncoding> {
@@ -1741,15 +1852,15 @@ pub(crate) fn open_split(
     )
     .map_err(|e| damaged(&e.to_string()))?;
 
-    let (tail_start, duplicate, gaps) = match &saved {
-        Some(t) => (t.start, None, false),
+    let (tail_start, duplicate) = match &saved {
+        Some(t) => (t.start, None),
         None => {
             let (end, refusals) = fresh_checks(&mut zip, storage.reader(Some(tail.clone())))?;
             if end > index.cd_start {
                 return Err(damaged("an entry's data runs into the central directory"));
             }
             check_local_headers(storage, &index)?;
-            (end, refusals.duplicate, refusals.gaps)
+            (end, refusals.duplicate)
         }
     };
     // What the crate reads must be the index checked above.
@@ -1766,7 +1877,6 @@ pub(crate) fn open_split(
     }
     let refusals = Refusals {
         duplicate,
-        gaps,
         ..Default::default()
     };
     listing(SPLIT, storage, zip, tail_start, password, refusals, names)
@@ -1952,7 +2062,6 @@ mod tests {
             known: OnceLock::new(),
             refusal: None,
             duplicate: None,
-            gaps: false,
             names: None,
             names_explicit: false,
         };

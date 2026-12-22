@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::archive::names::NameEncoding;
@@ -46,48 +46,78 @@ const APPLE_DOUBLE: [u8; 4] = [0, 5, 0x16, 7];
 
 /// The archives among `paths`: every one named, and in a folder named, the
 /// archives directly inside it, told by name. Each split set counts once, by
-/// its first volume. A path that is not there is an error.
-pub fn find(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+/// its first volume. A path that can't be read is a [`Report`] saying so.
+pub fn find(paths: &[PathBuf]) -> (Vec<PathBuf>, Vec<Report>) {
     let _quiet = platform::NoDownloads::begin();
     let mut seen = HashSet::new();
     let mut found = Vec::new();
-    let mut add = |path: &Path| -> Result<()> {
-        // An unfinished pack is refused by name, which says enough.
-        let (primary, _) = session::locate(path)?;
-        if seen.insert(platform::path_key(&primary)) {
-            found.push(primary);
-        }
-        Ok(())
-    };
+    let mut failed = Vec::new();
     for path in paths {
-        let meta = fs::metadata(path)
-            .with_context(|| format!("looking at {}", platform::shown_path(path)))?;
-        if !meta.is_dir() {
-            add(path)?;
-            continue;
-        }
-        let mut inside = Vec::new();
-        for entry in
-            fs::read_dir(path).with_context(|| format!("listing {}", platform::shown_path(path)))?
-        {
-            let entry = entry.with_context(|| format!("listing {}", platform::shown_path(path)))?;
-            if entry.file_type().is_ok_and(|t| t.is_file()) && names_an_archive(&entry.path()) {
-                inside.push(entry.path());
+        let listed = archives_at(path).and_then(|all| {
+            // An unfinished pack is refused by name, which says enough.
+            all.iter().map(|p| Ok(session::locate(p)?.0)).collect()
+        });
+        let listed: Vec<PathBuf> = match listed {
+            Ok(listed) => listed,
+            Err(e) => {
+                let why = one_line(format!("{e:#}"));
+                failed.push(Report::new(path).skipped(Why::Unreadable, why));
+                continue;
+            }
+        };
+        for primary in listed {
+            // One file can have two paths no link leads between, as every
+            // file of a Mac's data volume does.
+            let file = platform::path_identity(&primary).map(|id| file_key(&id));
+            let known = file.is_ok_and(|f| f.1 != 0 && !seen.insert(Err(f)));
+            if seen.insert(Ok(platform::path_key(&primary))) && !known {
+                found.push(primary);
             }
         }
-        inside.sort();
-        for path in inside {
-            add(&path)?;
+    }
+    (found, failed)
+}
+
+/// `path` itself, or the archives in the folder it is.
+fn archives_at(path: &Path) -> Result<Vec<PathBuf>> {
+    let shown = platform::shown_path(path);
+    let meta = fs::metadata(path).with_context(|| format!("looking at {shown}"))?;
+    if !meta.is_dir() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    let mut inside = Vec::new();
+    for entry in fs::read_dir(path).with_context(|| format!("listing {shown}"))? {
+        let entry = entry.with_context(|| format!("listing {shown}"))?;
+        if entry.file_type().is_ok_and(|t| t.is_file()) && names_an_archive(&entry.path()) {
+            inside.push(entry.path());
         }
     }
-    Ok(found)
+    inside.sort();
+    Ok(inside)
+}
+
+/// Refuses a folder to look in ([`look`]'s `into`) that is not one: what is
+/// in it would be reported as not extracted.
+pub fn check_into(into: &[PathBuf]) -> Result<()> {
+    for path in into {
+        let shown = platform::shown_path(path);
+        let meta = fs::metadata(path).with_context(|| format!("looking at {shown}"))?;
+        if !meta.is_dir() {
+            bail!("{shown} is a file, not a folder to look for the contents in");
+        }
+    }
+    Ok(())
 }
 
 /// Whether a scan takes the file for an archive, by its name alone: opening
 /// it could download it. `.jar`, `.docx` and a bare `.gz` are not offered;
-/// see [`archive::nested_kind`].
+/// see [`archive::nested_kind`]. Nor is `._game.zip`, where macOS keeps the
+/// attributes of `game.zip` on a disk that has none.
 fn names_an_archive(path: &Path) -> bool {
-    archive::named_format(path).is_some() || storage::is_split_zip(path)
+    let hidden = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with("._"));
+    !hidden && (archive::named_format(path).is_some() || storage::is_split_zip(path))
 }
 
 /// One volume of an archive as it was before anything was read.
@@ -132,8 +162,10 @@ pub enum Why {
     Encrypted,
     WrongPassword,
     Damaged,
-    /// It holds data that is none of its entries.
+    /// It holds bytes that are none of its files, or its format can't say.
     Unlisted,
+    /// Its headers give files extended attributes, which were not compared.
+    Attributes,
     /// Two of its entries are one file on the disk they were extracted to,
     /// or have the same name.
     SameName,
@@ -266,7 +298,8 @@ pub struct Comparison {
     job: Job,
     report: Report,
     rels: HashSet<PathBuf>,
-    mac: Vec<PathBuf>,
+    mac: HashSet<PathBuf>,
+    attributes: bool,
 }
 
 /// Opens the archive at `primary` and looks for its contents where people
@@ -306,12 +339,10 @@ pub fn look(
         return Look::Done(report.skipped(Why::SameName, why));
     }
     if job.item_count() == 0 {
-        return Look::Done(report.skipped(Why::Empty, "it holds no entries"));
-    }
-    if job.holds_unlisted() {
-        let why = "it holds data besides the files it lists, which can't be compared with \
-                   anything";
-        return Look::Done(report.skipped(Why::Unlisted, why));
+        return Look::Done(match job.accounts_for_itself() {
+            Some(_) => report.skipped(Why::Empty, "it holds no entries"),
+            None => report.skipped(Why::Unlisted, UNLISTED),
+        });
     }
 
     let mut best: Option<Seen> = None;
@@ -343,13 +374,20 @@ pub fn look(
         let why = "it holds names that are one file on this disk, so one of them can't be there";
         return Look::Done(report.skipped(Why::SameName, why));
     }
+    let Some(accounted) = job.accounts_for_itself() else {
+        return Look::Done(report.skipped(Why::Unlisted, UNLISTED));
+    };
     Look::Compare(Comparison {
         job,
         report,
         rels: seen.rels,
         mac: seen.mac,
+        attributes: accounted.attributes,
     })
 }
+
+const UNLISTED: &str = "it holds data that is none of its files, or may, so a comparison of its \
+                        files would not cover all of it";
 
 /// What rules an archive out before it is read, and its volumes.
 fn in_the_way(primary: &Path, report: &mut Report) -> Option<(Why, String)> {
@@ -484,7 +522,7 @@ struct Seen {
     bytes: u64,
     cloud: usize,
     rels: HashSet<PathBuf>,
-    mac: Vec<PathBuf>,
+    mac: HashSet<PathBuf>,
 }
 
 impl Seen {
@@ -502,7 +540,7 @@ impl Seen {
             bytes: 0,
             cloud: 0,
             rels: HashSet::new(),
-            mac: Vec::new(),
+            mac: HashSet::new(),
         };
         let own: HashSet<_> = volumes.iter().map(|v| file_key(&v.id)).collect();
         for item in job.units.iter().flat_map(|u| &u.items) {
@@ -536,7 +574,7 @@ impl Seen {
                 None if mac_metadata(item) => {
                     tally.mac += 1;
                     if item.kind != Kind::Dir {
-                        seen.mac.push(item.path.clone());
+                        seen.mac.insert(item.path.clone());
                     }
                 }
                 other => {
@@ -654,6 +692,7 @@ impl Comparison {
             mut report,
             rels,
             mac,
+            attributes,
         } = self;
         let root = report.tally.as_ref()?.root.clone();
         let reads = job.storage.reads();
@@ -673,6 +712,15 @@ impl Comparison {
         if reads.gaps.load(Ordering::Relaxed) != gaps {
             let why = "part of it could not be read";
             return Some(report.skipped(Why::Changed, why));
+        }
+        // Data under a folder or a hard link, which no file has: only the
+        // decoder can tell in a format that packs entries together.
+        let mut items = job.units.iter().flat_map(|u| &u.items);
+        if items.any(|i| {
+            matches!(i.kind, Kind::Dir | Kind::HardLink(_))
+                && compared.starts.get(&i.path).is_some_and(|s| !s.is_empty())
+        }) {
+            return Some(report.skipped(Why::Unlisted, UNLISTED));
         }
 
         let mut same = compared.same;
@@ -694,7 +742,7 @@ impl Comparison {
             }
         }
         // Named like Mac metadata, and something else: a file that is gone.
-        let lost: Vec<&PathBuf> = mac
+        let lost: BTreeSet<&PathBuf> = mac
             .iter()
             .filter(|p| compared.starts.get(*p).is_none_or(|s| *s != APPLE_DOUBLE))
             .collect();
@@ -704,11 +752,7 @@ impl Comparison {
         tally.different = wrong.len();
         tally.mac -= lost.len();
         tally.missing = lost.len();
-        tally.example = wrong
-            .first()
-            .copied()
-            .or(lost.first().copied())
-            .map(|p| (*p).clone());
+        tally.example = wrong.first().or(lost.first()).map(|p| (*p).clone());
         report.outcome = match tally {
             t if t.different + t.missing > 0 => Outcome::Different,
             t if t.mac > 0 => Outcome::MacMetadata,
@@ -716,6 +760,11 @@ impl Comparison {
         };
         if report.outcome == Outcome::Different {
             return Some(report);
+        }
+        if attributes && report.outcome == Outcome::Identical {
+            let why = "every file is identical, but its headers also hold extended attributes, \
+                       which were not compared";
+            return Some(report.skipped(Why::Attributes, why));
         }
         report.proof = same
             .into_iter()

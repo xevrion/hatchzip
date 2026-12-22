@@ -3832,3 +3832,59 @@ fn one_file_across_volumes_among_others_is_one_file_in_the_archive() {
     );
     assert!(!said.contains("This archive is one"), "{said}");
 }
+
+/// A RAR 5 service header, which RAR keeps comments, recovery data and NTFS
+/// streams in, with its data.
+fn service5(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for v in [3, 2, data.len() as u64, 0, data.len() as u64, 0, 0, 1] {
+        vint(v, &mut b);
+    }
+    vint(name.len() as u64, &mut b);
+    b.extend(name.as_bytes());
+    [block5(&b), data.to_vec()].concat()
+}
+
+/// What a RAR holds besides its files is told apart by what it is: a
+/// recovery record adds nothing, an NTFS stream or data after the end does.
+#[test]
+fn cleanup_does_not_vouch_for_what_a_rar_holds_besides_its_files() {
+    let data = noise(5_000, 3);
+    let look = |v: Version, change: &dyn Fn(&mut Vec<u8>)| {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_rar(
+            tmp.path(),
+            v,
+            &[entry("a.pak", data.clone())],
+            None,
+            Naming::Old,
+        );
+        let mut bytes = fs::read(&archive).unwrap();
+        change(&mut bytes);
+        fs::write(&archive, bytes).unwrap();
+        set_mtime(&archive, 1_700_000_000);
+        fs::write(tmp.path().join("a.pak"), &data).unwrap();
+        let out = hatchzip(&["cleanup", tmp.path().to_str().unwrap(), "--json"], &[]);
+        assert_ok(&out);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["archives"][0].clone()
+    };
+    let before_end = |bytes: &mut Vec<u8>, more: &[u8]| {
+        let end = bytes.len() - 8;
+        assert_eq!(bytes[end + 4..end + 6], [3, 5], "the end header");
+        bytes.splice(end..end, more.iter().copied());
+    };
+    let hidden = noise(2_000, 4);
+    for v in [Version::Five, Version::Four] {
+        assert_eq!(look(v, &|_| {})["status"], "identical");
+        let after = look(v, &|b| b.extend(&hidden));
+        assert_eq!(after["reason"], "unlisted", "{after}");
+    }
+    let five = |more: &[u8]| look(Version::Five, &|b| before_end(b, more));
+    assert_eq!(five(&service5("RR", &hidden))["status"], "identical");
+    let stream = five(&service5("STM", &hidden));
+    assert_eq!(stream["reason"], "unlisted", "{stream}");
+    let unknown = [block5(&[9, 2, 0xD0, 0x0F]), hidden.clone()].concat();
+    let unknown = five(&unknown);
+    assert_eq!(unknown["reason"], "unlisted", "{unknown}");
+}

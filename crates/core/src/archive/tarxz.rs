@@ -34,6 +34,7 @@ use lzma_rust2::Lzma2Reader;
 use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
 use sha2::{Digest, Sha256};
 
+use super::accounted::{Accounted, Notes};
 use super::raw::{self, Body, Raw};
 use super::storage::{Reader, Reads, Storage};
 use super::targz::{self, CodecKind, Event, Feed, Profile, StreamPoint, TarAt};
@@ -511,10 +512,9 @@ impl Format for TarXz {
         Some(&self.solid)
     }
 
-    /// What is refused in place is about how the data is compressed: every
-    /// byte is read when it is decoded.
-    fn holds_unlisted(&self) -> bool {
-        false
+    fn accounted(&self, _units: &[Unit]) -> Result<Option<Accounted>> {
+        let len = self.solid.storage.original_len();
+        Ok(self.solid.profile.notes.of_stream(len))
     }
 
     fn refuses_in_place(&self) -> Option<String> {
@@ -1497,6 +1497,10 @@ impl SolidWalker for Walker {
 
     fn keep_state(&mut self, keep: super::Keep<'_>) -> Result<bool> {
         self.inner.keep_state(keep)
+    }
+
+    fn notes(&self) -> Notes {
+        self.inner.notes()
     }
 }
 
