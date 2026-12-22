@@ -33,12 +33,10 @@ export component TaskWindow inherits Window {
 
     title: root.task.heading;
     preferred-width: 480px;
-    // Tall enough for the longest state and the password prompt, so the
-    // window never has to grow while it is on screen. The extra line for
-    // several archives ("Archive 2 of 3") is counted.
+    // Let Slint raise the minimum above the preferred height for a queue,
+    // larger fonts and translated actions that wrap onto a second row.
     preferred-height: 320px;
     min-width: 420px;
-    min-height: 270px;
     background: Palette.background;
     default-font-family: Theme.font-family;
 
