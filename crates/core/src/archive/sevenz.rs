@@ -12,6 +12,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -1209,12 +1210,17 @@ fn number(r: &mut impl Read) -> io::Result<u64> {
 }
 
 fn item(f: &ArchiveEntry) -> Result<Item> {
-    let path = safe_path(f.name()).ok_or_else(|| {
-        anyhow!(
+    // `bsdtar` writes an entry for the folder it was given, `.`, which names
+    // the output folder itself. A ZIP's reads as the empty path too.
+    let itself = f.is_directory() && f.name().split(['/', '\\']).all(|p| matches!(p, "" | "."));
+    let path = match safe_path(f.name()) {
+        Some(path) => path,
+        None if itself => PathBuf::new(),
+        None => bail!(
             "'{}' would be written outside the destination folder; extraction refused",
             crate::one_line(f.name())
-        )
-    })?;
+        ),
+    };
     let mode = if f.has_windows_attributes {
         super::unix_mode_from_attributes(f.windows_attributes())
     } else {
