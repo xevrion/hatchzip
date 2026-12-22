@@ -18,7 +18,9 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use super::accounted::Accounted;
 use super::storage::{Reader, Storage, Tail};
-use super::{Codec, Damaged, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_path};
+use super::{
+    Codec, Damaged, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_unix_path,
+};
 use crate::fsutil;
 
 pub const NAME: &str = "ar";
@@ -135,7 +137,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         };
         if let Some(name) = name {
             let name = String::from_utf8_lossy(&name).into_owned();
-            let path = safe_path(&name).ok_or_else(|| {
+            let path = safe_unix_path(&name).ok_or_else(|| {
                 anyhow!(
                     "'{name}' would be written outside the destination folder; extraction refused"
                 )
@@ -351,6 +353,16 @@ mod tests {
         let sizes: Vec<_> = o.units.iter().map(|u| u.items[0].size).collect();
         assert_eq!(sizes, [4, 3, 8, 4]);
         assert_eq!(o.tail_start, b.len() as u64);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_name_is_part_of_it() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, r"a\x2db/", b"unit");
+        let (_dir, o) = opened(&b)?;
+        assert_eq!(o.units[0].items[0].path, std::path::Path::new(r"a\x2db"));
         Ok(())
     }
 

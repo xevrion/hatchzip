@@ -17,7 +17,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::storage::{Storage, Tail};
-use super::{Damaged, Format, Item, Kind, Opened, Sink, Unit, Worker, safe_path};
+use super::{Damaged, Format, Item, Kind, Opened, Sink, Unit, Worker, safe_unix_path};
 use crate::fsutil;
 
 pub const NAME: &str = "rpm";
@@ -62,7 +62,7 @@ pub fn open(storage: &Arc<Storage>, _tail: Option<Arc<Tail>>) -> Result<Opened> 
             bail!(damaged("it holds too many files"));
         }
         let name = h.name.clone();
-        let Some(path) = safe_path(&name) else {
+        let Some(path) = safe_unix_path(&name) else {
             if name == "." || name == "./" {
                 cpio.skip(h.size)?;
                 continue;
@@ -138,7 +138,7 @@ pub fn open(storage: &Arc<Storage>, _tail: Option<Arc<Tail>>) -> Result<Opened> 
         )));
     }
     for (name, to) in links {
-        let path = safe_path(&name).ok_or_else(|| {
+        let path = safe_unix_path(&name).ok_or_else(|| {
             anyhow!("'{name}' would be written outside the destination folder; extraction refused")
         })?;
         items.push(Item {

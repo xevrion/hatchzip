@@ -1900,14 +1900,29 @@ pub(crate) fn size_links<'a>(items: impl IntoIterator<Item = &'a mut Item>) {
 
 /// Turns an archive member name into a relative path that can't leave the
 /// output folder. Leading slashes are dropped, as tar does; `..`, NUL bytes
-/// and drive letters are refused.
+/// and drive letters are refused. A `\` separates folders like `/`, since
+/// ZIP and 7z archives made on Windows can hold either; where only `/` does,
+/// see [`safe_unix_path`].
 pub fn safe_path(name: &str) -> Option<PathBuf> {
-    if name.contains('\0') {
-        return None;
-    }
+    path_of(name.split(['/', '\\']))
+}
+
+/// [`safe_path`] for the formats that name files as Unix does, with `/`
+/// between folders and `\` a character like any other: tar, ar, cpio and
+/// disc images. systemd's unit files have one, as in
+/// `dev-disk-by\x2duuid.swap`. On Windows, where no name can hold a `\`, it
+/// still separates folders. What [`safe_path`] refuses is refused here too:
+/// `..\x` is a plain name on Unix, but no tool there writes it by accident.
+pub fn safe_unix_path(name: &str) -> Option<PathBuf> {
+    safe_path(name)?;
+    path_of(name.split(std::path::is_separator))
+}
+
+fn path_of<'a>(parts: impl Iterator<Item = &'a str>) -> Option<PathBuf> {
     let mut out = PathBuf::new();
-    for part in name.split(['/', '\\']) {
+    for part in parts {
         match part {
+            p if p.contains('\0') => return None,
             "" | "." => {}
             ".." => return None,
             // A leading `C:` names a drive. Any other `:` is left to
@@ -1938,6 +1953,40 @@ const S_IFLNK: u32 = 0o120000;
 
 fn is_symlink_mode(mode: Option<u32>) -> bool {
     mode.is_some_and(|m| m & S_IFMT == S_IFLNK)
+}
+
+#[cfg(test)]
+mod path_tests {
+    use std::path::Path;
+
+    use super::{safe_path, safe_unix_path};
+
+    #[test]
+    fn only_zip_and_7z_names_separate_folders_with_a_backslash() {
+        let name = r"system/a\x2db.mount";
+        let split = Path::new("system").join("a").join("x2db.mount");
+        assert_eq!(safe_path(name).as_deref(), Some(&*split));
+        let whole = Path::new("system").join(r"a\x2db.mount");
+        assert_eq!(safe_unix_path(name).as_deref(), Some(&*whole));
+    }
+
+    #[test]
+    fn both_refuse_the_same_names() {
+        for name in [
+            "../x",
+            r"..\x",
+            r"a\..\..\x",
+            "C:/x",
+            r"C:\x",
+            "a\0b",
+            "",
+            "./",
+            r"\",
+        ] {
+            assert_eq!(safe_path(name), None, "{name:?}");
+            assert_eq!(safe_unix_path(name), None, "{name:?}");
+        }
+    }
 }
 
 #[cfg(test)]

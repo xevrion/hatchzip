@@ -86,7 +86,7 @@ impl Entries {
         for entry in entries {
             let parts: Vec<_> = entry
                 .path
-                .split(['/', '\\'])
+                .split(std::path::is_separator)
                 .filter(|p| !p.is_empty() && *p != ".")
                 .collect();
             let mut parent = 0;

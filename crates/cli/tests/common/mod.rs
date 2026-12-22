@@ -396,7 +396,7 @@ pub fn assert_tree(out: &Path, files: &Files) {
             .strip_prefix(out)
             .unwrap()
             .to_string_lossy()
-            .replace('\\', "/");
+            .replace(std::path::MAIN_SEPARATOR, "/");
         if entry.is_file() && !files.contains_key(&rel) {
             stray.push(rel);
         }

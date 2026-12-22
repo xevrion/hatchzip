@@ -599,7 +599,7 @@ pub(crate) fn scan(
             }
             let path = prefix.join(&name);
             let text = path.to_string_lossy().into_owned();
-            let safe = super::safe_path(&text).ok_or_else(|| {
+            let safe = super::safe_unix_path(&text).ok_or_else(|| {
                 anyhow::anyhow!(
                     "'{text}' would be written outside the destination folder; extraction refused"
                 )
