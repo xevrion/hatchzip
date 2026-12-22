@@ -10163,6 +10163,7 @@ mod tests {
                     size: u64::MAX,
                     mode: Some(u32::MAX),
                     mtime: Some(i64::MIN),
+                    mtime_nanos: 999_999_999,
                     data_start: u64::MAX,
                 },
                 // Only an xz point is inside a block, and it holds no

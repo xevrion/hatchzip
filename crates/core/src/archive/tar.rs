@@ -16,7 +16,7 @@ use super::accounted::{Accounted, header_notes, record_notes};
 use super::storage::{Reader, Storage, Tail};
 use super::targz::{Group, MAX_HEADER, group};
 use super::{Codec, Format, Item, Kind, Opened, Sink, Stream, Unit, Worker, safe_unix_path};
-use crate::fsutil;
+use crate::folders;
 
 /// Ends the refusal of a sparse entry. It is refused while the headers are
 /// read, before anything is extracted or cut from the archive.
@@ -373,8 +373,8 @@ pub(crate) fn describe<R: Read>(
     // GNU tar writes times before 1970 as negative base-256 numbers, which
     // the tar crate hands back in two's complement.
     let mtime = pax_mtime
-        .or_else(|| header.mtime().ok().map(|s| s as i64))
-        .and_then(fsutil::from_epoch_secs);
+        .or_else(|| header.mtime().ok().map(|s| (s as i64, 0)))
+        .and_then(folders::from_epoch);
     let mode = header.mode().ok();
     Ok(Some((
         Item {
@@ -407,9 +407,9 @@ fn entry_kind(t: EntryType) -> String {
     }
 }
 
-/// The pax `mtime` record (in whole seconds rounded down) and whether any
-/// `GNU.sparse.` extension marks the entry as sparse.
-fn pax_fields<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<(Option<i64>, bool)> {
+/// The pax `mtime` record, in seconds and nanoseconds from 1970, and whether
+/// any `GNU.sparse.` extension marks the entry as sparse.
+fn pax_fields<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<(Option<(i64, u32)>, bool)> {
     let Some(extensions) = e.pax_extensions()? else {
         return Ok((None, false));
     };
@@ -419,18 +419,36 @@ fn pax_fields<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<(Option<i64>, bool
         let key = ext.key_bytes();
         if key.starts_with(b"GNU.sparse.") {
             sparse = true;
-        } else if mtime.is_none()
-            && key == b"mtime"
-            && let Some(secs) = ext
-                .value()
-                .ok()
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|v| v.is_finite())
-        {
-            mtime = Some(secs.floor() as i64);
+        } else if mtime.is_none() && key == b"mtime" {
+            mtime = ext.value().ok().and_then(pax_time);
         }
     }
     Ok((mtime, sparse))
+}
+
+/// A pax time, such as `1700000000.123456789` or `-5.25`, in seconds rounded
+/// down and the nanoseconds after them. Digits past the ninth are dropped,
+/// which rounds towards 1970, and a value written any other way, such as with
+/// an exponent, keeps its whole seconds.
+fn pax_time(value: &str) -> Option<(i64, u32)> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let Some(secs) = whole.parse::<i64>().ok().filter(|_| digits(fraction)) else {
+        return value
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| (v.floor() as i64, 0));
+    };
+    let nanos = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(9)
+        .fold(0, |n, b| n * 10 + u32::from(b - b'0'));
+    if nanos == 0 || !whole.starts_with('-') {
+        return Some((secs, nanos));
+    }
+    Some((secs.checked_sub(1)?, 1_000_000_000 - nanos))
 }
 
 impl Format for Tar {
@@ -514,6 +532,27 @@ pub fn closing(hard_links: &[(&Path, &Path)]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pax_time_keeps_its_nanoseconds() {
+        for (value, time) in [
+            ("1700000000", Some((1_700_000_000, 0))),
+            ("1700000000.5", Some((1_700_000_000, 500_000_000))),
+            ("1700000000.123456789", Some((1_700_000_000, 123_456_789))),
+            ("1700000000.1234567899", Some((1_700_000_000, 123_456_789))),
+            ("-5", Some((-5, 0))),
+            ("-5.25", Some((-6, 750_000_000))),
+            ("-0.5", Some((-1, 500_000_000))),
+            ("-5.0", Some((-5, 0))),
+            ("1.7e9", Some((1_700_000_000, 0))),
+            ("", None),
+            ("today", None),
+            ("5.x", None),
+            ("nan", None),
+        ] {
+            assert_eq!(pax_time(value), time, "{value}");
+        }
+    }
 
     #[test]
     fn extended_header_groups_use_the_compressed_tar_limit() -> Result<()> {

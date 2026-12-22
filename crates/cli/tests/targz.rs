@@ -11,6 +11,7 @@ mod common;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::*;
 use flate2::Compression;
@@ -574,9 +575,11 @@ fn crashing_again_and_again_inside_one_tar_gz_entry_is_harmless() {
     assert_consumed(&archive);
 }
 
-/// A resume point inside a file dated before 1970 keeps that date.
-#[test]
-fn a_time_before_1970_survives_a_resume_inside_its_file() {
+/// Extracts a tar.gz in which `HUGE` has the time `mtime`, stopped inside
+/// that file and then resumed, and returns what the resume point recorded
+/// about the file and the time the file has at the end. `pax` is a record to
+/// put before it.
+fn resume_inside_a_dated_file(mtime: i64, pax: &[u8]) -> (serde_json::Value, SystemTime) {
     let files = files();
     let tmp = TempDir::new().unwrap();
     let mut b = tar::Builder::new(Vec::new());
@@ -592,10 +595,17 @@ fn a_time_before_1970_survives_a_resume_inside_its_file() {
         h.set_mode(0o644);
         h.set_mtime(1_700_000_000);
         if name == HUGE {
-            // GNU tar's base-256 form of a negative time.
-            let mtime = &mut h.as_old_mut().mtime;
-            mtime[..4].fill(0xff);
-            mtime[4..].copy_from_slice(&(-152_391_233_i64).to_be_bytes());
+            if !pax.is_empty() {
+                let mut x = tar::Header::new_ustar();
+                x.set_entry_type(tar::EntryType::XHeader);
+                x.set_size(pax.len() as u64);
+                b.append_data(&mut x, "PaxHeaders/huge", pax).unwrap();
+            }
+            // GNU tar's base-256 form, which holds a negative time.
+            let field = &mut h.as_old_mut().mtime;
+            field[..4].fill(if mtime < 0 { 0xff } else { 0 });
+            field[0] |= 0x80;
+            field[4..].copy_from_slice(&mtime.to_be_bytes());
         }
         b.append_data(&mut h, name, data.as_slice()).unwrap();
     }
@@ -624,17 +634,32 @@ fn a_time_before_1970_survives_a_resume_inside_its_file() {
         );
         assert!(!crashed.status.success());
     }
-    assert_eq!(
-        journal(&archive)["resume"]["stream"]["at"]["file"]["mtime"],
-        -152_391_233
-    );
+    let at = journal(&archive)["resume"]["stream"]["at"]["file"].clone();
 
     assert_ok(&extract(&archive, &out, &[]));
     assert_tree(&out, &files);
     let modified = fs::metadata(out.join(HUGE)).unwrap().modified().unwrap();
+    (at, modified)
+}
+
+/// A resume point inside a file dated before 1970 keeps that date.
+#[test]
+fn a_time_before_1970_survives_a_resume_inside_its_file() {
+    let (at, modified) = resume_inside_a_dated_file(-152_391_233, b"");
+    assert_eq!(at["mtime"], -152_391_233);
+    assert!(at.get("mtime_nanos").is_none(), "{at}");
+    assert_eq!(modified, UNIX_EPOCH - Duration::from_secs(152_391_233));
+}
+
+/// So does one inside a file whose pax time has a fraction of a second.
+#[test]
+fn a_fraction_of_a_second_survives_a_resume_inside_its_file() {
+    let (at, modified) = resume_inside_a_dated_file(-152_391_234, b"23 mtime=-152391233.75\n");
+    assert_eq!(at["mtime"], -152_391_234);
+    assert_eq!(at["mtime_nanos"], 250_000_000);
     assert_eq!(
         modified,
-        std::time::UNIX_EPOCH - std::time::Duration::from_secs(152_391_233)
+        UNIX_EPOCH - Duration::new(152_391_233, 750_000_000)
     );
 }
 

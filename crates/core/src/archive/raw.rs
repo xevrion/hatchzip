@@ -283,6 +283,7 @@ impl<F: Feed> RawStream<F> {
             mode: None,
             mtime: None,
             data_start: 0,
+            mtime_nanos: 0,
         };
         self.feed.point(self.out, at, self.out)
     }
