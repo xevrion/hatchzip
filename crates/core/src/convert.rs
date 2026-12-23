@@ -375,19 +375,24 @@ impl Journal {
     /// another run may have begun while this one waited for its answer.
     fn create(&self, places: &Places) -> Result<()> {
         let tmp = suffixed(&places.journal, &format!(".{}", &self.id[..8]));
+        let mut owns_tmp = false;
         let created = (|| -> io::Result<()> {
             let mut f = platform::create_new_no_follow(&tmp)?;
+            owns_tmp = true;
             f.write_all(&serde_json::to_vec(self)?)?;
             f.sync_all()?;
             // Closed before the rename, which Windows refuses on an open file.
             drop(f);
             platform::rename_no_replace(&tmp, &places.journal)?;
+            owns_tmp = false;
             platform::flush_renamed(&places.journal)
         })();
         match created {
             Ok(()) => fsutil::sync_dir(places.folder()),
             Err(e) => {
-                let _ = fs::remove_file(&tmp);
+                if owns_tmp {
+                    let _ = fs::remove_file(&tmp);
+                }
                 if e.kind() == io::ErrorKind::AlreadyExists {
                     bail!(
                         "another run began this conversion in the meantime. Run the same command \
@@ -1100,6 +1105,54 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn new_journal(dir: &Path) -> (Places, Journal, PathBuf) {
+        let places = Places::new(&dir.join("game.tar"), &dir.join("game.zip"));
+        let journal = Journal {
+            kind: KIND.into(),
+            version: VERSION,
+            id: "0123456789abcdef0123456789abcdef".into(),
+            archive: places.archive.clone(),
+            out: places.out.clone(),
+            level: None,
+            encrypt: false,
+            phase: Phase::Extracting,
+            work_id: None,
+            packed: None,
+            given_back: None,
+            mark: None,
+            planned: Planned {
+                len: 0,
+                encrypted: false,
+                names: None,
+                entries: Vec::new(),
+            },
+        };
+        let tmp = suffixed(&places.journal, ".01234567");
+        (places, journal, tmp)
+    }
+
+    #[test]
+    fn creating_a_journal_leaves_an_existing_temporary_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (places, journal, tmp) = new_journal(dir.path());
+        fs::write(&tmp, b"someone else's file").unwrap();
+
+        assert!(journal.create(&places).is_err());
+        assert_eq!(fs::read(&tmp).unwrap(), b"someone else's file");
+        assert!(!places.journal.exists());
+    }
+
+    #[test]
+    fn creating_a_journal_removes_its_temporary_file_if_the_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (places, journal, tmp) = new_journal(dir.path());
+        fs::write(&places.journal, b"another conversion").unwrap();
+
+        assert!(journal.create(&places).is_err());
+        assert_eq!(fs::read(&places.journal).unwrap(), b"another conversion");
+        assert!(!tmp.exists());
+    }
 
     #[test]
     fn the_mark_comes_back_from_hex() {
