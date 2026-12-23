@@ -329,8 +329,8 @@ fn restore_loaded(
     // Links are made at the very end of an extraction, so the journal holds
     // every link whose entry is already cut off. A tar hard link whose
     // target is still in the archive can't be made yet; it goes back in.
-    let (back_in, make): (Vec<&Link>, Vec<&Link>) = journal
-        .links
+    let links = engine::as_made(&journal.links);
+    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links
         .iter()
         .partition(|l| l.hard && remaining.contains_key(l.target.as_path()));
     let mut expected: Vec<(PathBuf, Kind, u64)> = job
@@ -340,7 +340,13 @@ fn restore_loaded(
         .map(|i| (i.path.clone(), i.kind.clone(), i.size))
         .collect();
     expected.extend(back_in.iter().map(|l| {
-        let size = remaining[l.target.as_path()].size;
+        // As `size_links` gives it: a link to a symbolic link has none.
+        let target = remaining[l.target.as_path()];
+        let size = if target.kind == Kind::File {
+            target.size
+        } else {
+            0
+        };
         (l.path.clone(), Kind::HardLink(l.target.clone()), size)
     }));
     expected.sort_by(|a, b| a.0.cmp(&b.0));

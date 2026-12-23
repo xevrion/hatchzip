@@ -758,7 +758,7 @@ fn tar_link_inside_a_link_is_refused() {
 }
 
 #[test]
-fn tar_hard_link_to_anything_but_a_file_in_the_archive_is_refused() {
+fn tar_hard_link_to_a_folder_or_nothing_is_refused() {
     let tmp = TempDir::new().unwrap();
     for (name, entries) in [
         (
@@ -769,17 +769,61 @@ fn tar_hard_link_to_anything_but_a_file_in_the_archive_is_refused() {
             ],
         ),
         ("to-missing.tar", vec![Tar::HardLink("x", "missing.txt")]),
-        (
-            "to-link.tar",
-            vec![
-                Tar::File("a.txt", b"a\n"),
-                Tar::Symlink("s", "a.txt"),
-                Tar::HardLink("x", "s"),
-            ],
-        ),
     ] {
         let archive = write(tmp.path(), name, tar_bytes(&entries));
-        assert_refused(&archive, "which is not a file in the archive");
+        assert_refused(
+            &archive,
+            "which is not a file or symbolic link in the archive",
+        );
+    }
+}
+
+/// A tree copied with `cp -al` has several names for one symbolic link, and
+/// tar records all but the first as hard links to it.
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_a_symbolic_link_is_made_as_one() {
+    let tmp = TempDir::new().unwrap();
+    let bytes = tar_bytes(&[
+        Tar::File("old/a.txt", b"a\n"),
+        Tar::Symlink("old/soft", "a.txt"),
+        Tar::Symlink("old/gone", "../../elsewhere"),
+        Tar::HardLink("new/a.txt", "old/a.txt"),
+        Tar::HardLink("new/soft", "old/soft"),
+        Tar::HardLink("new/gone", "old/gone"),
+    ]);
+    let check = |out: &Path| {
+        for dir in ["old", "new"] {
+            let target = |name: &str| fs::read_link(out.join(dir).join(name)).unwrap();
+            assert_eq!(target("soft"), Path::new("a.txt"));
+            assert_eq!(target("gone"), Path::new("../../elsewhere"));
+            assert_eq!(fs::read(out.join(dir).join("soft")).unwrap(), b"a\n");
+        }
+    };
+    for (name, bytes) in [("t.tar", bytes.clone()), ("t.tar.gz", gzip(&bytes))] {
+        let archive = write(tmp.path(), name, bytes);
+        let kept = tmp.path().join(format!("{name}-kept"));
+        assert_ok(&hatchzip(
+            &[
+                "extract",
+                archive.to_str().unwrap(),
+                "-o",
+                kept.to_str().unwrap(),
+                "--keep-free",
+                "0",
+                "--keep-archive",
+            ],
+            &[],
+        ));
+        check(&kept);
+
+        // A run stopped before its links were flushed makes them again.
+        let out = tmp.path().join(format!("{name}-out"));
+        let stopped = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+        assert!(!stopped.status.success(), "{stopped:?}");
+        assert_ok(&extract(&archive, &out, &[]));
+        check(&out);
+        assert_consumed(&archive);
     }
 }
 
