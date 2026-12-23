@@ -241,17 +241,53 @@ fn file_system_of(f: &File) -> io::Result<(String, bool)> {
     ))
 }
 
-/// What APFS may keep allocated past the data of a file larger than
-/// [`crate::fsutil::LARGE_FILE`], for the rest of a run: files of 256 MiB
+/// What APFS may hold past the data of a file larger than
+/// [`crate::fsutil::LARGE_FILE`] while it is written: files of 256 MiB
 /// to 1 GiB written several at once kept up to 14.25 MiB each more than
 /// their size, in steps of 2 MiB, after `fsync`, `F_FULLFSYNC`, a rename and
-/// 20 s; files of 160 MiB or less never did. A file system that can't be
-/// asked is taken for APFS. HFS+ and the others were not measured.
+/// 20 s; files of 160 MiB or less only do on a slow disk. Finished files
+/// give it back ([`give_back_ahead`]); the files being written at once still
+/// hold it. A file system that can't be asked is taken for APFS. HFS+ and
+/// the others were not measured.
 pub fn large_file_slack(dir: &Path) -> u64 {
     match File::open(dir).and_then(|d| file_system_of(&d)) {
         Ok((kind, _)) if kind != "apfs" => 0,
         _ => 20 << 20,
     }
+}
+
+/// A file at least this long may have had blocks taken ahead of it; see
+/// [`give_back_ahead`]. Of files shorter than 8 MiB none was seen to.
+const AHEAD_FROM: u64 = 1 << 20;
+
+/// Gives back what APFS took ahead of `file`, whose data is all written.
+/// Returns whether there was anything to do.
+///
+/// When a file's data reaches the disk while the file still grows, as on a
+/// slow or busy disk, APFS takes blocks past its end for what may follow, 16
+/// MiB at a time for a large file, and the finished file keeps what it did
+/// not use. A file of 100 MiB written with a pause of 10 ms after each MiB
+/// kept 13 MiB, on macOS 15.8 and 26.7 alike; written at once, nothing. The
+/// flush of a finished file can take more. Closing the file, a full flush, a
+/// same-size `ftruncate` and punching past the end all leave it. Making the
+/// file longer and cutting it back gives it all back at once, and the flush
+/// after that takes nothing more, also where nothing was taken yet. So every
+/// file is treated, not only one that shows it. It took 0.1 to 1 ms on a
+/// GitHub runner, and up to 35 ms on one with a busy disk.
+///
+/// This moves the file's modification time, which is set after it.
+pub fn give_back_ahead(file: &File) -> io::Result<bool> {
+    let len = file.metadata()?.len();
+    // FAT and exFAT write zeros up to the longer length.
+    if len < AHEAD_FROM || file_system_of(file)?.0 != "apfs" {
+        return Ok(false);
+    }
+    // A file as long as any may be has nothing to grow by, and keeps it.
+    if file.set_len(len + AHEAD_FROM).is_err() {
+        return Ok(false);
+    }
+    file.set_len(len)?;
+    Ok(true)
 }
 
 /// Why pack does not remove files from the file system `dir` is on: one
@@ -998,6 +1034,48 @@ mod tests {
             x as u8
         };
         (0..len).map(step).collect()
+    }
+
+    /// A file whose data reaches the disk while it grows ends up with blocks
+    /// past its end, and gives them back without losing a byte.
+    #[test]
+    fn a_slowly_written_file_keeps_nothing_past_its_end() {
+        use std::io::Write;
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        if super::file_system(dir.path()).unwrap().0 != "apfs" {
+            return;
+        }
+        let mib = noise(1 << 20);
+        let slowly = |name: &str| {
+            let path = dir.path().join(name);
+            let mut file = std::fs::File::create(path).unwrap();
+            for _ in 0..100 {
+                file.write_all(&mib).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            file.write_all(&mib[..87]).unwrap();
+            file
+        };
+        let past_end = |file: &std::fs::File| {
+            let m = file.metadata().unwrap();
+            m.blocks() * 512 - m.len().next_multiple_of(4096)
+        };
+
+        let left = slowly("left");
+        left.sync_all().unwrap();
+        // Up to the system, and only what the rest is for.
+        eprintln!("left alone: {} bytes past the end", past_end(&left));
+
+        let file = slowly("given back");
+        assert!(super::give_back_ahead(&file).unwrap());
+        assert_eq!(past_end(&file), 0, "before the flush");
+        file.sync_all().unwrap();
+        assert_eq!(past_end(&file), 0, "after the flush");
+        let got = std::fs::read(dir.path().join("given back")).unwrap();
+        assert_eq!(got.len(), 100 * mib.len() + 87);
+        assert!(got.chunks(mib.len()).all(|c| *c == mib[..c.len()]));
     }
 
     /// The reason [`super::held_elsewhere`] exists: neither the answer of a
