@@ -962,6 +962,9 @@ msgstr "Kedua kata sandi tidak cocok."
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "Setiap berkas dienkripsi dengan AES-256 dan dapat dibuka dengan 7-Zip atau WinZip. Nama berkas dan folder tetap dapat dibaca. Kata sandi tidak disimpan di mana pun, dan tanpa kata sandi itu berkas tidak dapat dibuka."
 
+msgid "Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Setiap berkas dan daftar nama dienkripsi dengan AES-256 dan dapat dibuka oleh 7-Zip. Kata sandi tidak disimpan di mana pun, dan tanpa kata sandi itu berkas tidak dapat dibuka."
+
 msgid "Remember this password"
 msgstr "Ingat kata sandi ini"
 
@@ -1114,8 +1117,8 @@ msgstr "Periksa pembaruan secara otomatis"
 msgid "Archive format"
 msgstr "Format arsip"
 
-msgid "7z keeps the source files and does not support passwords."
-msgstr "7z menyimpan berkas sumber dan tidak mendukung kata sandi."
+msgid "7z keeps the source files. Removing files from the folder requires ZIP."
+msgstr "7z menyimpan berkas sumber. Menghapus berkas dari folder memerlukan ZIP."
 
 msgid "ZIP"
 msgstr "ZIP"

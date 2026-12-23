@@ -990,6 +990,9 @@ msgstr "암호가 일치하지 않습니다."
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "모든 파일을 AES-256으로 암호화하며, 7-Zip과 WinZip에서 열 수 있습니다. 파일과 폴더 이름은 그대로 읽힙니다. 암호는 어디에도 저장되지 않으며, 암호가 없으면 파일을 열 수 없습니다."
 
+msgid "Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "모든 파일과 이름 목록을 AES-256으로 암호화하며, 7-Zip에서 열 수 있습니다. 암호는 어디에도 저장되지 않으며, 암호가 없으면 파일을 열 수 없습니다."
+
 msgid "Remember this password"
 msgstr "이 암호 기억하기"
 
@@ -1114,8 +1117,8 @@ msgstr "업데이트 자동 확인"
 msgid "Archive format"
 msgstr "압축 형식"
 
-msgid "7z keeps the source files and does not support passwords."
-msgstr "7z는 원본 파일을 유지하며 암호를 지원하지 않습니다."
+msgid "7z keeps the source files. Removing files from the folder requires ZIP."
+msgstr "7z는 원본 파일을 유지합니다. 폴더에서 파일을 제거하려면 ZIP이 필요합니다."
 
 msgid "ZIP"
 msgstr "ZIP"

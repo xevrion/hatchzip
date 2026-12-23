@@ -43,6 +43,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Extract a tar in place](./tar-extract.md) covers a plain tar, which has no index and is cut at its truncation point.
 - [Resume after a crash](./resume-after-crash.md) covers a killed extraction continued by running the same command.
 - [Pack and remove sources](./pack-remove-sources.md) covers `pack --remove-sources`, which destroys a folder instead of an archive.
+- [Pack an encrypted 7z](./pack-7z-password.md) covers `pack --format 7z --keep-source --encrypt`: hidden names, 7-Zip and HatchZip opening it with the password only, and missing or wrong passwords refused untouched.
 - [Split archive across drives](./split-across-dirs.md) covers `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive, a crash and resume, and a missing part that leaves everything untouched.
 - [Extract a tar from standard input](./tar-stdin.md) covers `extract -` for every tar format, a run killed mid-file and its rerun, and a ZIP refused.
 - [Pack a folder from the app, interrupted and continued](./gui-pack-resume.md) covers the desktop app's Pack screen removing files, killed mid-run and continued. Built with `launch --gui`.
@@ -59,4 +60,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Not mapped yet
 
-Crashes inside a compressed tar, compressed RAR, split archives in one folder, `--only`, `--skip-damaged` for ZIP and 7z, `--salvage`, `restore`, `pack --restore` and `--finish`, passwords, and the rest of the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.
+Crashes inside a compressed tar, compressed RAR, split archives in one folder, `--only`, `--skip-damaged` for ZIP and 7z, `--salvage`, `restore`, `pack --restore` and `--finish`, extraction passwords and ZIP pack passwords, and the rest of the desktop app. Their tests are listed in the Test budget of `../SKILL.md`; a change there has no driver yet, so add a feature file and a driver in `bin/hatchzip-ctl` with the change.

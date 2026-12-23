@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import random
+import secrets
 import select
 import shutil
 import subprocess
@@ -38,6 +39,7 @@ FEATURES = [
     "tar-extract",
     "resume-after-crash",
     "pack-remove-sources",
+    "pack-7z-password",
     "split-across-dirs",
     "tar-stdin",
     "gui-pack-resume",
@@ -729,7 +731,8 @@ def drive_pack(r: Run) -> dict:
     r.check("pack --check wrote no archive", not archive.exists())
     r.check("pack --check removed nothing", sum(1 for p in folder.rglob("*") if p.is_file()) == 16)
     r.run("pack --remove-sources", [hz, "pack", "--remove-sources", "-y", "--keep-free", "1MB", folder, "-o", archive])
-    r.check("archive exists", archive.exists() and archive.stat().st_size > 0, archive.stat().st_size if archive.exists() else None)
+    size = archive.stat().st_size if archive.exists() else 0
+    r.check("archive exists", archive.exists() and size > 0, size)
     leftover = [str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()] if folder.exists() else []
     r.check("every source file was removed from the folder", leftover == [], leftover)
     r.check("no progress files left", progress_files(archive) == [] and not any(p.name.startswith("tofu.zip.") for p in r.work.iterdir()), sorted(p.name for p in r.work.iterdir()))
@@ -746,6 +749,72 @@ def drive_pack(r: Run) -> dict:
     r.save("output-manifest.txt", manifest(r.out))
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
+
+
+def drive_pack_7z_password(r: Run) -> dict:
+    """Encrypted 7z pack: names and blocks hidden, only the password opens it."""
+    hz = str(binary())
+    folder = r.work / "tofu"
+    folder.mkdir()
+    make_tree(folder)
+    shutil.copytree(folder, r.src, dirs_exist_ok=True)
+    before = manifest(r.src)
+    r.save("source-manifest.txt", before)
+    archive = r.work / "tofu.7z"
+    password = "p" + secrets.token_urlsafe(9) + "\u00e9"
+    wrong = password + "-wrong"
+    env = {"HATCHZIP_PASSWORD": password}
+
+    checked = r.run(
+        "pack --format 7z --keep-source --check --encrypt (writes nothing)",
+        [hz, "pack", "--format", "7z", "--keep-source", "--check", "--encrypt", folder, "-o", archive],
+        env_extra=env,
+    )
+    r.check("check names the encryption", "AES-256" in checked.stdout, checked.stdout.strip()[-300:])
+    r.check("check wrote no archive", not archive.exists() and not (r.work / (archive.name + ".hatchzip-pack-part")).exists())
+    r.check("check changed no source file", manifest(r.src) == before)
+
+    r.run(
+        "pack --format 7z --keep-source --encrypt",
+        [hz, "pack", "--format", "7z", "--keep-source", "--encrypt", folder, "-o", archive],
+        env_extra=env,
+    )
+    size = archive.stat().st_size if archive.exists() else 0
+    r.check("archive exists", archive.exists() and size > 0, size)
+    r.check("the source folder is unchanged", manifest(r.src) == before)
+    r.check("no pack temporary or progress files left", progress_files(archive) == [], progress_files(archive))
+    raw = archive.read_bytes()
+    for name in ("readme.txt", "data/random1.bin"):
+        plain = name.encode("utf-8")
+        wide = name.encode("utf-16le")
+        r.check(f"entry name {name} is not readable in the archive", plain not in raw and wide not in raw)
+    sha = sha256_file(archive)
+    r.notes.append(f"archive sha256 {sha}")
+
+    tool = next((t for t in ("7zz", "7z", "7za") if shutil.which(t)), None)
+    if tool:
+        good = r.run("7-Zip t with the password", [tool, "t", f"-p{password}", archive])
+        r.check("7-Zip verifies every block", "Everything is Ok" in good.stdout, good.stdout[-300:])
+        r.run("7-Zip t with a wrong password", [tool, "t", f"-p{wrong}", archive], expect="nonzero")
+        out7z = r.work / "out7z"
+        r.run("7-Zip x with the password", [tool, "x", f"-p{password}", f"-o{out7z}", "-y", archive])
+        cmp = compare_trees(r.src, out7z)
+        r.check("7-Zip extracts the files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    else:
+        r.notes.append("7zz/7z not installed: independent 7-Zip reader skipped")
+
+    r.run("extract with no password (refused, untouched)", [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"], env_extra={"HATCHZIP_PASSWORD": ""}, expect=(5,))
+    r.run("extract with a wrong password (refused)", [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"], env_extra={"HATCHZIP_PASSWORD": wrong}, expect=(5,))
+    r.check("the refused runs left the archive untouched", archive.exists() and sha256_file(archive) == sha)
+    r.check("the refused runs wrote no output", not r.out.exists() or not any(r.out.rglob("*")))
+
+    r.run("extract with the password", [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"], env_extra=env)
+    r.check("archive is gone after the extraction", not archive.exists())
+    r.check("no progress files left after the extraction", progress_files(archive) == [], progress_files(archive))
+    cmp = compare_trees(r.src, r.out)
+    r.check("HatchZip output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"archive_bytes": size, "sha256": sha, "comparison": cmp}
 
 class SecondDrive:
     """A second filesystem for the parts that live elsewhere.
@@ -2078,6 +2147,7 @@ DRIVERS = {
     "tar-extract": drive_tar,
     "resume-after-crash": drive_resume,
     "pack-remove-sources": drive_pack,
+    "pack-7z-password": drive_pack_7z_password,
     "tar-stdin": drive_tar_stdin,
     "7z-solid-single-block": drive_7z_single_block,
     "rar-skip-damaged": drive_rar_skip_damaged,

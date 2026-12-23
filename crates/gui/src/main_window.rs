@@ -2074,7 +2074,6 @@ impl App {
             || view.restoring
             || ui.get_pack_confirm_shown()
             || ui.get_pack_remove()
-            || ui.get_pack_protect()
         {
             return;
         }
@@ -2343,7 +2342,7 @@ impl App {
     /// files, which the engine resumes from its journal.
     fn pack_launch(&self, how: pack::How) {
         let removing = !matches!(how, pack::How::Keep(_));
-        if self.packing.seven.get() && (removing || self.ui().get_pack_protect()) {
+        if self.packing.seven.get() && removing {
             return;
         }
         if self.packing.running() || self.runner.running() || self.update_blocks_jobs() {

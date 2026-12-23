@@ -1021,6 +1021,9 @@ msgstr "Las contraseñas no coinciden."
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "Cada fichero se cifra con AES-256, que abren 7-Zip y WinZip. Los nombres de ficheros y carpetas siguen siendo legibles. La contraseña no se guarda en ningún sitio y, sin ella, los ficheros no se pueden abrir."
 
+msgid "Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Cada fichero y la lista de nombres se cifran con AES-256, que abre 7-Zip. La contraseña no se guarda en ningún sitio y, sin ella, los ficheros no se pueden abrir."
+
 msgid "Remember this password"
 msgstr "Recordar esta contraseña"
 
@@ -1146,8 +1149,8 @@ msgstr "Buscar actualizaciones automáticamente"
 msgid "Archive format"
 msgstr "Formato del archivo"
 
-msgid "7z keeps the source files and does not support passwords."
-msgstr "7z conserva los ficheros originales y no admite contraseñas."
+msgid "7z keeps the source files. Removing files from the folder requires ZIP."
+msgstr "7z conserva los ficheros originales. Quitar ficheros de la carpeta requiere ZIP."
 
 msgid "ZIP"
 msgstr "ZIP"

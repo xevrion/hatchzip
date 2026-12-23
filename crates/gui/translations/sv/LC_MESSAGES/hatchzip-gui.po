@@ -1021,6 +1021,9 @@ msgstr "Lösenorden stämmer inte överens."
 msgid "Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened."
 msgstr "Varje fil krypteras med AES-256, som 7-Zip och WinZip kan öppna. Namnen på filer och mappar går fortfarande att läsa. Lösenordet sparas ingenstans, och utan det går filerna inte att öppna."
 
+msgid "Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened."
+msgstr "Varje fil och namnlistan krypteras med AES-256, som 7-Zip kan öppna. Lösenordet sparas ingenstans, och utan det går filerna inte att öppna."
+
 msgid "Remember this password"
 msgstr "Kom ihåg lösenordet"
 
@@ -1146,8 +1149,8 @@ msgstr "Sök efter uppdateringar automatiskt"
 msgid "Archive format"
 msgstr "Arkivformat"
 
-msgid "7z keeps the source files and does not support passwords."
-msgstr "7z behåller källfilerna och stöder inte lösenord."
+msgid "7z keeps the source files. Removing files from the folder requires ZIP."
+msgstr "7z behåller källfilerna. Att ta bort filer från mappen kräver ZIP."
 
 msgid "ZIP"
 msgstr "ZIP"

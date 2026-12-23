@@ -215,8 +215,8 @@ fn planned(
     format: Format,
     encrypted: bool,
 ) -> Result<Plan> {
-    if format == Format::SevenZ && encrypted {
-        bail!("7z packing does not support encryption. Use ZIP instead. Nothing was written");
+    if format == Format::SevenZ && encrypted && !cfg!(feature = "sevenz-aes256") {
+        bail!("7z packing encryption is not available in this build. Nothing was written");
     }
     let source = fs::canonicalize(source)
         .with_context(|| format!("cannot open the folder {}", platform::shown_path(source)))?;
@@ -272,7 +272,14 @@ fn planned(
     let (mut files, mut folders, mut links, mut bytes) = (0, 0, 0, 0);
     let mut needed = match format {
         Format::Zip(_) => writer::END_RECORDS,
-        Format::SevenZ => sevenz::HEADER,
+        Format::SevenZ => {
+            sevenz::HEADER
+                + if encrypted {
+                    sevenz::ENCRYPTED_HEADER
+                } else {
+                    0
+                }
+        }
     };
     for e in &walk.entries {
         let size = match &e.kind {
@@ -297,7 +304,7 @@ fn planned(
             }
         };
         match format {
-            Format::SevenZ => needed += sevenz::bound(&e.name, size),
+            Format::SevenZ => needed += sevenz::bound(&e.name, size, encrypted),
             Format::Zip(method) => {
                 let name = e.name.len() as u64 + 1;
                 let mut data = size;
@@ -1256,9 +1263,9 @@ fn write(
     let file = match plan.format {
         Format::Zip(method) => write_zip(plan, file, method, password, stop, read, &mut left)?,
         Format::SevenZ => {
-            let file = sevenz::write(plan, file, stop, read)?;
+            let file = sevenz::write(plan, file, password, stop, read)?;
             file.sync_all().context("flushing the archive to disk")?;
-            sevenz::verify(&file, plan, stop)
+            sevenz::verify(&file, plan, password, stop)
                 .context("the 7z archive written does not read back")?;
             file
         }

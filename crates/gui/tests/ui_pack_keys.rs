@@ -159,7 +159,7 @@ fn assert_zip_only(ui: &MainWindow) {
     assert_eq!(seven.accessible_enabled(), Some(false));
     assert_eq!(
         seven.accessible_description().unwrap(),
-        "7z keeps the source files and does not support passwords."
+        "7z keeps the source files. Removing files from the folder requires ZIP."
     );
     // Exercise the Rust guard even though the button cannot be clicked.
     ui.invoke_pack_format(true);
@@ -251,9 +251,16 @@ fn the_keyboard_packs_a_folder() {
     tab_to(&ui, "Protect with a password");
     press(&ui, Key::Space);
     assert!(ui.get_pack_protect());
-    assert_zip_only(&ui);
+    // Protecting the ZIP does not lock out 7z, which encrypts too.
+    drawn(&ui);
+    let seven = ElementHandle::find_by_accessible_label(&ui, "7z")
+        .next()
+        .unwrap();
+    assert_eq!(seven.accessible_enabled(), Some(true));
+    assert_eq!(seven.accessible_description().unwrap(), "");
     let protected = [
         "ZIP",
+        "7z",
         "Browse…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
@@ -315,7 +322,7 @@ fn the_keyboard_packs_a_folder() {
     assert!(ui.get_pack().keep_plan.fits);
 
     // Changing the format replans the destination. The 7z path cannot
-    // enter the ZIP-only removal or password flows.
+    // enter the ZIP-only removal flow, but takes a password like ZIP.
     tab_to(&ui, "7z");
     press(&ui, Key::Return);
     drawn(&ui);
@@ -332,7 +339,14 @@ fn the_keyboard_packs_a_folder() {
     assert_eq!(ui.get_pack().phase, PackPhase::Idle);
     assert_eq!(
         tab_cycle(&ui, false),
-        ["Browse…", "Back", "Pack", "ZIP", "7z"]
+        [
+            "Browse…",
+            "Protect with a password",
+            "Back",
+            "Pack",
+            "ZIP",
+            "7z"
+        ]
     );
     tab_to(&ui, "Pack");
     press(&ui, Key::Return);
@@ -369,6 +383,60 @@ fn the_keyboard_packs_a_folder() {
     assert_eq!(files_in(&folder), 5);
     assert!(!archive.exists());
     drop(index);
+    std::fs::remove_file(seven).unwrap();
+    press(&ui, Key::Escape);
+    open_plan(&ui, &drops, &folder);
+    assert!(!ui.get_pack().seven);
+
+    // 7z with a password from the screen encrypts the data and the index
+    // and leaves the folder in place.
+    tab_to(&ui, "7z");
+    press(&ui, Key::Return);
+    let w = ui.as_weak();
+    wait_until("7z plan for password", move || {
+        w.unwrap().get_pack().phase == PackPhase::Idle
+    });
+    drawn(&ui);
+    tab_to(&ui, "Protect with a password");
+    press(&ui, Key::Space);
+    assert!(ui.get_pack_protect());
+    tab_to(&ui, "Password");
+    type_text(&ui, "secret");
+    tab_to(&ui, "Confirm password");
+    type_text(&ui, "secret");
+    tab_to(&ui, "Pack");
+    press(&ui, Key::Return);
+    let w = ui.as_weak();
+    wait_until("encrypted 7z pack", move || {
+        matches!(
+            w.unwrap().get_pack().phase,
+            PackPhase::Done | PackPhase::Failed
+        )
+    });
+    assert_eq!(
+        ui.get_pack().phase,
+        PackPhase::Done,
+        "{}",
+        ui.get_pack().message
+    );
+    let seven = archive.with_extension("7z");
+    assert!(seven.exists());
+    assert!(
+        sevenz_rust2::ArchiveReader::new(
+            std::fs::File::open(&seven).unwrap(),
+            sevenz_rust2::Password::empty()
+        )
+        .is_err(),
+        "the 7z archive opened without its password"
+    );
+    let mut reader = sevenz_rust2::ArchiveReader::new(
+        std::fs::File::open(&seven).unwrap(),
+        sevenz_rust2::Password::new("secret"),
+    )
+    .unwrap();
+    assert_eq!(reader.read_file("notes.txt").unwrap(), b"Trip notes.\n");
+    assert_eq!(files_in(&folder), 5);
+    drop(reader);
     std::fs::remove_file(seven).unwrap();
     press(&ui, Key::Escape);
     open_plan(&ui, &drops, &folder);
