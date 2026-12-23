@@ -441,6 +441,14 @@ impl<F: Feed> TarStream<F> {
                     anyhow!("the journal's resume point does not belong to a compressed tar")
                 })?;
                 let (state, resumed) = resumed_state(s, r.written)?;
+                // The position only grows from here, so it needs room to. No
+                // tar comes near half of what a `u64` holds.
+                if s.tar_pos > u64::MAX / 2 {
+                    bail!(
+                        "the journal's resume point is past the end of any tar; the archive \
+                         will not be modified"
+                    );
+                }
                 (s.tar_pos, state, resumed)
             }
         };
@@ -1322,6 +1330,42 @@ mod tests {
         assert!(
             json.get("combined_crc").is_none(),
             "combined_crc is new and stays out"
+        );
+    }
+
+    /// The position only grows as the walk goes on, so a journal that puts
+    /// the point near the end of what a `u64` holds is refused before
+    /// anything is read.
+    #[test]
+    fn a_point_past_the_end_of_any_tar_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar.gz");
+        std::fs::write(&path, tar_gz(&[("one.txt", b"first")])).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let resume = |tar_pos| Resume {
+            unit: 0,
+            written: 0,
+            bit: 0,
+            crc: 0,
+            stream: Some(Box::new(StreamPoint {
+                kind: CodecKind::Gzip,
+                member_start: true,
+                member_crc: 0,
+                member_len: 0,
+                window: Vec::new(),
+                block: 0,
+                level: None,
+                combined_crc: None,
+                tar_pos,
+                at: TarAt::Boundary,
+                inside: None,
+            })),
+        };
+        assert!(open(&storage, Some(&resume(0))).is_ok());
+        let e = open(&storage, Some(&resume(u64::MAX))).err().unwrap();
+        assert!(
+            format!("{e:#}").contains("past the end of any tar"),
+            "{e:#}"
         );
     }
 
