@@ -3785,7 +3785,6 @@ impl OpenFile {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
-        platform::give_back_ahead(&self.file)?;
         job.mark.give(&self.file, &self.part);
         if let Some(t) = self.item.mtime {
             self.file.set_modified(t)?;
@@ -4956,7 +4955,6 @@ impl Run<'_> {
             // is left out of what is saved.
             let fits = (item.size - written).min(n as u64) as usize;
             file.write_all(&buf[..fits])?;
-            slow_disk_for_test(fits);
             crc.update(&buf[..fits]);
             stretch.crc.update(&buf[..fits]);
             written += fits as u64;
@@ -5036,7 +5034,6 @@ impl Run<'_> {
                 "its data does not match its checksum (CRC mismatch)",
             ));
         }
-        platform::give_back_ahead(&file)?;
         self.job.mark.give(&file, part);
         if let Some(t) = item.mtime {
             file.set_modified(t)?;
@@ -5072,7 +5069,8 @@ impl Run<'_> {
         punching: Option<Punch>,
         stretch: Option<Written>,
     ) -> Result<Option<Punch>> {
-        flush_so_far(file).context("flushing the extracted file to disk")?;
+        file.sync_all()
+            .context("flushing the extracted file to disk")?;
         // The part file and the folders above it may be new; a point that
         // outlives its file would resume into nothing.
         let mut dir = part.parent();
@@ -5356,7 +5354,6 @@ impl Run<'_> {
                                 None => f.file.write_all(bytes),
                             }
                             .context(what)?;
-                            slow_disk_for_test(bytes.len());
                             on_bytes(n);
                             (&mut f.written, &mut f.unread)
                         }
@@ -5579,7 +5576,9 @@ impl Run<'_> {
         unit_end: u64,
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
-            flush_so_far(&f.file).context("flushing the extracted file to disk")?;
+            f.file
+                .sync_all()
+                .context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
         self.job
@@ -7882,11 +7881,9 @@ impl DiskSink<'_> {
         let on_bytes = self.on_bytes;
         self.pump(item, data, tally, &mut |bytes| {
             dst.write_all(bytes)?;
-            slow_disk_for_test(bytes.len());
             on_bytes(bytes.len() as u64);
             Ok(())
         })?;
-        platform::give_back_ahead(&dst)?;
         self.watch.job.mark.give(&dst, part);
         if let Some(t) = item.mtime {
             dst.set_modified(t)?;
@@ -8409,30 +8406,12 @@ fn flush_created_folders(created: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Flushes a file that a resume point lies in. The room left is checked
-/// right after the point, so what the file system took ahead of the file is
-/// given back first, or a run on a slow disk would stop short of its plan.
-pub(crate) fn flush_so_far(file: &File) -> io::Result<()> {
-    platform::give_back_ahead(file)?;
-    file.sync_all()
-}
-
 /// Settings only the test suite uses. Release builds ignore them.
 pub(crate) fn test_knob(name: &str) -> Option<u32> {
     if !cfg!(debug_assertions) {
         return None;
     }
     std::env::var(name).ok()?.parse().ok()
-}
-
-/// Lets the test suite write as slowly as to a busy disk, so that a file's
-/// data reaches the disk while the file still grows:
-/// `HATCHZIP_SLOW_DISK=<milliseconds>` for each MiB written.
-pub(crate) fn slow_disk_for_test(written: usize) {
-    if let Some(ms) = test_knob("HATCHZIP_SLOW_DISK") {
-        let us = u64::from(ms) * 1000 * written as u64 / BUF_SIZE as u64;
-        std::thread::sleep(std::time::Duration::from_micros(us));
-    }
 }
 
 /// Lets the test suite remove a finished file before its batch or resume

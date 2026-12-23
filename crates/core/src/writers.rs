@@ -557,7 +557,6 @@ fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) ->
                     drop(file);
                     return Ended::Failed(lost(e.into()));
                 }
-                engine::slow_disk_for_test(len as usize);
                 on_bytes(len);
                 chunks += 1;
             }
@@ -566,7 +565,7 @@ fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) ->
                 return Ended::Held;
             }
             Msg::Sync(reply) => {
-                let _ = reply.send(engine::flush_so_far(&file));
+                let _ = reply.send(file.sync_all());
             }
             Msg::Done => return Ended::Done(finish(file, task, unflushed).map_err(lost)),
         }
@@ -654,7 +653,6 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
     engine::crash_point("writers-in-flight");
     // Once the decoder has handed over the whole file and gone on.
     panic_for_test(task);
-    platform::give_back_ahead(&file)?;
     task.mark.give(&file, &task.part);
     if let Some(t) = task.item.mtime {
         file.set_modified(t)?;

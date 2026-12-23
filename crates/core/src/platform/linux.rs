@@ -727,12 +727,6 @@ const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
 const NFS_MAGIC: i64 = 0x6969;
 
-/// Nothing to give back: only APFS was seen to keep blocks it took ahead of a
-/// file (see `macos.rs`).
-pub fn give_back_ahead(_file: &File) -> io::Result<bool> {
-    Ok(false)
-}
-
 /// Nothing: only APFS was seen to keep blocks past a large file's data
 /// (see `macos.rs`); the file systems here were not measured.
 pub fn large_file_slack(_dir: &Path) -> u64 {

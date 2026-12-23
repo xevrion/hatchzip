@@ -525,9 +525,8 @@ fn sparse_image_resumes_in_a_zero_run() {
         assert_eq!(Sha256::digest(fs::read(path).unwrap()), digest);
         if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
             let used = file.allocated_size().unwrap();
-            // More than the test below allows: with other tests writing,
-            // this was about 1 MiB over its data on APFS, before the run
-            // gave back what is past a file's end (see #715).
+            // As on main: with other tests writing, APFS has allocated about
+            // 1 MiB more here (see #715). The resume fix has its own test.
             assert!(
                 used < 4 * CHUNK as u64,
                 "{used} bytes allocated, kept={kept}, stderr:\n{}",
@@ -545,8 +544,7 @@ const SPARSE_SLACK: u64 = 8 * 65_536;
 /// At a point on a unit boundary the file ends in a hole the stopped run
 /// punched, and on APFS the next append backs all of it with blocks again.
 /// Unaligned points, including ones a later sync is cut back to, keep
-/// their partial unit as data. The last 87 bytes would take 1 MiB on APFS
-/// when the disk is busy, if the run did not give back what is past the end.
+/// their partial unit as data.
 #[test]
 fn sparse_image_resumes_without_backing_old_holes() {
     use fs4::FileExt;
@@ -586,21 +584,6 @@ fn sparse_image_resumes_without_backing_old_holes() {
                 assert_eq!(Sha256::digest(fs::read(&path).unwrap()), digest, "{what}");
                 if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
                     let used = fs::File::open(&path).unwrap().allocated_size().unwrap();
-                    if let (Some(probe), true) = (
-                        std::env::var_os("PROBE_EXTENTS"),
-                        used > 3 * CHUNK as u64 / 2 + 100_000,
-                    ) {
-                        eprintln!("PROBE {what}: {used}");
-                        for wait in [0, 3] {
-                            std::thread::sleep(std::time::Duration::from_secs(wait));
-                            let o = std::process::Command::new("python3")
-                                .arg(&probe)
-                                .arg(&path)
-                                .output()
-                                .unwrap();
-                            eprintln!("{}", String::from_utf8_lossy(&o.stdout));
-                        }
-                    }
                     assert!(
                         used <= 3 * CHUNK as u64 / 2 + SPARSE_SLACK,
                         "{what}: {used} bytes allocated, crash stderr:\n{}\nresume stderr:\n{}",
