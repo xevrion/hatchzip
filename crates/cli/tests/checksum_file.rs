@@ -205,6 +205,36 @@ fn a_file_that_does_not_list_the_archive_is_not_used() {
     assert_tree(&out, &files());
 }
 
+/// The lines `sha256sum --tag`, BSD's `sha256` and `openssl dgst` write are
+/// checked like any other: a match extracts, a mismatch changes nothing.
+#[test]
+fn tagged_lines_are_read() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tar_of(tmp.path(), "game.tar", &files());
+    let before = fs::read(&archive).unwrap();
+    let sidecar = tmp.path().join("game.tar.sha256");
+    let out = tmp.path().join("out");
+
+    fs::write(&sidecar, format!("SHA256(game.tar)= {}\n", hex(b"other"))).unwrap();
+    let refused = run(&archive, &out, &[], &[]);
+    assert_refused(
+        &refused,
+        &[(archive.clone(), before.clone())],
+        &out,
+        &["game.tar.sha256"],
+    );
+
+    fs::write(&sidecar, format!("SHA256 (game.tar) = {}\n", hex(&before))).unwrap();
+    let done = run(&archive, &out, &[], &[]);
+    assert_ok(&done);
+    assert!(
+        stdout(&done).contains("SHA-256 matches"),
+        "{}",
+        stdout(&done)
+    );
+    assert_tree(&out, &files());
+}
+
 /// A file named like a checksum file whose lines HatchZip can't read, such
 /// as PowerShell's `Get-FileHash` table or `certutil -hashfile` with its
 /// spaced hex, is not passed over silently: the run says it was not read,

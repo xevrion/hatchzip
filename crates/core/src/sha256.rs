@@ -488,9 +488,10 @@ pub(crate) fn read_small(path: &Path) -> Option<std::io::Result<Vec<u8>>> {
 }
 
 /// The lines `sha256sum` and `sha512sum` write: the hash, a space, then a
-/// space (text) or a `*` (binary) and the name. Lines of anything else are
-/// passed over, and so are names in another folder. `bare` is the name a
-/// hash alone on its line is given.
+/// space (text) or a `*` (binary) and the name. Or the tagged lines of
+/// `sha256sum --tag`, BSD's `sha256` and `openssl`: `SHA256 (name) = hash`.
+/// Lines of anything else are passed over, and so are names in another
+/// folder. `bare` is the name a hash alone on its line is given.
 fn parse(content: &str, bare: Option<&str>) -> Vec<(String, Checksum)> {
     parse_lines(content, bare).0
 }
@@ -503,24 +504,28 @@ fn parse_lines(content: &str, bare: Option<&str>) -> (Vec<(String, Checksum)>, b
     for line in content.lines() {
         // Notepad and PowerShell start a file with a byte order mark.
         let line = line.trim_start_matches('\u{feff}').trim_end();
-        // Hex digits are ASCII, so this is a character boundary.
-        let digits = line.bytes().take_while(u8::is_ascii_hexdigit).count();
-        let (hex, rest) = line.split_at(digits);
-        let Some(sum) = Checksum::from_hex(hex) else {
-            continue;
-        };
-        if rest.is_empty() {
-            if let Some(name) = bare {
-                formatted = true;
-                sums.push((name.to_string(), sum));
+        let (name, sum) = if let Some(tagged) = parse_tagged(line) {
+            tagged
+        } else {
+            // Hex digits are ASCII, so this is a character boundary.
+            let digits = line.bytes().take_while(u8::is_ascii_hexdigit).count();
+            let (hex, rest) = line.split_at(digits);
+            let Some(sum) = Checksum::from_hex(hex) else {
+                continue;
+            };
+            if rest.is_empty() {
+                if let Some(name) = bare {
+                    formatted = true;
+                    sums.push((name.to_string(), sum));
+                }
+                continue;
             }
-            continue;
-        }
-        let Some(rest) = rest.strip_prefix([' ', '\t']) else {
-            continue;
+            let Some(rest) = rest.strip_prefix([' ', '\t']) else {
+                continue;
+            };
+            // Written by hand, the second character is often left out.
+            (rest.strip_prefix([' ', '*']).unwrap_or(rest), sum)
         };
-        // Written by hand, the second character is often left out.
-        let name = rest.strip_prefix([' ', '*']).unwrap_or(rest);
         let name = name
             .strip_prefix("./")
             .or_else(|| name.strip_prefix(".\\"))
@@ -535,6 +540,21 @@ fn parse_lines(content: &str, bare: Option<&str>) -> (Vec<(String, Checksum)>, b
         sums.push((name.to_string(), sum));
     }
     (sums, formatted)
+}
+
+/// The name and hash of a tagged line. The tag has to name the algorithm the
+/// hash's length says, since SHA3-256 or BLAKE2s hashes are as long. OpenSSL
+/// writes no space before the name, and `SHA2-256` for the tag since 3.0.
+fn parse_tagged(line: &str) -> Option<(&str, Checksum)> {
+    let (tag, rest) = line.split_once('(')?;
+    // A name may hold a parenthesis; the hash never does.
+    let (name, hex) = rest.rsplit_once(')')?;
+    let sum = Checksum::from_hex(hex.trim_start().strip_prefix('=')?.trim_start())?;
+    let tags = match sum {
+        Checksum::Sha256(_) => ["SHA256", "SHA2-256"],
+        Checksum::Sha512(_) => ["SHA512", "SHA2-512"],
+    };
+    tags.contains(&tag.trim_end()).then_some((name, sum))
 }
 
 #[cfg(test)]
@@ -669,7 +689,7 @@ mod tests {
         let (a, b) = ("a".repeat(64), "B".repeat(64));
         let content = format!(
             "\u{feff}{a}  text.zip\r\n{b} *binary.zip\n{a} ./one space.zip\n\
-             # a comment\n{a}  sub/elsewhere.zip\n{a}\nSHA256 (bsd.zip) = {a}\nshort  x.zip\n"
+             # a comment\n{a}  sub/elsewhere.zip\n{a}\nSHA3-256 (other.zip) = {a}\nshort  x.zip\n"
         );
         let names = |bare| -> Vec<String> {
             parse(&content, bare)
@@ -805,6 +825,35 @@ mod tests {
 
     /// The length of the hash says which algorithm it is, in any file, and
     /// SHA-512 lines follow the same rules as SHA-256 ones.
+    #[test]
+    fn reads_tagged_lines() {
+        let (a, b) = ("a".repeat(64), "b".repeat(128));
+        let content = format!(
+            "\u{feff}SHA256 (coreutils.zip) = {a}\r\nSHA512 (big (1).zip) = {b}\n\
+             SHA256(openssl.zip)= {a}\nSHA2-512(openssl 3.zip)= {b}\nSHA256 (./here.zip) = {a}\n\
+             SHA256 (sub/elsewhere.zip) = {a}\nSHA3-256 (sha3.zip) = {a}\nBLAKE2s256 (blake.zip) = {a}\n\
+             SHA512 (short.zip) = {a}\nMD5 (md5.zip) = {}\nSHA256 () = {a}\n{a}  plain (2).zip\n",
+            "a".repeat(32),
+        );
+        let sums = parse(&content, Some("bare.zip"));
+        let names: Vec<&str> = sums.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "coreutils.zip",
+                "big (1).zip",
+                "openssl.zip",
+                "openssl 3.zip",
+                "here.zip",
+                "plain (2).zip"
+            ]
+        );
+        assert_eq!(sums[1].1, Checksum::Sha512(b.parse().unwrap()));
+        // Read, though it names nothing here; an MD5 line alone is not.
+        assert!(parse_lines(&format!("SHA256 (sub/a.zip) = {a}"), None).1);
+        assert!(!parse_lines(&format!("MD5 (a.zip) = {}", "a".repeat(32)), None).1);
+    }
+
     #[test]
     fn reads_the_lines_sha512sum_writes() {
         let (a, b) = ("a".repeat(128), "B".repeat(128));
