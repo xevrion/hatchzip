@@ -771,7 +771,10 @@ fn tar_hard_link_to_a_folder_or_nothing_is_refused() {
         ("to-missing.tar", vec![Tar::HardLink("x", "missing.txt")]),
     ] {
         let archive = write(tmp.path(), name, tar_bytes(&entries));
-        assert_refused(&archive, "which is not a file in the archive");
+        assert_refused(
+            &archive,
+            "which is not a file or symbolic link in the archive",
+        );
     }
 }
 

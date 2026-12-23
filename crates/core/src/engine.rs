@@ -946,7 +946,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             && !linkable.contains(target.as_path())
         {
             bail!(
-                "hard link '{}' points to '{}', which is not a file in the archive; \
+                "hard link '{}' points to '{}', which is not a file or symbolic link in the archive; \
                  extraction refused",
                 one_line(&item.path),
                 one_line(target)
