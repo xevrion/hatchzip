@@ -138,8 +138,15 @@ fn update_url_for(appimage: bool, x86_64: bool) -> String {
 }
 
 /// fontconfig already picks a face with the script's glyphs and weights.
-pub fn font_family(_language: &str) -> &'static str {
-    ""
+/// Devanagari is named anyway: as a fallback it shares a line with the
+/// default face, and parley 0.11 then measures its joined letters too narrow,
+/// which cut the end off button labels. Without Noto installed the name is
+/// skipped and fontconfig picks as before.
+pub fn font_family(language: &str) -> &'static str {
+    match language {
+        "hi" => "Noto Sans Devanagari",
+        _ => "",
+    }
 }
 
 /// A path as the file manager shows it, which here is the path itself.
