@@ -19,29 +19,8 @@ jobs:
   test:
     runs-on: macos-15
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with:
-          tool: cargo-nextest@0.9.151
-      - run: cargo nextest run -p hatchzip --locked --features rar --no-run
-      - run: |
-          sw_vers; mdutil -sa || true; sysctl -n hw.ncpu
-          python3 --version
-          raw=$(ls -t target/debug/deps/raw-* | grep -v '\.' | head -1)
-          # The suite itself as the load, as when the tests fail.
-          (while [ ! -e stop ]; do cargo nextest run -p hatchzip --locked --features rar --no-fail-fast -E 'not binary(large_files_plan)' >/dev/null 2>&1; done) &
-          (while [ ! -e stop ]; do HATCHZIP_EXPECT_PUNCH=1 PROBE_EXTENTS=$PWD/probe/extents.py "$raw" --exact sparse_image_resumes_without_backing_old_holes --nocapture; done >sparse.log 2>&1) &
-          python3 -u probe/targz.py "$PWD/target/debug/hatchzip" 600
-          touch stop
-          echo "sparse passes: $(grep -c '^test result: ok' sparse.log) fails: $(grep -c '^test result: FAILED' sparse.log)"
-          grep -vE 'punch probe|resumed sparse' sparse.log | grep -A45 -m 12 PROBE || true
+      - run: sw_vers; python3 -u probe/slack.py
