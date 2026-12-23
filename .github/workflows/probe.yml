@@ -17,14 +17,28 @@ concurrency:
 
 jobs:
   test:
+    name: ${{ matrix.part }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-    timeout-minutes: 6
+        include:
+          - { os: macos-15, part: loaded }
+          - { os: macos-15, part: loaded again }
+          - { os: macos-26, part: loaded }
+          - { os: macos-15, part: "off" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sw_vers; python3 -u probe/held.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@0.9.151
+      - run: cargo nextest run -p hatchzip -p hatchzip-core --locked --features rar --no-run
+      - run: bash probe/loop.sh
+        env:
+          PART: ${{ matrix.part }}

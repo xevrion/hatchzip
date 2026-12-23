@@ -277,6 +277,9 @@ const AHEAD_FROM: u64 = 1 << 20;
 ///
 /// This moves the file's modification time, which is set after it.
 pub fn give_back_ahead(file: &File) -> io::Result<bool> {
+    if std::env::var_os("PROBE_OFF").is_some() {
+        return Ok(false);
+    }
     let len = file.metadata()?.len();
     // FAT and exFAT write zeros up to the longer length.
     if len < AHEAD_FROM || file_system_of(file)?.0 != "apfs" {
