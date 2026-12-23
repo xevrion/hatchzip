@@ -77,7 +77,8 @@ pub fn allocation_unit(path: &Path) -> u64 {
     plausible_unit(reported, platform::MAX_ALLOCATION_UNIT)
 }
 
-/// A file larger than this may take [`Alloc::large`] more than its blocks.
+/// A file larger than this may take [`Alloc::large`] more than its blocks
+/// while it is written.
 /// Measured on APFS: 72 of 72 files of 256 MiB written twelve at a time
 /// kept extra blocks, and none of 36 files of 160 MiB written six at a time.
 pub const LARGE_FILE: u64 = 128 << 20;
@@ -87,8 +88,8 @@ pub const LARGE_FILE: u64 = 128 << 20;
 pub struct Alloc {
     /// What every file is rounded up to ([`allocation_unit`]).
     pub block: u64,
-    /// What a file larger than [`LARGE_FILE`] may keep allocated past its
-    /// blocks until the run ends ([`platform::large_file_slack`]).
+    /// What a file larger than [`LARGE_FILE`] may hold past its blocks while
+    /// it is written ([`platform::large_file_slack`]).
     pub large: u64,
 }
 
