@@ -160,15 +160,11 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                     .to_string(),
             );
         } else if has_unlisted_tree_extent(&other_extents, &found, first.filter(|_| udf)) {
-            let source = if udf {
-                "ISO 9660"
-            } else {
-                "ISO 9660, Joliet or Rock Ridge"
-            };
-            in_place = Some(format!(
-                "a file that only the image's {source} names list sits inside the image's file \
-                 data, so extracting it in place would delete it unseen"
-            ));
+            in_place = Some(
+                "another ISO 9660 tree's names list a file that extracting in place would \
+                 delete unseen"
+                    .to_string(),
+            );
         }
     }
     for (n, (&start, members)) in by_start.iter().enumerate() {
@@ -296,6 +292,7 @@ struct Scan {
 fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut primary = None;
     let mut joliet = None;
+    let mut others = Vec::new();
     let mut descriptors = Vec::new();
     let mut metadata_end = 0;
     let mut path_tables = Vec::new();
@@ -367,6 +364,8 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                     primary = Some(volume);
                 } else if is_joliet && joliet.is_none() {
                     joliet = Some(volume);
+                } else {
+                    others.push(volume);
                 }
             }
             _ => {}
@@ -394,7 +393,8 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut budget = MOST_DIRECTORY_BYTES;
     let mut found = Vec::new();
     let mut udf_folders = Default::default();
-    let mut names_from = None;
+    let root = |v: &Volume| (v.root.extent, v.root.size);
+    let mut walked = HashSet::new();
     let mut associated = false;
     let mut other_extents = Vec::new();
     // UDF gives the names where the image has it: on a Windows image the
@@ -424,11 +424,14 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             &mut metadata_end,
             &mut associated,
         )?;
-        let mut from = from;
+        walked.insert(root(from));
         // hdiutil writes Rock Ridge without NM entries, so its plain names
         // are cut to 8.3 and upper case; Joliet has the real ones then.
-        if unnamed && let Some(j) = &joliet {
-            found.clear();
+        if unnamed
+            && let Some(j) = &joliet
+            && walked.insert(root(j))
+        {
+            other_extents.extend(found.drain(..).flat_map(|f| f.extents));
             walk(
                 reader,
                 j,
@@ -442,13 +445,11 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 &mut metadata_end,
                 &mut associated,
             )?;
-            from = j;
         }
-        names_from = Some(from as *const Volume);
     }
-    // The other trees' folders need rewriting on restore too.
-    for other in [primary.as_ref(), joliet.as_ref()].into_iter().flatten() {
-        if names_from != Some(other as *const Volume) {
+    // Restore needs every descriptor, but several can name the same tree.
+    for other in primary.iter().chain(&joliet).chain(&others) {
+        if walked.insert(root(other)) {
             walk(
                 reader,
                 other,
@@ -583,16 +584,19 @@ fn has_unlisted_tree_extent(
         }
     }
     let mut exempt = 0u64;
+    let mut notes = HashSet::new();
     for &(at, n) in other.iter().filter(|&&(at, n)| n > 0 && at != ZEROS) {
         let Some(end) = at.checked_add(n) else {
             return true;
         };
-        if let Some(first) = udf_exempt_before
-            && end <= first
-            && let Some(total) = exempt.checked_add(n)
-            && total <= UDF_NOTE_EXEMPT_BYTES
-        {
-            exempt = total;
+        if udf_exempt_before.is_some_and(|first| end <= first) {
+            // The same Windows README can appear in several trees.
+            if notes.insert((at, n)) {
+                exempt = exempt.saturating_add(n);
+                if exempt > UDF_NOTE_EXEMPT_BYTES {
+                    return true;
+                }
+            }
             continue;
         }
         let i = merged.partition_point(|&(s, _)| s <= at);
@@ -1388,6 +1392,81 @@ mod tests {
         Ok(())
     }
 
+    fn extra_tree_iso(joliet: bool, sector: u32) -> Vec<u8> {
+        let mut iso = two_tree_iso(&[], &[("a.txt;1", 23, b"data")], false);
+        let sec = SECTOR as usize;
+        // Move the terminator one sector along and insert a third tree.
+        iso.copy_within(17 * sec..19 * sec, 18 * sec);
+        if !joliet {
+            iso[18 * sec + 88..18 * sec + 91].fill(0);
+        }
+        let root = dir_record(22, sec as u32, DIR, &[0], &[]);
+        iso[18 * sec + 156..18 * sec + 190].copy_from_slice(&root);
+        let name = if joliet {
+            "other;1"
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect()
+        } else {
+            b"OTHER;1".to_vec()
+        };
+        let mut dir = root;
+        dir.extend(dir_record(22, sec as u32, DIR, &[1], &[]));
+        dir.extend(dir_record(sector, 4, 0, &name, &[]));
+        iso[22 * sec..22 * sec + dir.len()].copy_from_slice(&dir);
+        if sector == 24 {
+            iso[24 * sec..24 * sec + 4].copy_from_slice(b"more");
+        }
+        iso
+    }
+
+    fn assert_unlisted(iso: &[u8]) -> Result<()> {
+        let (opened, path, _dir) = open_iso(iso)?;
+        let why = opened.format.refuses_in_place().expect("unlisted file");
+        assert!(why.contains("names list"), "{why}");
+        assert_eq!(std::fs::read(path)?, iso);
+        Ok(())
+    }
+
+    #[test]
+    fn extra_joliet_tree_with_unlisted_data_is_refused() -> Result<()> {
+        assert_unlisted(&extra_tree_iso(true, 24))
+    }
+
+    #[test]
+    fn non_joliet_supplementary_tree_with_unlisted_data_is_refused() -> Result<()> {
+        assert_unlisted(&extra_tree_iso(false, 24))
+    }
+
+    #[test]
+    fn extra_primary_tree_with_unlisted_data_is_refused() -> Result<()> {
+        let mut iso = extra_tree_iso(false, 24);
+        iso[18 * SECTOR as usize] = 1;
+        assert_unlisted(&iso)
+    }
+
+    #[test]
+    fn a_supplementary_tree_can_share_the_listed_data() -> Result<()> {
+        let (opened, _path, _dir) = open_iso(&extra_tree_iso(false, 23))?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_descriptors_share_a_walk_but_are_all_restored() -> Result<()> {
+        let mut iso = two_tree_iso(&[], &[("a.txt;1", 23, b"data")], false);
+        let sec = SECTOR as usize;
+        iso.copy_within(17 * sec..19 * sec, 18 * sec);
+        let (opened, path, _dir) = open_iso(&iso)?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let scanned = scan(&mut storage.reader(None), iso.len() as u64)?;
+        assert_eq!(scanned.descriptors, [16 * SECTOR, 17 * SECTOR, 18 * SECTOR]);
+        assert_eq!(scanned.folders.len(), 2);
+        assert!(scanned.other_extents.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn shared_extents_and_udf_readme_below_first_are_allowed() -> Result<()> {
         let shared = two_tree_iso(
@@ -1398,6 +1477,17 @@ mod tests {
         let (opened, _path, _dir) = open_iso(&shared)?;
         assert_eq!(opened.format.refuses_in_place(), None);
         Ok(())
+    }
+
+    #[test]
+    fn two_trees_can_list_the_same_udf_note() {
+        let note = (50, UDF_NOTE_EXEMPT_BYTES);
+        assert!(!has_unlisted_tree_extent(&[note, note], &[], Some(100_000)));
+        assert!(has_unlisted_tree_extent(
+            &[note, (10_000, 1)],
+            &[],
+            Some(100_000)
+        ));
     }
 
     #[test]
