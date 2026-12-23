@@ -118,6 +118,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         found,
         mut metadata_end,
         unlisted,
+        unread,
         other_extents,
         udf,
         ..
@@ -150,6 +151,13 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
              would delete it unseen"
         )
     });
+    if unread && in_place.is_none() {
+        in_place = Some(
+            "part of the image's Rock Ridge data, which holds its links and permissions, can't be \
+             read, so extracting it in place could leave empty files where links belong"
+                .to_string(),
+        );
+    }
     let starts: Vec<u64> = by_start.keys().copied().collect();
     if in_place.is_none() {
         let first = starts.first().copied();
@@ -282,6 +290,9 @@ struct Scan {
     /// Bytes no file lists, which a cut would free unseen: a boot image,
     /// a partition table, data past the volume or an associated file.
     unlisted: Option<&'static str>,
+    /// Part of the Rock Ridge tree beside a UDF one can't be read, so links
+    /// may be among the UDF tree's empty files.
+    unread: bool,
     /// File extents found only in directory trees not used for naming.
     other_extents: Vec<(u64, u64)>,
     udf: bool,
@@ -423,6 +434,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             &mut folders,
             &mut metadata_end,
             &mut associated,
+            None,
         )?;
         walked.insert(root(from));
         // hdiutil writes Rock Ridge without NM entries, so its plain names
@@ -444,6 +456,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 &mut folders,
                 &mut metadata_end,
                 &mut associated,
+                None,
             )?;
         }
     }
@@ -462,15 +475,18 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 &mut folders,
                 &mut metadata_end,
                 &mut associated,
+                None,
             )?;
         }
     }
+    let mut unread = false;
     if udf
         && let Some(primary) = &primary
-        && let Some((rock_ridge, end)) = rock_ridge_tree(reader, primary, len)
+        && let Some(rock_ridge) = rock_ridge_tree(reader, primary, len)?
     {
-        metadata_end = metadata_end.max(end);
-        if !take_links_and_modes(&mut found, &rock_ridge) {
+        metadata_end = metadata_end.max(rock_ridge.metadata_end);
+        unread = rock_ridge.unread;
+        if !take_links_and_modes(&mut found, &rock_ridge.found) {
             unlisted = Some("links that only its Rock Ridge names list");
         }
     }
@@ -483,23 +499,40 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         folders,
         descriptors,
         unlisted,
+        unread,
         other_extents,
         udf,
         udf_folders,
     })
 }
 
-/// The primary tree as its Rock Ridge fields describe it, and where the last
-/// of them ends, for an image whose names come from UDF. `None` when it has
-/// none, or when they can't be read: the UDF tree says what is in the image,
-/// and an image without them is complete.
-fn rock_ridge_tree(reader: &mut Reader, primary: &Volume, len: u64) -> Option<(Vec<Found>, u64)> {
+/// What the Rock Ridge fields beside a UDF tree say.
+struct RockRidgeTree {
+    found: Vec<Found>,
+    /// Where the last of them ends.
+    metadata_end: u64,
+    /// Some of them can't be read, so `found` may lack links.
+    unread: bool,
+}
+
+/// The primary tree as its Rock Ridge fields describe it, for an image whose
+/// names come from UDF. `None` when it has none: the image is complete
+/// without them. When only some can be read, the links among those still
+/// come out right in a run that keeps the image.
+fn rock_ridge_tree(
+    reader: &mut Reader,
+    primary: &Volume,
+    len: u64,
+) -> Result<Option<RockRidgeTree>> {
     let mut budget = MOST_DIRECTORY_BYTES;
-    let root = read_dir(reader, &primary.root, len, &mut budget).ok()?;
-    let skip = susp_skip(&root.first()?.system_use)?;
+    let root = read_dir(reader, &primary.root, len, &mut budget)?;
+    let Some(skip) = root.first().and_then(|dot| susp_skip(&dot.system_use)) else {
+        return Ok(None);
+    };
     let mut found = Vec::new();
     let mut metadata_end = 0;
-    walk(
+    let mut unread = false;
+    let walked = walk(
         reader,
         primary,
         true,
@@ -511,9 +544,19 @@ fn rock_ridge_tree(reader: &mut Reader, primary: &Volume, len: u64) -> Option<(V
         &mut Vec::new(),
         &mut metadata_end,
         &mut false,
-    )
-    .ok()?;
-    Some((found, metadata_end))
+        Some(&mut unread),
+    );
+    match walked {
+        Ok(_) => {}
+        // The drive failed, which says nothing about the image.
+        Err(e) if e.is::<std::io::Error>() => return Err(e),
+        Err(_) => unread = true,
+    }
+    Ok(Some(RockRidgeTree {
+        found,
+        metadata_end,
+        unread,
+    }))
 }
 
 /// Gives the UDF tree's files what only Rock Ridge records of them. mkisofs
@@ -607,6 +650,9 @@ fn has_unlisted_tree_extent(
     false
 }
 
+/// `unread` is for a tree that only adds to the names of another: it is set
+/// where Rock Ridge fields can't be read, and the walk goes on. Without it
+/// such a field fails the walk.
 #[allow(clippy::too_many_arguments)]
 fn walk(
     reader: &mut Reader,
@@ -620,6 +666,7 @@ fn walk(
     folders: &mut Vec<(u64, u64)>,
     metadata_end: &mut u64,
     associated: &mut bool,
+    mut unread: Option<&mut bool>,
 ) -> Result<bool> {
     let mut unnamed = false;
     let mut seen = HashSet::new();
@@ -655,6 +702,12 @@ fn walk(
             } else {
                 RockRidge::default()
             };
+            if let Some(why) = rr.unread {
+                match unread.as_deref_mut() {
+                    Some(unread) => *unread = true,
+                    None => return Err(why),
+                }
+            }
             if rr.relocated {
                 continue;
             }
@@ -882,20 +935,37 @@ pub(super) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// The bytes the SUSP entries of every record skip, from the root's "."
 /// record's `SP` entry; `None` when the image has no SUSP and so no Rock
-/// Ridge.
+/// Ridge. On a CD-ROM XA disc, as `mkisofs -XA -R` writes, the entries come
+/// after 14 bytes of XA attributes. Without an `SP`, a Rock Ridge `PX` there
+/// shows where the entries start, as Linux takes it.
 fn susp_skip(su: &[u8]) -> Option<usize> {
-    (su.len() >= 7 && &su[..2] == b"SP" && su[4] == 0xBE && su[5] == 0xEF).then(|| su[6] as usize)
+    let xa = if su.get(6..8) == Some(b"XA") { 14 } else { 0 };
+    let su = su.get(xa..)?;
+    if su.len() >= 7 && &su[..2] == b"SP" && su[4] == 0xBE && su[5] == 0xEF {
+        return Some(su[6] as usize);
+    }
+    let mut at = 0;
+    while at + 4 <= su.len() && su[at + 2] >= 4 {
+        if &su[at..at + 2] == b"PX" {
+            return Some(xa);
+        }
+        at += su[at + 2] as usize;
+    }
+    None
 }
 
 #[derive(Default)]
 struct RockRidge {
     name: Option<String>,
     mode: Option<u32>,
+    /// A link's target, empty when it can't be read.
     link: Option<Vec<u8>>,
     /// A folder moved elsewhere to keep the tree shallow (`CL`).
     child: Option<u64>,
     /// The moved folder itself, listed again where it was moved to (`RE`).
     relocated: bool,
+    /// Why some of its fields can't be read, where that can matter.
+    unread: Option<anyhow::Error>,
 }
 
 fn rock_ridge_fields(
@@ -911,6 +981,12 @@ fn rock_ridge_fields(
     let mut link: Vec<u8> = Vec::new();
     let mut linked = false;
     let mut link_continues = false;
+    // Whether more of the target follows the `SL` entries read so far, and
+    // whether one of them is malformed.
+    let mut more = true;
+    let mut broken = false;
+    // A field that runs past the end, with whatever follows it.
+    let mut cut = false;
     let mut area = r.system_use.get(skip..).unwrap_or_default().to_vec();
     let mut hops = 0;
     loop {
@@ -919,6 +995,8 @@ fn rock_ridge_fields(
         while at + 4 <= area.len() {
             let n = area[at + 2] as usize;
             if n < 4 || at + n > area.len() {
+                // Zeros are padding.
+                cut |= area[at..].iter().any(|&b| b != 0);
                 break;
             }
             let e = &area[at..at + n];
@@ -930,17 +1008,22 @@ fn rock_ridge_fields(
                         named = true;
                     }
                 }
-                b"PX" if n >= 12 => out.mode = Some(le32(&e[4..]) & 0o7777),
+                b"PX" if n >= 12 => out.mode = Some(le32(&e[4..])),
                 b"SL" if n >= 5 => {
                     linked = true;
+                    more = e[4] & 0x01 != 0;
                     let mut c = 5;
                     while c + 2 <= n {
                         let flags = e[c];
                         let clen = e[c + 1] as usize;
-                        let text = e.get(c + 2..c + 2 + clen).unwrap_or_default();
+                        let text = e.get(c + 2..c + 2 + clen).unwrap_or_else(|| {
+                            broken = true;
+                            &[]
+                        });
                         if !link.is_empty() && !link_continues {
                             link.push(b'/');
                         }
+                        more = e[4] & 0x01 != 0 || flags & 0x01 != 0;
                         match flags & 0x0E {
                             0x02 => link.extend_from_slice(b"."),
                             0x04 => link.extend_from_slice(b".."),
@@ -972,17 +1055,32 @@ fn rock_ridge_fields(
         let Some((ce, ce_len)) = next else { break };
         hops += 1;
         if hops > 32 || ce_len > SECTOR {
-            bail!(damaged("a Rock Ridge continuation is malformed"));
+            out.unread = Some(damaged("a Rock Ridge continuation is malformed"));
+            break;
         }
+        area = match read_at(reader, ce, ce_len, len) {
+            Ok(area) => area,
+            // The drive failed, which says nothing about the image.
+            Err(e) if e.is::<std::io::Error>() => return Err(e),
+            Err(e) => {
+                out.unread = Some(e);
+                break;
+            }
+        };
         *metadata_end = (*metadata_end).max(ce + ce_len);
-        area = read_at(reader, ce, ce_len, len)?;
     }
     if named {
         out.name = Some(String::from_utf8_lossy(&name).into_owned());
     }
-    if linked {
-        out.link = Some(link);
+    // `PX` says that a record is a link even where its target is lost.
+    if linked || super::is_symlink_mode(out.mode) {
+        let lost = more || broken;
+        out.link = Some(if lost { Vec::new() } else { link });
+    } else if cut && out.mode.is_none() && r.size == 0 && r.flags & DIR == 0 {
+        // Nothing left tells an empty file from a link.
+        out.unread = Some(damaged("a Rock Ridge field is malformed"));
     }
+    out.mode = out.mode.map(|m| m & 0o7777);
     Ok(out)
 }
 
@@ -1349,6 +1447,68 @@ mod tests {
         let iso = two_tree_iso(&[("A.TXT;1", 23, b"unit", rr_nm(name))], &[], true);
         let (opened, _path, _dir) = open_iso(&iso)?;
         assert_eq!(opened.units[0].items[0].path, Path::new(name));
+        Ok(())
+    }
+
+    #[test]
+    fn rock_ridge_is_found_behind_xa_attributes_and_without_its_marker() {
+        let sp = |skip: u8| [b"SP\x07\x01\xBE\xEF", &[skip][..]].concat();
+        let px = [&b"PX\x24\x01"[..], &[0; 32]].concat();
+        let xa = b"\0\0\0\0\x8D\x55XA\0\0\0\0\0\0".to_vec();
+        for (what, su, want) in [
+            ("a marker", sp(0), Some(0)),
+            ("one that skips", sp(3), Some(3)),
+            ("one behind XA", [xa.clone(), sp(14)].concat(), Some(14)),
+            ("no marker", px.clone(), Some(0)),
+            ("none behind XA", [xa.clone(), px].concat(), Some(14)),
+            ("XA alone", xa, None),
+            ("other fields", b"RR\x05\x01\x89".to_vec(), None),
+            ("nothing", Vec::new(), None),
+        ] {
+            assert_eq!(susp_skip(&su), want, "{what}");
+        }
+    }
+
+    /// Its `PX` says the record is a link. It came out as an empty file.
+    #[test]
+    fn a_rock_ridge_link_without_its_target_is_refused() -> Result<()> {
+        let mut px = [&b"PX\x24\x01"[..], &[0; 32]].concat();
+        px[4..12].copy_from_slice(&both32(0o120777));
+        let sl = |flags: u8, part: u8, name: &str| -> Vec<u8> {
+            let n = name.len() as u8;
+            [b"SL", &[7 + n, 1, flags, part, n][..], name.as_bytes()].concat()
+        };
+        let image = |target: &[u8]| {
+            let su = [rr_nm("link"), px.clone(), target.to_vec()].concat();
+            let file = ("A.TXT;1", 23, &b"data"[..], rr_nm("a.txt"));
+            two_tree_iso(&[file, ("LINK.;1", 24, b"", su)], &[], true)
+        };
+        let mut long = sl(0, 0, "a.txt");
+        long[2] = 200;
+        for (what, target) in [
+            ("no target", Vec::new()),
+            ("a field past the record", long),
+            ("a field that goes on", sl(1, 0, "a")),
+            ("a name that goes on", sl(0, 1, "a")),
+        ] {
+            let e = open_iso(&image(&target)).err().expect(what);
+            assert!(
+                format!("{e:#}").contains("'link' is a link"),
+                "{what}: {e:#}"
+            );
+        }
+        for (target, want) in [
+            (sl(0, 0, "a.txt"), "a.txt"),
+            ([sl(1, 1, "a."), sl(0, 0, "txt")].concat(), "a.txt"),
+            (sl(0, 8, ""), "/"),
+        ] {
+            let (opened, _path, _dir) = open_iso(&image(&target))?;
+            let link = opened.units[0]
+                .items
+                .iter()
+                .find(|i| i.kind == Kind::Symlink);
+            assert_eq!(link.expect(want).size, want.len() as u64, "{want}");
+        }
         Ok(())
     }
 
