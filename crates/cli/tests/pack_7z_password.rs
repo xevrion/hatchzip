@@ -274,6 +274,18 @@ fn every_pack_password_way_encrypts_7z() {
 }
 
 #[test]
+fn seven_z_password_check_reads_the_password_file() {
+    let t = tiny_tree();
+    let missing = t.tmp.path().join("missing-password.txt");
+    let out = pack(&t, &["--check", "--password-file", s(&missing)], &[]);
+    assert!(!out.status.success(), "stdout:\n{}", text(&out.stdout));
+    let said = text(&out.stderr);
+    assert!(said.contains("cannot open"), "{said}");
+    assert!(said.contains("missing-password.txt"), "{said}");
+    assert!(!t.archive.exists());
+}
+
+#[test]
 fn seven_z_password_check_writes_nothing_and_refuses_an_empty_password() {
     let t = tiny_tree();
     let before = manifest(t.tmp.path());

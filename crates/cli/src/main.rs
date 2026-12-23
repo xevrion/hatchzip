@@ -673,6 +673,9 @@ fn run(mut command: Command) -> Result<u8> {
                 if store || level.is_some() {
                     bail!("--store and --level require ZIP. Nothing was written");
                 }
+                if given(&secret) {
+                    resolve(&mut secret)?;
+                }
                 return pack_folder(
                     &folder,
                     items,
