@@ -268,12 +268,17 @@ fn is_stream(file: &File, path: &Path) -> bool {
     let mut reader = file;
     let read = reader.read(&mut head).unwrap_or(0);
     let head = &head[..read];
+    // Match archive/mod.rs: pzstd can start with a skippable frame.
+    let zstd = head.first_chunk::<4>().is_some_and(|bytes| {
+        let magic = u32::from_le_bytes(*bytes);
+        magic == 0xFD2F_B528 || (magic & 0xFFFF_FFF0) == 0x184D_2A50
+    });
     named
+        || zstd
         || [
             &[0x1f, 0x8b][..],
             b"BZh",
             &[0xfd, b'7', b'z', b'X', b'Z', 0],
-            &[0x28, 0xb5, 0x2f, 0xfd],
         ]
         .iter()
         .any(|m| head.starts_with(m))
@@ -402,17 +407,48 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_large_stream_under_another_name_is_not_decoded() {
+    fn check_large_renamed_stream(head: &[u8]) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("big.zip");
         let mut f = File::create(&path).unwrap();
-        f.write_all(&[0x1f, 0x8b, 8, 0]).unwrap();
+        f.write_all(head).unwrap();
         f.set_len(STREAM_LIMIT + 1).unwrap();
         assert!(matches!(
             preview(&File::open(&path).unwrap(), &path),
             Preview::TooLarge
         ));
+    }
+
+    #[test]
+    fn a_large_stream_under_another_name_is_not_decoded() {
+        check_large_renamed_stream(&[0x1f, 0x8b, 8, 0]);
+        check_large_renamed_stream(&0xFD2F_B528u32.to_le_bytes());
+    }
+
+    #[test]
+    fn zstd_skippable_magic_at_the_low_end_stops_preview() {
+        check_large_renamed_stream(&0x184D_2A50u32.to_le_bytes());
+    }
+
+    #[test]
+    fn zstd_skippable_magic_at_the_high_end_stops_preview() {
+        check_large_renamed_stream(&0x184D_2A5Fu32.to_le_bytes());
+    }
+
+    #[test]
+    fn zstd_skippable_magic_must_be_complete_and_in_range() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("other.zip");
+        let check = |head: &[u8]| {
+            std::fs::write(&path, head).unwrap();
+            assert!(!is_stream(&File::open(&path).unwrap(), &path), "{head:x?}");
+        };
+        check(&0x184D_2A4Fu32.to_le_bytes());
+        check(&0x184D_2A60u32.to_le_bytes());
+        let magic = 0x184D_2A50u32.to_le_bytes();
+        for len in 0..4 {
+            check(&magic[..len]);
+        }
     }
 
     /// A `.tar.zst` of `files`, each `size` bytes of zeros.
