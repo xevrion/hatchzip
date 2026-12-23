@@ -21,6 +21,9 @@ pub(super) const HEADER: u64 = 512;
 // An encrypted header adds the AES coder's properties, its padding and the
 // LZMA stream that wraps it.
 pub(super) const ENCRYPTED_HEADER: u64 = 512;
+// sevenz-rust2's AES coder hands its output over in 16-byte blocks. Buffer
+// them so packing with a password is not slower than packing without one.
+const WRITE_BUFFER: usize = 256 * 1024;
 
 pub(super) fn bound(name: &str, size: u64, encrypted: bool) -> u64 {
     // One coder, packed and unpacked sizes, CRCs, time, attributes and a
@@ -117,7 +120,7 @@ impl Read for Source<'_> {
 }
 
 fn add(
-    writer: &mut ArchiveWriter<File>,
+    writer: &mut ArchiveWriter<io::BufWriter<File>>,
     e: &Entry,
     sealer: Option<&Sealer>,
     stop: &AtomicBool,
@@ -178,13 +181,14 @@ fn add(
 
 pub(super) fn write(
     plan: &Plan,
-    mut file: File,
+    file: File,
     password: Option<&Password>,
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<File> {
     // The writer normally leaves the first 32 bytes blank until finish.
     // Mark the temporary file now so a retry recognizes an interrupted pack.
+    let mut file = io::BufWriter::with_capacity(WRITE_BUFFER, file);
     file.write_all(SIGNATURE)
         .context("starting the 7z archive")?;
     let mut writer = ArchiveWriter::new(file).map_err(error)?;
@@ -197,7 +201,10 @@ pub(super) fn write(
         // blocks, or the last entry's options would be reused for it.
         writer.set_content_methods(sealer.methods(Lzma2Options::from_level(6))?);
     }
-    writer.finish().context("writing the archive's index")
+    let file = writer.finish().context("writing the archive's index")?;
+    file.into_inner()
+        .map_err(|e| e.into_error())
+        .context("flushing the archive to disk")
 }
 
 pub(super) fn verify(
@@ -383,6 +390,39 @@ mod tests {
             assert!(ids.contains(&sevenz_rust2::EncoderMethod::ID_AES256_SHA256));
             assert!(ids.contains(&sevenz_rust2::EncoderMethod::ID_LZMA2));
         }
+    }
+
+    #[cfg(feature = "sevenz-aes256")]
+    #[test]
+    fn identical_files_are_encrypted_differently() {
+        let password = super::super::Password::new("test password").unwrap();
+        let data = b"the same plaintext in both files".repeat(1000);
+        let (_tmp, plan) =
+            encrypted_plan(&[("one.bin", data.as_slice()), ("two.bin", data.as_slice())]);
+        let stop = AtomicBool::new(false);
+        pack::pack(&plan, Format::SevenZ, Some(&password), &stop, &mut |_| {}).unwrap();
+        let bytes = fs::read(&plan.archive).unwrap();
+        let reader = ArchiveReader::new(
+            File::open(&plan.archive).unwrap(),
+            sevenz_rust2::Password::new("test password"),
+        )
+        .unwrap();
+        let archive = reader.archive();
+        assert_eq!(archive.blocks.len(), 2);
+        let base = sevenz_rust2::SIGNATURE_HEADER_SIZE as usize + archive.pack_pos() as usize;
+        let first = archive.stream_map.block_first_pack_stream_index();
+        let offsets = archive.stream_map.pack_stream_offsets();
+        let sizes = archive.pack_sizes();
+        let ciphertext = |block: usize| {
+            let stream = first[block];
+            let start = base + offsets[stream] as usize;
+            let end = start + sizes[stream] as usize;
+            &bytes[start..end]
+        };
+        let one = ciphertext(0);
+        let two = ciphertext(1);
+        assert_eq!(one.len(), two.len());
+        assert_ne!(one, two, "both files reused the same IV");
     }
 
     #[cfg(feature = "sevenz-aes256")]
