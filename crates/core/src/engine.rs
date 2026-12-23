@@ -2710,33 +2710,50 @@ impl Job {
             ours: vec![0; BUF_SIZE],
             theirs: vec![0; BUF_SIZE],
         };
-        let mut worker = match self.format.worker(1) {
-            Ok(worker) => worker,
-            Err(_) if partial => return Ok((HashMap::new(), rels.iter().cloned().collect())),
-            Err(e) => return Err(anyhow!("opening the archive: {e:#}")),
-        };
+        let mut worker = None;
         let mut unchecked = Vec::new();
         // From the lowest up, so the archive is read front to back.
-        for unit in self.units.iter().rev() {
+        for (i, unit) in self.units.iter().enumerate().rev() {
             let pending: HashSet<PathBuf> = unit
                 .items
                 .iter()
-                .filter(|i| rels.contains(&i.path))
-                .map(|i| i.path.clone())
+                .filter(|item| rels.contains(&item.path))
+                .map(|item| item.path.clone())
                 .collect();
-            if !pending.is_empty() {
-                sink.pending = Some(pending);
-                match worker.extract(self.decodable(unit), &mut sink) {
-                    Ok(()) => {}
-                    Err(e) if is_all_compared(&e) => {}
-                    Err(e) if is_interrupt(&e) => return Err(e),
-                    Err(_) if partial => {
-                        if let Some(pending) = &mut sink.pending {
-                            unchecked.extend(pending.drain());
+            if pending.is_empty() {
+                continue;
+            }
+            sink.pending = Some(pending);
+            let compared = if let Some(from) = self.resumed(i)
+                && let Some(solid) = self.solid_of(i)
+            {
+                solid.walk(Some(from)).and_then(|walk| sink.stream(walk))
+            } else {
+                let worker = match worker.as_mut() {
+                    Some(worker) => worker,
+                    None => match self.format.worker(1) {
+                        Ok(created) => worker.insert(created),
+                        Err(_) if partial => {
+                            if let Some(pending) = &mut sink.pending {
+                                unchecked.extend(pending.drain());
+                            }
+                            continue;
                         }
+                        Err(e) => return Err(anyhow!("opening the archive: {e:#}")),
+                    },
+                };
+                worker.extract(self.decodable(unit), &mut sink)
+            };
+            match compared {
+                Ok(()) => {}
+                Err(e) if is_all_compared(&e) => {}
+                Err(e) if is_interrupt(&e) => return Err(e),
+                Err(_) if partial => {
+                    if let Some(pending) = &mut sink.pending {
+                        unchecked.extend(pending.drain());
                     }
-                    Err(e) => return Err(e),
                 }
+                Err(e) => return Err(e),
             }
         }
         unchecked.extend(sink.unchecked);
@@ -8082,20 +8099,14 @@ impl CompareSink<'_> {
                 break;
             }
             (self.on_bytes)(n as u64);
-            if equal
-                && !ended
-                && let Some(f) = file.as_mut()
-            {
-                let (ours, theirs) = (&self.ours[..n], &mut self.theirs[..n]);
-                equal = match read_full(f, theirs) {
-                    Ok(m) if m == n && theirs[..] == ours[..] => true,
-                    Ok(m) if self.zeroed => {
-                        ended = m < n;
-                        theirs[..m].iter().zip(ours).all(|(t, o)| t == o || *t == 0)
-                    }
-                    _ => false,
-                };
-            }
+            compare_chunk(
+                &mut self.theirs,
+                self.zeroed,
+                &self.ours[..n],
+                &mut file,
+                &mut equal,
+                &mut ended,
+            );
         }
         // The file must end where the entry does.
         if equal
@@ -8105,6 +8116,165 @@ impl CompareSink<'_> {
             equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
         }
         Ok(equal)
+    }
+
+    fn finish_file(&mut self, mut entry: StreamFile) -> Result<()> {
+        if entry.equal
+            && !entry.ended
+            && let Some(f) = entry.file.as_mut()
+        {
+            entry.equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
+        }
+        let after = entry.after.and_then(|f| platform::file_identity(&f).ok());
+        if entry.unreadable {
+            self.unchecked.push(entry.path.clone());
+        } else if entry.equal
+            && let (Some(before), Some(after)) = (entry.before, after)
+            && before == after
+        {
+            self.same.insert(entry.path.clone(), before);
+        }
+        self.done_pending(&entry.path)
+    }
+
+    fn done_pending(&mut self, path: &Path) -> Result<()> {
+        if let Some(pending) = &mut self.pending
+            && pending.remove(path)
+            && pending.is_empty()
+        {
+            return Err(AllCompared.into());
+        }
+        Ok(())
+    }
+
+    fn stream(&mut self, mut walk: Box<dyn SolidWalker>) -> Result<()> {
+        let mut current: Option<StreamFile> = None;
+        loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
+            match walk.next(BUF_SIZE)? {
+                Event::Entry { item, link, done } => {
+                    if self.pending.as_ref().is_some_and(HashSet::is_empty) {
+                        return Err(AllCompared.into());
+                    }
+                    let item = &*renamed_item(self.renamed, &item);
+                    if !self.rels.contains(&item.path) {
+                        current = None;
+                        continue;
+                    }
+                    match item.kind {
+                        Kind::File if done == 0 => {
+                            let path = self.out.join(&item.path);
+                            let (file, unreadable) = open_compared(&path, self.partial);
+                            let before =
+                                file.as_ref().and_then(|f| platform::file_identity(f).ok());
+                            let after = file.as_ref().and_then(|f| f.try_clone().ok());
+                            let equal = file.is_some();
+                            current = Some(StreamFile {
+                                path: item.path.clone(),
+                                file,
+                                before,
+                                after,
+                                unreadable,
+                                equal,
+                                ended: false,
+                            });
+                        }
+                        Kind::File => {
+                            current = Some(StreamFile {
+                                path: item.path.clone(),
+                                file: None,
+                                before: None,
+                                after: None,
+                                unreadable: self.partial,
+                                equal: false,
+                                ended: false,
+                            });
+                        }
+                        Kind::Symlink => {
+                            current = None;
+                            self.item(item, &mut io::Cursor::new(link.unwrap_or_default()))?;
+                        }
+                        _ => {
+                            current = None;
+                            self.done_pending(&item.path)?;
+                        }
+                    }
+                }
+                Event::Data(bytes) => {
+                    (self.on_bytes)(bytes.len() as u64);
+                    if let Some(entry) = &mut current {
+                        for chunk in bytes.chunks(self.theirs.len()) {
+                            compare_chunk(
+                                &mut self.theirs,
+                                self.zeroed,
+                                chunk,
+                                &mut entry.file,
+                                &mut entry.equal,
+                                &mut entry.ended,
+                            );
+                        }
+                    }
+                }
+                Event::FileEnd => {
+                    if let Some(entry) = current.take() {
+                        self.finish_file(entry)?;
+                    }
+                }
+                Event::Point => {}
+                Event::End => {
+                    if let Some(entry) = current.take()
+                        && self.partial
+                    {
+                        self.unchecked.push(entry.path);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+struct StreamFile {
+    path: PathBuf,
+    file: Option<File>,
+    before: Option<platform::Identity>,
+    after: Option<File>,
+    unreadable: bool,
+    equal: bool,
+    ended: bool,
+}
+
+fn open_compared(path: &Path, partial: bool) -> (Option<File>, bool) {
+    match platform::open_source(path) {
+        Ok(file) => (Some(file), false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
+        Err(_) => (None, partial),
+    }
+}
+
+fn compare_chunk(
+    theirs: &mut [u8],
+    zeroed: bool,
+    ours: &[u8],
+    file: &mut Option<File>,
+    equal: &mut bool,
+    ended: &mut bool,
+) {
+    if *equal
+        && !*ended
+        && let Some(f) = file.as_mut()
+    {
+        let theirs = &mut theirs[..ours.len()];
+        *equal = match read_full(f, theirs) {
+            Ok(m) if m == ours.len() && theirs[..] == ours[..] => true,
+            Ok(m) if zeroed => {
+                *ended = m < ours.len();
+                theirs[..m].iter().zip(ours).all(|(t, o)| t == o || *t == 0)
+            }
+            _ => false,
+        };
     }
 }
 
@@ -8149,11 +8319,7 @@ impl Sink for CompareSink<'_> {
         }
         match item.kind {
             Kind::File => {
-                let (file, unreadable) = match platform::open_source(&path) {
-                    Ok(file) => (Some(file), false),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
-                    Err(_) => (None, self.partial),
-                };
+                let (file, unreadable) = open_compared(&path, self.partial);
                 let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
                 let after = file.as_ref().and_then(|f| f.try_clone().ok());
                 let equal = self.file(data, file).with_context(what)?;
@@ -8185,12 +8351,7 @@ impl Sink for CompareSink<'_> {
                 self.file(data, None).with_context(what)?;
             }
         }
-        if let Some(pending) = &mut self.pending
-            && pending.remove(&item.path)
-            && pending.is_empty()
-        {
-            return Err(AllCompared.into());
-        }
+        self.done_pending(&item.path)?;
         Ok(())
     }
 }
