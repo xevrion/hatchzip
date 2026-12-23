@@ -33,10 +33,13 @@ export component TaskWindow inherits Window {
 
     title: root.task.heading;
     preferred-width: 480px;
-    // Let Slint raise the minimum above the preferred height for a queue,
-    // larger fonts and translated actions that wrap onto a second row.
     preferred-height: 320px;
     min-width: 420px;
+    // A queue, larger fonts and translated actions that wrap onto a second
+    // row need more than the preferred height. Slint measures a window's own
+    // minimum at its preferred width, where the actions may still fit one
+    // row, so take what the content needs at the width it has now.
+    min-height: content.min-height;
     background: Palette.background;
     default-font-family: Theme.font-family;
 
@@ -46,7 +49,7 @@ export component TaskWindow inherits Window {
     init => { root.short = self.height < self.preferred-height; }
     changed height => { root.short = self.height < self.preferred-height; }
 
-    VerticalLayout {
+    content := VerticalLayout {
         padding: Theme.gutter;
         spacing: 12px;
 
