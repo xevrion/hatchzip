@@ -22,9 +22,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
-    timeout-minutes: 30
+        part: [finish, rest, small]
+        exclude:
+          - { os: macos-26, part: rest }
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sw_vers; python3 -u probe/finish.py
+      - run: sw_vers; python3 -u probe/finish.py ${{ matrix.part }}

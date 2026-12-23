@@ -32,52 +32,47 @@ def free(d):
     v = os.statvfs(d)
     return v.f_bavail * v.f_frsize
 
-def run(d, label):
-    print(f"#### {label}")
+T0 = time.time()
+def say(*a):
+    print(f"[{time.time()-T0:6.1f}s]", *a, flush=True)
+
+def finish(d):
     p = os.path.join(d, "f")
-    print("-- trimmed as it is finished, before any fsync: KiB over at the end, after the trim, after 0.5 s, after fsync, ms the trim took")
-    for size in [10 * MIB + 87, 30 * MIB, 60 * MIB, 100 * MIB, 100 * MIB + 87, 200 * MIB]:
-        for ms in [3, 10, 30]:
-            if size * ms > 3000 * MIB:
-                continue
-            rows = []
-            for _ in range(3):
-                fd = new(p); fill(fd, size, ms)
-                a = over(fd); t = trim(fd); b = over(fd); time.sleep(0.5); c = over(fd); os.fsync(fd)
-                rows.append((a, b, c, over(fd), t)); os.close(fd); os.unlink(p)
-            print(f"  {size:>10} pause {ms:>2}: {rows}", flush=True)
-    print("-- and left alone: KiB over after fsync")
-    for size in [10 * MIB + 87, 30 * MIB, 60 * MIB, 100 * MIB]:
-        for ms in [3, 10, 30]:
-            rows = []
-            for _ in range(3):
-                fd = new(p); fill(fd, size, ms); os.fsync(fd)
-                rows.append(over(fd)); os.close(fd); os.unlink(p)
-            print(f"  {size:>10} pause {ms:>2}: {rows}", flush=True)
-    print("-- how far it has to grow: KiB over before and after")
-    for grow in [1, 4096, MIB, 8 * MIB, 16 * MIB, 32 * MIB, 64 * MIB]:
+    say("trimmed as it is finished, before any fsync: KiB over at the end, after the trim, after 0.3 s, after fsync, ms the trim took; and left alone, after fsync")
+    for size, ms in [(100 * MIB, 10), (100 * MIB + 87, 10), (60 * MIB, 10), (30 * MIB, 30), (10 * MIB + 87, 30), (100 * MIB, 0), (200 * MIB, 5)]:
+        for _ in range(2):
+            fd = new(p); fill(fd, size, ms)
+            a = over(fd); t = trim(fd); b = over(fd); time.sleep(0.3); c = over(fd); os.fsync(fd); e = over(fd)
+            os.close(fd); os.unlink(p)
+            fd = new(p); fill(fd, size, ms); os.fsync(fd); f = over(fd); os.close(fd); os.unlink(p)
+            say(f"{size:>10} pause {ms:>2}: {(a, b, c, e, t)} left alone {f}")
+
+def rest(d):
+    p = os.path.join(d, "f")
+    say("how far it has to grow: KiB over before and after")
+    for grow in [1, 4096, MIB, 16 * MIB, 32 * MIB]:
         fd = new(p); fill(fd, 100 * MIB, 10); os.fsync(fd)
-        a = over(fd); trim(fd, grow); print(f"  by {grow}: {a} -> {over(fd)}", flush=True)
+        a = over(fd); t = trim(fd, grow); say(f"  by {grow}: {a} -> {over(fd)}, {t} ms")
         os.close(fd); os.unlink(p)
-    print("-- a point in the middle: 56 MiB, fsync, trim, 44 MiB more, trim, fsync")
-    for _ in range(3):
+    say("a point in the middle: 56 MiB, fsync, trim, 44 MiB more, trim, fsync")
+    for _ in range(2):
         fd = new(p); fill(fd, 56 * MIB, 10); os.fsync(fd); a = over(fd); trim(fd); b = over(fd)
         fill(fd, 44 * MIB, 10); c = over(fd); trim(fd); os.fsync(fd)
-        print("  ", a, b, c, over(fd)); os.close(fd); os.unlink(p)
-    print("-- free space: KiB missing beyond the file's size after fsync, after the trim, after another fsync, after F_FULLFSYNC, after 1 s")
-    for _ in range(3):
+        say("  ", a, b, c, over(fd)); os.close(fd); os.unlink(p)
+    say("free space: KiB missing beyond the size after fsync, after the trim, after another fsync, after F_FULLFSYNC, after 1 s")
+    for _ in range(2):
         f0 = free(d); fd = new(p); fill(fd, 100 * MIB, 10); os.fsync(fd)
         miss = lambda: (f0 - free(d) - 100 * MIB) // 1024
         a = miss(); trim(fd); b = miss(); os.fsync(fd); c = miss(); fcntl.fcntl(fd, F_FULLFSYNC); e = miss(); time.sleep(1)
-        print("  ", a, b, c, e, miss()); os.close(fd); os.unlink(p); time.sleep(0.5)
-    print("-- 6 files of 60 MiB at once, 5 ms pauses: KiB over at the end, after trim, after fsync")
+        say("  ", a, b, c, e, miss()); os.close(fd); os.unlink(p); time.sleep(0.5)
+    say("4 files of 60 MiB at once, 5 ms pauses: KiB over at the end, after trim, after fsync")
     out = []
     def one(i):
         q = p + str(i); fd = new(q); fill(fd, 60 * MIB, 5); a = over(fd); trim(fd); b = over(fd); os.fsync(fd)
         out.append((a, b, over(fd))); os.close(fd); os.unlink(q)
-    ts = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+    ts = [threading.Thread(target=one, args=(i,)) for i in range(4)]
     [t.start() for t in ts]; [t.join() for t in ts]
-    print("  ", out, flush=True)
+    say("  ", out)
 
 class Attrs(ctypes.Structure):
     _fields_ = [("count", ctypes.c_uint16), ("res", ctypes.c_uint16)] + [(n, ctypes.c_uint32) for n in ("common", "vol", "dir", "file", "fork")]
@@ -126,13 +121,14 @@ def small(d, n=5000):
         after = free(d)
         print(f"  {name}: {took} s, returned {r}; looked shared after it, and seconds to ask: {ask(root)}; free space fell by {before-after}", flush=True)
 
+part = sys.argv[1]
 tmp = tempfile.mkdtemp()
-run(tmp, "the runner's disk")
 img, mnt = tmp + "/d.sparseimage", tmp + "/mnt"
 os.mkdir(mnt)
 for a in (["create", "-size", "3g", "-type", "SPARSE", "-fs", "APFS", "-volname", "hzslack", img], ["attach", "-nobrowse", "-mountpoint", mnt, img]):
     subprocess.run(["hdiutil", *a], check=True, capture_output=True)
-small(mnt)
-small(tmp)
-run(mnt, "a disk image")
-subprocess.run(["hdiutil", "detach", "-force", mnt])
+say("a disk image")
+{"finish": finish, "rest": rest, "small": lambda d: small(d, 2000)}[part](mnt)
+if part == "small":
+    small(tmp, 2000)
+subprocess.run(["hdiutil", "detach", "-force", mnt], capture_output=True)
