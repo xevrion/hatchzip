@@ -584,6 +584,21 @@ fn sparse_image_resumes_without_backing_old_holes() {
                 assert_eq!(Sha256::digest(fs::read(&path).unwrap()), digest, "{what}");
                 if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_some() {
                     let used = fs::File::open(&path).unwrap().allocated_size().unwrap();
+                    if let (Some(probe), true) = (
+                        std::env::var_os("PROBE_EXTENTS"),
+                        used > 3 * CHUNK as u64 / 2 + 100_000,
+                    ) {
+                        eprintln!("PROBE {what}: {used}");
+                        for wait in [0, 3] {
+                            std::thread::sleep(std::time::Duration::from_secs(wait));
+                            let o = std::process::Command::new("python3")
+                                .arg(&probe)
+                                .arg(&path)
+                                .output()
+                                .unwrap();
+                            eprintln!("{}", String::from_utf8_lossy(&o.stdout));
+                        }
+                    }
                     assert!(
                         used <= 3 * CHUNK as u64 / 2 + SPARSE_SLACK,
                         "{what}: {used} bytes allocated, crash stderr:\n{}\nresume stderr:\n{}",
