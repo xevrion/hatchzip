@@ -1080,6 +1080,13 @@ impl Storage {
         platform::file_identity(&self.first())
     }
 
+    /// A second handle on the first volume, for reading its start through
+    /// the same file the run holds.
+    #[cfg(feature = "rar")]
+    pub(super) fn first_file(&self) -> io::Result<File> {
+        self.first().try_clone()
+    }
+
     /// Whether `len` bytes at `at` read the same through the system's cache
     /// as past it, and every read meant to go past it did. A decoder that
     /// opens the volumes itself, as UnRAR does, reads through the cache, so

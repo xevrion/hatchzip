@@ -49,6 +49,7 @@ use sha2::{Digest, Sha256};
 use unrar_ng_sys as native;
 
 use super::accounted::Accounted;
+use super::bound_volume::VolumeBinding;
 use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
     Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded,
@@ -455,9 +456,20 @@ struct Rar {
     others: Vec<(u64, Vec<u8>)>,
     /// See [`Parsed::spans`].
     spans: Vec<Range<u64>>,
-    /// Which file each volume's name named when the archive was opened,
-    /// by file ID and volume: see [`Rar::file_holds`].
-    ids: Vec<Option<(u64, u64)>>,
+    /// Which file each volume's name named when the archive was opened:
+    /// see [`VolumeId`].
+    ids: Vec<Option<VolumeId>>,
+}
+
+/// How a volume is known again during a run. Where the file system keeps
+/// a file's number, by the number and its volume. Elsewhere (FAT, exFAT,
+/// network shares, FUSE, unknown file systems), a number can change between
+/// opens, so the volume is recognized by its first bytes and fingerprints,
+/// as a selected volume is ([`VolumeBinding`]).
+#[derive(Clone)]
+enum VolumeId {
+    Number { file: u64, volume: u64 },
+    Content(Arc<VolumeBinding>),
 }
 
 /// Which file is at `path` now, by file ID and volume. Size and times are
@@ -480,25 +492,84 @@ fn volume_at(storage: &Storage, v: usize) -> Option<(u64, u64)> {
     }
 }
 
-/// [`file_at`] for every volume of the set, refused if the first volume's
+/// Which file volume `v` is, by a number where the file system keeps them
+/// and by its content where it does not.
+fn volume_id(storage: &Storage, v: usize) -> Option<VolumeId> {
+    let keeps = storage.keeps_file_numbers().ok().flatten() == Some(true);
+    if keeps {
+        let (file, volume) = volume_at(storage, v)?;
+        return Some(VolumeId::Number { file, volume });
+    }
+    let file = match storage.held_volume(v) {
+        Some(file) => file.ok()?,
+        None if storage.is_held() => return None,
+        None if v == 0 => storage.first_file().ok()?,
+        None => std::fs::File::open(&storage.parts().get(v)?.path).ok()?,
+    };
+    Some(VolumeId::Content(Arc::new(
+        VolumeBinding::capture(&file).ok()?,
+    )))
+}
+
+/// Whether volume `v` still holds what `id` recorded: the same number and
+/// volume where those are kept, or content that matches the recorded start
+/// where file numbers can change.
+fn volume_matches(storage: &Storage, v: usize, id: &VolumeId) -> bool {
+    match id {
+        VolumeId::Number { file, volume } => volume_at(storage, v) == Some((*file, *volume)),
+        VolumeId::Content(binding) => {
+            let file = match storage.held_volume(v) {
+                Some(file) => file.ok(),
+                None if storage.is_held() => None,
+                None => storage
+                    .parts()
+                    .get(v)
+                    .and_then(|p| std::fs::File::open(&p.path).ok()),
+            };
+            file.is_some_and(|file| binding.matches(&file, u64::MAX).unwrap_or(false))
+        }
+    }
+}
+
+/// [`volume_id`] for every volume of the set, refused if the first volume's
 /// name no longer leads to the file the run holds open. Followed through a
 /// link, which a command that only reads the archive may be given. An
 /// archive handed over open is read by UnRAR through its descriptors, so
 /// its names lead nowhere and are not asked.
-fn volume_ids(storage: &Storage) -> Result<Vec<Option<(u64, u64)>>> {
+fn volume_ids(storage: &Storage) -> Result<Vec<Option<VolumeId>>> {
     let parts = storage.parts();
-    let ids = (0..parts.len()).map(|v| volume_at(storage, v)).collect();
+    let ids: Vec<_> = (0..parts.len()).map(|v| volume_id(storage, v)).collect();
     if storage.is_held() {
         return Ok(ids);
     }
     // A system that can't say which file a handle is says nothing here.
-    if let Ok(held) = storage.first_identity() {
-        let named = std::fs::File::open(&parts[0].path).and_then(|f| platform::file_identity(&f));
-        if !named.is_ok_and(|n| (n.file, n.volume) == (held.file, held.volume)) {
-            bail!(replaced(storage.primary()));
+    let named = std::fs::File::open(&parts[0].path);
+    match ids.first() {
+        Some(Some(VolumeId::Content(binding))) => {
+            if !named.is_ok_and(|f| binding.matches(&f, u64::MAX).unwrap_or(false)) {
+                bail!(replaced(storage.primary()));
+            }
+        }
+        _ => {
+            if let Ok(held) = storage.first_identity() {
+                let named = named.and_then(|f| platform::file_identity(&f));
+                if !named.is_ok_and(|n| (n.file, n.volume) == (held.file, held.volume)) {
+                    bail!(replaced(storage.primary()));
+                }
+            }
         }
     }
     Ok(ids)
+}
+
+/// Whether every volume still has the identity recorded before the set was
+/// read.
+fn volumes_same(storage: &Storage, ids: &[Option<VolumeId>]) -> bool {
+    ids.len() == storage.parts().len()
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(v, id)| id.as_ref().is_none_or(|id| volume_matches(storage, v, id)))
 }
 
 fn replaced(path: &Path) -> String {
@@ -641,7 +712,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     check_with_unrar(storage, &files, password, selected.as_ref())?;
     // UnRAR opened the volumes by their names; they must still name the
     // files whose headers were parsed.
-    if volume_ids(storage)? != ids {
+    if !volumes_same(storage, &ids) {
         bail!(replaced(storage.primary()));
     }
 
@@ -2160,8 +2231,10 @@ impl Rar {
         let f = &self.files[index];
         let parts = self.storage.parts();
         let same = (f.first..=f.last).all(|v| {
-            let was = self.ids.get(v).copied().flatten();
-            was.is_some() && volume_at(&self.storage, v) == was
+            self.ids
+                .get(v)
+                .and_then(|id| id.as_ref())
+                .is_some_and(|was| volume_matches(&self.storage, v, was))
         });
         same && volumes_read(f, parts, Some(&self.storage)) && self.headers_hold(f)
     }

@@ -1365,6 +1365,77 @@ fn a_volume_replaced_while_the_set_is_opened_is_refused_untouched() {
     assert_eq!(snapshot_dir(tmp.path()), before);
 }
 
+/// On a filesystem that does not keep file numbers (FAT, exFAT, network, or
+/// the debug knob), the same volume copied over the name has another file
+/// ID but the same bytes, so it is still the set's volume.
+#[test]
+fn a_same_byte_replacement_is_not_refused_without_stable_file_numbers() {
+    for lost in ["lost", "unknown"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set("rar5", tmp.path());
+        let before = snapshot_dir(tmp.path());
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let args = ["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        let run = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_RAR_SWAP", "set.part2.rar"),
+                ("HATCHZIP_HELD_FILE_NUMBERS", lost),
+            ],
+        );
+        assert_ok(&run);
+        assert_ne!(snapshot_dir(tmp.path()), before, "{lost}");
+        assert_tree(&out, &sample());
+        assert_consumed(&archive);
+        assert!(volumes(tmp.path()).is_empty(), "{lost}");
+    }
+}
+
+/// A damaged file is saved and listed with `--skip-damaged` when file
+/// numbers are not kept, as on FAT and exFAT.
+#[test]
+fn a_damaged_file_is_saved_without_stable_file_numbers() {
+    for lost in ["lost", "unknown"] {
+        let build = damaged_set("rar5", "set.part3.rar", "game/c.pak", 500);
+        let tmp = TempDir::new().unwrap();
+        let archive = build(tmp.path());
+        let out = tmp.path().join("out");
+        let run = skip_with(&archive, &out, &[], &[("HATCHZIP_HELD_FILE_NUMBERS", lost)]);
+        assert_skipped(&run, &archive, &out, &sample(), "game/c.pak", None);
+    }
+}
+
+/// A changed end header of a damaged file's volume is still never damage
+/// when file numbers are not kept: the header bytes are compared.
+#[test]
+fn a_changed_end_header_is_never_damage_without_stable_file_numbers() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("a.bin".into(), noise(3_000, 1));
+    files.insert("b.bin".into(), noise(20_000, 2));
+    let entries: Vec<Entry> = files.iter().map(|(n, d)| entry(n, d.clone())).collect();
+    let archive = write_rar(tmp.path(), Version::Five, &entries, None, Naming::Old);
+    damage_stored(tmp.path(), &files["b.bin"], 10_000);
+    let vol = fs::read(&archive).unwrap();
+    let end = vol.len() - 8;
+    let out = tmp.path().join("out");
+    let knob = format!("set.rar:{}:{end}", vol.len() - 1);
+    let flip = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_RAR_FLIP", knob.as_str()),
+        ("HATCHZIP_HELD_FILE_NUMBERS", "lost"),
+    ];
+    let run = skip_with(&archive, &out, &[], &flip);
+    assert_stopped_not_damaged(&run, &archive, &out);
+    assert_ne!(fs::read(&archive).unwrap(), vol, "the knob changed nothing");
+    assert_eq!(
+        fs::read(&archive).unwrap().len(),
+        vol.len(),
+        "the archive was cut"
+    );
+}
+
 /// Commands that only read the archive take it through a link: the name
 /// leads to the file the run holds open, so it is not taken for a volume
 /// that was replaced.
