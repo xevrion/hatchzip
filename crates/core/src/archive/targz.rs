@@ -957,6 +957,7 @@ fn raw_of(storage: &Storage, from: Option<&Resume>) -> Result<super::raw::Raw> {
         None => Ok(super::raw::Raw {
             path: super::raw::output_name(storage.primary(), &[".gz"]),
             size: None,
+            mtime: storage.modified(),
         }),
     }
 }

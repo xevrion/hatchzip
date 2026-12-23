@@ -195,6 +195,47 @@ fn several_blocks_or_frames_extract_in_place() {
     }
 }
 
+/// The file gets the compressed file's modification time, as `gzip -d`,
+/// `bzip2 -d`, `xz -d` and `zstd -d` give it. Freeing space changes the
+/// archive's own time, so a run that goes on after that takes it from the
+/// journal.
+#[test]
+fn the_file_keeps_the_archives_modification_time() {
+    let data = image();
+    let secs = 1_046_676_400; // 2003-03-03
+    // With a fraction, in steps of 100 ns, which every system here stores.
+    let time = std::time::UNIX_EPOCH + std::time::Duration::new(secs, 123_456_700);
+    for codec in CODECS {
+        for run in ["kept", "in place", "resumed"] {
+            let tmp = TempDir::new().unwrap();
+            let archive = codec.build(tmp.path(), &data);
+            fs::File::options()
+                .write(true)
+                .open(&archive)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+            let out = tmp.path().join("out");
+            if run == "resumed" {
+                let crash = [
+                    ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+                    ("HATCHZIP_CRASH_AFTER", "1"),
+                ];
+                assert!(aborted(&extract(&archive, &out, &stream_env(&crash))));
+                let now = fs::metadata(&archive).unwrap().modified().unwrap();
+                assert_ne!(now, time, "{codec:?}: nothing was freed");
+            }
+            assert_ok(&match run {
+                "kept" => keep(&archive, &out),
+                _ => extract(&archive, &out, &stream_env(&[])),
+            });
+            assert_file(&out, &data);
+            let found = fs::metadata(out.join("disk.img")).unwrap().modified();
+            assert_eq!(found.unwrap(), time, "{codec:?} {run}");
+        }
+    }
+}
+
 /// With no `-o`, the file is written next to its archive, as `xz -d`
 /// writes it, and the archive is freed in place as usual.
 #[test]

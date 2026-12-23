@@ -346,6 +346,7 @@ impl Solid {
             None => Raw {
                 path: raw::output_name(solid.storage.primary(), &[".xz"]),
                 size: Some(size),
+                mtime: solid.storage.modified(),
             },
         });
         Ok(solid)
