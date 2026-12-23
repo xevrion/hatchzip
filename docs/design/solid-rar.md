@@ -1,6 +1,6 @@
 # Solid RAR in place
 
-Status: approved. Step 1 of section 10, the decoder, is in the tree (`vendor/unrar-ng-sys`, `crates/core/src/archive/rar/snapshot.rs`) and nothing uses it yet: a solid RAR is still refused in place. The rest is a plan. Section 9 says what was tested.
+Status: approved. Steps 1 and 2 of section 10 are in the tree: the decoder (`vendor/unrar-ng-sys`, `crates/core/src/archive/rar/snapshot.rs`) and the engine (`crates/core/src/archive/rar/solid.rs`, `crates/core/src/archive/rar_volumes.rs`, `Run::stream_solid`). Step 3, the front ends and the rest of the documentation, is a plan. Section 9 says what was tested, and section 11 where the engine differs from this text.
 
 In a solid RAR every file is compressed together with the files before it, so it decodes only front to back. HatchZip refuses it in place because UnRAR could not save its decoder. The patched UnRAR saves it between two files and restores it into a fresh one, so a solid RAR can be freed from the front like a compressed tar ("Inside one xz block or zstd frame" in [how it works](../how-it-works.md)). This document follows that design and says where RAR differs.
 
@@ -212,13 +212,26 @@ All of these can still be extracted with `--keep-archive`, where they can today.
 
 The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. UnRAR's own unaligned loads were left out of the sanitizer run.
 
-**Not tested:** journaling, punching and crashes, which are not built; Android; the 1 MiB comparison of section 5; a 32-bit build; real archives from the wild.
+**The engine** (`crates/cli/tests/rar/solid.rs`): every set above, and larger ones the test builds from their compressed files with stored files in between, is extracted in place with a point every 40,000 bytes. Runs are killed at every step of section 5, of the check pass and of the cleanup, and after every single point in a row, then resumed and compared. Other tests put another set's volume in each of the three places of section 6, before the point also written over in place; delete or cut a volume before the point; copy back one after it; remove, cut and change the snapshot; have it read back wrong; damage the set before the run and between its two passes; and resume with too little memory for two windows and without the password.
+
+**Not tested:** Android; a 32-bit build; dictionaries over 32 MiB in the engine; real archives from the wild.
 
 ## 10. Steps
 
 1. **Decoder.** The vendored patch with its `links` metadata, a safe Rust wrapper, small fixtures, the boundary tests in `crates/core`, and a fuzz target for the loader. No change in behavior.
 2. **Engine.** The solid RAR walker, the check pass, points, journal versions 20 and 21, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. It waits for the fixes to the resume code. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
 3. **Front ends and documentation.** Messages, the app's refusal text, Android's shared descriptors, how it works, formats, README and site.
+
+## 11. Where the engine differs
+
+- **A set that fits whole next to its archive is not freed as it goes.** It is extracted in one pass and deleted at the end, as a 7z solid block that fits is. A crash before that starts over from the archive, which is all there. The check pass, the points and the snapshots are for sets that do not fit, from 512 MiB of output on.
+- **The check pass of a resumed run is part of opening the archive**, as it is for a compressed tar, so nothing the last run wrote is removed before it passed.
+- **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
+- **Pieces are whole units of what the file system frees at once** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
+- **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
+- **After the last commit the journal keeps the record of a set's volumes**, still at version 20, until they are deleted, so a run killed in between checks each one again.
+- **Archives an app hands over open are refused**, until step 3 does the shared descriptors.
+- **A file that is not the run's at an unfinished name** (section 5) waits for the resume fix the other formats get (#793), which compares through the same walk.
 
 ## Decided
 

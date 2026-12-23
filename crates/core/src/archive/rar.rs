@@ -20,9 +20,11 @@
 //! as it does for tar.
 //!
 //! A solid archive compresses every file against the ones before it and
-//! decodes only front to back. It is one unit, extracted only while the
-//! archive is kept: a crash could not resume without the decoder's state,
-//! which the patched UnRAR can save (see `snapshot`) but no run uses yet.
+//! decodes only front to back. It is one unit. A RAR 5 one that does not fit
+//! next to its archive is extracted as a stream, from the front, and freed
+//! behind the decoder, whose state the patched UnRAR saves between two files
+//! (see `solid` and `snapshot`). What that cannot do is extracted only while
+//! the archive is kept.
 //!
 //! An archive made with "Encrypt file names" (`rar -hp`) encrypts its
 //! headers too. They are decrypted here with the password (see `crypt`), so
@@ -33,6 +35,9 @@
 mod crypt;
 #[cfg(rar_snapshot)]
 pub(super) mod snapshot;
+// Without the patched UnRAR only its refusals are used.
+#[cfg_attr(not(rar_snapshot), allow(dead_code))]
+mod solid;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsString, c_int, c_uint};
@@ -53,9 +58,10 @@ use super::bound_volume::VolumeBinding;
 use super::storage::{Part, Reader, Storage, volume_path};
 use super::{
     Codec, Damaged, Format, Item, Kind, MissingVolume, Opened, PasswordCheck, PasswordNeeded,
-    Proof, Sink, Stream, Unit, UnitDamaged, Worker, WrongChecksum, WrongPassword, is_symlink_mode,
-    safe_path,
+    Proof, Sink, SolidStream, Stream, Unit, UnitDamaged, Worker, WrongChecksum, WrongPassword,
+    is_symlink_mode, safe_path,
 };
+use crate::journal::Resume;
 use crate::{engine, platform};
 
 pub use super::RAR as NAME;
@@ -199,6 +205,11 @@ struct Header {
     dict: u64,
     /// A compression version UnRAR knows.
     known: bool,
+    /// Compressed with RAR 7's algorithm, whose decoder is not saved.
+    rar7: bool,
+    /// A RAR 5 header's BLAKE2sp hash of its data, which stands in for the
+    /// CRC-32.
+    blake2: bool,
     mode: Option<u32>,
     mtime: Option<SystemTime>,
     /// The header's bytes after its size, decrypted. What UnRAR reads of it
@@ -216,6 +227,14 @@ struct Parsed {
     /// volume flags, service headers and, in RAR 4, its `0x7A` and `0x7B`
     /// blocks. UnRAR reads them on the way to a file's pieces.
     others: Vec<(u64, Vec<u8>)>,
+    /// Where every header read lies in the joined archive as it is stored,
+    /// encrypted or not, by its volume.
+    places: Vec<(usize, Range<u64>)>,
+    /// How far each volume's first headers reach in it, up to the end of its
+    /// main header, by its number.
+    heads: HashMap<usize, u64>,
+    /// What lies before this place is freed: see [`solid::Start`].
+    start: Option<solid::Start>,
     /// Where everything known lies, in the joined archive: the signatures,
     /// the headers, the files' data and the services in [`SERVICES`].
     spans: Vec<Range<u64>>,
@@ -286,8 +305,11 @@ struct File {
     crc: Option<u32>,
     /// Every one of its headers records a CRC-32, which UnRAR checks.
     crc_each: bool,
+    /// Every one of them records a CRC-32 or a BLAKE2sp hash.
+    summed: bool,
     dict: u64,
     known: bool,
+    rar7: bool,
     mode: Option<u32>,
     mtime: Option<SystemTime>,
 }
@@ -445,8 +467,12 @@ struct Rar {
     storage: Arc<Storage>,
     password: Option<String>,
     volumes: Option<Arc<SelectedVolumes>>,
-    files: Vec<File>,
+    files: Arc<Vec<File>>,
     solid: bool,
+    /// A solid archive that can be freed as it is extracted, or why it
+    /// can't be extracted in place.
+    stream: Option<solid::Solid>,
+    refusal: Option<String>,
     rar4: bool,
     /// Every file header as the archive was opened and checked, compared
     /// with what the volumes hold before a failure is taken for damage.
@@ -610,8 +636,22 @@ fn swap_after_parse(storage: &Storage) {
     let _ = std::fs::copy(&part.path, &copy).and_then(|_| std::fs::rename(&copy, &part.path));
 }
 
-pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> Result<Opened> {
-    let end = storage.current_len().context("reading the volumes")?;
+/// `point` is where a run stopped inside a unit. In a solid set everything
+/// before it is gone, so nothing there is read. One inside a big stored file
+/// is the engine's, which reads that file itself: its headers are all there.
+pub fn open(
+    storage: &Arc<Storage>,
+    resuming: bool,
+    password: Option<&str>,
+    point: Option<&Resume>,
+) -> Result<Opened> {
+    let point = point.filter(|p| p.stream.is_some());
+    let start = point
+        .map(|p| solid::Start::of(p, storage.parts()))
+        .transpose()?;
+    let end = storage
+        .current_len_from(start.as_ref().map_or(0, |s| s.volume))
+        .context("reading the volumes")?;
     let volumes: Vec<_> = storage
         .parts()
         .iter()
@@ -627,8 +667,10 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                     storage: storage.clone(),
                     password: password.map(str::to_string),
                     volumes: None,
-                    files: Vec::new(),
+                    files: Arc::default(),
                     solid: false,
+                    stream: None,
+                    refusal: None,
                     rar4: false,
                     headers: Vec::new(),
                     others: Vec::new(),
@@ -646,8 +688,17 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     // volume replaced while it is read is not taken for the one that was.
     let ids = volume_ids(storage)?;
     let mut reader = storage.reader(None);
-    let mut parsed = Parsed::default();
+    let mut parsed = Parsed {
+        start: start.clone(),
+        ..Parsed::default()
+    };
     for (v, part) in volumes.iter().enumerate() {
+        // Every file that starts in a volume before the point is out, so
+        // nothing in it is needed, and nothing it holds now is trusted.
+        if start.as_ref().is_some_and(|s| v < s.volume) {
+            parsed.more = true;
+            continue;
+        }
         // Volumes of an older, longer set with the same name can follow the
         // last one. They are not part of this set, and extracting it would
         // delete them.
@@ -702,6 +753,13 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
     refuse_unsupported(&files, resuming)?;
     refuse_bad_links(storage, &files)?;
     let solid = parsed.solid || files.iter().any(|f| f.solid);
+    if start.is_some() && !solid {
+        bail!(
+            "the journal of {} says it is a solid RAR, which it is not. The archive will not be \
+             modified",
+            storage.primary().display()
+        );
+    }
 
     let selected = storage
         .selected_volumes()
@@ -709,7 +767,7 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         .transpose()?
         .map(Arc::new);
     swap_after_parse(storage);
-    check_with_unrar(storage, &files, password, selected.as_ref())?;
+    check_with_unrar(storage, &files, password, selected.as_ref(), start.as_ref())?;
     // UnRAR opened the volumes by their names; they must still name the
     // files whose headers were parsed.
     if !volumes_same(storage, &ids) {
@@ -718,10 +776,11 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
 
     let mut units = Vec::with_capacity(files.len());
     if solid {
-        // Decoded front to back as one stream; see `Format::refuses_in_place`.
+        // Decoded front to back as one stream; see `solid`.
         if let Some(first) = files.first() {
             units.push(Unit {
-                start: first.start,
+                // A resumed run goes on with the unit it began.
+                start: start.as_ref().map_or(first.start, |s| s.unit),
                 key: 0,
                 items: files.iter().map(File::item).collect::<Result<_>>()?,
                 encrypted: files.iter().any(|f| f.encrypted),
@@ -738,6 +797,15 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         }
     }
 
+    let files = Arc::new(files);
+    let (stream, refusal) = match units.first().filter(|_| solid) {
+        None => (None, None),
+        Some(unit) => match solid::open(storage, &files, unit, &parsed, &ids, password, point)? {
+            Ok(stream) => (Some(stream), None),
+            Err(why) => (None, Some(why)),
+        },
+    };
+
     Ok(Opened {
         name: NAME,
         format: Box::new(Rar {
@@ -746,6 +814,8 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
             volumes: selected,
             files,
             solid,
+            stream,
+            refusal,
             rar4: parsed.rar4,
             headers: parsed.headers,
             others: parsed.others,
@@ -890,6 +960,7 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
             f.last = h.volume;
             f.pieces.push((h.data, h.packed));
             f.crc_each &= h.crc.is_some();
+            f.summed &= h.crc.is_some() || h.blake2;
             if h.after {
                 open = Some(at);
             }
@@ -918,8 +989,10 @@ fn files(headers: &[Header], resuming: bool) -> Result<Vec<File>> {
             stored: h.stored,
             crc: h.crc,
             crc_each: h.crc.is_some(),
+            summed: h.crc.is_some() || h.blake2,
             dict: h.dict,
             known: h.known,
+            rar7: h.rar7,
             mode: h.mode,
             mtime: h.mtime,
         });
@@ -1153,6 +1226,7 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
         if kind != 2 {
             out.others.push((vol.start + pos, block.clone()));
         }
+        out.places.push((v, vol.start + pos..vol.start + data_at));
         // A service header is laid out like a file's.
         let service = kind == 3
             && file5(v, flags, &body[p..extra_at], &body[extra_at..])
@@ -1183,6 +1257,17 @@ fn parse5(vol: &mut Volume, v: usize, password: Option<&str>, out: &mut Parsed) 
                 }
                 saw_main = true;
                 out.solid |= archive & 4 != 0;
+                out.heads.insert(v, data_at);
+                // Everything between the main header and the point is
+                // freed, and the quick open record copies headers from
+                // there. UnRAR passes over it too ([`Session::begin`]).
+                if let Some(start) = out.start.as_ref().filter(|s| s.volume == v) {
+                    if start.offset < data_at {
+                        bail!("the journal's resume point is inside the volume's first headers");
+                    }
+                    pos = start.offset;
+                    continue;
+                }
                 // A run that resumes reads what is left of a volume it
                 // already checked whole.
                 if let Some(qo) = quick_open_offset(&body[extra_at..])
@@ -1516,6 +1601,7 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
 
     let (mut encrypted, mut check, mut link) = (false, None, is_symlink_mode(mode));
     let mut redirect = None;
+    let mut blake2 = false;
     let mut e = 0;
     while e < extra.len() {
         let len = usize::try_from(vint(extra, &mut e)?).unwrap_or(usize::MAX);
@@ -1532,6 +1618,11 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
             1 => {
                 encrypted = true;
                 check = crypt5(&extra[e..end])?;
+            }
+            // A hash record: its type, 0 for BLAKE2sp, then the 32 bytes.
+            2 => {
+                let mut at = e;
+                blake2 = vint(extra, &mut at)? == 0 && end.checked_sub(at) == Some(32);
             }
             5 => {
                 link = true;
@@ -1561,6 +1652,8 @@ fn file5(v: usize, hflags: u64, b: &[u8], extra: &[u8]) -> Result<Header> {
         crc,
         dict,
         known: version <= 1,
+        rar7: version == 1,
+        blake2,
         mode,
         mtime,
         raw: Vec::new(),
@@ -1824,6 +1917,8 @@ fn file4(v: usize, flags: u16, b: &[u8]) -> Result<Header> {
         // At most 4 MB in RAR 4.
         dict: 0,
         known: true,
+        rar7: false,
+        blake2: false,
         mode,
         // The times are DOS local times, which can't be placed on the
         // timeline without the zone the archive was made in.
@@ -2120,14 +2215,12 @@ impl Format for Rar {
         }))
     }
 
+    fn solid_unit(&self, _unit: &Unit) -> Option<&dyn SolidStream> {
+        self.stream.as_ref().map(|s| s as &dyn SolidStream)
+    }
+
     fn refuses_in_place(&self) -> Option<String> {
-        self.solid.then(|| {
-            "this RAR archive is solid: each file is compressed together with the files before \
-             it, so it can only be decoded from the start in one pass. Its space could not be \
-             released until the whole archive is extracted, and an interrupted extraction \
-             could not resume, so it cannot be extracted in place"
-                .to_string()
-        })
+        self.refusal.clone()
     }
 
     /// UnRAR checks each file itself and reports data that fails its
@@ -2252,12 +2345,17 @@ impl Rar {
     }
 
     fn headers_hold(&self, f: &File) -> bool {
-        let Ok(end) = self.storage.current_len() else {
+        let start = self.stream.as_ref().and_then(solid::Solid::start);
+        let needed = start.as_ref().map_or(0, |s| s.volume);
+        let Ok(end) = self.storage.current_len_from(needed) else {
             return false;
         };
         let parts = self.storage.parts();
         let mut reader = self.storage.reader(None);
-        let mut parsed = Parsed::default();
+        let mut parsed = Parsed {
+            start,
+            ..Parsed::default()
+        };
         for v in f.first..=f.last {
             let Some(part) = parts.get(v) else {
                 return false;
@@ -2380,24 +2478,21 @@ impl RarWorker<'_> {
             // Dropped first: only one handle may be open at a time.
             self.session = None;
             let f = &fmt.files[index];
-            let (volume, next) = if fmt.solid {
-                (0, 0)
-            } else {
-                let next = fmt
-                    .files
-                    .iter()
-                    .position(|g| g.first == f.first)
-                    .unwrap_or(index);
-                (f.first, next)
-            };
-            self.session = Some(Session::open(
-                &fmt.storage,
-                volume,
-                native::RAR_OM_EXTRACT,
-                fmt.password.as_deref(),
-                next,
-                fmt.volumes.as_ref(),
-            )?);
+            let password = fmt.password.as_deref();
+            self.session = Some(match &fmt.stream {
+                Some(stream) => stream.session()?,
+                None => {
+                    let (volume, next) = if fmt.solid {
+                        (0, 0)
+                    } else {
+                        let next = fmt.files.iter().position(|g| g.first == f.first);
+                        (f.first, next.unwrap_or(index))
+                    };
+                    let mode = native::RAR_OM_EXTRACT;
+                    let volumes = fmt.volumes.as_ref();
+                    Session::open(&fmt.storage, volume, mode, password, next, volumes)?
+                }
+            });
         }
         let session = self.session.as_mut().expect("opened above");
         let (tx, rx) = sync_channel::<Msg>(4);
@@ -2851,7 +2946,9 @@ struct Session {
     /// The index in `Rar::files` of the file the next header read belongs
     /// to.
     next: usize,
-    _turn: Turn,
+    /// `None` for one opened while another waits between two files, which
+    /// has the turn for both: see [`Session::beside`].
+    _turn: Option<Turn>,
 }
 
 // SAFETY: the handle is only used by one thread at a time, through `&mut`,
@@ -2874,7 +2971,19 @@ impl Session {
         next: usize,
         volumes: Option<&Arc<SelectedVolumes>>,
     ) -> Result<Self> {
-        let turn = Turn::take();
+        let turn = Some(Turn::take());
+        Self::open_in(turn, storage, volume, mode, password, next, volumes)
+    }
+
+    fn open_in(
+        turn: Option<Turn>,
+        storage: &Arc<Storage>,
+        volume: usize,
+        mode: c_uint,
+        password: Option<&str>,
+        next: usize,
+        volumes: Option<&Arc<SelectedVolumes>>,
+    ) -> Result<Self> {
         let path = &held_name(storage, volume)?;
         let name = platform::RarName::new(path).context("the volume's name")?;
         let shared = Box::new(Shared {
@@ -3257,9 +3366,14 @@ fn check_with_unrar(
     files: &[File],
     password: Option<&str>,
     volumes: Option<&Arc<SelectedVolumes>>,
+    start: Option<&solid::Start>,
 ) -> Result<()> {
     // Only encrypted file names need the password here.
-    let mut session = Session::open(storage, 0, native::RAR_OM_LIST, password, 0, volumes)?;
+    let volume = start.map_or(0, |s| s.volume);
+    let mut session = Session::open(storage, volume, native::RAR_OM_LIST, password, 0, volumes)?;
+    if let Some(start) = start {
+        session.begin(start)?;
+    }
     for (i, f) in files.iter().enumerate() {
         if i > 0 {
             session.skip().context("UnRAR could not list the set")?;
@@ -3395,6 +3509,8 @@ mod tests {
             crc,
             dict: 0,
             known: true,
+            rar7: false,
+            blake2: false,
             mode: None,
             mtime: None,
             raw: Vec::new(),
@@ -3416,10 +3532,12 @@ mod tests {
                 piece(1, 120, true, false, Some(1)),
             ];
             headers[missing].crc = None;
-            assert!(
-                !files(&headers, false).unwrap()[0].crc_each,
-                "piece {missing}"
-            );
+            let file = files(&headers, false).unwrap().remove(0);
+            assert!(!file.crc_each && !file.summed, "piece {missing}");
+            // A BLAKE2sp hash is a checksum too, only not a CRC-32.
+            headers[missing].blake2 = true;
+            let file = files(&headers, false).unwrap().remove(0);
+            assert!(!file.crc_each && file.summed, "piece {missing}");
         }
     }
 
@@ -3441,8 +3559,10 @@ mod tests {
             stored: true,
             crc: None,
             crc_each: false,
+            summed: false,
             dict: 0,
             known: true,
+            rar7: false,
             mode: None,
             mtime: None,
         }

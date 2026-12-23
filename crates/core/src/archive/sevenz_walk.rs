@@ -1289,6 +1289,7 @@ impl<R: Read + Seek> Walker<R> {
                 tar_pos: self.out,
                 at,
                 inside: None,
+                rar: None,
             })),
         })
     }

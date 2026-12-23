@@ -60,6 +60,8 @@
 #![cfg(feature = "rar")]
 
 mod common;
+#[path = "rar/solid.rs"]
+mod solid_in_place;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -258,10 +260,14 @@ fn extract_with(archive: &Path, out: &Path, password: Option<&str>) -> Output {
 }
 
 fn extracts(build: impl Fn(&Path) -> PathBuf, files: &Files) {
+    extracts_with(build, files, &[]);
+}
+
+fn extracts_with(build: impl Fn(&Path) -> PathBuf, files: &Files, env: &[(&str, &str)]) {
     let tmp = TempDir::new().unwrap();
     let archive = build(tmp.path());
     let out = tmp.path().join("out");
-    assert_ok(&extract(&archive, &out, &[]));
+    assert_ok(&extract(&archive, &out, env));
     assert_tree(&out, files);
     assert_consumed(&archive);
     assert!(volumes(tmp.path()).is_empty(), "no volume should be left");
@@ -2813,7 +2819,7 @@ fn assert_no_password(path: &Path) {
 // -- Refused before anything is touched -------------------------------------------
 
 #[test]
-fn solid_archives_are_refused_in_place_and_extract_when_kept() {
+fn solid_archives_extract_when_kept_and_rar4_only_then() {
     for (set, files) in [
         ("rar5-solid", small()),
         ("rar4-solid", small()),
@@ -2824,15 +2830,17 @@ fn solid_archives_are_refused_in_place_and_extract_when_kept() {
         let tmp = TempDir::new().unwrap();
         let archive = copy_set(set, tmp.path());
         let before = snapshot_dir(tmp.path());
-        let out = extract(&archive, &tmp.path().join("out"), &[]);
-        assert!(!out.status.success());
-        let err = stderr(&out);
-        assert!(
-            err.contains("solid") && err.contains("--keep-archive"),
-            "{err}"
-        );
-        assert_unchanged(&before);
-        refused_untouched(tmp.path(), &out);
+        if set == "rar4-solid" {
+            let out = extract(&archive, &tmp.path().join("out"), &[]);
+            assert!(!out.status.success());
+            let err = stderr(&out);
+            assert!(
+                err.contains("solid") && err.contains("--keep-archive"),
+                "{err}"
+            );
+            assert_unchanged(&before);
+            refused_untouched(tmp.path(), &out);
+        }
 
         let kept = hatchzip(
             &[
@@ -2850,6 +2858,27 @@ fn solid_archives_are_refused_in_place_and_extract_when_kept() {
         assert_tree(&tmp.path().join("out"), &files);
         assert_unchanged(&before);
         assert_no_side_files(&archive);
+    }
+}
+
+/// A solid RAR 5 that fits next to its archive is one unit as well: it goes
+/// once every file is out, and a crash before that starts over from it.
+#[test]
+fn solid_rar5_archives_extract_in_place() {
+    for (set, files, password) in [
+        ("rar5-solid", small(), None),
+        ("rar5-solid-one", solid(), None),
+        ("rar5-solid-set", solid(), None),
+        ("rar5-solid-repeats", repeats(), None),
+        ("rar5-solid-pw", solid(), Some("secret")),
+        ("rar5-solid-hp", solid(), Some("secret")),
+    ] {
+        let env: Vec<_> = password
+            .map(|p| ("HATCHZIP_PASSWORD", p))
+            .into_iter()
+            .collect();
+        extracts_with(|d| copy_set(set, d), &files, &env);
+        crash_everywhere_with(|d| copy_set(set, d), &files, &env);
     }
 }
 
@@ -2883,7 +2912,7 @@ fn a_kept_solid_archive_resumes_after_a_crash() {
 }
 
 #[test]
-fn rar5_solid_check_json_reports_in_place_refusal() {
+fn rar5_solid_check_json_says_it_fits_in_place() {
     let tmp = TempDir::new().unwrap();
     let archive = copy_set("rar5-solid", tmp.path());
 
@@ -2898,8 +2927,7 @@ fn rar5_solid_check_json_reports_in_place_refusal() {
         &[],
     );
 
-    assert_eq!(run.status.code(), Some(1));
-    assert!(!run.stderr.is_empty());
+    assert_ok(&run);
 
     let document: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
 
@@ -2912,11 +2940,10 @@ fn rar5_solid_check_json_reports_in_place_refusal() {
     let plan = &result["space_plan"];
 
     assert!(result["error"].is_null());
-    assert!(plan["fits_in_place"].is_null());
+    assert_eq!(plan["fits_in_place"], true);
     assert!(plan["fits_with_archive_kept"].is_boolean());
 
-    let refusal = plan["in_place_refusal_reason"].as_str().unwrap();
-    assert!(refusal.contains("solid"), "{refusal}");
+    assert!(plan["in_place_refusal_reason"].is_null());
 }
 
 #[test]

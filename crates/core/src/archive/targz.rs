@@ -101,6 +101,12 @@ pub struct StreamPoint {
     /// `journal::INSIDE_POINT_VERSION`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inside: Option<Inside>,
+    /// Rar: the set's volumes, with what was freed of each. A journal with
+    /// one is written as a version of its own (`journal::RAR_POINT_VERSION`).
+    /// `inside` then holds the decoder's snapshot, and is left out where the
+    /// files after the point need none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rar: Option<super::rar_volumes::Volumes>,
 }
 
 /// A point inside an xz block or a zstd frame: what the decoder needs
@@ -113,14 +119,14 @@ pub struct StreamPoint {
 /// and must find them the same.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Inside {
-    /// The block's output before the point.
+    /// The block's output before the point. 0 for a RAR.
     pub out: u64,
     /// The block's CRC-32 or CRC-64 over that output, which its stored
     /// check is compared with at the block's end. 0 for zstd, whose check
-    /// is in `xxh64`.
+    /// is in `xxh64`, and for a RAR, whose files each have their own.
     pub check: u64,
-    /// The LZMA2 dictionary size the decoder was made with, or the zstd
-    /// frame's window. The header that names it lies before the point and
+    /// The LZMA2 dictionary size the decoder was made with, the zstd
+    /// frame's window, or the RAR's. The header that names it lies before the point and
     /// may be freed. (A zstd snapshot carries the frame header too; this is
     /// what the space plan and the cap read without it.)
     pub dict: u32,
@@ -192,6 +198,8 @@ pub enum CodecKind {
     /// An LZMA2 block of a 7z archive. Nothing writes it yet.
     #[serde(rename = "7z")]
     SevenZ,
+    /// A solid RAR, between two of its files.
+    Rar,
 }
 
 impl CodecKind {
@@ -382,6 +390,7 @@ impl Feed for Gzip {
                 tar_pos,
                 at,
                 inside: None,
+                rar: None,
             })),
         })
     }
@@ -865,6 +874,7 @@ impl Walker {
                             CodecKind::Bzip2 => "a bzip2 block of",
                             CodecKind::Zstd => "a zstd frame of",
                             CodecKind::SevenZ => "a 7z block of",
+                            CodecKind::Rar => "a solid RAR",
                         }
                     );
                 }
@@ -1097,7 +1107,7 @@ impl Read for FileData<'_> {
 }
 
 /// Bytes as a hex string, which keeps the journal readable JSON.
-mod hex {
+pub(super) mod hex {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
@@ -1305,6 +1315,7 @@ mod tests {
             tar_pos: 0,
             at: TarAt::Boundary,
             inside: None,
+            rar: None,
         };
         let json = serde_json::to_value(&point).unwrap();
         for field in [
@@ -1347,6 +1358,7 @@ mod tests {
                 data_start: 0,
             },
             inside: None,
+            rar: None,
         };
         let err = match resumed_state(&point, overflow_size) {
             Ok(_) => panic!("expected error for size = u64::MAX - 511"),

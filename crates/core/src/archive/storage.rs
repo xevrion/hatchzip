@@ -1217,8 +1217,19 @@ impl Storage {
     /// How much of the archive is still on disk, checking that what is left
     /// is an untouched prefix of the original.
     pub fn current_len(&self) -> Result<u64> {
+        self.current_len_from(0)
+    }
+
+    /// [`Self::current_len`] with every volume before `needed` taken as
+    /// there, whatever is at its name: a solid RAR is extracted from its
+    /// front, and once the files in a volume are out nothing needs it.
+    pub(crate) fn current_len_from(&self, needed: usize) -> Result<u64> {
         let mut end = 0;
         for (i, p) in self.parts.iter().enumerate() {
+            if i < needed {
+                end = p.start + p.len;
+                continue;
+            }
             let actual = if let Some(bindings) = self.volume_bindings().filter(|_| i > 0) {
                 // The caller has checked that the committed prefix survives.
                 // A different file at a retired part's name ends this set.
@@ -1324,6 +1335,33 @@ impl Storage {
             }
         }
         Ok(true)
+    }
+
+    /// Volume `v` open for writing, to free space inside it through this one
+    /// handle once the caller has checked which file it is. Never through a
+    /// link.
+    pub(crate) fn volume_for_punching(&self, v: usize) -> Result<File> {
+        self.may_change()?;
+        if v == 0 {
+            // On Windows the locked handle is the only one allowed to write.
+            return Ok(self.first().try_clone()?);
+        }
+        Ok(match self.later_file(v) {
+            Some(file) => file?,
+            None => platform::open_existing_no_follow(&self.parts[v].path)?,
+        })
+    }
+
+    /// Volume `v` open for reading, never through a link.
+    #[cfg(feature = "rar")]
+    pub(crate) fn volume_for_reading(&self, v: usize) -> io::Result<File> {
+        if v == 0 {
+            return self.first().try_clone();
+        }
+        match self.later_file(v) {
+            Some(file) => file,
+            None => platform::open_read_no_follow(&self.parts[v].path),
+        }
     }
 
     /// Like [`set_len`](Self::set_len), but also cuts volumes that grew past

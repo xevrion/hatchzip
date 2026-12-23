@@ -190,6 +190,12 @@ pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
 /// moment, about 64 MiB at this size, where a desktop allows 64 MiB each.
 pub const SNAPSHOT_DICT_MAX: u32 = 16 << 20;
 
+/// The largest dictionary a solid RAR may have to be extracted in place: a
+/// resume point holds two in memory while it is checked, where a desktop
+/// allows 1 GiB each.
+#[cfg(feature = "rar")]
+pub const RAR_DICT_MAX: u64 = 32 << 20;
+
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }

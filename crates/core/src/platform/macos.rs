@@ -351,6 +351,35 @@ pub const SNAPSHOT_DICT_MAX: u32 = if cfg!(target_pointer_width = "64") {
     16 << 20
 };
 
+/// The largest dictionary a solid RAR may have to be extracted in place. A
+/// resume point writes all of it to disk, and holds two in memory while it
+/// is checked.
+#[cfg(feature = "rar")]
+pub const RAR_DICT_MAX: u64 = if cfg!(target_pointer_width = "64") {
+    1 << 30
+} else {
+    32 << 20
+};
+
+/// How much memory this computer has. `None` if it can't be read.
+#[cfg(feature = "rar")]
+pub fn memory() -> Option<u64> {
+    let mut bytes = 0u64;
+    let mut len = size_of::<u64>();
+    // SAFETY: the name is terminated, and `len` is the size of `bytes`,
+    // which the call fills.
+    let failed = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut bytes).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (failed == 0 && len == size_of::<u64>()).then_some(bytes)
+}
+
 /// A batch's finished files are staged together at its commit or resume
 /// point, several at a time ([`super::flush_files`]), not one at a time on
 /// the thread that wrote them. A compressed tar is decoded on one thread,

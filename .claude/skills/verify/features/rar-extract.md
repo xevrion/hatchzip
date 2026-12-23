@@ -27,6 +27,6 @@ Preconditions:
 
 ## Gotchas
 
-- These archives are stored. Compressed RAR, and encrypted RAR 5, are covered by `cargo test -p hatchzip --features rar --test rar` on the fixtures RAR wrote; the refusal of encrypted RAR 4 and solid RAR is there too.
+- These archives are stored. Compressed RAR, and encrypted RAR 5, are covered by `cargo test -p hatchzip --features rar --test rar` on the fixtures RAR wrote; the refusal of encrypted RAR 4 is there too. Solid RAR is `rar-solid`.
 - The set must have more than one volume for the drive to mean anything; the driver checks that instead of hardcoding four, since a change to `make_tree` moves the count.
 - Damaged data and `--skip-damaged` are `rar-skip-damaged`, not this feature.

@@ -50,6 +50,7 @@ FEATURES = [
     "tar-links-and-stray-part",
     "held-extract",
     "rar-extract",
+    "rar-solid",
     "tar-compressed-extract",
     "convert",
     "cleanup-report",
@@ -1779,6 +1780,67 @@ def drive_rar_extract(r: Run) -> dict:
     return {"files_generated": len(tree), "comparison": results}
 
 
+def drive_rar_solid(r: Run) -> dict:
+    """A solid RAR 5 set RAR itself writes, freed from the front, killed right
+    after its third point is punched, looked at, and resumed."""
+    hz = str(binary())
+    if not shutil.which("rar"):
+        raise Blocked("no rar on PATH; this feature needs RAR's own encoder for a solid set")
+    make_tree(r.src)
+    r.save("source-manifest.txt", manifest(r.src))
+    folder = r.work / "set"
+    folder.mkdir()
+    r.run("rar a -s -v1000000b", ["rar", "a", "-r", "-idq", "-ma5", "-s", "-m3", "-md256k", "-v1000000b", folder / "set.rar", "."], cwd=r.src)
+    volumes = sorted(folder.glob("set.part*.rar"))
+    r.check("RAR wrote a set of volumes", len(volumes) > 1, [v.name for v in volumes])
+    first = volumes[0]
+    before = {v: v.read_bytes() for v in volumes}
+    used = sum(allocated(v) for v in volumes)
+    knob = {"HATCHZIP_STREAM_STEP": "400000"}
+    checked = r.run("check --json", [hz, "check", "--json", "--keep-free", "1MB", "-o", r.out, first], env_extra=knob)
+    r.save("check.json", checked.stdout)
+    r.check("check left the set untouched", all(v.read_bytes() == b for v, b in before.items()))
+
+    cmd = [hz, "extract", first, "-o", r.out, "-y", "--keep-free", "1MB"]
+    crash = {**knob, "HATCHZIP_CRASH_AT": "stream-after-punch", "HATCHZIP_CRASH_AFTER": "2"}
+    r.run("extract, killed right after the third point is punched", cmd, env_extra=crash, expect="nonzero")
+    journal_path = first.parent / f"{first.name}.hatchzip"
+    if not r.check("the set and the journal survive the crash", first.exists() and journal_path.exists(), progress_files(first)):
+        return {}
+    journal = json.loads(journal_path.read_text())
+    r.save("journal-after-crash.json", json.dumps(journal, indent=2))
+    resume = journal.get("resume") or {}
+    stream = resume.get("stream") or {}
+    byte = resume.get("bit", 0) // 8
+    r.check("the journal holds a RAR point at version 20", (stream.get("kind"), journal.get("version")) == ("rar", 20), [stream.get("kind"), journal.get("version")])
+    records = stream.get("rar") or []
+    start, freed, intact, heads, zeros = 0, 0, True, True, True
+    for v, record in zip(volumes, records):
+        old, now = before[v], v.read_bytes()
+        intact &= len(now) == len(old) and now[max(byte - start, 0):] == old[max(byte - start, 0):]
+        heads &= now[: record["kept"]] == old[: record["kept"]]
+        if record.get("ends"):
+            a, b = record["from"], record["ends"][-1]
+            zeros &= now[a:b] == bytes(b - a)
+            freed += b - a
+        start += len(old)
+    r.check("every volume keeps its length, and every byte from the point on", intact and len(records) == len(volumes), {"point": byte})
+    r.check("every volume keeps its own first headers", heads)
+    r.check("what the journal records as freed reads as zeros", zeros and freed > 0, {"freed_bytes": freed})
+    after = sum(allocated(v) for v in volumes)
+    r.check("freed blocks no longer take disk space", after + freed <= used + 65536 * len(volumes), {"before": used, "after": after, "freed": freed})
+    state = first.parent / f"{first.name}.hatchzip-state-{(stream.get('inside') or {}).get('slot')}"
+    r.check("the decoder's snapshot is there", state.exists() and state.stat().st_size == stream["inside"]["len"], state.name)
+    r.save("partial-output-manifest.txt", manifest(r.out))
+
+    r.run("resume: the same command, no knobs", cmd)
+    r.check("no volume and no progress file is left", list(folder.iterdir()) == [], [p.name for p in folder.iterdir()])
+    cmp = compare_trees(r.src, r.out)
+    r.check("resumed output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"volumes": len(volumes), "point": byte, "comparison": cmp}
+
+
 def drive_tar_compressed_extract(r: Run) -> dict:
     """.tar.gz and .tar.bz2 from Python's tarfile; .tar.xz and .tar.zst from a
     plain tarfile tar compressed by the system xz and zstd in 1 MiB blocks and
@@ -2153,6 +2215,7 @@ DRIVERS = {
     "rar-skip-damaged": drive_rar_skip_damaged,
     "tar-links-and-stray-part": drive_tar_links_and_stray_part,
     "rar-extract": drive_rar_extract,
+    "rar-solid": drive_rar_solid,
     "tar-compressed-extract": drive_tar_compressed_extract,
     "convert": drive_convert,
     "cleanup-report": drive_cleanup_report,
