@@ -404,6 +404,40 @@ fn tar_reads_the_modified_time_from_a_pax_record() {
     );
 }
 
+/// GNU tar and bsdtar write the fraction of a second in the `mtime` record,
+/// and give it back to the file.
+#[test]
+fn tar_keeps_the_fraction_of_a_second_of_a_pax_time() {
+    let tmp = TempDir::new().unwrap();
+    let mut b = tar::Builder::new(Vec::new());
+    let record = b"28 mtime=1700000000.1234567\n";
+    assert_eq!(record.len(), 28);
+    let mut pax = tar::Header::new_ustar();
+    pax.set_entry_type(tar::EntryType::XHeader);
+    pax.set_size(record.len() as u64);
+    b.append_data(&mut pax, "PaxHeaders/new.txt", &record[..])
+        .unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(4);
+    h.set_mode(0o644);
+    h.set_mtime(1_700_000_000);
+    b.append_data(&mut h, "new.txt", &b"data"[..]).unwrap();
+    let archive = tmp.path().join("pax.tar");
+    fs::write(&archive, b.into_inner().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+
+    assert_ok(&extract(&archive, &out, &[]));
+    let modified = fs::metadata(out.join("new.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    // 100 ns is the step NTFS keeps.
+    assert_eq!(
+        modified,
+        std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, 123_456_700)
+    );
+}
+
 #[test]
 fn refuses_pax_sparse_entries_in_tar_and_targz() {
     use std::io::Write;
