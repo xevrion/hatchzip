@@ -33,7 +33,7 @@ use super::storage::Storage;
 use super::{
     Format, Item, Kind, Opened, Sink, SolidStream, SolidWalker, Unit, Worker, safe_unix_path,
 };
-use crate::fsutil;
+use crate::folders;
 use crate::journal::Resume;
 
 pub const NAME: &str = "tar.gz";
@@ -218,6 +218,10 @@ pub enum TarAt {
         mode: Option<u32>,
         /// Seconds from 1970, negative before it.
         mtime: Option<i64>,
+        /// What a pax archive's time has past that second, 0 in a journal
+        /// of a version that did not keep it.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        mtime_nanos: u32,
         data_start: u64,
     },
     /// Inside bytes that extract to nothing: padding, or the data of an
@@ -225,6 +229,10 @@ pub enum TarAt {
     Skip { left: u64 },
     /// Past the end-of-archive marker, where only zeros may follow.
     End,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What a scan measured about the output, relative to where it started, in
@@ -591,16 +599,20 @@ impl<F: Feed> TarStream<F> {
             State::Header(_) => (0, TarAt::Boundary),
             State::File {
                 item, data_start, ..
-            } => (
-                self.tar_pos - data_start,
-                TarAt::File {
-                    path: item.path.clone(),
-                    size: item.size,
-                    mode: item.mode,
-                    mtime: item.mtime.and_then(fsutil::epoch_secs),
-                    data_start: *data_start,
-                },
-            ),
+            } => {
+                let mtime = item.mtime.map(folders::to_epoch);
+                (
+                    self.tar_pos - data_start,
+                    TarAt::File {
+                        path: item.path.clone(),
+                        size: item.size,
+                        mode: item.mode,
+                        mtime: mtime.map(|(secs, _)| secs),
+                        mtime_nanos: mtime.map_or(0, |(_, nanos)| nanos),
+                        data_start: *data_start,
+                    },
+                )
+            }
             State::Skip(left) => (0, TarAt::Skip { left: *left }),
             State::Trailer => (0, TarAt::End),
         };
@@ -777,6 +789,7 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
             size,
             mode,
             mtime,
+            mtime_nanos,
             data_start,
         } => {
             let done = s.tar_pos.checked_sub(*data_start);
@@ -808,7 +821,7 @@ pub(super) fn resumed_state(s: &StreamPoint, written: u64) -> Result<(State, Opt
                 size: *size,
                 kind: Kind::File,
                 mode: *mode,
-                mtime: mtime.and_then(fsutil::from_epoch_secs),
+                mtime: mtime.and_then(|secs| folders::from_epoch((secs, *mtime_nanos))),
             };
             let state = State::File {
                 item: item.clone(),
@@ -1330,6 +1343,7 @@ mod tests {
                 size: overflow_size,
                 mode: None,
                 mtime: None,
+                mtime_nanos: 0,
                 data_start: 0,
             },
             inside: None,
@@ -1348,6 +1362,7 @@ mod tests {
                 size: max_valid,
                 mode: None,
                 mtime: None,
+                mtime_nanos: 0,
                 data_start: 0,
             },
             ..point
@@ -1362,6 +1377,7 @@ mod tests {
                 size: max_valid,
                 mode: None,
                 mtime: None,
+                mtime_nanos: 0,
                 data_start: 4096,
             },
             ..valid_point

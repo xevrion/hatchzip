@@ -1258,6 +1258,8 @@ impl<R: Read + Seek> Walker<R> {
                         size: item.size,
                         mode: item.mode,
                         mtime: item.mtime.and_then(fsutil::epoch_secs),
+                        // A resume takes the file from the 7z header.
+                        mtime_nanos: 0,
                         data_start,
                     },
                 )

@@ -203,12 +203,18 @@ fn several_blocks_or_frames_extract_in_place() {
 fn the_file_keeps_the_archives_modification_time() {
     let data = image();
     let secs = 1_046_676_400; // 2003-03-03
-    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    // With a fraction, in steps of 100 ns, which every system here stores.
+    let time = std::time::UNIX_EPOCH + std::time::Duration::new(secs, 123_456_700);
     for codec in CODECS {
         for run in ["kept", "in place", "resumed"] {
             let tmp = TempDir::new().unwrap();
             let archive = codec.build(tmp.path(), &data);
-            set_mtime(&archive, secs);
+            fs::File::options()
+                .write(true)
+                .open(&archive)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
             let out = tmp.path().join("out");
             if run == "resumed" {
                 let crash = [

@@ -18,7 +18,7 @@ use anyhow::{Result, anyhow, bail};
 use super::accounted::Notes;
 use super::targz::{BUF, Event, Feed, TarAt, TarStream};
 use super::{Item, Kind};
-use crate::fsutil;
+use crate::folders;
 use crate::journal::Resume;
 
 /// The one file a raw stream extracts to.
@@ -135,6 +135,7 @@ pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
         path,
         size: journaled,
         mtime,
+        mtime_nanos,
         data_start: 0,
         ..
     } = &s.at
@@ -154,7 +155,7 @@ pub(super) fn resumed(r: &Resume, size: Option<u64>) -> Result<Raw> {
     Ok(Raw {
         path: path.clone(),
         size: Some(*journaled),
-        mtime: mtime.and_then(fsutil::from_epoch_secs),
+        mtime: mtime.and_then(|secs| folders::from_epoch((secs, *mtime_nanos))),
     })
 }
 
@@ -286,12 +287,14 @@ impl<F: Feed> RawStream<F> {
         let size = self
             .size
             .ok_or_else(|| anyhow!("the compressed file's size is not known yet"))?;
+        let mtime = self.item.mtime.map(folders::to_epoch);
         let at = TarAt::File {
             path: self.item.path.clone(),
             size,
             mode: None,
-            mtime: self.item.mtime.and_then(fsutil::epoch_secs),
+            mtime: mtime.map(|(secs, _)| secs),
             data_start: 0,
+            mtime_nanos: mtime.map_or(0, |(_, nanos)| nanos),
         };
         self.feed.point(self.out, at, self.out)
     }
