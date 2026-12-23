@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -526,7 +526,8 @@ struct Written {
 }
 
 /// What a central directory record says of an entry that its local header
-/// does not: the Unix mode, when a Unix or macOS writer recorded one.
+/// does not: the Unix mode, when a Unix or macOS writer recorded one, and
+/// the time in UTC, which 7-Zip records only here.
 struct Record {
     name: String,
     crc: u32,
@@ -534,6 +535,7 @@ struct Record {
     size: u64,
     offset: u64,
     mode: Option<u32>,
+    ntfs_mtime: Option<SystemTime>,
 }
 
 impl Record {
@@ -672,36 +674,37 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         let mut csize = u64::from(u32_(20));
         let mut size = u64::from(u32_(24));
         let mut offset = u64::from(u32_(42));
-        if size == 0xFFFF_FFFF || csize == 0xFFFF_FFFF || offset == 0xFFFF_FFFF {
-            let mut extra = &var[name_len..];
-            while extra.len() >= 4 {
-                let id = u16::from_le_bytes([extra[0], extra[1]]);
-                let len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
-                let Some(field) = extra.get(4..4 + len) else {
-                    break;
-                };
-                if id == 0x0001 {
-                    let mut o = 0;
-                    if size == 0xFFFF_FFFF
-                        && let Some(v) = u64_at(field, o)
-                    {
-                        size = v;
-                        o += 8;
-                    }
-                    if csize == 0xFFFF_FFFF
-                        && let Some(v) = u64_at(field, o)
-                    {
-                        csize = v;
-                        o += 8;
-                    }
-                    if offset == 0xFFFF_FFFF
-                        && let Some(v) = u64_at(field, o)
-                    {
-                        offset = v;
-                    }
+        let mut mtime = None;
+        let mut extra = &var[name_len..];
+        while extra.len() >= 4 {
+            let id = u16::from_le_bytes([extra[0], extra[1]]);
+            let len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
+            let Some(field) = extra.get(4..4 + len) else {
+                break;
+            };
+            if id == 0x0001 {
+                let mut o = 0;
+                if size == 0xFFFF_FFFF
+                    && let Some(v) = u64_at(field, o)
+                {
+                    size = v;
+                    o += 8;
                 }
-                extra = &extra[4 + len..];
+                if csize == 0xFFFF_FFFF
+                    && let Some(v) = u64_at(field, o)
+                {
+                    csize = v;
+                    o += 8;
+                }
+                if offset == 0xFFFF_FFFF
+                    && let Some(v) = u64_at(field, o)
+                {
+                    offset = v;
+                }
+            } else if id == 0x000a {
+                mtime = ntfs_mtime(field);
             }
+            extra = &extra[4 + len..];
         }
         // The high byte of "version made by" is the system: 3 is Unix,
         // 19 is macOS, whose mode sits in the high half of the external
@@ -715,6 +718,7 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
             size,
             offset,
             mode: (matches!(host, 3 | 19) && mode != 0).then_some(mode),
+            ntfs_mtime: mtime,
         });
         at += (46 + name_len + extra_len + comment_len) as u64;
     }
@@ -742,7 +746,7 @@ fn read_link_bytes(reader: impl Read) -> io::Result<Vec<u8>> {
 /// Gives the files this run wrote what the central directory records of
 /// them: a symbolic link is made in place of the file that holds its
 /// target, under the rules extraction follows, and a regular file gets its
-/// permission bits. A record applies to a file only with the same name,
+/// time in UTC and its permission bits. A record applies to a file only with the same name,
 /// CRC-32 and size, so a damaged or foreign record changes nothing.
 fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged) -> Result<()> {
     if written.is_empty() || records.is_empty() {
@@ -750,10 +754,16 @@ fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged)
     }
     let by_file = records_by_file(records);
     for w in written {
-        let Some(mode) = by_file
-            .get(&(w.name.as_str(), w.crc, w.size))
-            .and_then(|r| r.mode)
-        else {
+        let Some(record) = by_file.get(&(w.name.as_str(), w.crc, w.size)) else {
+            continue;
+        };
+        // Before the mode, which may leave the file read-only.
+        if let Some(t) = record.ntfs_mtime
+            && let Ok(f) = platform::open_existing_no_follow(&w.path)
+        {
+            let _ = f.set_modified(t);
+        }
+        let Some(mode) = record.mode else {
             continue;
         };
         match mode & S_IFMT {
@@ -1322,9 +1332,8 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
         return Ok(Parsed::Cut((n >= name_len).then_some(name)));
     }
     let mut zip64 = false;
-    let mut mtime = zip::DateTime::try_from_msdos(date, time)
-        .ok()
-        .and_then(fsutil::zip_time);
+    let dos = zip::DateTime::try_from_msdos(date, time).ok();
+    let mut mtime = dos.and_then(fsutil::zip_time);
     let mut extra = &var[name_len..];
     while extra.len() >= 4 {
         let id = u16::from_le_bytes([extra[0], extra[1]]);
@@ -1352,9 +1361,13 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
             // The extended timestamp, in UTC, as Info-ZIP writes it.
             0x5455 if field.first().is_some_and(|f| f & 1 != 0) => {
                 if let Some(secs) = u32_at(field, 1) {
-                    mtime = Some(UNIX_EPOCH + Duration::from_secs(secs.into()));
+                    mtime = fsutil::zip_extended_time(secs, dos).or(mtime);
                 }
             }
+            // The Windows time, in UTC too, which some writers use in place
+            // of the extended timestamp. `pack` does for a time that one
+            // cannot hold.
+            0x000a => mtime = ntfs_mtime(field).or(mtime),
             // Info-ZIP's Unicode path, valid while the CRC-32 of the name
             // beside it matches.
             0x7075 if field.first() == Some(&1) && field.len() > 5 => {
@@ -1380,6 +1393,22 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
         data_start: at + 30 + (name_len + extra_len) as u64,
         mtime,
     }))
+}
+
+/// The modification time in an NTFS extra field: four reserved bytes, then
+/// attributes, of which the first holds the file's times.
+fn ntfs_mtime(field: &[u8]) -> Option<SystemTime> {
+    let mut rest = field.get(4..)?;
+    while rest.len() >= 4 {
+        let tag = u16::from_le_bytes([rest[0], rest[1]]);
+        let size = usize::from(u16::from_le_bytes([rest[2], rest[3]]));
+        let value = rest.get(4..4 + size)?;
+        if tag == 1 {
+            return fsutil::from_filetime(u64_at(value, 0)?);
+        }
+        rest = &rest[4 + size..];
+    }
+    None
 }
 
 /// A header found by searching rather than by following the one before it

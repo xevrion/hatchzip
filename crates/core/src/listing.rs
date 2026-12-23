@@ -485,7 +485,10 @@ mod tests {
         let inside_link = refusal(vec![entry("d", EntryKind::Symlink), file("d/inner.txt", 1)]);
         assert!(inside_link.contains("requires a folder"), "{inside_link}");
         let dangling = refusal(vec![entry("l", EntryKind::HardLink("gone".into()))]);
-        assert!(dangling.contains("not a file in the archive"), "{dangling}");
+        assert!(
+            dangling.contains("not a file or symbolic link in the archive"),
+            "{dangling}"
+        );
         let part = refusal(vec![file("a.TXT.HatchZip-Part", 1)]);
         assert!(part.contains(".hatchzip-part"), "{part}");
         let journal = refusal(vec![file("game.zip.hatchzip", 1)]);

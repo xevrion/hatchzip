@@ -496,6 +496,36 @@ fn hard_links_count_as_links_or_as_copies() {
     assert_status(&one(tmp.path(), &[], &[]), "different");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_a_symbolic_link_counts_by_its_target() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let mut b = tar::Builder::new(Vec::new());
+    for (kind, name, to) in [
+        (tar::EntryType::Symlink, "one", "elsewhere"),
+        (tar::EntryType::Link, "two", "one"),
+    ] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_size(0);
+        b.append_link(&mut h, name, to).unwrap();
+    }
+    fs::write(tmp.path().join("a.tar"), b.into_inner().unwrap()).unwrap();
+    let (first, second) = (tmp.path().join("one"), tmp.path().join("two"));
+    symlink("elsewhere", &first).unwrap();
+    fs::hard_link(&first, &second).unwrap();
+    age(tmp.path());
+    assert_status(&one(tmp.path(), &[], &[]), "identical");
+    fs::remove_file(&second).unwrap();
+    symlink("elsewhere", &second).unwrap();
+    assert_status(&one(tmp.path(), &[], &[]), "identical");
+    fs::remove_file(&second).unwrap();
+    symlink("somewhere", &second).unwrap();
+    assert_status(&one(tmp.path(), &[], &[]), "different");
+}
+
 #[test]
 fn a_folder_is_scanned_one_level_deep_and_by_name() {
     let tmp = TempDir::new().unwrap();

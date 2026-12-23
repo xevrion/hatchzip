@@ -489,6 +489,20 @@ pub fn zip_time(dt: zip::DateTime) -> Option<SystemTime> {
     )
 }
 
+/// The time in a ZIP's extended timestamp field, beside the DOS time of the
+/// same entry. The field is signed, so a file from 1969 has its high bit
+/// set. Some writers go on past January 2038 with the same bits; the DOS
+/// time, which starts in 1980 and has no such limit, says which it is, as
+/// Info-ZIP's unzip tells them apart.
+pub fn zip_extended_time(secs: u32, dos: Option<zip::DateTime>) -> Option<SystemTime> {
+    let past_2038 = dos.is_some_and(|d| d.year() >= 2038);
+    from_epoch_secs(if past_2038 {
+        secs.into()
+    } else {
+        secs.cast_signed().into()
+    })
+}
+
 /// Seconds from 1970, negative before it.
 pub fn epoch_secs(t: SystemTime) -> Option<i64> {
     match t.duration_since(UNIX_EPOCH) {

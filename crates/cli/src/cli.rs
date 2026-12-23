@@ -302,8 +302,8 @@ pub enum Command {
             lists the archive is used: ARCHIVE.sha256, ARCHIVE.sha512, then SHA256SUMS, \
             sha256sums.txt, SHA256SUMS.txt and sha256sums, then SHA512SUMS, sha512sums.txt, \
             SHA512SUMS.txt and sha512sums. Lines are as sha256sum or sha512sum writes them \
-            (`HEX  NAME` or `HEX *NAME`; ARCHIVE.sha256 and ARCHIVE.sha512 may hold the hash \
-            alone), and each hash is read as SHA-256 or SHA-512 by its length. For a split \
+            (`HEX  NAME`, `HEX *NAME`, or `SHA256 (NAME) = HEX` as with --tag; ARCHIVE.sha256 \
+            and ARCHIVE.sha512 may hold the hash alone), and each hash is read as SHA-256 or SHA-512 by its length. For a split \
             set, a line for a volume is that volume's hash, and a line for the name without \
             the volume number (game.7z for game.7z.001) is the hash of all volumes joined, \
             which game.7z.sha256 or game.7z.sha512 may also hold, each looked for right after \

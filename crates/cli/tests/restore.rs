@@ -636,6 +636,49 @@ fn restores_a_tar_and_puts_back_hard_links_to_what_is_left() {
     }
 }
 
+/// The hard link is cut off first, while the symbolic link it names is still
+/// in the archive, so it goes back in.
+#[test]
+fn restores_a_tar_with_a_hard_link_to_a_symbolic_link() {
+    let tmp = TempDir::new().unwrap();
+    let mut b = tar::Builder::new(Vec::new());
+    for (kind, name, to) in [
+        (tar::EntryType::Symlink, "old/soft", "a.txt"),
+        (tar::EntryType::Regular, "old/a.txt", ""),
+        (tar::EntryType::Link, "new/soft", "old/soft"),
+        (tar::EntryType::Regular, "new/b.txt", ""),
+    ] {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(kind);
+        h.set_mode(0o644);
+        h.set_size(0);
+        if to.is_empty() {
+            h.set_size(4);
+            b.append_data(&mut h, name, &b"data"[..]).unwrap();
+        } else {
+            b.append_link(&mut h, name, to).unwrap();
+        }
+    }
+    let archive = tmp.path().join("game.tar");
+    fs::write(&archive, b.into_inner().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+
+    crash_extract(&archive, &out, "after-journal", 2);
+    assert_ok(&restore(&archive, &[]));
+    assert_side_files_gone(&archive);
+
+    let listing = read_tar(fs::read(&archive).unwrap());
+    assert_eq!(listing.hard_links["new/soft"], "old/soft");
+    assert_ok(&extract(&archive, &out, &[]));
+    for name in ["old/a.txt", "new/b.txt"] {
+        assert_eq!(fs::read(out.join(name)).unwrap(), b"data");
+    }
+    #[cfg(unix)]
+    for name in ["old/soft", "new/soft"] {
+        assert_eq!(fs::read_link(out.join(name)).unwrap(), Path::new("a.txt"));
+    }
+}
+
 #[test]
 fn restores_a_7z() {
     for solid in [false, true] {
