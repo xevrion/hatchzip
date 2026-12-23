@@ -76,7 +76,7 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_IGNORE_CASE=1` | Act as if no folder were known to keep apart names that differ only in case |
 | `HATCHZIP_IGNORE_CASE_AT=<path>` | Act so for that one folder, whatever the ones inside it do |
 | `HATCHZIP_NORMALIZE_NAMES=1` | Act as if the system normalized names, as macOS does |
-| `HATCHZIP_CRASH_AT=pack-after-record`, `-create`, `-start`, `-entry`, `-compress`, `-flush`, `-verify`, `-journal`, `-remove`, `-folder-flush`, `-index`, `-done`, `-rename` or `-rmdir` | Abort `pack --remove-sources` after that step; `HATCHZIP_CRASH_AFTER` and `HATCHZIP_BATCH_ENTRIES` apply as for extraction |
+| `HATCHZIP_CRASH_AT=pack-after-record`, `-create`, `-start`, `-piece`, `-entry`, `-compress`, `-flush`, `-verify`, `-journal`, `-remove`, `-folder-flush`, `-index`, `-done`, `-rename` or `-rmdir` | Abort `pack --remove-sources` after that step; `HATCHZIP_CRASH_AFTER` and `HATCHZIP_BATCH_ENTRIES` apply as for extraction |
 | `HATCHZIP_CRASH_AT=pack-restore-marked`, `-settled`, `-after-index`, `-after-done`, `-named` or `-extracted` | Abort `pack --restore` after that step |
 | `HATCHZIP_PACK_TOUCH=<moment>:<how>:<path>` | Change a source while it is packed: at `listed`, `reading`, `flushed`, `verified` or `committed`, `grow`, `shrink`, `replace` or `delete` the file at that path in the folder |
 | `HATCHZIP_PACK_FS=network`, `fuse`, `exfat` or `fat` | Act as if the folder were on such a file system; `fat` only applies its 4 GiB limit |
@@ -89,7 +89,7 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_PACK_ZIP64=1` | Write every ZIP64 field whether needed or not |
 | `HATCHZIP_PACK_CRASH_AFTER=<n>` | Abort `pack` (without `--remove-sources`) before it writes entry `n` |
 | `HATCHZIP_STATE_DIR=<dir>` | Keep the extraction record and the support line's record in that folder instead of the user profile. The `verify` skill sets it for every run |
-| `HATCHZIP_CORES=<n>` | Plan decoder threads as if the machine had `n` cores, as the CI machines do |
+| `HATCHZIP_CORES=<n>` | Plan decoder threads, and the threads `pack` compresses on, as if the machine had `n` cores, as the CI machines do |
 | `HATCHZIP_FREE=<bytes>` | Report that much free space, and a disk of that size, for every folder |
 | `HATCHZIP_FULL_ABOVE=<n>` | Fail a batch of more than `n` units with a full disk once its files are written |
 | `HATCHZIP_JOURNAL_FULL_ABOVE=<n>` | Fail the journal save after a batch of more than `n` units with a full disk |
@@ -167,7 +167,7 @@ The workspace has two crates: `crates/core` (`hatchzip-core`, the engine as a li
 | `crates/core/src/archive/targz.rs` | `.tar.gz`: one unit decoded front to back, the tar parser and its resume points |
 | `crates/core/src/archive/resumable.rs` | Decoders that restart mid-stream: stored data, raw deflate, gzip members |
 | `crates/core/src/platform/` | Everything that differs between Linux, macOS and Windows |
-| `crates/core/src/pack/` | `pack`: the folder walk and its refusals, the ZIP writer, and `remove.rs` and `journal.rs` for a pack that removes its sources |
+| `crates/core/src/pack/` | `pack`: the folder walk and its refusals, the ZIP writer, `threads.rs` and `files.rs` for compressing on several threads, and `remove.rs` and `journal.rs` for a pack that removes its sources |
 | `crates/core/src/fsutil.rs` | Free space, atomic writes, timestamps |
 | `crates/cli/src/cli.rs` | Command line definition, help text and exit codes; also the source of the completions and man page |
 | `crates/cli/src/main.rs` | Commands, the space report, confirmation and progress display |

@@ -16,9 +16,10 @@
 //! their names and a link's target stay readable.
 
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use flate2::{Compress, Compression, FlushCompress, Status};
 
 use super::aes::{self, Encrypt, Password};
 
@@ -127,14 +128,32 @@ impl Record {
     }
 }
 
-/// The most a raw deflate stream of `size` bytes can take at `level`.
-/// Levels 2 to 9 stay within zlib's `deflateBound`, plus a little slack.
-/// Level 1 is zlib-rs's `deflate_quick`, which writes fixed-code blocks
-/// and grows incompressible data by up to 9 bits a byte where zlib's
-/// bound allows less than 0.03%: 33,554,432 bytes of noise came out as
-/// 35,389,397 there. Its bound is zlib-ng's `DEFLATE_QUICK_OVERHEAD` (an
-/// eighth) on top of zlib's.
+/// A file longer than this is compressed in pieces of this many bytes, so
+/// that several threads can share it. Each piece goes on from the 32 KiB
+/// before it, as `pigz` does it, and all but the last end on a byte, so the
+/// pieces put together are one deflate stream. Part of what decides an
+/// archive's bytes: it must not depend on the machine.
+pub const PIECE: u64 = 1 << 20;
+
+/// The empty stored block, and the bits up to the next byte, that end a
+/// piece another one follows.
+const PIECE_END: u64 = 5;
+
+/// The most a raw deflate stream of `size` bytes, written in pieces of
+/// [`PIECE`], can take at `level`.
 pub fn deflate_bound(size: u64, level: u32) -> u64 {
+    let whole = size / PIECE;
+    whole * (piece_bound(PIECE, level) + PIECE_END) + piece_bound(size % PIECE, level)
+}
+
+/// The most deflate makes of `size` bytes given to it at once. Levels 2 to
+/// 9 stay within zlib's `deflateBound`, plus a little slack. Level 1 is
+/// zlib-rs's `deflate_quick`, which writes fixed-code blocks and grows
+/// incompressible data by up to 9 bits a byte where zlib's bound allows
+/// less than 0.03%: 33,554,432 bytes of noise came out as 35,389,397 there.
+/// Its bound is zlib-ng's `DEFLATE_QUICK_OVERHEAD` (an eighth) on top of
+/// zlib's.
+fn piece_bound(size: u64, level: u32) -> u64 {
     let zlib = size + (size >> 12) + (size >> 14) + (size >> 25) + 7 + 16;
     if level <= 1 {
         zlib + (size >> 3) + 64
@@ -208,25 +227,6 @@ fn version_needed(method: u16, zip64: bool, dir: bool, encrypted: bool) -> u16 {
     }
 }
 
-/// Counts what passes through, so the compressed size is known without
-/// asking the file where it is.
-struct Counter<W> {
-    inner: W,
-    count: u64,
-}
-
-impl<W: Write> Write for Counter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.count += n as u64;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
-    }
-}
-
 /// The run was asked to stop between two reads.
 #[derive(Debug)]
 pub struct Stopped;
@@ -239,30 +239,111 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
-/// A file was not what it was when it was opened: it grew or shrank while
-/// it was read.
-#[derive(Debug)]
-pub(super) struct Changed(String);
+/// Data as it goes into the archive. Making one touches nothing but the
+/// data, so it can be done on any thread.
+pub(super) struct Packed {
+    /// What it was compressed with, or [`STORED`].
+    method: u16,
+    crc: crc32fast::Hasher,
+    /// How long it was before.
+    size: u64,
+    data: Vec<u8>,
+    /// Encrypted too, salt and authentication code included.
+    aes: bool,
+}
 
-impl std::fmt::Display for Changed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+impl Packed {
+    /// A whole file, encrypted with `password` when there is one. Data that
+    /// deflate would make larger is stored, as Info-ZIP does.
+    pub fn file(data: Vec<u8>, method: Method, password: Option<&Password>) -> io::Result<Self> {
+        let mut packed = Self::new(data, &[], true, method, true)?;
+        if let Some(password) = password {
+            let room = packed.data.len() + aes::OVERHEAD as usize;
+            let mut sealed = Encrypt::new(Vec::with_capacity(room), password)?;
+            sealed.write_all(&packed.data)?;
+            packed.data = sealed.finish()?;
+            packed.aes = true;
+        }
+        Ok(packed)
+    }
+
+    /// One piece of a file, `before` it the last 32 KiB of the one in front
+    /// of it.
+    pub fn piece(data: Vec<u8>, before: &[u8], last: bool, method: Method) -> io::Result<Self> {
+        Self::new(data, before, last, method, false)
+    }
+
+    fn new(
+        data: Vec<u8>,
+        before: &[u8],
+        last: bool,
+        method: Method,
+        store_larger: bool,
+    ) -> io::Result<Self> {
+        let size = data.len() as u64;
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&data);
+        let (method, data) = match method {
+            Method::Store => (STORED, data),
+            Method::Deflate(level) => {
+                let deflated = deflate(&data, before, last, level)?;
+                if store_larger && deflated.len() > data.len() {
+                    (STORED, data)
+                } else {
+                    (DEFLATED, deflated)
+                }
+            }
+        };
+        Ok(Self {
+            method,
+            crc,
+            size,
+            data,
+            aes: false,
+        })
     }
 }
 
-impl std::error::Error for Changed {}
-
-/// Reading a file being packed failed, as opposed to writing the archive.
-#[derive(Debug)]
-pub(super) struct SourceRead(io::Error);
-
-impl std::fmt::Display for SourceRead {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(f)
+fn deflate(data: &[u8], before: &[u8], last: bool, level: u32) -> io::Result<Vec<u8>> {
+    // Always a new encoder. One that is reset keeps the old window and match
+    // chains (zlib-rs 0.6.9), which it then compresses a little differently
+    // with: the archive would depend on which thread had which file before.
+    let mut enc = Compress::new(Compression::new(level), false);
+    if !before.is_empty() {
+        enc.set_dictionary(before)?;
+    }
+    let most = piece_bound(data.len() as u64, level) + PIECE_END;
+    let mut out = Vec::with_capacity(most as usize);
+    let flush = if last {
+        FlushCompress::Finish
+    } else {
+        FlushCompress::Sync
+    };
+    loop {
+        let status = enc.compress_vec(&data[enc.total_in() as usize..], &mut out, flush)?;
+        let done = match status {
+            Status::StreamEnd => true,
+            // With room to spare after it, a flush is complete.
+            _ => !last && enc.total_in() == data.len() as u64 && out.len() < out.capacity(),
+        };
+        if done {
+            return Ok(out);
+        }
+        // The bound holds the worst case, so this is not expected.
+        out.reserve(1 << 16);
     }
 }
 
-impl std::error::Error for SourceRead {}
+/// A file's entry while its pieces are written.
+pub(super) struct Open {
+    record: Record,
+    data_start: u64,
+    crc: crc32fast::Hasher,
+    size: u64,
+    /// Bytes of it in the archive so far, without what encryption adds.
+    pub(super) compressed: u64,
+    seal: Option<Encrypt<Vec<u8>>>,
+}
 
 pub struct Writer {
     out: BufWriter<File>,
@@ -290,6 +371,11 @@ impl Writer {
     /// Encrypts every file written from here on with `password`.
     pub fn protect(&mut self, password: Option<Password>) {
         self.password = password;
+    }
+
+    /// What files are encrypted with.
+    pub(super) fn password(&self) -> Option<&Password> {
+        self.password.as_ref()
     }
 
     /// Goes on with an archive that holds `records` in the `pos` bytes it
@@ -402,115 +488,112 @@ impl Writer {
         Ok(())
     }
 
-    /// Writes a regular file's entry, reading `src` to its end. `size` is
-    /// what the file held when it was opened; a file that grows or shrinks
-    /// while it is read is an error, since its header was sized for it.
-    /// Deflate that comes out larger than the data is written again stored,
-    /// as Info-ZIP does. That includes output past 4 GiB from a file whose
-    /// header has no room for ZIP64 sizes, which a bound that held would
-    /// never give. `read` hears how many bytes each read took, and
-    /// `stop` is checked between reads.
-    pub fn add_file(
-        &mut self,
-        meta: &Meta,
-        src: &mut File,
-        size: u64,
-        method: Method,
-        stop: &AtomicBool,
-        read: &mut dyn FnMut(u64),
-    ) -> io::Result<()> {
-        let start = self.pos;
-        let mut record = self.write_file(meta, src, size, method, stop, read)?;
-        let overhead = if record.aes { aes::OVERHEAD } else { 0 };
-        if method != Method::Store && record.compressed > size + overhead {
-            // Overwritten in place; `finish` cuts off whatever is left
-            // past the end. The bytes were counted once already.
-            self.out.seek(SeekFrom::Start(start))?;
-            self.pos = start;
-            src.seek(SeekFrom::Start(0))?;
-            record = self.write_file(meta, src, size, Method::Store, stop, &mut |_| {})?;
-        }
-        self.records.push(record);
-        Ok(())
-    }
-
-    fn write_file(
-        &mut self,
-        meta: &Meta,
-        src: &mut File,
-        size: u64,
-        method: Method,
-        stop: &AtomicBool,
-        read: &mut dyn FnMut(u64),
-    ) -> io::Result<Record> {
+    fn file_record(&self, meta: &Meta, size: u64, method: u16, zip64_sizes: bool) -> Record {
         let (dos_time, dos_date) = dos_time(meta.mtime);
-        let password = self.password.clone();
-        let mut record = Record {
+        Record {
             name: meta.name.as_bytes().to_vec(),
-            method: match method {
-                Method::Store => STORED,
-                Method::Deflate(_) => DEFLATED,
-            },
+            method,
             dos_time,
             dos_date,
             unix_time: unix_time(meta.mtime),
             ntfs_time: ntfs_time(meta.mtime),
             crc: 0,
             compressed: 0,
-            size: 0,
+            size,
             offset: self.pos,
             external: meta.mode << 16,
-            zip64_sizes: self.force_zip64 || needs_zip64_sizes(size, method, password.is_some()),
-            aes: password.is_some(),
-        };
-        let data_start = self.write_local(&record)?;
+            zip64_sizes: self.force_zip64 || zip64_sizes,
+            aes: self.password.is_some(),
+        }
+    }
 
-        let mut crc = crc32fast::Hasher::new();
-        let counter = Counter {
-            inner: &mut self.out,
-            count: 0,
+    /// Writes the entry of a file compressed whole, and encrypted if this
+    /// writer has a password.
+    pub(super) fn add_file(&mut self, meta: &Meta, file: &Packed) -> io::Result<()> {
+        debug_assert_eq!(file.aes, self.password.is_some());
+        let compressed = file.data.len() as u64;
+        let zip64 = file.size >= U32_MAX || compressed >= U32_MAX;
+        let mut record = self.file_record(meta, file.size, file.method, zip64);
+        record.compressed = compressed;
+        // AE-2 leaves the CRC out; see `aes.rs`.
+        if !file.aes {
+            record.crc = file.crc.clone().finalize();
+        }
+        let data_start = self.write_local(&record)?;
+        self.out.write_all(&file.data)?;
+        self.pos = data_start + compressed;
+        self.records.push(record);
+        Ok(())
+    }
+
+    /// Begins the entry of a file of `size` bytes whose data comes in
+    /// pieces. [`Self::end`] finishes it, and [`Self::rewind`] to a mark
+    /// taken before this drops it.
+    pub(super) fn begin(&mut self, meta: &Meta, size: u64, method: Method) -> io::Result<Open> {
+        let zip64 = needs_zip64_sizes(size, method, self.password.is_some());
+        let code = match method {
+            Method::Store => STORED,
+            Method::Deflate(_) => DEFLATED,
         };
-        let out = match &password {
-            None => Out::Plain(counter),
-            Some(p) => Out::Aes(Box::new(Encrypt::new(counter, p)?)),
+        // Sizes of zero until the data is in the archive, so a run that
+        // stops before that leaves a header that says so.
+        let record = self.file_record(meta, 0, code, zip64);
+        let data_start = self.write_local(&record)?;
+        let seal = match &self.password {
+            Some(password) => Some(Encrypt::new(Vec::new(), password)?),
+            None => None,
         };
-        let (total, compressed) = match method {
-            Method::Store => {
-                let mut sink = out;
-                let total = copy(src, &mut sink, &mut crc, stop, read)?;
-                (total, sink.finish()?)
+        Ok(Open {
+            record,
+            data_start,
+            crc: crc32fast::Hasher::new(),
+            size: 0,
+            compressed: 0,
+            seal,
+        })
+    }
+
+    /// Writes the next piece of a file.
+    pub(super) fn append(&mut self, open: &mut Open, piece: &Packed) -> io::Result<()> {
+        open.crc.combine(&piece.crc);
+        open.size += piece.size;
+        open.compressed += piece.data.len() as u64;
+        match &mut open.seal {
+            None => self.out.write_all(&piece.data),
+            Some(seal) => {
+                seal.write_all(&piece.data)?;
+                self.out.write_all(&seal.take())
             }
-            Method::Deflate(level) => {
-                let mut enc =
-                    flate2::write::DeflateEncoder::new(out, flate2::Compression::new(level));
-                let total = copy(src, &mut enc, &mut crc, stop, read)?;
-                (total, enc.finish()?.finish()?)
+        }
+    }
+
+    /// Ends a file's entry: its sizes and CRC go into the local header.
+    pub(super) fn end(&mut self, open: Open) -> io::Result<()> {
+        let mut record = open.record;
+        record.size = open.size;
+        record.compressed = open.compressed;
+        match open.seal {
+            None => record.crc = open.crc.finalize(),
+            // AE-2 leaves the CRC out; see `aes.rs`.
+            Some(seal) => {
+                self.out.write_all(&seal.finish()?)?;
+                record.compressed += aes::OVERHEAD;
             }
-        };
-        if total != size {
-            return Err(io::Error::other(Changed(format!(
-                "'{}' changed while it was read ({size} bytes when opened, {total} read). Run \
-                 the command again once nothing is writing to it",
-                meta.name
-            ))));
         }
         // Deflate past 4 GiB from a file below it is larger than the file,
-        // so `add_file` writes it again stored and the header patched here
-        // is overwritten. Stored data is never larger than the file.
-        if !record.zip64_sizes && compressed >= U32_MAX && method == Method::Store {
+        // so it was written again stored, and stored data is never larger
+        // than the file.
+        if !record.zip64_sizes && record.compressed >= U32_MAX {
             return Err(io::Error::other(format!(
                 "'{}' came out larger than its header was sized for",
-                meta.name
+                String::from_utf8_lossy(&record.name)
             )));
         }
-        // AE-2 leaves the CRC out; see `aes.rs`.
-        record.crc = if record.aes { 0 } else { crc.finalize() };
-        record.size = total;
-        record.compressed = compressed;
         self.patch_local(&record)?;
-        self.pos = data_start + compressed;
+        self.pos = open.data_start + record.compressed;
         self.out.seek(SeekFrom::Start(self.pos))?;
-        Ok(record)
+        self.records.push(record);
+        Ok(())
     }
 
     /// Writes the local header at the current end, sizes and CRC as the
@@ -674,33 +757,6 @@ impl Writer {
     }
 }
 
-/// Copies `src` to its end into `sink`, adding what it reads to `crc`.
-fn copy(
-    src: &mut File,
-    sink: &mut dyn Write,
-    crc: &mut crc32fast::Hasher,
-    stop: &AtomicBool,
-    read: &mut dyn FnMut(u64),
-) -> io::Result<u64> {
-    let mut buf = vec![0u8; 1 << 20];
-    let mut total = 0u64;
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err(io::Error::other(Stopped));
-        }
-        let n = match src.read(&mut buf) {
-            Ok(0) => return Ok(total),
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(io::Error::new(e.kind(), SourceRead(e))),
-        };
-        crc.update(&buf[..n]);
-        sink.write_all(&buf[..n])?;
-        total += n as u64;
-        read(n as u64);
-    }
-}
-
 fn time_field(extra: &mut Vec<u8>, r: &Record) {
     if let Some(t) = r.unix_time {
         put16(extra, TIME_TAG);
@@ -742,38 +798,6 @@ fn header_method(r: &Record) -> u16 {
     if r.aes { aes::METHOD } else { r.method }
 }
 
-/// Where a file's data goes: straight into the archive, or through AES.
-enum Out<W: Write> {
-    Plain(Counter<W>),
-    Aes(Box<Encrypt<Counter<W>>>),
-}
-
-impl<W: Write> Out<W> {
-    /// Ends the data and returns how many bytes it took in the archive.
-    fn finish(self) -> io::Result<u64> {
-        match self {
-            Self::Plain(c) => Ok(c.count),
-            Self::Aes(e) => Ok(e.finish()?.count),
-        }
-    }
-}
-
-impl<W: Write> Write for Out<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(c) => c.write(buf),
-            Self::Aes(e) => e.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(c) => c.flush(),
-            Self::Aes(e) => e.flush(),
-        }
-    }
-}
-
 fn len16(n: usize) -> io::Result<u16> {
     u16::try_from(n).map_err(|_| io::Error::other("a name is longer than ZIP allows"))
 }
@@ -793,7 +817,7 @@ fn put64(v: &mut Vec<u8>, x: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Read;
 
     fn temp(name: &str) -> std::path::PathBuf {
         let dir =
@@ -837,7 +861,6 @@ mod tests {
         ));
         let mut w = Writer::new(File::create(&archive).unwrap(), force_zip64);
         w.protect(password.map(|p| Password::new(p).unwrap()));
-        let stop = AtomicBool::new(false);
         let t = Some(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000));
         w.add_dir(&Meta {
             name: "d/",
@@ -846,17 +869,13 @@ mod tests {
         })
         .unwrap();
         for (name, data) in &srcs {
-            let p = dir.join(name);
-            std::fs::write(&p, data).unwrap();
-            let mut f = File::open(&p).unwrap();
             let name = format!("d/{name}");
             let meta = Meta {
                 name: &name,
                 mode: 0o100640,
                 mtime: t,
             };
-            w.add_file(&meta, &mut f, data.len() as u64, method, &stop, &mut |_| {})
-                .unwrap();
+            add_data(&mut w, dir, &meta, data, method);
         }
         w.add_link(
             &Meta {
@@ -941,13 +960,23 @@ mod tests {
     /// no level shrinks, at sizes around the encoder's block lengths.
     #[test]
     fn deflate_stays_within_its_bound_at_every_level() {
-        for len in [0, 1, 100, 65_535, 65_536, 1 << 20, 3 << 20] {
+        let piece = PIECE as usize;
+        for len in [0, 1, 100, 65_535, 65_536, piece, piece + 1, 3 * piece] {
             let data = noise(len, len as u32 + 7);
             for level in 1..=9 {
-                let mut enc =
-                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
-                enc.write_all(&data).unwrap();
-                let out = enc.finish().unwrap().len() as u64;
+                let pieces: Vec<&[u8]> = match len {
+                    0 => vec![&[]],
+                    _ => data.chunks(piece).collect(),
+                };
+                let mut out = 0;
+                for (i, bytes) in pieces.iter().enumerate() {
+                    let before = &data[(i * piece).saturating_sub(1 << 15)..i * piece];
+                    let last = i + 1 == pieces.len();
+                    let packed =
+                        Packed::piece(bytes.to_vec(), before, last, Method::Deflate(level))
+                            .unwrap();
+                    out += packed.data.len() as u64;
+                }
                 let bound = deflate_bound(len as u64, level);
                 assert!(out <= bound, "level {level}, {len} bytes: {out} > {bound}");
             }
@@ -986,10 +1015,7 @@ mod tests {
     fn add_data(w: &mut Writer, dir: &std::path::Path, meta: &Meta, data: &[u8], method: Method) {
         let p = dir.join("src");
         std::fs::write(&p, data).unwrap();
-        let mut f = File::open(&p).unwrap();
-        let stop = AtomicBool::new(false);
-        w.add_file(meta, &mut f, data.len() as u64, method, &stop, &mut |_| {})
-            .unwrap();
+        crate::pack::files::tests::add_one(w, meta, &p, method);
     }
 
     fn open(archive: &std::path::Path) -> zip::ZipArchive<File> {

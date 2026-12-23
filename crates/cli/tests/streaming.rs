@@ -231,6 +231,41 @@ fn a_deflated_zip_entry_frees_space_as_it_goes_and_survives_crashes() {
     );
 }
 
+/// `pack` compresses a large file in pieces, each a deflate block or more
+/// of its own, so a point is never far even at level 1, where the encoder
+/// would write the whole file as one block.
+#[test]
+fn a_large_file_packed_at_level_1_frees_space_as_it_goes_and_survives_crashes() {
+    let files = deflate_files();
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir_all(src.join("game/saves")).unwrap();
+    for (name, data) in &files {
+        let path = src.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+    let packed = tmp.path().join("packed.zip");
+    let args = [
+        "pack",
+        src.to_str().unwrap(),
+        "--keep-source",
+        "--level",
+        "1",
+    ];
+    let to = ["-o", packed.to_str().unwrap()];
+    assert_ok(&hatchzip(&[&args[..], &to].concat(), &[]));
+    crash_inside_the_entry(
+        |d| {
+            let archive = d.join("game.zip");
+            fs::copy(&packed, &archive).unwrap();
+            archive
+        },
+        &files,
+        packed_size,
+    );
+}
+
 /// Damage inside a streamed entry stops the run, and since the bytes before
 /// the last point are gone, the half-written file and its point stay for a
 /// later run rather than being thrown away.
