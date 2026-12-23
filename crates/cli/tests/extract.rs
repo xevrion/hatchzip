@@ -930,6 +930,51 @@ fn restores_the_extended_timestamp_mtime() {
     );
 }
 
+/// The extended timestamp is signed: a file from before 1970, as Info-ZIP
+/// zip and bsdtar store it, must not come out 136 years later. A writer that
+/// goes on past January 2038 in the same bits is told by the DOS time.
+#[test]
+fn reads_the_extended_timestamp_as_signed_unless_the_dos_time_is_past_2038() {
+    let tmp = TempDir::new().unwrap();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let entries = [
+        ("1969.txt", -5_000_000i64, 1980),
+        ("2040.txt", 2_208_988_800, 2040),
+    ];
+    for (name, secs, dos_year) in entries {
+        let mut opts = zip::write::FullFileOptions::default().last_modified_time(
+            zip::DateTime::from_date_and_time(dos_year, 1, 1, 0, 0, 0).unwrap(),
+        );
+        let mut ut = vec![1u8];
+        ut.extend_from_slice(&secs.to_le_bytes()[..4]);
+        opts.add_extra_field(0x5455, ut, false).unwrap();
+        w.start_file(name, opts).unwrap();
+        w.write_all(b"a").unwrap();
+    }
+    let archive = tmp.path().join("t.zip");
+    fs::write(&archive, w.finish().unwrap().into_inner()).unwrap();
+
+    let secs_of = |file: PathBuf| {
+        let time = fs::metadata(file).unwrap().modified().unwrap();
+        match time.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => d.as_secs().cast_signed(),
+            Err(e) => -e.duration().as_secs().cast_signed(),
+        }
+    };
+    let salvaged = tmp.path().join("salvaged");
+    let (from, to) = (archive.to_str().unwrap(), salvaged.to_str().unwrap());
+    assert_ok(&hatchzip(
+        &["extract", from, "--salvage", "-o", to, "--keep-free", "0"],
+        &[],
+    ));
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    for (name, secs, _) in entries {
+        assert_eq!(secs_of(salvaged.join(name)), secs, "{name}, salvaged");
+        assert_eq!(secs_of(out.join(name)), secs, "{name}");
+    }
+}
+
 /// 7-Zip and Windows tools store the UTC modification time in an NTFS field
 /// next to the zone-less DOS time; that one is restored.
 #[test]

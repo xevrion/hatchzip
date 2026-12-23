@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use flate2::{Decompress, FlushDecompress, Status};
@@ -1322,9 +1322,8 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
         return Ok(Parsed::Cut((n >= name_len).then_some(name)));
     }
     let mut zip64 = false;
-    let mut mtime = zip::DateTime::try_from_msdos(date, time)
-        .ok()
-        .and_then(fsutil::zip_time);
+    let dos = zip::DateTime::try_from_msdos(date, time).ok();
+    let mut mtime = dos.and_then(fsutil::zip_time);
     let mut extra = &var[name_len..];
     while extra.len() >= 4 {
         let id = u16::from_le_bytes([extra[0], extra[1]]);
@@ -1352,7 +1351,7 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
             // The extended timestamp, in UTC, as Info-ZIP writes it.
             0x5455 if field.first().is_some_and(|f| f & 1 != 0) => {
                 if let Some(secs) = u32_at(field, 1) {
-                    mtime = Some(UNIX_EPOCH + Duration::from_secs(secs.into()));
+                    mtime = fsutil::zip_extended_time(secs, dos).or(mtime);
                 }
             }
             // Info-ZIP's Unicode path, valid while the CRC-32 of the name

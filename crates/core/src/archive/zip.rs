@@ -4,7 +4,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use ::zip::extra_fields::ExtraField;
 use ::zip::read::{ArchiveOffset, Config, ZipArchiveMetadata};
@@ -234,7 +234,7 @@ fn units<R: Read + Seek>(
                 f.extra_data_fields().find_map(|field| match field {
                     ExtraField::ExtendedTimestamp(t) => t
                         .mod_time()
-                        .map(|secs| UNIX_EPOCH + Duration::from_secs(secs.into())),
+                        .and_then(|secs| fsutil::zip_extended_time(secs, f.last_modified())),
                     ExtraField::Ntfs(ntfs) => fsutil::from_filetime(ntfs.mtime()),
                     _ => None,
                 })
