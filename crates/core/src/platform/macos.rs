@@ -635,6 +635,28 @@ pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     })
 }
 
+/// Writes out everything the volume of `dir` still has in memory and waits
+/// for it, for a caller about to ask [`held_elsewhere`] about many files: on
+/// APFS a file not on disk yet looks shared, and each of those would be
+/// flushed on its own. Returns whether there was a reason to; the other file
+/// systems answer without. The drive's own cache is left as it is.
+pub fn flush_to_ask(dir: &Path) -> io::Result<bool> {
+    // From unistd.h; the libc crate has neither.
+    const SYNC_VOLUME_WAIT: libc::c_int = 2;
+    unsafe extern "C" {
+        fn fsync_volume_np(fd: libc::c_int, flags: libc::c_int) -> libc::c_int;
+    }
+    let dir = File::open(dir)?;
+    if file_system_of(&dir)?.0 != "apfs" {
+        return Ok(false);
+    }
+    // SAFETY: a plain call on an open descriptor.
+    match unsafe { fsync_volume_np(dir.as_raw_fd(), SYNC_VOLUME_WAIT) } {
+        0 => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 /// The bytes allocated for the data of `file` that are not private to it, and
 /// whether the file was ever cloned, or `None` if the file system does not
 /// say how many.
@@ -998,6 +1020,28 @@ mod tests {
             x as u8
         };
         (0..len).map(step).collect()
+    }
+
+    /// After one flush of the volume no file written just before looks
+    /// shared, so [`super::held_elsewhere`] flushes none of them on its own.
+    #[test]
+    fn one_flush_is_enough_to_ask_about_many_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = (0..200)
+            .map(|i| {
+                let path = dir.path().join(i.to_string());
+                std::fs::write(&path, [i as u8; 3000]).unwrap();
+                std::fs::File::open(path).unwrap()
+            })
+            .collect();
+        if !super::flush_to_ask(dir.path()).unwrap() {
+            assert_ne!(super::file_system(dir.path()).unwrap().0, "apfs");
+            return;
+        }
+        for file in &files {
+            let (shared, cloned) = super::shared_bytes(file).unwrap().unwrap();
+            assert_eq!((shared, cloned), (0, false));
+        }
     }
 
     /// The reason [`super::held_elsewhere`] exists: neither the answer of a

@@ -944,6 +944,13 @@ fn planned(
             .map(|e| worst(e, method, encrypted))
     };
     let next = room(false).max().unwrap_or(0);
+    // Asking what is shared flushes a file written just before, and a hard
+    // disk seeks for each of those. One flush of the whole file system
+    // leaves them nothing to do. If it fails, each file is still flushed on
+    // its own, and a run stops at a file it cannot read back.
+    if files > 0 && platform::flush_to_ask(&source).unwrap_or(false) {
+        fsutil::log_step("flush-to-ask", &source);
+    }
     let shared = todo
         .iter()
         .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
