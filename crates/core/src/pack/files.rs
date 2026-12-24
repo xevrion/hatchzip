@@ -621,7 +621,7 @@ pub(super) mod tests {
                         if e.name == name {
                             seen += 1;
                             if seen == asked {
-                                let f = File::options().append(true).open(&e.path).unwrap();
+                                let f = File::options().write(true).open(&e.path).unwrap();
                                 f.set_len(e.size() + 1).unwrap();
                             }
                         }
