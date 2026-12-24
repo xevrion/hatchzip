@@ -1148,3 +1148,6 @@ msgstr "已解压 {}%"
 
 msgid "{} of archive space freed"
 msgstr "已释放 {} 压缩包空间"
+
+msgid "Reduce motion"
+msgstr "减少动态效果"

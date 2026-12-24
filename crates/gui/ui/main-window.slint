@@ -587,7 +587,7 @@ export component MainWindow inherits Window {
             border-color: root.drop-hover ? Theme.accent : transparent;
             background: root.drop-hover ? Theme.drop-tint : transparent;
             animate background, border-color {
-                duration: 120ms;
+                duration: Theme.reduce-motion ? 0ms : 120ms;
                 easing: ease-out;
             }
         }
@@ -1351,7 +1351,7 @@ export component MainWindow inherits Window {
         drop-shadow-color: Theme.shadow;
         opacity: self.shown ? 1 : 0;
         animate opacity {
-            duration: 150ms;
+            duration: Theme.reduce-motion ? 0ms : 150ms;
             easing: ease-out;
         }
         init => {

@@ -1175,3 +1175,6 @@ msgstr "{} % extraído"
 
 msgid "{} of archive space freed"
 msgstr "Se han liberado {} de espacio del archivo"
+
+msgid "Reduce motion"
+msgstr "Reducir movimiento"

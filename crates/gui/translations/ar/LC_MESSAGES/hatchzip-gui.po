@@ -1283,3 +1283,6 @@ msgstr "تم استخراج {}٪"
 
 msgid "{} of archive space freed"
 msgstr "تم تحرير {} من مساحة الأرشيف"
+
+msgid "Reduce motion"
+msgstr "تقليل الحركة"

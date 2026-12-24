@@ -1143,3 +1143,6 @@ msgstr "{}% diekstrak"
 
 msgid "{} of archive space freed"
 msgstr "{} ruang arsip dibebaskan"
+
+msgid "Reduce motion"
+msgstr "Kurangi gerakan"

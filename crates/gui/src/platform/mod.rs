@@ -4,6 +4,21 @@
 
 use std::path::PathBuf;
 
+/// Each window has a separate Slint theme. Apply the same system reading
+/// to each, even if the window was built before the portal replied.
+pub(crate) fn init_motion<W: slint::ComponentHandle + 'static>(window: &W)
+where
+    for<'a> crate::Theme<'a>: slint::Global<'a, W>,
+{
+    let weak = window.as_weak();
+    system_motion(move |reduced| {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<crate::Theme>()
+                .set_system_reduce_motion(reduced);
+        }
+    });
+}
+
 /// The page that lists every file of the newest release. The app opens it
 /// when it cannot tell which file the running install needs.
 pub const RELEASES: &str = "https://github.com/xevrion/hatchzip/releases/latest";

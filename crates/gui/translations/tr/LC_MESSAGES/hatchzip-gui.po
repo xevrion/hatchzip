@@ -1175,3 +1175,6 @@ msgstr "%{} çıkarıldı"
 
 msgid "{} of archive space freed"
 msgstr "{} arşiv alanı boşaltıldı"
+
+msgid "Reduce motion"
+msgstr "Hareketi azalt"

@@ -1143,3 +1143,6 @@ msgstr "{}% 압축 해제됨"
 
 msgid "{} of archive space freed"
 msgstr "압축 파일 공간 {} 확보"
+
+msgid "Reduce motion"
+msgstr "동작 줄이기"

@@ -4,6 +4,11 @@ import { Palette } from "std-widgets.slint";
 // `Palette`, so the app follows the system's light or dark setting, or the
 // one chosen in Settings.
 export global Theme {
+    // Avoid motion until the system preference arrives. A late response
+    // must never override a change made in Settings.
+    in property <bool> system-reduce-motion: true;
+    in property <bool> user-reduce-motion;
+    out property <bool> reduce-motion: system-reduce-motion || user-reduce-motion;
     // Choosing "System" again in Settings sets the scheme to `unknown`, which
     // the palette resolves against the system without saying which it got,
     // so its background tells.

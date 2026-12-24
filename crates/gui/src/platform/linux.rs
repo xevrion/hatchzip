@@ -4,6 +4,42 @@ use std::path::{Path, PathBuf};
 mod drag_wayland;
 mod drag_x11;
 
+pub(super) fn system_motion(apply: impl FnOnce(bool) + Send + 'static) {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&value) = REDUCED.get() {
+        apply(value);
+        return;
+    }
+    std::thread::spawn(move || {
+        // Never wait for another window's in-flight query on the UI thread.
+        let value = *REDUCED.get_or_init(|| {
+            async_io::block_on(futures_lite::future::or(portal_motion(), async {
+                // Bound connection setup as well as the method call.
+                async_io::Timer::after(std::time::Duration::from_millis(500)).await;
+                None
+            }))
+            .unwrap_or(false)
+        });
+        let _ = slint::invoke_from_event_loop(move || apply(value));
+    });
+}
+
+async fn portal_motion() -> Option<bool> {
+    let bus = zbus::Connection::session().await.ok()?;
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "ReadOne",
+            &("org.freedesktop.appearance", "reduced-motion"),
+        )
+        .await
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    Some(u32::try_from(value).ok()? == 1)
+}
+
 /// The preview directory belongs to this user and the file is read-only.
 pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
