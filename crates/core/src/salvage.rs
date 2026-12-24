@@ -69,7 +69,7 @@ impl Loss {
             Loss::Encrypted => "it is encrypted, and salvage does not decrypt".into(),
             Loss::Method(m) => {
                 format!(
-                    "compression method {m} is not one salvage decodes (stored, Deflate and Bzip2)"
+                    "compression method {m} is not one salvage decodes (stored, Deflate, Bzip2 and Zstandard)"
                 )
             }
             Loss::Name(why) => (*why).into(),
@@ -363,6 +363,7 @@ fn salvage_one(
         0 => None,
         8 => Some(Decoder::Deflate(flate2::Decompress::new(false))),
         12 => Some(Decoder::Bzip2(bzip2::Decompress::new(false))),
+        93 => Some(Decoder::zstd()?),
         other => {
             lose(done, Loss::Method(other));
             return Ok(match sized {
@@ -1139,21 +1140,47 @@ fn plausible_after(src: &mut Source, at: u64) -> Result<bool> {
 enum Decoder {
     Deflate(flate2::Decompress),
     Bzip2(bzip2::Decompress),
+    Zstd {
+        decoder: zstd::stream::raw::Decoder<'static>,
+        consumed: u64,
+        produced: u64,
+        frame_start: bool,
+    },
 }
 
 enum Step {
     More,
+    FrameEnd,
     End,
     Invalid,
 }
 
 impl Decoder {
+    fn zstd() -> Result<Self> {
+        use zstd::stream::raw::{self, DParameter};
+
+        // Match the normal ZIP reader's libzstd streaming limit of 128 MiB.
+        let mut decoder = raw::Decoder::new().context("creating the Zstandard decoder")?;
+        decoder
+            .set_parameter(DParameter::WindowLogMax(27))
+            .context("limiting the Zstandard window")?;
+        Ok(Self::Zstd {
+            decoder,
+            consumed: 0,
+            produced: 0,
+            frame_start: true,
+        })
+    }
+
     // Only bytes the decoder consumed count. The input buffer can already
     // hold the descriptor and the next local header when the stream ends.
     fn totals(&self) -> (u64, u64) {
         match self {
             Self::Deflate(d) => (d.total_in(), d.total_out()),
             Self::Bzip2(d) => (d.total_in(), d.total_out()),
+            Self::Zstd {
+                consumed, produced, ..
+            } => (*consumed, *produced),
         }
     }
 
@@ -1170,8 +1197,58 @@ impl Decoder {
                 Ok(_) => Step::More,
                 Err(_) => Step::Invalid,
             },
+            Self::Zstd {
+                decoder,
+                consumed,
+                produced,
+                frame_start,
+            } => {
+                use zstd::stream::raw::Operation;
+
+                // Feed the magic separately. A complete frame in one call can
+                // take libzstd's single-pass path around its window check.
+                let input = if *frame_start {
+                    &input[..input.len().min(4)]
+                } else {
+                    input
+                };
+                let status = match decoder.run_on_buffers(input, output) {
+                    Ok(s) => s,
+                    Err(e) if e.kind() == io::ErrorKind::OutOfMemory => {
+                        return Err(e).context("decoding a Zstandard entry");
+                    }
+                    Err(_) => return Ok(Step::Invalid),
+                };
+                // libzstd consumes skippable frames too, without producing output.
+                *consumed += status.bytes_read as u64;
+                *produced += status.bytes_written as u64;
+                *frame_start = status.remaining == 0;
+                if *frame_start {
+                    Step::FrameEnd
+                } else {
+                    Step::More
+                }
+            }
         })
     }
+}
+
+/// With no size, only another frame signature extends the entry. If the
+/// magic straddles a chunk boundary, peek at it without advancing the decoder.
+fn zstd_frame_follows(src: &mut Source, at: u64, buffered: &[u8]) -> Result<bool> {
+    use zstd::zstd_safe::{MAGIC_SKIPPABLE_MASK, MAGIC_SKIPPABLE_START, MAGICNUMBER};
+
+    let magic = match u32_at(buffered, 0) {
+        Some(magic) => magic,
+        None => {
+            let mut bytes = [0; 4];
+            if src.read_at(at, &mut bytes)? < 4 {
+                return Ok(false);
+            }
+            u32::from_le_bytes(bytes)
+        }
+    };
+    Ok(magic == MAGICNUMBER || magic & MAGIC_SKIPPABLE_MASK == MAGIC_SKIPPABLE_START)
 }
 
 fn compressed(
@@ -1212,7 +1289,15 @@ fn compressed(
         used += took;
         crc.update(&output[..made]);
         put(sink, &output[..made])?;
-        if matches!(step, Step::End) {
+        let finished = match step {
+            Step::FrameEnd => match limit {
+                Some(len) => csize == len,
+                None => !zstd_frame_follows(src, start + csize, &input[used..have])?,
+            },
+            Step::End => true,
+            Step::More | Step::Invalid => false,
+        };
+        if finished {
             return Ok(Ok(Got {
                 crc: crc.finalize(),
                 csize,
@@ -1786,6 +1871,54 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let src = Source::open(&path).unwrap();
         (dir, src)
+    }
+
+    #[test]
+    fn zstd_magic_can_cross_the_input_chunk_boundary() {
+        let frame = zstd::encode_all(&b"last"[..], 1).unwrap();
+        for left in 0..4 {
+            // End a skippable frame with only part of the next magic buffered.
+            let mut bytes = 0x184D_2A50u32.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&((CHUNK - left - 8) as u32).to_le_bytes());
+            bytes.resize(CHUNK - left, 0);
+            bytes.extend_from_slice(&frame);
+            let end = bytes.len() as u64;
+            bytes.extend_from_slice(&DESCRIPTOR);
+            let (_dir, mut src) = source(&bytes);
+            let result = compressed(&mut src, 0, None, None, Decoder::zstd().unwrap()).unwrap();
+            let Ok(got) = result else {
+                panic!("split magic with {left} bytes buffered")
+            };
+            assert_eq!(
+                (got.csize, got.usize, got.crc),
+                (end, 4, crc32fast::hash(b"last"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_magic_at_eof_never_extends_a_zstd_entry() {
+        let magic = 0x184D_2A5Fu32.to_le_bytes();
+        for len in 0..4 {
+            let (_dir, mut src) = source(&magic[..len]);
+            assert!(!zstd_frame_follows(&mut src, 0, &magic[..len]).unwrap());
+        }
+    }
+
+    #[test]
+    fn zstd_window_limit_applies_even_to_a_complete_small_frame() {
+        // One raw byte with a known content size and a 256 MiB window (log 28).
+        let mut bytes = 0xFD2F_B528u32.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[0x80, 0x90, 1, 0, 0, 0, 9, 0, 0, b'x']);
+        let (_dir, mut src) = source(&bytes);
+        let result = compressed(&mut src, 0, None, None, Decoder::zstd().unwrap()).unwrap();
+        assert!(matches!(
+            result,
+            Err(Fail {
+                why: Loss::Decode,
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -27,6 +27,7 @@ const LIST: &str = "hatchzip-damaged-entries.txt";
 const STORED: CompressionMethod = CompressionMethod::Stored;
 const DEFLATED: CompressionMethod = CompressionMethod::Deflated;
 const BZIP2: CompressionMethod = CompressionMethod::Bzip2;
+const ZSTD: CompressionMethod = CompressionMethod::Zstd;
 
 fn text(out: &Output) -> String {
     format!(
@@ -312,6 +313,182 @@ fn a_zero_length_bzip2_payload_is_missing_its_stream() {
     assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
     assert_eq!(without_list(files_in(&out)), expected(&entries, &["next"]));
     assert!(text(&o).contains("does not decode"), "{}", text(&o));
+}
+
+#[test]
+fn zstandard_is_recovered_alongside_other_methods() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        entry("stored", b"stored".to_vec(), STORED),
+        entry("empty", Vec::new(), ZSTD),
+        entry("deflate", b"deflate".to_vec(), DEFLATED),
+        entry("small", b"small".to_vec(), ZSTD),
+        entry("large", noise(2_200_000, 93), ZSTD),
+        entry("last", b"last".to_vec(), BZIP2),
+    ];
+    let full = zip_bytes(&entries, false);
+    let (o, out) = run(tmp.path(), "mixed.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for e in entries {
+        assert_eq!(fs::read(out.join(e.name)).unwrap(), e.data, "{}", e.name);
+    }
+}
+
+#[test]
+fn zstandard_frames_end_at_the_descriptor_or_declared_size() {
+    let tmp = TempDir::new().unwrap();
+    let first = zstd::encode_all(&b"one"[..], 1).unwrap();
+    let second = zstd::encode_all(&b"two"[..], 1).unwrap();
+    let low = skippable(0x184D_2A50, b"metadata");
+    let high = skippable(0x184D_2A5F, b"");
+    let cases = [
+        ("single", first.clone(), &b"one"[..]),
+        (
+            "multi",
+            [first.as_slice(), &second].concat(),
+            &b"onetwo"[..],
+        ),
+        (
+            "skips",
+            [&low, &first, &high, &second, &low]
+                .map(Vec::as_slice)
+                .concat(),
+            &b"onetwo"[..],
+        ),
+        ("only-skip", low, &b""[..]),
+    ];
+    for (name, frames, data) in cases {
+        for (stream, zip64, signed) in [
+            (false, false, false),
+            (true, false, true),
+            (true, false, false),
+            (true, true, true),
+            (true, true, false),
+        ] {
+            let mut bytes = zstd_entry(&frames, data, stream, zip64);
+            if stream && !signed {
+                let at = bytes.len() - if zip64 { 24 } else { 16 };
+                assert_eq!(&bytes[at..at + 4], b"PK\x07\x08");
+                bytes.drain(at..at + 4);
+            }
+            append_next(&mut bytes);
+            let file = format!("{name}-{stream}-{zip64}-{signed}.zip");
+            let (o, out) = run(tmp.path(), &file, &bytes);
+            // Only the index is missing.
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert!(!text(&o).contains("could not be salvaged"), "{}", text(&o));
+            assert_eq!(fs::read(out.join("first")).unwrap(), data);
+            assert_eq!(fs::read(out.join("next")).unwrap(), b"intact");
+        }
+    }
+}
+
+fn skippable(magic: u32, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = magic.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// Keep the ZIP writer's local header and optional descriptor, replacing
+/// the single frame with the exact sequence under test.
+fn zstd_entry(frames: &[u8], data: &[u8], stream: bool, zip64: bool) -> Vec<u8> {
+    let entry = Entry {
+        zip64,
+        ..entry("first", data.to_vec(), ZSTD)
+    };
+    let full = zip_bytes(&[entry], stream);
+    let (_, cd) = layout(&full);
+    let mut bytes = full[..data_start(&full, "first") as usize].to_vec();
+    bytes.extend_from_slice(frames);
+    if stream {
+        assert_ne!(bytes[6] & 8, 0);
+        if !zip64 {
+            assert_eq!(&bytes[18..26], &[0; 8]);
+        }
+        let len = if zip64 { 24 } else { 16 };
+        let mut descriptor = full[cd as usize - len..cd as usize].to_vec();
+        assert_eq!(&descriptor[..4], b"PK\x07\x08");
+        descriptor[8..12].copy_from_slice(&(frames.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&descriptor);
+    } else {
+        bytes[18..22].copy_from_slice(&(frames.len() as u32).to_le_bytes());
+    }
+    bytes
+}
+
+fn append_next(bytes: &mut Vec<u8>) {
+    let next = zip_bytes(&[entry("next", b"intact".to_vec(), STORED)], false);
+    let (_, cd) = layout(&next);
+    bytes.extend_from_slice(&next[..cd as usize]);
+}
+
+#[test]
+fn damaged_zstandard_entries_do_not_hide_the_next_file() {
+    let tmp = TempDir::new().unwrap();
+    let frame = zstd::encode_all(&b"data"[..], 1).unwrap();
+    let mut bad_crc = zstd_entry(&frame, b"data", true, false);
+    let crc = bad_crc.len() - 12;
+    bad_crc[crc] ^= 1;
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    let mut short_skip = skippable(0x184D_2A50, b"short");
+    short_skip[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut large_window = frame.clone();
+    // A second frame requesting a 1 GiB window.
+    large_window.extend_from_slice(&[0x28, 0xB5, 0x2F, 0xFD, 0, 0xA0, 1, 0, 0]);
+    for (name, mut bytes) in [
+        ("crc", bad_crc),
+        ("window", zstd_entry(&large_window, b"data", false, false)),
+        ("junk", zstd_entry(&trailing, b"data", false, false)),
+        ("missing", zstd_entry(&[], b"", false, false)),
+        ("short-skip", zstd_entry(&short_skip, b"", false, false)),
+        ("corrupt", zstd_entry(b"not a frame", b"data", true, false)),
+        (
+            "short",
+            zstd_entry(&frame[..frame.len() - 1], b"data", false, false),
+        ),
+    ] {
+        append_next(&mut bytes);
+        let (o, out) = run(tmp.path(), &format!("{name}.zip"), &bytes);
+        assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+        assert_eq!(
+            without_list(files_in(&out)),
+            BTreeMap::from([("next".into(), digest(b"intact"))])
+        );
+        let reason = if name == "crc" {
+            "does not match its CRC-32"
+        } else {
+            "does not decode"
+        };
+        assert!(text(&o).contains(reason), "{name}\n{}", text(&o));
+    }
+}
+
+#[test]
+fn truncated_zstandard_and_skippable_frames_leave_no_partial_file() {
+    let tmp = TempDir::new().unwrap();
+    let frame = zstd::encode_all(&b"data"[..], 1).unwrap();
+    let mut frames = frame.clone();
+    frames.extend_from_slice(&0x184D_2A5Fu32.to_le_bytes());
+    frames.extend_from_slice(&u32::MAX.to_le_bytes());
+    frames.extend_from_slice(b"payload");
+    for stream in [false, true] {
+        let full = zstd_entry(&frames, b"data", stream, false);
+        let start = full.len() - frames.len() - if stream { 16 } else { 0 };
+        // Every cut precedes the declared end, even with sizes in the header.
+        for len in [frame.len() - 1, frame.len() + 6, frames.len() - 1] {
+            let name = format!("cut-{stream}-{len}.zip");
+            let (o, out) = run(tmp.path(), &name, &full[..start + len]);
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert!(without_list(files_in(&out)).is_empty());
+            assert!(
+                text(&o).contains("the archive ends inside it"),
+                "{}",
+                text(&o)
+            );
+        }
+    }
 }
 
 #[test]
@@ -621,8 +798,14 @@ fn encrypted_bzip2_and_zstandard_are_still_skipped() {
     w.start_file("secret", plain.with_deprecated_encryption(b"pw").unwrap())
         .unwrap();
     w.write_all(b"secret").unwrap();
-    w.start_file("zstd", plain.compression_method(CompressionMethod::Zstd))
-        .unwrap();
+    w.start_file(
+        "zstd",
+        plain
+            .compression_method(ZSTD)
+            .with_deprecated_encryption(b"pw")
+            .unwrap(),
+    )
+    .unwrap();
     w.write_all(b"zstd").unwrap();
     w.start_file("next", plain).unwrap();
     w.write_all(b"intact").unwrap();
@@ -635,8 +818,12 @@ fn encrypted_bzip2_and_zstandard_are_still_skipped() {
         without_list(files_in(&out)),
         BTreeMap::from([("next".into(), digest(b"intact"))])
     );
-    assert!(text(&o).contains("it is encrypted"), "{}", text(&o));
-    assert!(text(&o).contains("compression method 93"), "{}", text(&o));
+    assert_eq!(
+        text(&o).matches("it is encrypted").count(),
+        2,
+        "{}",
+        text(&o)
+    );
 }
 
 #[test]
