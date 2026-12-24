@@ -93,7 +93,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         spans.push(start..data_start + size);
         let raw = trimmed(&header.name);
         let name = match raw {
-            b"/" | b"/SYM64/" | b"__.SYMDEF" | b"__.SYMDEF SORTED" => None,
+            b"/" | b"/SYM64/" => None,
+            _ if is_bsd_symbol_table(raw) => None,
             b"//" => {
                 if size > MOST_LONG_NAMES {
                     bail!(damaged("its long-name table is larger than any archive's"));
@@ -118,7 +119,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                 }
                 data_start += n;
                 size -= n;
-                Some(name)
+                // macOS tools write the table's name this way too.
+                (!is_bsd_symbol_table(&name)).then_some(name)
             }
             _ if raw.len() > 1 && raw[0] == b'/' => {
                 let at = number(&raw[1..], 10)
@@ -224,6 +226,15 @@ fn only_padding(mut r: impl Read) -> std::io::Result<bool> {
             _ => {}
         }
     }
+}
+
+/// Whether a member of this name is the symbol table of a BSD or macOS
+/// static library.
+fn is_bsd_symbol_table(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"__.SYMDEF" | b"__.SYMDEF SORTED" | b"__.SYMDEF_64" | b"__.SYMDEF_64 SORTED"
+    )
 }
 
 fn trimmed(field: &[u8]) -> &[u8] {
@@ -353,6 +364,29 @@ mod tests {
         let sizes: Vec<_> = o.units.iter().map(|u| u.items[0].size).collect();
         assert_eq!(sizes, [4, 3, 8, 4]);
         assert_eq!(o.tail_start, b.len() as u64);
+        Ok(())
+    }
+
+    /// macOS `ar`, `ranlib` and `libtool` put the symbol table's name in
+    /// front of its data, padded with zeros.
+    #[test]
+    fn a_symbol_table_with_a_bsd_long_name_is_skipped() -> Result<()> {
+        for table in [
+            "__.SYMDEF",
+            "__.SYMDEF SORTED",
+            "__.SYMDEF_64",
+            "__.SYMDEF_64 SORTED",
+        ] {
+            let mut named = table.as_bytes().to_vec();
+            named.resize(20, 0);
+            named.extend(b"symbols");
+            let mut b = MAGIC.to_vec();
+            member(&mut b, "#1/20", &named);
+            member(&mut b, "x.o", b"object");
+            let (_dir, o) = opened(&b)?;
+            let names: Vec<_> = o.units.iter().map(|u| u.items[0].path.clone()).collect();
+            assert_eq!(names, [std::path::PathBuf::from("x.o")], "{table}");
+        }
         Ok(())
     }
 
