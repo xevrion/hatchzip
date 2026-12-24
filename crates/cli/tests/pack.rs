@@ -1,5 +1,5 @@
-//! `hatchzip pack`: a folder into an archive that extracts back in place to the
-//! same tree, byte for byte, and refusals that write nothing.
+//! `hatchzip pack`: a folder or file that extracts back in place byte for byte,
+//! and refusals that write nothing.
 
 mod common;
 
@@ -108,6 +108,113 @@ fn stored_round_trip_is_byte_identical() {
 #[test]
 fn level_nine_round_trip_is_byte_identical() {
     round_trip(&["--level", "9"], &[]);
+}
+
+#[test]
+fn zst_frames_are_sized_checked_and_independently_decodable() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("dump.sql");
+    let archive = tmp.path().join("dump.sql.zst");
+    let mut data = b"dump-row".repeat(4 << 20);
+    data.extend_from_slice(b"short final frame");
+    fs::write(&src, &data).unwrap();
+    assert_ok(&pack(&[s(&src), "--format", "zst"], &[]));
+    assert!(fs::read(&src).unwrap() == data, "the source changed");
+
+    let bytes = fs::read(&archive).unwrap();
+    let mut rest = bytes.as_slice();
+    let mut expected = data.as_slice();
+    let mut frames = 0;
+    while !rest.is_empty() {
+        let n = zstd::zstd_safe::find_frame_compressed_size(rest).unwrap();
+        let (frame, next) = rest.split_at(n);
+        assert_ne!(frame[4] & 4, 0, "missing content checksum");
+        let plain = zstd::stream::decode_all(frame).unwrap();
+        assert_eq!(
+            zstd::zstd_safe::get_frame_content_size(frame).unwrap(),
+            Some(plain.len() as u64)
+        );
+        expected = expected.strip_prefix(plain.as_slice()).unwrap();
+        rest = next;
+        frames += 1;
+    }
+    assert!(frames > 1 && expected.is_empty());
+    match std::process::Command::new("zstd")
+        .arg("-t")
+        .arg(&archive)
+        .output()
+    {
+        Ok(out) => assert_ok(&out),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => eprintln!("SKIPPED zstd -t"),
+        Err(e) => panic!("running zstd -t: {e}"),
+    }
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&archive, &back, &[]));
+    assert!(fs::read(back.join("dump.sql")).unwrap() == data);
+    common::assert_consumed(&archive);
+}
+
+#[test]
+fn zst_checks_without_writing_and_round_trips_an_empty_file() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("empty");
+    fs::write(&src, []).unwrap();
+    let archive = tmp.path().join("other.zst");
+    let args = [s(&src), "--format", "zst", "-o", s(&archive)];
+    let before = listing(tmp.path());
+    let mut check = args.to_vec();
+    check.push("--check");
+    assert_ok(&pack(&check, &[]));
+    assert_eq!(listing(tmp.path()), before);
+    assert_ok(&pack(&args, &[]));
+    assert_refused(tmp.path(), &args, &[], "already exists");
+    let back = tmp.path().join("back");
+    assert_ok(&extract(&archive, &back, &[]));
+    assert_eq!(fs::read(back.join("other")).unwrap(), b"");
+    assert_eq!(fs::read(src).unwrap(), b"");
+}
+
+#[test]
+fn zst_refuses_unsupported_inputs_without_touching_the_source() {
+    let tmp = TempDir::new().unwrap();
+    let folder = sample(tmp.path());
+    let src = folder.join("index.html");
+    let other = folder.join("empty.txt");
+    let archive = tmp.path().join("two.zst");
+    let wrong = tmp.path().join("wrong.zip");
+    let before = listing(tmp.path());
+    for args in [
+        &[s(&src)][..],
+        &["--remove-sources", "--yes", s(&src)],
+        &["--keep-source", s(&src), "-o", s(&wrong)],
+        &["--keep-source", s(&folder)],
+        &["--keep-source", s(&src), s(&other), "-o", s(&archive)],
+        &["--keep-source", s(&src), "--store"],
+        &["--keep-source", s(&src), "--level", "9"],
+        &["--keep-source", s(&src), "--encrypt", "--password", "test"],
+    ] {
+        let mut cmd = vec!["pack", "--format", "zst"];
+        cmd.extend_from_slice(args);
+        let out = hatchzip(&cmd, &[]);
+        assert!(!out.status.success(), "should be refused: {cmd:?}");
+        assert_eq!(listing(tmp.path()), before, "a refusal wrote something");
+    }
+}
+
+#[test]
+fn zst_refuses_a_link_to_a_regular_file() {
+    let tmp = TempDir::new().unwrap();
+    let src = tmp.path().join("source");
+    let link = tmp.path().join("link");
+    fs::write(&src, b"original").unwrap();
+    if common::dangling_link(&src, &link) {
+        assert_refused(
+            tmp.path(),
+            &[s(&link), "--format", "zst"],
+            &[],
+            "regular file",
+        );
+    }
 }
 
 #[test]

@@ -638,6 +638,12 @@ hatchzip extract old.zip --name-encoding gbk
 
 The desktop app detects the encoding the same way. For a ZIP with such names, the contents view shows **File name encoding** under the archive's name, set to the encoding the names were read in, such as "Japanese (Shift JIS / CP932)". Choosing another one reads the names again, so the list shows them as they will be extracted, and the extraction, **Extract selected…** and dragging rows out use that choice. After a run that leaves the archive without progress files, such as one that keeps it, Back shows it again in the encoding picked for it, and then also keeps a destination folder chosen with Browse. A partially extracted archive keeps the encoding its extraction began with, and the list cannot be changed. Archives whose names are marked as UTF-8 show no list.
 
+### Compress one file with Zstandard
+
+On the command line, run `hatchzip pack dump.sql --keep-source --format zst` to write `dump.sql.zst`. Add `--check` to see the space required without writing. The original file stays in place, so the whole output must fit.
+
+HatchZip writes independent frames with content sizes and checksums, then decodes the stream and compares it with the source before giving it its final name. A raw Zstandard stream stores the file's bytes without its name or metadata. For example, with `-o copy.zst`, the extracted file is named `copy`.
+
 ### Pack a folder into a ZIP or 7z archive
 
 `pack` writes a ZIP by default. Every run names one of two modes. `--keep-source` keeps the folder unchanged, so free space is required for the whole archive. `--remove-sources` removes each file once it is safely in the archive, for a folder there is no room to copy; see [Pack a folder there is no room to copy](#pack-a-folder-there-is-no-room-to-copy). Neither is a backup: an archive on the same disk as its files is one copy of them, and after `--remove-sources` it is the only copy.

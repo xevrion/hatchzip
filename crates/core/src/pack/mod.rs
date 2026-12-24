@@ -1,4 +1,4 @@
-//! Packing a folder into a new ZIP or 7z archive, the other half of the round trip.
+//! Packing a folder into ZIP or 7z, or a single file into a Zstandard stream.
 //!
 //! [`plan`] and [`pack`] never remove or change anything in the source
 //! folder: they write a new archive next to it, and only under a temporary
@@ -23,6 +23,7 @@ mod journal;
 pub mod remove;
 mod sevenz;
 mod writer;
+mod zst;
 
 use std::fs;
 use std::io;
@@ -46,6 +47,8 @@ use crate::{fsutil, platform};
 pub enum Format {
     Zip(Method),
     SevenZ,
+    /// One regular file, always kept.
+    Zstd,
 }
 
 impl From<Method> for Format {
@@ -59,6 +62,7 @@ impl Format {
         match self {
             Self::Zip(_) => "zip",
             Self::SevenZ => "7z",
+            Self::Zstd => "zst",
         }
     }
 
@@ -66,6 +70,7 @@ impl Format {
         match self {
             Self::Zip(_) => b"PK\x03\x04",
             Self::SevenZ => sevenz::SIGNATURE,
+            Self::Zstd => b"\x28\xb5\x2f\xfd",
         }
     }
 }
@@ -147,7 +152,7 @@ pub struct Outside {
 
 /// What [`pack`] will write, worked out before anything is.
 pub struct Plan {
-    /// The folder, canonical.
+    /// The folder or single file, canonical.
     pub source: PathBuf,
     /// The only items of it that are packed, when it was given several.
     pub items: Option<Vec<String>>,
@@ -218,17 +223,33 @@ fn planned(
     if format == Format::SevenZ && encrypted && !cfg!(feature = "sevenz-aes256") {
         bail!("7z packing encryption is not available in this build. Nothing was written");
     }
-    let source = fs::canonicalize(source)
-        .with_context(|| format!("cannot open the folder {}", platform::shown_path(source)))?;
-    let meta = fs::metadata(&source)
+    let source = if format == Format::Zstd {
+        if encrypted || items.is_some() {
+            bail!("Zstandard takes one file without encryption. Nothing was written");
+        }
+        // Resolve the parent only. The last component must not be a link.
+        let path = std::path::absolute(source)
+            .with_context(|| format!("resolving {}", platform::shown_path(source)))?;
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            bail!("Zstandard takes one regular file. Nothing was written");
+        };
+        fs::canonicalize(parent)
+            .with_context(|| format!("cannot open the folder {}", platform::shown_path(parent)))?
+            .join(name)
+    } else {
+        fs::canonicalize(source)
+            .with_context(|| format!("cannot open the folder {}", platform::shown_path(source)))?
+    };
+    let meta = fs::symlink_metadata(&source)
         .with_context(|| format!("reading {}", platform::shown_path(&source)))?;
-    if !meta.is_dir() {
+    if format != Format::Zstd && !meta.is_dir() {
         bail!(
             "{} is not a folder. pack takes a folder and packs everything inside it",
             platform::shown_path(&source)
         );
     }
     let items = match items {
+        None if format == Format::Zstd => None,
         Some(items) => Some(check_items(&source, items)?),
         None => {
             check_source(&source, &meta)?;
@@ -265,12 +286,14 @@ fn planned(
                 walk.item(&source.join(item), &mut vec![item.clone()])?;
             }
         }
+        None if format == Format::Zstd => walk.entries.push(zst::entry(&source, &meta)?),
         None => walk.dir(&source, &mut Vec::new())?,
     }
     walk.refuse("so nothing was written")?;
 
     let (mut files, mut folders, mut links, mut bytes) = (0, 0, 0, 0);
     let mut needed = match format {
+        Format::Zstd => 0,
         Format::Zip(_) => writer::END_RECORDS,
         Format::SevenZ => {
             sevenz::HEADER
@@ -304,6 +327,7 @@ fn planned(
             }
         };
         match format {
+            Format::Zstd => needed = zst::bound(size),
             Format::SevenZ => needed += sevenz::bound(&e.name, size, encrypted),
             Format::Zip(method) => {
                 let name = e.name.len() as u64 + 1;
@@ -568,7 +592,11 @@ fn archive_place(
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(extension));
     if !(matches || extension == "zip" && removing_into(&archive)) {
-        let what = if extension == "zip" { "a ZIP" } else { "a 7z" };
+        let what = match extension {
+            "zip" => "a ZIP",
+            "zst" => "a Zstandard",
+            _ => "a 7z",
+        };
         bail!(
             "pack writes {what} archive; name it {}.{extension}. Nothing was written",
             as_named.file_stem().unwrap_or(&name).to_string_lossy()
@@ -1093,7 +1121,7 @@ pub fn pack(
         Ok(written) => written,
         Err(e) => {
             let _ = fs::remove_file(&plan.temp);
-            return Err(explain(e));
+            return Err(explain(e, plan.format));
         }
     };
     // The name was free when the plan was made; something may have taken
@@ -1261,6 +1289,7 @@ fn write(
 ) -> Result<(fs::File, Report)> {
     let mut left = Vec::new();
     let file = match plan.format {
+        Format::Zstd => zst::write(plan, file, stop, read)?,
         Format::Zip(method) => write_zip(plan, file, method, password, stop, read, &mut left)?,
         Format::SevenZ => {
             let file = sevenz::write(plan, file, password, stop, read)?;
@@ -1392,19 +1421,26 @@ fn verify_index(file: &fs::File, expected: &[(&str, ArchiveKind)]) -> Result<()>
 }
 
 /// Says what went wrong in terms of what to do next.
-fn explain(e: anyhow::Error) -> anyhow::Error {
+fn explain(e: anyhow::Error, format: Format) -> anyhow::Error {
     let io = e.chain().find_map(|c| c.downcast_ref::<io::Error>());
     if io.is_some_and(|io| io.get_ref().is_some_and(|i| i.is::<Stopped>())) || e.is::<Stopped>() {
         return Stopped.into();
     }
+    let source = if format == Format::Zstd {
+        "file"
+    } else {
+        "folder"
+    };
     if io.is_some_and(|io| io.kind() == io::ErrorKind::StorageFull) {
-        return NoSpace(e.context(
-            "the disk is full. The partial archive was removed and the folder is unchanged; free \
-             up space and run the command again",
-        ))
+        return NoSpace(e.context(format!(
+            "the disk is full. The partial archive was removed and the {source} is unchanged; free \
+             up space and run the command again"
+        )))
         .into();
     }
-    e.context("the partial archive was removed and the folder is unchanged")
+    e.context(format!(
+        "the partial archive was removed and the {source} is unchanged"
+    ))
 }
 
 #[cfg(test)]
@@ -1685,6 +1721,46 @@ mod tests {
     #[test]
     fn keep_source_writes_an_empty_zip_if_all_files_are_skipped() {
         change_during_read(overwrite, b"modified", false);
+    }
+
+    #[test]
+    fn zst_does_not_publish_a_stopped_or_changed_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("dump");
+        let archive = tmp.path().join("dump.zst");
+        fs::write(&source, b"original").unwrap();
+        let plan = plan(&source, &archive, Format::Zstd, false).unwrap();
+        let stop = AtomicBool::new(false);
+        let result = pack(&plan, Format::Zstd, None, &stop, &mut |_| {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(result.is_err_and(|e| e.is::<Stopped>()));
+        assert!(!archive.exists() && !plan.temp.exists());
+        assert_eq!(fs::read(&source).unwrap(), b"original");
+
+        let result = pack(
+            &plan,
+            Format::Zstd,
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {
+                fs::write(&source, b"changed while reading").unwrap();
+            },
+        );
+        assert!(result.is_err_and(|e| format!("{e:#}").contains("it changed while it was read")));
+        assert!(!archive.exists() && !plan.temp.exists());
+        assert_eq!(fs::read(&source).unwrap(), b"changed while reading");
+
+        let result = pack(
+            &plan,
+            Format::Zstd,
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        assert!(result.is_err_and(|e| format!("{e:#}").contains("it changed since planning")));
+        assert!(!archive.exists() && !plan.temp.exists());
+        assert_eq!(fs::read(&source).unwrap(), b"changed while reading");
     }
 
     #[test]

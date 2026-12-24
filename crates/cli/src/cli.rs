@@ -201,6 +201,8 @@ Examples:
 const PACK_EXAMPLES: &str = "\
 Examples:
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
+  hatchzip pack dump.sql --keep-source --format zst
+                                       Write dump.sql.zst and keep dump.sql
   hatchzip pack old-site --keep-source --format 7z
                                        Pack old-site.7z with one block per non-empty file
   hatchzip pack old-site --keep-source --format 7z --encrypt
@@ -673,6 +675,9 @@ pub enum Command {
             free space is required for the largest file, the archive's index and the journal. \
             Neither is a backup: one archive on the same disk as its files is one copy of \
             them, and with --remove-sources it is the only copy.\n\n\
+            With --format zst, give one regular file and --keep-source. The output is a \
+            .zst stream of independent checksummed frames. It holds the bytes of the file, \
+            without its name or metadata. Encryption is not supported.\n\n\
             With --format 7z, use --keep-source. Each non-empty file gets its own LZMA2 \
             block so extraction can free its space as it goes. Empty files and folders are \
             kept. Links, --store, --level and --remove-sources require ZIP. A password \
@@ -768,7 +773,7 @@ pub enum Command {
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
-        /// The folder to pack. With --restore or --finish, the archive of
+        /// The folder to pack, or a single file for zst. With --restore or --finish, the archive of
         /// the pack to stop
         #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
@@ -777,10 +782,10 @@ pub enum Command {
         /// several is packed as a link; FOLDER alone is followed. Requires -o
         #[arg(value_name = "ITEM", value_hint = ValueHint::AnyPath)]
         more: Vec<PathBuf>,
-        /// Archive format. 7z requires --keep-source and uses LZMA2
-        #[arg(long, default_value = "zip", value_parser = ["zip", "7z"])]
+        /// Archive format. 7z and zst require --keep-source. zst takes one regular file
+        #[arg(long, default_value = "zip", value_parser = ["zip", "7z", "zst"])]
         format: String,
-        /// The archive to create [default: the folder's name plus .zip or .7z, next to it]
+        /// The archive to create [default: the source name plus .zip, .7z or .zst, next to it]
         #[arg(short, long, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
@@ -792,7 +797,7 @@ pub enum Command {
         /// Show what would be packed and the space required, without writing anything
         #[arg(long)]
         check: bool,
-        /// Keep the folder's files: write a normal archive next to them
+        /// Keep the source and write a new archive next to it
         #[arg(long, conflicts_with = "remove_sources")]
         keep_source: bool,
         /// Remove each file from the folder once it is safely in the archive
