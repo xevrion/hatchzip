@@ -1942,6 +1942,11 @@ pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     })
 }
 
+/// Never needed: [`held_elsewhere`] answers by the file system alone.
+pub fn flush_to_ask(_dir: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Whether anything has the file at `path` open. This process counts too,
 /// so the caller must hold no handle to it. A program that closed the file
 /// and kept it mapped is not seen.

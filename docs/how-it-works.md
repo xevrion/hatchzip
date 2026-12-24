@@ -573,6 +573,8 @@ A snapshot is told from a copy by `EF_MAY_SHARE_BLOCKS`, which is set on both fi
 
 `pack --remove-sources` follows the same rule for the files it removes: it counts what a copy or a btrfs or XFS snapshot shares, and only names what a macOS snapshot alone holds. It does not wait for that space. When the next file does not fit, it stops with everything packed so far kept, and the same command goes on from there.
 
+Asking about a file that is not on the disk yet flushes that file first (`FIEMAP_FLAG_SYNC` on btrfs and XFS, an `fsync` on APFS). For a folder written just before, that is one flush per file, each a seek on a hard disk. So before it asks, the plan flushes the whole file system once: `syncfs` on btrfs and XFS, `fsync_volume_np` on APFS. Other file systems answer without a flush and get none.
+
 For a RAR set with explicitly selected volumes, the in-place plan only credits bytes freed on the output filesystem. This mode frees space once a whole batch commits.
 
 ## Rejected before starting

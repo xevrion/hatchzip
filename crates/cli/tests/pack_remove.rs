@@ -674,6 +674,31 @@ fn skipped(test: &str, why: &str, must_run: bool) {
     let _ = writeln!(std::io::stderr(), "SKIPPED {test}: {why}");
 }
 
+/// On APFS, btrfs and XFS, asking what a copy or a snapshot shares flushes a
+/// file that is not on disk yet. The plan flushes the whole file system
+/// first, once however many files there are, and nowhere else at all.
+#[test]
+fn the_plan_flushes_once_and_only_where_asking_needs_it() {
+    let t = tree();
+    let log = t.tmp.path().join("steps.log");
+    let run = pack(&t, &["--check"], &[("HATCHZIP_STEP_LOG", s(&log))]);
+    assert_ok(&run);
+    // Without a step to note there is no file.
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    let flushes = text.lines().filter(|l| l.starts_with("flush-to-ask "));
+    let flushes = flushes.count();
+    match std::env::consts::OS {
+        "macos" => assert_eq!(flushes, 1, "{text}"),
+        // `TMPDIR` can be on btrfs or XFS; set, this says that it is.
+        "linux" if std::env::var_os("HATCHZIP_EXPECT_REFLINK").is_some() => {
+            assert_eq!(flushes, 1, "{text}")
+        }
+        "linux" => assert!(flushes <= 1, "{text}"),
+        _ => assert_eq!(flushes, 0, "{text}"),
+    }
+    assert_eq!(manifest(&t.src), t.before);
+}
+
 /// The folder that was packed has no entry in the archive, so its own
 /// permissions and time are in the journal, and a restore gives them back:
 /// whether the pack only took files out of it or removed it altogether.
