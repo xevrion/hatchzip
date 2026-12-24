@@ -143,6 +143,7 @@ fn the_keyboard_reaches_everything() {
         &[
             "Language",
             "Appearance",
+            "Reduce motion",
             "After extracting",
             "Close the progress window when extraction completes",
             "Ask for support after a large extraction",

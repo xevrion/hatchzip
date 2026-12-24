@@ -1158,6 +1158,9 @@ msgstr "ZIP"
 msgid "7z"
 msgstr "7z"
 
+msgid "Reduce motion"
+msgstr "गति कम करें"
+
 msgid "Freed {0} of {1}"
 msgstr "{1} में से {0} खाली हुआ"
 

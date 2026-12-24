@@ -4,7 +4,7 @@
 //! main window's own controls.
 
 use slint::language::ColorScheme;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use hatchzip_core::saved::{Problem, SavedPasswords};
 
@@ -179,6 +179,9 @@ pub fn show_languages(w: &SettingsWindow, saved: Option<&str>) {
 pub fn show_choices(w: &SettingsWindow, s: &Settings) {
     w.set_appearance_index(appearance_index(s.appearance));
     w.set_after_index(after_index(s.after_extracting));
+    w.set_reduce_motion(s.reduce_motion);
+    w.global::<crate::Theme>()
+        .set_user_reduce_motion(s.reduce_motion);
     w.set_close_when_done(s.close_when_done);
     w.set_support_line(s.support_line);
     w.set_whats_new(s.whats_new);

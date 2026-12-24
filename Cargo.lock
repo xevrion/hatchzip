@@ -2113,10 +2113,12 @@ name = "hatchzip-gui"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "async-io",
  "block2 0.6.2",
  "clap",
  "crc32fast",
  "encoding_rs",
+ "futures-lite",
  "hatchzip-core",
  "hatchzip-shell",
  "i-slint-backend-testing",
@@ -2142,6 +2144,7 @@ dependencies = [
  "winresource",
  "x11-dl",
  "x11rb",
+ "zbus",
  "zip",
 ]
 

@@ -105,6 +105,8 @@ pub enum Existing {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "or_default")]
+    pub reduce_motion: bool,
     #[serde(deserialize_with = "keep_free_or_default")]
     pub keep_free: u64,
     #[serde(deserialize_with = "or_default")]
@@ -233,6 +235,7 @@ impl Default for Settings {
             keep_archive: false,
             close_when_done: true,
             support_line: true,
+            reduce_motion: false,
             safety_note_shown: false,
             language: None,
             appearance: Appearance::System,
@@ -455,6 +458,7 @@ mod tests {
             keep_archive: true,
             close_when_done: false,
             support_line: false,
+            reduce_motion: true,
             safety_note_shown: true,
             language: Some("zh_CN".into()),
             appearance: Appearance::Dark,

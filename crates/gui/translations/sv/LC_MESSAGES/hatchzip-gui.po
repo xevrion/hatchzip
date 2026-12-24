@@ -1175,3 +1175,6 @@ msgstr "{} % uppackat"
 
 msgid "{} of archive space freed"
 msgstr "{} arkivutrymme frigjort"
+
+msgid "Reduce motion"
+msgstr "Minska rörelse"

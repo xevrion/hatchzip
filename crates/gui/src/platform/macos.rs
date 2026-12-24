@@ -20,6 +20,15 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 
 use crate::drag::{Drag, Source};
 
+pub(super) fn system_motion(apply: impl FnOnce(bool)) {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    apply(
+        *REDUCED.get_or_init(|| {
+            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+        }),
+    );
+}
+
 /// The preview directory belongs to this user and the file is read-only.
 pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
