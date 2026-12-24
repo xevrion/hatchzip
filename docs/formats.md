@@ -87,8 +87,9 @@ The scan starts at the first local header (offset 0, or the first plausible one 
 | Stored or deflated, sizes in the local header | Decoded within those sizes, CRC-32 and both sizes checked. A deflate stream that ends before its compressed size is damage |
 | Sizes in a data descriptor (flag bit 3) | Deflate: decoded to the end of its stream, then the descriptor there (with or without its signature, 32-bit or ZIP64 sizes) must hold the same CRC-32 and sizes. Stored: the end is the first descriptor signature whose CRC-32 and sizes match the bytes before it; when only the sizes of one match, the entry is damaged and the scan goes on after it |
 | ZIP64 local header | Sizes from the ZIP64 extra field, uncompressed first |
+| Bzip2 (method 12) | The same checks as Deflate apply. When the header omits the sizes, the stream ends exactly where the descriptor begins. Its CRC-32 and both sizes must match, with or without a signature and with 32-bit or ZIP64 sizes |
 | Encrypted (ZipCrypto or AES) | Skipped and listed; no password is asked |
-| Another method (bzip2, zstd, LZMA, Deflate64, PPMd and so on) | Skipped and listed; the scan goes on after its compressed size, or by signature when the size is unknown |
+| Another method (Zstandard, LZMA, Deflate64, PPMd and so on) | Skipped and listed. The scan goes on after its compressed size, or by signature when the size is unknown |
 | A name outside the output folder, one the system cannot create, a path through a link, or a path already taken | Skipped and listed; nothing in the output folder is replaced |
 | A regular file already at the path with the entry's size and CRC-32 | Counted as already there, as a second salvage into the same folder finds its own files; not written again and not listed |
 | A `<name>.hatchzip-part` at the path, left by a salvage that was stopped (salvage has no Ctrl+C handler) | Skipped and listed with the part file's path, to delete before running again; never removed by salvage |
