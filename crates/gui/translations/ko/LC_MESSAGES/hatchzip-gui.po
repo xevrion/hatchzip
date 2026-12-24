@@ -1146,3 +1146,24 @@ msgstr "압축 파일 공간 {} 확보"
 
 msgid "Reduce motion"
 msgstr "동작 줄이기"
+
+msgid "Recent runs"
+msgstr "최근 작업"
+
+msgid "Clear history"
+msgstr "기록 지우기"
+
+msgid "Continue"
+msgstr "계속"
+
+msgid "{} freed"
+msgstr "{} 확보"
+
+msgid "Remember recent extractions on this device"
+msgstr "이 기기에서 최근 압축 풀기 작업 기억"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "끄면 목록이 지워집니다. 파일과 저장된 진행 상황은 디스크에 남습니다."
+
+msgid "This run is no longer available."
+msgstr "더 이상 이 작업을 사용할 수 없습니다."

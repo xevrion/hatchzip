@@ -182,6 +182,7 @@ pub fn show_choices(w: &SettingsWindow, s: &Settings) {
     w.set_reduce_motion(s.reduce_motion);
     w.global::<crate::Theme>()
         .set_user_reduce_motion(s.reduce_motion);
+    w.set_remember_runs(s.remember_runs);
     w.set_close_when_done(s.close_when_done);
     w.set_support_line(s.support_line);
     w.set_whats_new(s.whats_new);

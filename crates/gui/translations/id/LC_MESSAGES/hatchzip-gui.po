@@ -1146,3 +1146,24 @@ msgstr "{} ruang arsip dibebaskan"
 
 msgid "Reduce motion"
 msgstr "Kurangi gerakan"
+
+msgid "Recent runs"
+msgstr "Operasi terbaru"
+
+msgid "Clear history"
+msgstr "Hapus riwayat"
+
+msgid "Continue"
+msgstr "Lanjutkan"
+
+msgid "{} freed"
+msgstr "{} dibebaskan"
+
+msgid "Remember recent extractions on this device"
+msgstr "Ingat ekstraksi terbaru di perangkat ini"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "Menonaktifkan opsi ini menghapus daftar. Berkas dan kemajuan tersimpan tetap ada di disk."
+
+msgid "This run is no longer available."
+msgstr "Operasi ini tidak lagi tersedia."

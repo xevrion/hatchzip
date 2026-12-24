@@ -1,3 +1,4 @@
+import { Button } from "std-widgets.slint";
 import { Theme, Surface } from "theme.slint";
 
 // Both file pickers are also reachable through the File menu. Give the
@@ -111,6 +112,70 @@ export component DropPanel inherits Surface {
             horizontal-alignment: Theme.text-lead;
             wrap: word-wrap;
             height: self.preferred-height;
+        }
+    }
+}
+
+export struct RecentView {
+    name: string,
+    freed: string,
+    stopped: bool,
+    can-continue: bool,
+}
+
+export component RecentList inherits VerticalLayout {
+    in property <[RecentView]> runs;
+    callback clear();
+    callback choose(int);
+    spacing: 6px;
+    FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
+        cross-axis-alignment: center;
+        alignment: stretch;
+        Text {
+            horizontal-alignment: Theme.text-lead;
+            horizontal-stretch: 1;
+            text: @tr("Recent runs");
+            font-weight: 600;
+        }
+        Button {
+            text: @tr("Clear history");
+            clicked => { root.clear(); }
+        }
+    }
+    for run[i] in root.runs: Surface {
+        height: max(46px, row.preferred-height);
+        row := FlexboxLayout {
+            padding: 8px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 16px;
+            flex-direction: Theme.flow;
+            flex-wrap: no-wrap;
+            cross-axis-alignment: center;
+            alignment: stretch;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: run.stopped ? Theme.archive : Theme.output;
+            }
+            Text {
+                horizontal-alignment: Theme.text-lead;
+                horizontal-stretch: 1;
+                overflow: elide;
+                text: run.name;
+                font-weight: 600;
+            }
+            Text {
+                color: Theme.muted;
+                text: @tr("{} freed", run.freed);
+            }
+            if !run.stopped || run.can-continue: Button {
+                text: run.stopped ? @tr("Continue") : @tr("Open folder");
+                clicked => { root.choose(i); }
+            }
         }
     }
 }

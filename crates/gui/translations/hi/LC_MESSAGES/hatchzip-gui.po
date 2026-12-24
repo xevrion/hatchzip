@@ -1155,6 +1155,27 @@ msgstr "7z मूल फ़ाइलें रखता है। फ़ोल�
 msgid "ZIP"
 msgstr "ZIP"
 
+msgid "Recent runs"
+msgstr "हाल की गतिविधि"
+
+msgid "Clear history"
+msgstr "इतिहास साफ़ करें"
+
+msgid "Continue"
+msgstr "जारी रखें"
+
+msgid "{} freed"
+msgstr "{} खाली हुआ"
+
+msgid "Remember recent extractions on this device"
+msgstr "इस डिवाइस पर हाल के एक्सट्रैक्शन याद रखें"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "इसे बंद करने पर सूची साफ़ हो जाएगी। फ़ाइलें और सहेजी गई प्रगति डिस्क पर रहेंगी।"
+
+msgid "This run is no longer available."
+msgstr "यह कार्य अब उपलब्ध नहीं है।"
+
 msgid "7z"
 msgstr "7z"
 

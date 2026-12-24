@@ -1,6 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Theme, Surface, Line, PathLine, FolderIcon, FileIcon } from "theme.slint";
-import { DropPanel } from "start.slint";
+import { DropPanel, RecentList, RecentView } from "start.slint";
 import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
@@ -412,6 +412,9 @@ export component MainWindow inherits Window {
         @tr("Cyrillic, Windows (CP1251)"),
         @tr("Unicode (UTF-8)"),
     ];
+    in property <[RecentView]> recent;
+    callback clear-recent();
+    callback choose-recent(int);
     in property <TaskView> task;
     private property <bool> show-transfer: root.task.completed-space != "" || root.task.phase == Phase.failed
         || (root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.paused || root.task.phase == Phase.pausing));
@@ -633,6 +636,11 @@ export component MainWindow inherits Window {
                     formats: root.formats;
                     open-archive => { root.open-archive(); }
                     pack-folder => { root.pack-folder(); }
+                }
+                if root.recent.length > 0: RecentList {
+                    runs: root.recent;
+                    clear => { root.clear-recent(); }
+                    choose(index) => { root.choose-recent(index); }
                 }
                 // One quiet line, like the support line: Check for updates opens
                 // the download or shows the package manager's command, and Hide

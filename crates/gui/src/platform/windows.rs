@@ -358,6 +358,25 @@ pub fn shown_path(path: &Path) -> String {
     }
 }
 
+fn folder_command(path: &Path) -> io::Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+
+    let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+    let mut explorer = std::process::Command::new(PathBuf::from(root).join("explorer.exe"));
+    // Explorer splits even a single argument on commas. Pass an absolute
+    // folder directly to Explorer and quote it even if it has no spaces.
+    let folder = shown_path(path);
+    if !path.is_absolute() || folder.contains('"') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    explorer.raw_arg(format!(r#""{folder}""#));
+    Ok(explorer)
+}
+
+pub(crate) fn open_folder(path: &Path) -> io::Result<()> {
+    folder_command(path)?.spawn().map(|_| ())
+}
+
 /// Explorer starts a classic menu verb once per selected file, so the first
 /// process waits for the others before its window starts.
 pub const ONE_PROCESS_PER_FILE: bool = true;
@@ -677,6 +696,18 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn explorer_opens_the_folder_with_a_single_quoted_path() {
+        for (path, expected) in [
+            (r"C:\a,b", r#""C:\a,b""#),
+            (r"\\?\C:\My Downloads", r#""C:\My Downloads""#),
+        ] {
+            let cmd = folder_command(Path::new(path)).unwrap();
+            assert!(Path::new(cmd.get_program()).ends_with("explorer.exe"));
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), [expected]);
+        }
+    }
 
     #[test]
     fn a_marked_preview_requires_a_writable_download_mark() {
