@@ -1,5 +1,5 @@
 import { Button, CheckBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { Theme, Meter } from "theme.slint";
+import { Theme, Meter, Surface } from "theme.slint";
 
 export enum Phase {
     // Nothing running: the main window shows its settings and buttons.
@@ -79,6 +79,15 @@ export struct TaskView {
     amounts: string,
     rate: string,
     archive-left: string,
+    original: string,
+    released: string,
+    remaining: string,
+    written: string,
+    available: string,
+    completed-space: string,
+    output-share: float,
+    archive-share: float,
+    combined: bool,
     message: string,
     // The engine's own words for a failure, which stay English, shown under
     // the translated message as a detail instead of inside its sentence.
@@ -336,6 +345,148 @@ export component SpacePanel inherits VerticalLayout {
     }
 }
 
+// Archive length follows commits. Output bytes follow writes, so the
+// percentage below the meter can move while the gold segment stands still.
+component Amount inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <color> marker;
+    spacing: 3px;
+    FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
+        alignment: start;
+        cross-axis-alignment: center;
+        spacing: 7px;
+        Rectangle {
+            width: 10px;
+            height: 10px;
+            border-radius: 3px;
+            background: root.marker;
+        }
+        Text {
+            text: root.label;
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            horizontal-alignment: Theme.text-lead;
+            overflow: elide;
+        }
+    }
+    Text {
+        text: root.value;
+        horizontal-alignment: Theme.text-lead;
+        font-weight: 600;
+        font-size: Theme.heading-size;
+    }
+}
+
+component Allocation inherits Rectangle {
+    in property <TaskView> task;
+    height: 24px;
+    border-radius: 5px;
+    clip: true;
+    background: Theme.free;
+    Rectangle {
+        x: Theme.rtl ? parent.width - self.width : 0px;
+        width: parent.width * root.task.output-share;
+        background: Theme.output;
+    }
+    Rectangle {
+        x: parent.width * (Theme.rtl ? 1 - root.task.output-share - root.task.archive-share : root.task.output-share);
+        width: parent.width * root.task.archive-share;
+        background: Theme.archive;
+        clip: true;
+        Image {
+            x: 0;
+            width: 900px;
+            height: 32px;
+            source: @image-url("art/hatch.svg");
+            accessible-role: none;
+        }
+    }
+}
+
+export component Transfer inherits VerticalLayout {
+    in property <TaskView> task;
+    in property <bool> compact;
+    in property <bool> show-breakdown: true;
+    property <bool> failed: task.phase == Phase.failed;
+    property <bool> complete: task.completed-space != "";
+    alignment: center;
+    padding-left: compact ? 0px : 32px;
+    padding-right: compact ? 0px : 32px;
+    spacing: compact ? 6px : 18px;
+    FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
+        alignment: stretch;
+        cross-axis-alignment: center;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 8px;
+            Text {
+                text: root.failed ? root.task.heading : root.complete ? @tr("{} of archive space freed", root.task.completed-space)
+                    : @tr("Freed {0} of {1}", root.task.released, root.task.original);
+                font-size: root.compact ? 15px : 26px;
+                font-weight: 700;
+                color: root.failed ? Theme.danger : Palette.foreground;
+                horizontal-alignment: Theme.text-lead;
+                overflow: elide;
+            }
+            if !root.compact && root.task.detail != "": Text {
+                text: root.task.detail;
+                color: Theme.muted;
+                horizontal-alignment: Theme.text-lead;
+                overflow: elide;
+            }
+        }
+        if !root.compact: Image {
+            source: root.failed ? @image-url("art/warning.svg") : root.complete ? @image-url("art/done.svg") : @image-url("art/run.svg");
+            width: root.failed ? 64px : 180px;
+            height: root.failed ? 64px : 165px;
+            colorize: root.failed ? Theme.danger : transparent;
+            accessible-role: none;
+        }
+    }
+    if root.show-breakdown && !root.failed && root.task.original != "": Surface {
+        height: legend.preferred-height;
+        legend := VerticalLayout {
+            padding: root.compact ? 8px : 18px;
+            spacing: root.compact ? 6px : 16px;
+            Allocation {
+                task: root.task;
+                height: root.compact ? 10px : 24px;
+            }
+            GridLayout {
+                spacing: 10px;
+                Amount {
+                    row: 0;
+                    col: Theme.rtl ? 2 : 0;
+                    label: @tr("Extracted files");
+                    value: root.task.written;
+                    marker: Theme.output;
+                }
+                Amount {
+                    row: 0;
+                    col: 1;
+                    label: @tr("Archive remaining");
+                    value: root.task.remaining;
+                    marker: Theme.archive;
+                }
+                if root.task.available != "": Amount {
+                    row: 0;
+                    col: Theme.rtl ? 0 : 2;
+                    label: @tr("Free at destination");
+                    value: root.task.available;
+                    marker: root.task.combined ? Theme.free : transparent;
+                }
+            }
+        }
+    }
+}
+
 // The bar and numbers of a run. Shared by the main window and the small task
 // window, so both read the same.
 export component Progress inherits VerticalLayout {
@@ -348,7 +499,7 @@ export component Progress inherits VerticalLayout {
     Meter {
         value: root.task.fraction;
         accessible-role: progress-indicator;
-        accessible-value: round(root.task.fraction * 100);
+        accessible-value: floor(root.task.fraction * 100);
         accessible-value-minimum: 0;
         accessible-value-maximum: 100;
     }
@@ -357,6 +508,10 @@ export component Progress inherits VerticalLayout {
         flex-wrap: no-wrap;
         alignment: stretch;
         spacing: 12px;
+        if root.task.original != "": Text {
+            text: @tr("{}% extracted", floor(root.task.fraction * 100));
+            font-weight: 600;
+        }
         Text {
             horizontal-alignment: Theme.text-lead;
             text: root.task.amounts;
@@ -369,7 +524,7 @@ export component Progress inherits VerticalLayout {
             horizontal-alignment: Theme.text-trail;
         }
     }
-    if root.task.archive-left != "": Text {
+    if root.task.archive-left != "" && root.task.original == "": Text {
         horizontal-alignment: Theme.text-lead;
         text: root.task.archive-left;
         color: Theme.muted;

@@ -1157,3 +1157,21 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "{1} alanın {0} kadarı boşaltıldı"
+
+msgid "Extracted files"
+msgstr "Çıkarılan dosyalar"
+
+msgid "Archive remaining"
+msgstr "Kalan arşiv"
+
+msgid "Free at destination"
+msgstr "Hedefte boş alan"
+
+msgid "{}% extracted"
+msgstr "%{} çıkarıldı"
+
+msgid "{} of archive space freed"
+msgstr "{} arşiv alanı boşaltıldı"
