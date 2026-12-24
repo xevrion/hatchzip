@@ -455,6 +455,8 @@ mod tests {
     fn only_zeros_or_the_original_bytes_are_the_runs() {
         let (dir, storage, mut volumes, bytes) = set();
         volumes.add_freed(&storage, 5 * UNIT, UNIT).unwrap();
+        // While a run holds the first volume, Windows lets no one write it.
+        drop(storage);
         let path = dir.path().join("set.part1.rar");
         let own = || {
             let file = File::open(&path).unwrap();
@@ -517,14 +519,12 @@ mod tests {
 
     #[test]
     fn what_was_not_punched_is_found_again() {
-        let (dir, storage, mut volumes, _) = set();
+        let (_dir, storage, mut volumes, _) = set();
         volumes.add_freed(&storage, 3 * UNIT, UNIT).unwrap();
         let more = volumes.add_freed(&storage, 5 * UNIT, UNIT).unwrap();
-        write_at(
-            &dir.path().join("set.part1.rar"),
-            UNIT,
-            &vec![0; 2 * UNIT as usize],
-        );
+        // Through the run's own handle, as a punch goes.
+        let first = storage.volume_for_punching(0).unwrap();
+        platform::write_all_at(&first, &vec![0; 2 * UNIT as usize], UNIT).unwrap();
         assert_eq!(volumes.not_freed(&storage).unwrap(), more);
         volumes.0[0].left = true;
         assert!(volumes.not_freed(&storage).unwrap().is_empty());
