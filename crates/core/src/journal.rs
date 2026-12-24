@@ -667,6 +667,16 @@ struct Sample {
     sha256: [u8; 32],
 }
 
+impl Sample {
+    /// This sample and where it ends, if that is within `original`, the
+    /// archive's length before the run. The record is a file, which can say
+    /// anything, so the end need not even fit a `u64`.
+    fn within(&self, original: u64) -> Option<(&Self, u64)> {
+        let end = self.at.checked_add(self.len)?;
+        (end <= original).then_some((self, end))
+    }
+}
+
 /// How much [`HeldIdentity::near`] covers.
 const NEAR: u64 = 16 * 1024;
 
@@ -893,8 +903,7 @@ impl HeldIdentity {
                 ));
             }
         }
-        if let Some(near) = self.near.as_ref().filter(|n| n.at + n.len <= original) {
-            let end = near.at.saturating_add(near.len);
+        if let Some((near, end)) = self.near.as_ref().and_then(|n| n.within(original)) {
             // Emptied after its last commit, as a run that gets to the end
             // leaves it: there is nothing left to compare, and nothing is
             // cut any more.
@@ -919,10 +928,9 @@ impl HeldIdentity {
         // while a restore is under way the index it appends there. The
         // archive emptied after its last commit holds nothing there. Only
         // the first volume of a split set is sampled.
-        if let Some(above) = self.above.as_ref().filter(|a| a.at + a.len <= original)
+        if let Some((above, end)) = self.above.as_ref().and_then(|a| a.within(original))
             && len > above.at
         {
-            let end = above.at.saturating_add(above.len);
             if len >= end {
                 let bytes =
                     read_original(file, above.at, above.len, journal).with_context(reading)?;
@@ -1905,6 +1913,33 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record of which file a run began on is read back from the disk,
+    /// so the end of a sample in it need not fit a `u64`. One that is not
+    /// inside the archive says nothing about it.
+    #[test]
+    fn a_held_sample_whose_end_overflows_is_no_part_of_the_archive() {
+        let sample = |at, len| Sample {
+            at,
+            len,
+            sha256: [0; 32],
+        };
+        for (at, len) in [(u64::MAX, 1), (1, u64::MAX), (u64::MAX, u64::MAX), (5, 6)] {
+            assert!(sample(at, len).within(10).is_none(), "{len} bytes at {at}");
+        }
+        assert_eq!(sample(4, 6).within(10).unwrap().1, 10);
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = write(dir.path(), 3);
+        fs::write(&paths.archive, b"saved tail").unwrap();
+        let (journal, _) = Journal::load(&paths).unwrap();
+        let mut identity =
+            HeldIdentity::capture(&Storage::open(&paths.archive, false).unwrap()).unwrap();
+        identity.near = Some(sample(u64::MAX, 1));
+        identity.above = Some(sample(u64::MAX, 1));
+        let file = fs::File::open(&paths.archive).unwrap();
+        identity.check(&file, &journal).unwrap();
+    }
 
     fn write(dir: &Path, version: u32) -> Paths {
         write_with(dir, version, "")
