@@ -2047,6 +2047,12 @@ fn holders(path: &Path) -> Vec<String> {
 /// exFAT, so nothing short of exFAT's largest is capped.
 pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
 
+/// Nothing to give back: only APFS was seen to keep blocks it took ahead of a
+/// file (see `macos.rs`).
+pub fn give_back_ahead(_file: &File) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Nothing: only APFS was seen to keep blocks past a large file's data
 /// (see `macos.rs`); the file systems here were not measured.
 pub fn large_file_slack(_dir: &Path) -> u64 {
