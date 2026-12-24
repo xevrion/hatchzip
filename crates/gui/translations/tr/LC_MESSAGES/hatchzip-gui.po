@@ -1178,3 +1178,24 @@ msgstr "{} arşiv alanı boşaltıldı"
 
 msgid "Reduce motion"
 msgstr "Hareketi azalt"
+
+msgid "Recent runs"
+msgstr "Son işlemler"
+
+msgid "Clear history"
+msgstr "Geçmişi temizle"
+
+msgid "Continue"
+msgstr "Devam et"
+
+msgid "{} freed"
+msgstr "{} boşaltıldı"
+
+msgid "Remember recent extractions on this device"
+msgstr "Bu cihazda son çıkarma işlemlerini hatırla"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "Kapatıldığında liste temizlenir. Dosyalar ve kaydedilen ilerleme diskte kalır."
+
+msgid "This run is no longer available."
+msgstr "Bu işlem artık mevcut değil."

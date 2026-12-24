@@ -4,6 +4,21 @@ use std::path::{Path, PathBuf};
 mod drag_wayland;
 mod drag_x11;
 
+fn folder_to_show(path: &Path) -> &Path {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+pub(crate) fn open_folder(path: &Path) -> std::io::Result<()> {
+    open::that_detached(folder_to_show(path))
+}
+
 pub(super) fn system_motion(apply: impl FnOnce(bool) + Send + 'static) {
     static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if let Some(&value) = REDUCED.get() {
@@ -382,6 +397,13 @@ pub fn hide_console(_command: &mut std::process::Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_bundle_shows_its_parent() {
+        let dir = Path::new("/tmp/out");
+        assert_eq!(folder_to_show(&dir.join("Tool.app")), dir);
+        assert_eq!(folder_to_show(dir), dir);
+    }
 
     #[test]
     fn only_an_executable_inside_the_appimage_counts() {

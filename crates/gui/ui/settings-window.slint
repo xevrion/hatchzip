@@ -266,6 +266,7 @@ export component SettingsWindow inherits Window {
     // Do nothing, Open the folder.
     in-out property <int> after-index;
     in-out property <bool> reduce-motion;
+    in-out property <bool> remember-runs;
     in-out property <bool> close-when-done: true;
     in-out property <bool> support-line: true;
     in-out property <bool> whats-new: true;
@@ -317,6 +318,7 @@ export component SettingsWindow inherits Window {
     callback choose-appearance(int);
     callback choose-after(int);
     callback reduce-motion-toggled();
+    callback remember-runs-toggled();
     callback close-when-done-toggled();
     callback support-line-toggled();
     callback whats-new-toggled();
@@ -528,6 +530,14 @@ export component SettingsWindow inherits Window {
                                         root.choose-after(self.current-index);
                                     }
                                 }
+                            }
+                        }
+                        Field {
+                            note: @tr("Turning this off clears the list. Files and saved progress stay on disk.");
+                            SwitchRow {
+                                text: @tr("Remember recent extractions on this device");
+                                checked <=> root.remember-runs;
+                                toggled => { root.remember-runs-toggled(); }
                             }
                         }
                         Field {

@@ -145,6 +145,7 @@ fn the_keyboard_reaches_everything() {
             "Appearance",
             "Reduce motion",
             "After extracting",
+            "Remember recent extractions on this device",
             "Close the progress window when extraction completes",
             "Ask for support after a large extraction",
             "Show what's new after an update",

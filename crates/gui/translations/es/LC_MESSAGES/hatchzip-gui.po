@@ -1178,3 +1178,24 @@ msgstr "Se han liberado {} de espacio del archivo"
 
 msgid "Reduce motion"
 msgstr "Reducir movimiento"
+
+msgid "Recent runs"
+msgstr "Operaciones recientes"
+
+msgid "Clear history"
+msgstr "Borrar historial"
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "{} freed"
+msgstr "{} liberados"
+
+msgid "Remember recent extractions on this device"
+msgstr "Recordar las extracciones recientes en este dispositivo"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "Al desactivar esta opción se borra la lista. Los ficheros y el progreso guardado permanecen en el disco."
+
+msgid "This run is no longer available."
+msgstr "Esta operación ya no está disponible."

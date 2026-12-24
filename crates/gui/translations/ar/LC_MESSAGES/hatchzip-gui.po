@@ -1286,3 +1286,24 @@ msgstr "تم تحرير {} من مساحة الأرشيف"
 
 msgid "Reduce motion"
 msgstr "تقليل الحركة"
+
+msgid "Recent runs"
+msgstr "عمليات حديثة"
+
+msgid "Clear history"
+msgstr "مسح السجل"
+
+msgid "Continue"
+msgstr "متابعة"
+
+msgid "{} freed"
+msgstr "تم تحرير {}"
+
+msgid "Remember recent extractions on this device"
+msgstr "تذكّر عمليات الاستخراج الأخيرة على هذا الجهاز"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "يؤدي إيقاف هذا الخيار إلى مسح القائمة. تبقى الملفات والتقدّم المحفوظ على القرص."
+
+msgid "This run is no longer available."
+msgstr "لم تعد هذه العملية متاحة."
