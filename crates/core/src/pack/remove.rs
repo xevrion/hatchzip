@@ -2048,6 +2048,7 @@ impl Run<'_> {
                     Ok(id) if id == *listed => {}
                     _ => return changed(),
                 }
+                let listed = &platform::settled_identity(&src, *listed);
                 let mark = self.writer.mark();
                 touch("reading", source, Some(&e.name));
                 let added =

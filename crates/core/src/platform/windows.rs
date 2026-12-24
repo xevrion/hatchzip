@@ -332,6 +332,11 @@ pub fn open_source(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// `listed`: reading a file does not change its identity here. See Android's.
+pub fn settled_identity(_file: &File, listed: super::Identity) -> super::Identity {
+    listed
+}
+
 /// The identity of an open file: its size and last write time, the time
 /// NTFS last changed anything about it, and its file ID on its volume.
 pub fn file_identity(file: &File) -> io::Result<super::Identity> {

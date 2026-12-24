@@ -131,12 +131,13 @@ fn add(
         Kind::Link(_) => bail!("cannot pack a symbolic link in 7z"),
         Kind::File(size) => {
             let file = platform::open_read_no_follow(&e.path)?;
-            check_source_meta(e, &file, size, "since the folder was listed")
+            check_source_meta(e, e.id, &file, size, "since the folder was listed")
                 .map_err(anyhow::Error::msg)?;
-            (ArchiveEntry::new_file(&e.name), Some((file, size)))
+            let id = e.id.map(|id| platform::settled_identity(&file, id));
+            (ArchiveEntry::new_file(&e.name), Some((file, size, id)))
         }
     };
-    let source = if let Some((ref file, size)) = opened
+    let source = if let Some((ref file, size, _)) = opened
         && size > 0
     {
         // A file cannot refer back further than its own length.
@@ -173,8 +174,8 @@ fn add(
     }
     writer.push_archive_entry(entry, source).map_err(error)?;
     // The block's CRC covers whatever the writer read, even across an edit.
-    if let Some((file, size)) = opened {
-        check_source_meta(e, &file, size, "while it was read").map_err(anyhow::Error::msg)?;
+    if let Some((file, size, id)) = opened {
+        check_source_meta(e, id, &file, size, "while it was read").map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }

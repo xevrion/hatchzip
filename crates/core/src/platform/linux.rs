@@ -14,7 +14,7 @@ pub(crate) use super::unix::file_link_count;
 #[cfg(feature = "rar")]
 pub(crate) use super::unix::rar_descriptor;
 #[cfg(target_os = "linux")]
-pub use super::unix::{hold_exclusive, open_exclusive};
+pub use super::unix::{hold_exclusive, open_exclusive, settled_identity};
 // Android has its own, in `android.rs`.
 #[cfg(target_os = "linux")]
 pub use super::unix::{SYMLINKS, file_on_filesystem_of, name_problem, safe_name};
