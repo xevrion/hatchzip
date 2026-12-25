@@ -663,7 +663,13 @@ pub fn build(
     app.show_recent();
     app.runner.on_result(|task, archive| {
         with_app(|app| {
-            app.change_settings(|s| s.record_result(task, archive));
+            let mut settings = app.settings.borrow_mut();
+            let before = settings.clone();
+            settings.record_result(task, archive);
+            if let Some(file) = &app.settings_file {
+                settings.save_recorded(&before, file);
+            }
+            drop(settings);
             app.show_recent();
         });
     });

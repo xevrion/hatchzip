@@ -306,7 +306,7 @@ fn build_in(
             let before = state.clone();
             state.record_result(task, archive);
             if state.recent != before.recent {
-                state.save(&before, &file);
+                state.save_recorded(&before, &file);
             }
         });
     }

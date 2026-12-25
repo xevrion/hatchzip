@@ -304,11 +304,11 @@ pub fn file() -> Option<PathBuf> {
     Some(platform::config_dir()?.join("settings.json"))
 }
 
-type Save = (Settings, Settings, PathBuf);
+type Save = (Settings, Settings, PathBuf, bool);
 
 fn write_pending(job: Option<Box<Save>>) {
     if let Some(job) = job
-        && let Err(e) = job.0.save_to(&job.1, &job.2)
+        && let Err(e) = job.0.save_to_inner(&job.1, &job.2, job.3)
     {
         eprintln!("hatchzip-gui: could not save settings: {e:#}");
     }
@@ -333,12 +333,15 @@ pub(crate) fn flush() {
 
 impl Settings {
     pub(crate) fn record_result(&mut self, task: &crate::task::Task, archive: &Path) {
-        if !self.remember_runs || task.view.is_test || task.extracts_selection() {
+        if !self.remember_runs || task.view.is_test || task.extracts_selection() || task.cancelled {
             return;
         }
         let Ok(archive) = std::path::absolute(archive) else {
             return;
         };
+        let archive = session::locate(&archive)
+            .map(|(first, _)| first)
+            .unwrap_or(archive);
         if task.is_restoring() {
             if task.view.phase == crate::Phase::Done {
                 self.recent.retain(|run| run.archive != archive);
@@ -354,8 +357,14 @@ impl Settings {
             return;
         };
         let freed = if stopped {
-            task.original
-                .saturating_sub(task.remaining_archive_bytes.unwrap_or(task.original))
+            match task.remaining_archive_bytes {
+                Some(remaining) => task.original.saturating_sub(remaining),
+                None => self
+                    .recent
+                    .iter()
+                    .find(|run| run.archive == archive && run.stopped)
+                    .map_or(0, |run| run.freed),
+            }
         } else {
             task.freed
         };
@@ -455,6 +464,10 @@ impl Settings {
     /// the file on disk. Another instance may have written the keys this one
     /// did not touch, so those stay as they are.
     pub fn save_to(&self, before: &Settings, path: &Path) -> Result<()> {
+        self.save_to_inner(before, path, false)
+    }
+
+    fn save_to_inner(&self, before: &Settings, path: &Path, from_result: bool) -> Result<()> {
         if let Some(dir) = path.parent() {
             platform::create_config_dir(dir)
                 .with_context(|| format!("creating {}", dir.display()))?;
@@ -473,7 +486,8 @@ impl Settings {
         lock.lock()
             .with_context(|| format!("locking {}", lock_path.display()))?;
 
-        let forget = self.clears_history(before) || !self.remember_runs;
+        let clears_history = !from_result && self.clears_history(before);
+        let forget = clears_history || !self.remember_runs;
         let previous_runs = &before.recent;
         let before = serde_json::to_value(before)?;
         let new = serde_json::to_value(self)?;
@@ -510,20 +524,25 @@ impl Settings {
         };
         // Merge only this window's changes. A task finishing from an old
         // settings snapshot must not restore paths cleared by another window.
-        if previous_runs != &self.recent && !self.recent.is_empty() {
+        if previous_runs != &self.recent && !clears_history {
             let mut runs: Vec<RecentRun> = disk
                 .get("recent")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
             runs.retain(|r| !previous_runs.contains(r) || self.recent.contains(r));
-            for run in self
-                .recent
-                .iter()
-                .rev()
-                .filter(|r| !previous_runs.contains(r))
-            {
-                runs.retain(|r| r.archive != run.archive);
-                runs.insert(0, run.clone());
+            for (i, run) in self.recent.iter().enumerate().rev() {
+                let moved_up = previous_runs
+                    .iter()
+                    .position(|p| p == run)
+                    .is_none_or(|pos| {
+                        previous_runs[..pos]
+                            .iter()
+                            .any(|earlier| self.recent[i + 1..].contains(earlier))
+                    });
+                if moved_up {
+                    runs.retain(|r| r.archive != run.archive);
+                    runs.insert(0, run.clone());
+                }
             }
             runs.truncate(3);
             let mut combined = new_object.clone();
@@ -576,6 +595,17 @@ impl Settings {
     /// the baseline for what this change wrote. Saves are queued in order, so
     /// the last change always wins.
     pub fn save(&self, before: &Settings, path: &Path) {
+        self.save_inner(before, path, false);
+    }
+
+    /// Like [`Settings::save`], for a single task result recorded via
+    /// [`Settings::record_result`]: removing the last entry on restore merges
+    /// only that removal instead of clearing runs saved by another window.
+    pub(crate) fn save_recorded(&self, before: &Settings, path: &Path) {
+        self.save_inner(before, path, true);
+    }
+
+    fn save_inner(&self, before: &Settings, path: &Path, from_result: bool) {
         if self == before {
             return;
         }
@@ -588,11 +618,16 @@ impl Settings {
                     for request in std::iter::once(pending).chain(rx.try_iter()) {
                         match request {
                             Pending::Write(next) => {
+                                let prev_clears = job
+                                    .as_ref()
+                                    .is_some_and(|p| !p.3 && p.0.clears_history(&p.1));
+                                let next_clears = !next.3 && next.0.clears_history(&next.1);
                                 if let Some(previous) = job.as_mut()
                                     && previous.2 == next.2
+                                    && previous.3 == next.3
                                     // A clear must reach disk even if another run finishes immediately.
-                                    && !previous.0.clears_history(&previous.1)
-                                    && !next.0.clears_history(&next.1)
+                                    && !prev_clears
+                                    && !next_clears
                                 {
                                     previous.0 = next.0;
                                 } else {
@@ -610,7 +645,12 @@ impl Settings {
             });
             tx
         });
-        let save = (self.clone(), before.clone(), path.to_path_buf());
+        let save = (
+            self.clone(),
+            before.clone(),
+            path.to_path_buf(),
+            from_result,
+        );
         let _ = saver.send(Pending::Write(Box::new(save)));
     }
 }
@@ -1104,5 +1144,123 @@ mod tests {
         assert_eq!(old.old_version_shown, None);
         // Update checks stay off until the app has asked.
         assert_eq!(old.check_updates, None);
+    }
+
+    #[test]
+    fn restoring_last_recent_run_keeps_runs_saved_by_another_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        let mut window1_before = Settings::default();
+        let mut paused = crate::task::Task::extract("a.zip", Some(&dir.path().join("a")), false);
+        paused.view.phase = crate::Phase::Paused;
+        window1_before.record_result(&paused, &a);
+        window1_before.save_to(&Settings::default(), &file).unwrap();
+
+        let mut window2 = Settings::load_from(&file);
+        let window2_before = window2.clone();
+        let mut done_b = crate::task::Task::extract("b.zip", Some(&dir.path().join("b")), false);
+        done_b.view.phase = crate::Phase::Done;
+        window2.record_result(&done_b, &b);
+        window2.save_to(&window2_before, &file).unwrap();
+
+        let mut window1 = window1_before.clone();
+        let mut restored = crate::task::Task::restore("a.zip");
+        restored.view.phase = crate::Phase::Done;
+        window1.record_result(&restored, &a);
+        assert!(window1.recent.is_empty());
+        window1.save_recorded(&window1_before, &file);
+        flush();
+
+        let saved = Settings::load_from(&file);
+        assert_eq!(saved.recent.len(), 1);
+        assert_eq!(saved.recent[0].archive, std::path::absolute(&b).unwrap());
+    }
+
+    #[test]
+    fn re_extracting_an_identical_recent_run_persists_new_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        let mut before = Settings::default();
+        let mut done_b = crate::task::Task::extract("b.zip", Some(&dir.path().join("b")), true);
+        done_b.view.phase = crate::Phase::Done;
+        before.record_result(&done_b, &b);
+        let mut done_a = crate::task::Task::extract("a.zip", Some(&dir.path().join("a")), true);
+        done_a.view.phase = crate::Phase::Done;
+        before.record_result(&done_a, &a);
+        before.save_to(&Settings::default(), &file).unwrap();
+
+        let mut after = before.clone();
+        after.record_result(&done_b, &b);
+        after.save_to(&before, &file).unwrap();
+
+        let saved = Settings::load_from(&file);
+        assert_eq!(
+            saved
+                .recent
+                .iter()
+                .map(|r| r.archive.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                std::path::absolute(&b).unwrap(),
+                std::path::absolute(&a).unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_archive_volumes_update_and_remove_the_same_recent_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("game.zip.001");
+        let second = dir.path().join("game.zip.002");
+        let out = dir.path().join("game");
+        let mut settings = Settings::default();
+
+        let mut paused = crate::task::Task::extract("game.zip.002", Some(&out), false);
+        paused.view.phase = crate::Phase::Paused;
+        settings.record_result(&paused, &second);
+        assert_eq!(settings.recent.len(), 1);
+        assert_eq!(
+            settings.recent[0].archive,
+            std::path::absolute(&first).unwrap()
+        );
+
+        let mut restored = crate::task::Task::restore("game.zip.001");
+        restored.view.phase = crate::Phase::Done;
+        settings.record_result(&restored, &first);
+        assert!(settings.recent.is_empty());
+    }
+
+    #[test]
+    fn cancelled_or_early_failed_resume_keeps_saved_freed_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("secret.zip");
+        let out = dir.path().join("secret");
+        let mut settings = Settings::default();
+
+        let mut paused = crate::task::Task::extract("secret.zip", Some(&out), false);
+        paused.view.phase = crate::Phase::Paused;
+        paused.original = 10_000;
+        paused.remaining_archive_bytes = Some(4_000);
+        settings.record_result(&paused, &archive);
+        assert_eq!(settings.recent[0].freed, 6_000);
+
+        // Cancelling the password prompt must not touch the saved run.
+        let mut cancelled = crate::task::Task::extract("secret.zip", Some(&out), false);
+        cancelled.cancelled = true;
+        cancelled.resumable_failure = Some("cancelled".into());
+        settings.record_result(&cancelled, &archive);
+        assert_eq!(settings.recent[0].freed, 6_000);
+
+        // Failing before Working starts (remaining_archive_bytes is None)
+        // must keep the previously recorded freed bytes.
+        let mut early_fail = crate::task::Task::extract("secret.zip", Some(&out), false);
+        early_fail.resumable_failure = Some("wrong password".into());
+        settings.record_result(&early_fail, &archive);
+        assert_eq!(settings.recent[0].freed, 6_000);
+        assert!(settings.recent[0].stopped);
     }
 }
