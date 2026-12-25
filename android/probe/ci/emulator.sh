@@ -227,6 +227,90 @@ else
     note picker false "the picker could not be driven on this image; no Storage Access Framework results"
 fi
 
+# ---- Pack: a folder grant on DCIM (attempted) ---------------------------------
+
+# Random files the shell makes, so the app did not create them, named like a
+# camera's. The app deletes them through its folder grant (step 7).
+pack_dir=/sdcard/DCIM/hatchzip-probe-pack
+pack_files=2000
+pack_kib=8
+pack_videos=2
+pack_video_mb=16
+
+make_pack_folder() {
+    adb shell "rm -rf $pack_dir && mkdir -p $pack_dir && cd $pack_dir &&
+        i=0; while [ \$i -lt $pack_files ]; do
+            head -c $((pack_kib * 1024)) /dev/urandom > IMG_\$i.jpg; i=\$((i + 1)); done &&
+        i=0; while [ \$i -lt $pack_videos ]; do
+            dd if=/dev/urandom of=VID_\$i.mp4 bs=1048576 count=$pack_video_mb 2>/dev/null; i=\$((i + 1)); done"
+}
+
+# MediaStore's rows for the folder, as the shell sees them; -1 if it can't ask.
+media_rows() {
+    local out
+    out=$(adb shell "content query --uri content://media/external/file --projection _id --where \"_data LIKE '%/hatchzip-probe-pack/%'\"" 2>/dev/null) || {
+        echo -1
+        return
+    }
+    printf '%s\n' "$out" | grep -c '^Row' || true
+}
+
+# Taps the first element whose text matches $1 (an extended regex, any case).
+tap_label() {
+    local window node x1 y1 x2 y2
+    window="$(dirname "$results")/window.xml"
+    adb shell uiautomator dump /data/local/tmp/hatchzip-window.xml >/dev/null 2>&1 || return 1
+    adb shell cat /data/local/tmp/hatchzip-window.xml >"$window" 2>/dev/null || return 1
+    node=$(grep -oiE "text=\"($1)\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" "$window" |
+        head -n 1) || true
+    [ -n "$node" ] || return 1
+    read -r x1 y1 x2 y2 < <(echo "$node" |
+        sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
+    echo "pack picker: tap \"$1\" at $(((x1 + x2) / 2)) $(((y1 + y2) / 2))" >&2
+    adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+}
+
+pack_picker() {
+    adb shell am force-stop "$package"
+    adb logcat -c
+    adb shell am start -W -n "$package/.MainActivity" --ez auto_pack true >/dev/null
+    local tries=0
+    while [ "$tries" -lt 15 ]; do
+        if app_lines | grep -q '"check":"pack_tree"'; then
+            break
+        fi
+        # The folder screen, then the "Allow access" question.
+        tap_label 'allow' || tap_label 'use this folder' || true
+        sleep 3
+        tries=$((tries + 1))
+    done
+    if ! app_lines | grep -q '"check":"pack_tree","ok":true'; then
+        adb exec-out screencap -p >"$(dirname "$results")/pack-picker.png" 2>/dev/null || true
+        return 1
+    fi
+    wait_for_line '"check":"auto_done"' 600 || return 1
+    app_lines | tee -a "$results"
+    grep -q '"check":"pack_delete"' "$results"
+}
+
+packed=false
+make_pack_folder
+sleep 5
+printf '{"v":1,"label":"adb-shell","suite":"pack","check":"media_rows_before","ok":true,"rows":%s,"files":%s}\n' \
+    "$(media_rows)" "$((pack_files + pack_videos))" | tee -a "$results"
+if pack_picker; then
+    packed=true
+    note pack_picker true "the app got a folder grant on DCIM/hatchzip-probe-pack and ran the pack checks"
+    sleep 5
+    printf '{"v":1,"label":"adb-shell","suite":"pack","check":"after_delete","ok":true,"rows":%s,"names":%s,"trashed":%s}\n' \
+        "$(media_rows)" \
+        "$(adb shell "ls -A $pack_dir | wc -l" | tr -d '\r ')" \
+        "$(adb shell "ls -A $pack_dir | grep -c '^\.trashed-'" | tr -d '\r ' || true)" | tee -a "$results"
+else
+    app_lines >>"$results"
+    note pack_picker false "the folder picker could not be driven on this image; no pack results"
+fi
+
 # ---- across a reboot (attempted) ----------------------------------------------
 
 reboot_and_compare() {
@@ -254,7 +338,7 @@ reboot_and_compare() {
     run_probe compare "$probe-before.jsonl" "$probe-after.jsonl"
 
     # Did the grant, and the document's identity, survive?
-    if [ "$picked" = true ]; then
+    if [ "$picked" = true ] || [ "$packed" = true ]; then
         adb logcat -c
         adb shell am start -W -n "$package/.MainActivity" --ez auto_grants true \
             --ez auto_delete true >/dev/null
@@ -269,5 +353,5 @@ else
     note reboot false "the emulator did not come back from a reboot in time"
 fi
 
-adb shell rm -f "/sdcard/Download/$pick" /data/local/tmp/hatchzip-window.xml || true
+adb shell rm -rf "/sdcard/Download/$pick" "$pack_dir" /data/local/tmp/hatchzip-window.xml || true
 echo "Results: $results ($(wc -l <"$results") lines)"
