@@ -627,7 +627,7 @@ People extract an archive, with any program, and keep it. `cleanup` finds those 
 
 ### File names from Japanese, Chinese, Korean and Russian systems
 
-ZIPs made by Windows Explorer, WinRAR and older tools on Japanese, Chinese, Korean or Russian Windows store names in the system's code page without saying so. Most tools read such names as CP437 and show garbled text. HatchZip looks at every such name in the archive together and reads them as CP932 (Shift-JIS), GBK, Big5, EUC-KR or CP866 when the names leave no doubt; otherwise it keeps CP437, as before. Names marked as UTF-8, or carrying an Info-ZIP Unicode Path field that matches them, are always read as UTF-8. `check`, `extract` and `list` say which encoding was used when it is not CP437.
+ZIPs made by Windows Explorer, WinRAR and older tools on Japanese, Chinese, Korean, Russian or Turkish Windows store names in the system's code page without saying so. Most tools read such names as CP437 and show garbled text. HatchZip looks at every such name in the archive together and reads them as CP932 (Shift-JIS), GBK, Big5, EUC-KR, CP866 or CP857 when the names leave no doubt; otherwise it keeps CP437, as before. Names marked as UTF-8, or carrying an Info-ZIP Unicode Path field that matches them, are always read as UTF-8. `check`, `extract` and `list` say which encoding was used when it is not CP437.
 
 To choose the encoding yourself:
 
@@ -636,7 +636,7 @@ hatchzip list old.zip --name-encoding cp932
 hatchzip extract old.zip --name-encoding gbk
 ```
 
-`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251` and `utf-8`. When given, it applies to every unflagged non-ASCII name, including ones whose bytes happen to be valid UTF-8. An interrupted extraction resumes with the encoding it started with, and refuses a different one.
+`--name-encoding` takes `cp437`, `cp932` (or `shift_jis`), `gbk` (or `cp936`), `big5` (or `cp950`), `euc-kr` (or `cp949`), `cp866`, `cp1251`, `cp857` and `utf-8`. When given, it applies to every unflagged non-ASCII name, including ones whose bytes happen to be valid UTF-8. An interrupted extraction resumes with the encoding it started with, and refuses a different one.
 
 The desktop app detects the encoding the same way. For a ZIP with such names, the contents view shows **File name encoding** under the archive's name, set to the encoding the names were read in, such as "Japanese (Shift JIS / CP932)". Choosing another one reads the names again, so the list shows them as they will be extracted, and the extraction, **Extract selected…** and dragging rows out use that choice. After a run that leaves the archive without progress files, such as one that keeps it, Back shows it again in the encoding picked for it, and then also keeps a destination folder chosen with Browse. A partially extracted archive keeps the encoding its extraction began with, and the list cannot be changed. Archives whose names are marked as UTF-8 show no list.
 

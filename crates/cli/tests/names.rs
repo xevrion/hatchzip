@@ -185,6 +185,41 @@ fn names_in_the_system_code_page_are_detected() {
     }
 }
 
+/// The names Windows Explorer wrote in a ZIP on Turkish Windows 11, byte for
+/// byte. `encoding_rs` has no CP857 to write them with.
+#[test]
+fn turkish_names_from_explorer_are_detected() {
+    let tmp = TempDir::new().unwrap();
+    let raw: [(&[u8], &str); 3] = [
+        (b"\x98\x9f foto\xa7raf\x8d.txt", "İş fotoğrafı.txt"),
+        (
+            b"\x87al\x8d\x9fma ka\xa7\x8dd\x8d.txt",
+            "çalışma kağıdı.txt",
+        ),
+        (b"g\x81nl\x81k \x94dev.txt", "günlük ödev.txt"),
+    ];
+    let entries = raw.map(|(name, text)| Entry {
+        name: name.to_vec(),
+        utf8: false,
+        extra: Vec::new(),
+        data: text.as_bytes().to_vec(),
+    });
+    let archive = write_zip(tmp.path(), "a.zip", &entries);
+
+    let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+    assert_ok(&check);
+    assert!(stdout(&check).contains("CP857"), "{}", stdout(&check));
+
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    let want: BTreeSet<String> = raw.iter().map(|(_, text)| text.to_string()).collect();
+    assert_eq!(names_under(&out), want);
+    for (_, text) in raw {
+        assert_eq!(fs::read(out.join(text)).unwrap(), text.as_bytes());
+    }
+    assert_consumed(&archive);
+}
+
 /// One short name says too little: it stays CP437, as before, and nothing
 /// about the encoding is printed. `--name-encoding` reads it as asked.
 #[test]

@@ -1084,7 +1084,7 @@ pub struct Secret {
     #[arg(skip)]
     pub for_zip: bool,
     /// How to read ZIP entry names that are not marked as UTF-8: cp437,
-    /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251 or utf-8.
+    /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251, cp857 or utf-8.
     /// Detected from the names when omitted. An interrupted extraction
     /// resumes with the encoding it started with
     #[arg(long, value_name = "ENCODING", value_parser = parse_name_encoding)]

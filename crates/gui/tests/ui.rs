@@ -3480,6 +3480,7 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
             EucKr => "Korean (EUC-KR / CP949)",
             Cp866 => "Cyrillic, DOS (CP866)",
             Cp1251 => "Cyrillic, Windows (CP1251)",
+            Cp857 => "Turkish, DOS (CP857)",
             Utf8 => "Unicode (UTF-8)",
         };
         let shown: Vec<String> = MainWindow::new()
