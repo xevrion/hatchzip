@@ -62,7 +62,7 @@ pub(super) fn write(
     let mut src = platform::open_read_no_follow(&entry.path)
         .with_context(|| format!("opening {}", platform::shown_path(&entry.path)))?;
     let check = |src: &File, when| {
-        check_source_meta(entry, src, plan.bytes, when)
+        check_source_meta(entry, entry.id, src, plan.bytes, when)
             .map_err(|why| anyhow::anyhow!("{}: {why}", entry.name))
     };
     check(&src, "since planning")?;
