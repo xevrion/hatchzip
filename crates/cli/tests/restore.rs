@@ -1453,3 +1453,72 @@ fn an_interrupted_restore_that_removed_the_output_points_extract_to_restore() {
         assert_eq!(&files[name], data, "{name}");
     }
 }
+
+#[test]
+fn restore_discards_a_kept_header_encrypted_7z_extraction() {
+    use sevenz_rust2::EncoderMethod;
+    use sevenz_rust2::encoder_options::AesEncoderOptions;
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("secret.7z");
+    let mut files = Files::new();
+    files.insert("one.txt".into(), noise(20_000, 11));
+    files.insert("two.txt".into(), noise(20_000, 12));
+    {
+        let mut w = ArchiveWriter::create(&archive).unwrap();
+        w.set_content_methods(vec![
+            AesEncoderOptions::new(Password::new("hunter2")).into(),
+            EncoderMethod::LZMA2.into(),
+        ]);
+        w.set_encrypt_header(true);
+        for (name, data) in &files {
+            w.push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+                .unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let original = fs::read(&archive).unwrap();
+    let out = tmp.path().join("out");
+
+    let crashed = hatchzip(
+        &[
+            "extract",
+            "--keep-archive",
+            "--password",
+            "hunter2",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    assert!(side_files(&archive)[0].exists());
+
+    // Without a password it asks for one rather than refusing as an in-place 7z.
+    let no_pw = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+    assert!(!no_pw.status.success());
+    let stderr = String::from_utf8_lossy(&no_pw.stderr);
+    assert!(
+        !stderr.contains("cannot write an encrypted header"),
+        "kept 7z restore should ask for password: {stderr}"
+    );
+
+    // With the password it discards the interrupted progress cleanly.
+    let ok = hatchzip(
+        &[
+            "restore",
+            "--password",
+            "hunter2",
+            archive.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_ok(&ok);
+    assert_side_files_gone(&archive);
+    assert_eq!(fs::read(&archive).unwrap(), original);
+}
