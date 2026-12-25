@@ -10,6 +10,9 @@ msgstr "Namn"
 msgid "Size"
 msgstr "Storlek"
 
+msgid "Modified"
+msgstr "Ändrad"
+
 msgid "File"
 msgstr "Fil"
 

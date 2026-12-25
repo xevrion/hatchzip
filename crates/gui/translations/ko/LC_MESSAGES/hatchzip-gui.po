@@ -10,6 +10,9 @@ msgstr "이름"
 msgid "Size"
 msgstr "크기"
 
+msgid "Modified"
+msgstr "수정한 날짜"
+
 msgid "File"
 msgstr "파일"
 

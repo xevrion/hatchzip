@@ -10,6 +10,9 @@ msgstr "İsim"
 msgid "Size"
 msgstr "Boyut"
 
+msgid "Modified"
+msgstr "Değiştirilme"
+
 msgid "File"
 msgstr "Dosya"
 

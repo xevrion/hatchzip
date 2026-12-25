@@ -10,6 +10,9 @@ msgstr "Nombre"
 msgid "Size"
 msgstr "Tamaño"
 
+msgid "Modified"
+msgstr "Modificado"
+
 msgid "File"
 msgstr "Fichero"
 

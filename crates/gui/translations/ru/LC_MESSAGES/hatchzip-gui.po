@@ -10,6 +10,9 @@ msgstr "Имя"
 msgid "Size"
 msgstr "Размер"
 
+msgid "Modified"
+msgstr "Изменён"
+
 msgid "File"
 msgstr "Файл"
 

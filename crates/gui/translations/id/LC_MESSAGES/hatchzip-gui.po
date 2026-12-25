@@ -10,6 +10,9 @@ msgstr "Nama"
 msgid "Size"
 msgstr "Ukuran"
 
+msgid "Modified"
+msgstr "Diubah"
+
 msgid "File"
 msgstr "Berkas"
 

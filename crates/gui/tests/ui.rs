@@ -3269,10 +3269,10 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Reserved space",
             "Remove the archive during extraction",
             "Verify archive before extracting",
-            "Test",
             "Extract",
-            "Settings",
+            "Test",
             "Filter by name",
+            "Settings",
         ],
         "every Tab stop has a name, and Extract is one"
     );

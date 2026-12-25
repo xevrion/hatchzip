@@ -10,6 +10,9 @@ msgstr "الاسم"
 msgid "Size"
 msgstr "الحجم"
 
+msgid "Modified"
+msgstr "تاريخ التعديل"
+
 msgid "File"
 msgstr "ملف"
 

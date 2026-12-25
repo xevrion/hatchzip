@@ -113,6 +113,10 @@ pub const HAS_CONSOLE: bool = true;
 /// edge under it.
 pub const IN_WINDOW_MENU: bool = true;
 
+/// The windows follow the Fluent style they are built with here, the most
+/// neutral of Slint's next to GNOME and KDE.
+pub const MAC_LOOK: bool = false;
+
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
 

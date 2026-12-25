@@ -10,6 +10,9 @@ msgstr "नाम"
 msgid "Size"
 msgstr "आकार"
 
+msgid "Modified"
+msgstr "संशोधित"
+
 msgid "File"
 msgstr "फ़ाइल"
 

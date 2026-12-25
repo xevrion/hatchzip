@@ -10,6 +10,9 @@ msgstr "名称"
 msgid "Size"
 msgstr "大小"
 
+msgid "Modified"
+msgstr "修改日期"
+
 msgid "File"
 msgstr "文件"
 
