@@ -61,11 +61,12 @@ pub(super) fn write(
     };
     let mut src = platform::open_read_no_follow(&entry.path)
         .with_context(|| format!("opening {}", platform::shown_path(&entry.path)))?;
-    let check = |src: &File, when| {
-        check_source_meta(entry, entry.id, src, plan.bytes, when)
+    let check = |id, src: &File, when| {
+        check_source_meta(entry, id, src, plan.bytes, when)
             .map_err(|why| anyhow::anyhow!("{}: {why}", entry.name))
     };
-    check(&src, "since planning")?;
+    check(entry.id, &src, "since planning")?;
+    let id = entry.id.map(|id| platform::settled_identity(&src, id));
     let mut buf = vec![0; 128 << 10];
     let mut left = plan.bytes;
     // An empty input still needs one valid frame.
@@ -100,7 +101,7 @@ pub(super) fn write(
     if stop.load(Ordering::Relaxed) {
         return Err(Stopped.into());
     }
-    check(&src, "while it was read")?;
+    check(id, &src, "while it was read")?;
     file.sync_all().context("flushing the archive to disk")?;
     file.rewind().context("rewinding the zstd archive")?;
     src.rewind().context("rewinding the source file")?;
@@ -128,6 +129,6 @@ pub(super) fn write(
     if total != plan.bytes {
         bail!("the zstd archive has the wrong uncompressed size");
     }
-    check(&src, "while it was read")?;
+    check(id, &src, "while it was read")?;
     Ok(file)
 }
