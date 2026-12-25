@@ -13,6 +13,12 @@ msgstr "Ukuran"
 msgid "Modified"
 msgstr "Diubah"
 
+msgid "Open"
+msgstr "Buka"
+
+msgid "View"
+msgstr "Lihat"
+
 msgid "File"
 msgstr "Berkas"
 

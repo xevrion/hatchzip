@@ -263,6 +263,8 @@ export global Glyphs {
     out property <string> extract: "M 8 1.5 L 8 10 M 4.5 6.5 L 8 10 L 11.5 6.5 M 2 10.5 L 2 14 L 14 14 L 14 10.5";
     // A document with an arrow out of it: open an entry.
     out property <string> open: "M 9 1.5 L 3.5 1.5 L 3.5 14.5 L 12.5 14.5 L 12.5 9 M 8 8 L 14 2 M 10 2 L 14 2 L 14 6";
+    // An open folder: open an archive.
+    out property <string> folder: "M 1.5 13.5 L 1.5 3 L 6 3 L 7.5 4.5 L 13 4.5 L 13 6.5 M 1.5 13.5 L 3.8 6.5 L 15 6.5 L 12.7 13.5 Z";
     // A box: pack a folder.
     out property <string> pack: "M 1.5 4.5 L 8 1.5 L 14.5 4.5 L 14.5 11.5 L 8 14.5 L 1.5 11.5 Z M 1.5 4.5 L 8 7.5 L 14.5 4.5 M 8 7.5 L 8 14.5";
     // A magnifier, for the filter field.
@@ -284,11 +286,14 @@ export component ToolButton inherits Rectangle {
     in property <string> label: root.text;
     in property <string> glyph;
     in property <bool> enabled: true;
+    // The glyph over a small label, as an archive app's main toolbar
+    // shows its commands; off, the glyph sits beside the label.
+    in property <bool> stacked;
     callback clicked();
 
-    min-width: row.min-width;
-    preferred-width: row.preferred-width;
-    min-height: 28px;
+    min-width: root.stacked ? max(56px, column.min-width) : row.min-width;
+    preferred-width: root.stacked ? max(56px, column.preferred-width) : row.preferred-width;
+    min-height: root.stacked ? column.min-height : 28px;
     horizontal-stretch: 0;
     border-radius: Theme.group-radius;
     background: !root.enabled ? transparent : touch.pressed ? Theme.track : touch.has-hover ? Theme.hover : transparent;
@@ -320,7 +325,37 @@ export component ToolButton inherits Rectangle {
             root.clicked();
         }
     }
+    column := VerticalLayout {
+        visible: root.stacked;
+        alignment: center;
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 3px;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: center;
+            Path {
+                width: 22px;
+                height: 22px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.icon;
+                stroke-width: 1.4px;
+                fill: transparent;
+                commands: root.glyph;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.small-size;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
     row := FlexboxLayout {
+        visible: !root.stacked;
         flex-direction: Theme.flow;
         flex-wrap: no-wrap;
         alignment: center;

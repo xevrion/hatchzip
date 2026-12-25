@@ -13,6 +13,12 @@ msgstr "크기"
 msgid "Modified"
 msgstr "수정한 날짜"
 
+msgid "Open"
+msgstr "열기"
+
+msgid "View"
+msgstr "보기"
+
 msgid "File"
 msgstr "파일"
 

@@ -3285,6 +3285,7 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Remove the archive during extraction",
             "Verify archive before extracting",
             "Extract",
+            "Open archive…",
             "Test",
             "Filter by name",
             "Settings",
