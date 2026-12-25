@@ -40,6 +40,7 @@ FEATURES = [
     "resume-after-crash",
     "pack-remove-sources",
     "pack-7z-password",
+    "pack-zst",
     "split-across-dirs",
     "tar-stdin",
     "gui-pack-resume",
@@ -749,6 +750,31 @@ def drive_pack(r: Run) -> dict:
     r.save("output-manifest.txt", manifest(r.out))
     return {"archive_bytes": archive.stat().st_size, "comparison": cmp}
 
+
+
+def drive_pack_zst(r: Run) -> dict:
+    hz = str(binary())
+    source = r.src / "dump.sql"
+    source.write_bytes(b"row 123\n" * (4 << 20))
+    before = manifest(r.src)
+    r.save("source-manifest.txt", before)
+    archive = r.work / "dump.sql.zst"
+    args = [hz, "pack", source, "--keep-source", "--format", "zst", "-o", archive]
+    r.run("check the space needed", args + ["--check"])
+    r.check("check wrote nothing", not any(r.work.iterdir()) and manifest(r.src) == before)
+    r.run("pack one file", args)
+    size = archive.stat().st_size
+    r.check("source unchanged", manifest(r.src) == before)
+    if shutil.which("zstd"):
+        r.run("test with zstd", ["zstd", "-t", archive])
+    else:
+        r.notes.append("zstd not installed, independent test skipped")
+    r.run("extract in place", [hz, "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"])
+    cmp = compare_trees(r.src, r.out)
+    r.check("extracted bytes match the source", cmp["identical"])
+    r.check("archive and progress files gone", not any(r.work.iterdir()))
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"archive_bytes": size, "comparison": cmp}
 
 
 def drive_pack_7z_password(r: Run) -> dict:
@@ -2151,6 +2177,7 @@ DRIVERS = {
     "resume-after-crash": drive_resume,
     "pack-remove-sources": drive_pack,
     "pack-7z-password": drive_pack_7z_password,
+    "pack-zst": drive_pack_zst,
     "tar-stdin": drive_tar_stdin,
     "7z-solid-single-block": drive_7z_single_block,
     "rar-skip-damaged": drive_rar_skip_damaged,
