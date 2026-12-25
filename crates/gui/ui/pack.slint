@@ -6,6 +6,54 @@ import { Theme, Line, Meter, PathLine, FolderIcon } from "theme.slint";
 import { AlertBody, Sheet, DialogActions, DialogButton } from "dialogs.slint";
 import { PlanView, SpaceVerdict } from "parts.slint";
 
+component FormatSegment inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 76px;
+    height: Theme.macos ? 22px : 32px;
+    border-radius: Theme.group-radius - 1px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    background: checked ? (Theme.macos ? (Theme.dark ? #686868 : Theme.surface) : Theme.accent)
+        : touch.has-hover ? Theme.hover : transparent;
+    drop-shadow-blur: checked && Theme.macos ? 3px : 0px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: checked && Theme.macos ? Theme.shadow : transparent;
+    opacity: enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled { root.clicked(); }
+    }
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    Text {
+        text: root.text;
+        color: root.checked && !Theme.macos ? Theme.on-accent : Palette.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
 export enum PackPhase {
     // Walking the folder; nothing is shown yet.
     planning,
@@ -171,7 +219,7 @@ component PackSpace inherits VerticalLayout {
     }
 }
 
-export component PackScreen inherits VerticalLayout {
+export component PackScreen inherits Rectangle {
     in property <PackView> pack;
     in-out property <bool> remove;
     // Encrypt every file with the password typed twice here.
@@ -195,356 +243,352 @@ export component PackScreen inherits VerticalLayout {
     property <bool> show-password;
     property <bool> password-ok: !root.protect || (root.password != "" && root.password == root.password-again);
 
-    if Theme.menu-edge: Line { }
-    // Keep the form and its action row aligned when the main window is wide.
-    private property <length> inset: max(Theme.gutter, (root.width - 660px) / 2);
-    options := ScrollView {
-        // Keep actions just below the form while there is room. Only the
-        // fields scroll when password entry or a smaller window needs it.
-        preferred-height: form.preferred-height + 4px;
-        vertical-stretch: 0;
-        horizontal-scrollbar-policy: always-off;
-        content-width: self.visible-width;
-        content-height: form.preferred-height;
-        form := VerticalLayout {
-            width: options.visible-width;
-            padding: Theme.gutter;
-            padding-left: root.inset;
-            padding-right: root.inset;
-            spacing: 12px;
-            alignment: start;
-            if root.pack.phase != PackPhase.planning: FlexboxLayout {
-                flex-direction: Theme.flow;
-                alignment: start;
-                cross-axis-alignment: center;
-                spacing: 8px;
-                FolderIcon { }
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: root.pack.files-text;
-                    overflow: elide;
-                }
-            }
-            // Replanning must leave the selected button in the focus chain.
-            if (root.idle || root.pack.phase == PackPhase.planning) && !root.pack.resuming && !root.pack.restoring: PackField {
-                label: @tr("Archive format");
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
+    background: Theme.scrim;
+    // Grow with the password fields, then scroll only the form. The
+    // actions remain reachable even at the main window's minimum size.
+    pack-sheet := Sheet {
+        width: min(540px, root.width - 32px);
+        height: min(root.height - 32px, form.preferred-height + actions.preferred-height + 5px);
+        VerticalLayout {
+            options := ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: form.preferred-height;
+                form := VerticalLayout {
+                    width: options.visible-width;
+                    padding: Theme.gutter;
+                    spacing: 12px;
                     alignment: start;
-                    cross-axis-alignment: center;
-                    spacing: 2px;
-                    Button {
-                        text: @tr("ZIP");
-                        checked: !root.pack.seven;
-                        accessible-checkable: true;
-                        accessible-checked: !root.pack.seven;
-                        min-width: 76px;
-                        min-height: Theme.macos ? 22px : 32px;
-                        clicked => { root.format(false); }
-                    }
-                    Button {
-                        text: @tr("7z");
-                        checked: root.pack.seven;
-                        accessible-checkable: true;
-                        accessible-checked: root.pack.seven;
-                        enabled: !root.remove;
-                        accessible-description: self.enabled ? "" : root.seven-note;
-                        min-width: 76px;
-                        min-height: Theme.macos ? 22px : 32px;
-                        clicked => { root.format(true); }
-                    }
-                }
-                if root.pack.seven || root.remove: Text {
-                    text: root.seven-note;
-                    horizontal-alignment: Theme.text-lead;
-                    wrap: word-wrap;
-                    color: Theme.muted;
-                    font-size: Theme.small-size;
-                }
-            }
-
-            if root.pack.error != "": Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.pack.error;
-                wrap: word-wrap;
-                color: Theme.danger;
-            }
-
-            if root.pack.error == "" && root.pack.phase != PackPhase.planning: PackField {
-                label: @tr("Save as");
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: stretch;
-                    spacing: 8px;
-                    PathLine {
-                        text: root.pack.archive;
-                        label: @tr("Save as");
-                        horizontal-stretch: 1;
-                    }
-                    if root.idle && !root.pack.resuming && !root.pack.restoring: Button {
-                        text: @tr("Choose…");
-                        clicked => {
-                            root.change-output();
-                        }
-                    }
-                }
-            }
-
-            if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: PackField {
-                label: @tr("Options");
-                if !root.pack.seven: VerticalLayout {
-                    spacing: 6px;
-                    // Its own width, so a right-to-left window can put it on the
-                    // right: the box itself always draws from its left edge.
-                    HorizontalLayout {
-                        alignment: Theme.lead;
-                        CheckBox {
-                            text: @tr("Remove files from the folder as they are packed");
-                            checked <=> root.remove;
-                            toggled => {
-                                root.remove-toggled();
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: Theme.rtl ? 0 : 28px;
-                        padding-right: Theme.rtl ? 28px : 0;
+                    if root.pack.phase != PackPhase.planning: FlexboxLayout {
+                        flex-direction: Theme.flow;
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        spacing: 8px;
+                        FolderIcon { }
                         Text {
                             horizontal-alignment: Theme.text-lead;
-                            text: root.remove ? @tr("Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy.") : @tr("The folder is left exactly as it is.");
-                            color: root.remove ? Theme.danger : Theme.muted;
-                            font-size: Theme.small-size;
-                            wrap: word-wrap;
+                            text: root.pack.files-text;
+                            overflow: elide;
                         }
                     }
-                }
-
-                VerticalLayout {
-                    spacing: 6px;
-                    HorizontalLayout {
-                        alignment: Theme.lead;
-                        CheckBox {
-                            text: @tr("Protect with a password");
-                            checked <=> root.protect;
-                        }
-                    }
-                    if root.protect: VerticalLayout {
-                        padding-left: Theme.rtl ? 0 : 28px;
-                        padding-right: Theme.rtl ? 28px : 0;
-                        spacing: 6px;
-                        LineEdit {
-                            input-type: root.show-password ? InputType.text : InputType.password;
-                            placeholder-text: @tr("Password");
-                            accessible-label: @tr("Password");
-                            text <=> root.password;
-                        }
-                        LineEdit {
-                            input-type: root.show-password ? InputType.text : InputType.password;
-                            placeholder-text: @tr("Confirm password");
-                            accessible-label: @tr("Confirm password");
-                            text <=> root.password-again;
-                        }
+                    // Replanning must leave the selected button in the focus chain.
+                    if (root.idle || root.pack.phase == PackPhase.planning) && !root.pack.resuming && !root.pack.restoring: PackField {
+                        label: @tr("Archive format");
                         HorizontalLayout {
-                            alignment: Theme.lead;
-                            CheckBox {
-                                text: @tr("Show password");
-                                checked <=> root.show-password;
+                            alignment: Theme.rtl ? end : start;
+                            Rectangle {
+                                background: Theme.track;
+                                border-radius: Theme.group-radius;
+                                FlexboxLayout {
+                                    flex-direction: Theme.flow;
+                                    flex-wrap: no-wrap;
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    FormatSegment {
+                                        text: @tr("ZIP");
+                                        checked: !root.pack.seven;
+                                        clicked => { root.format(false); }
+                                    }
+                                    FormatSegment {
+                                        text: @tr("7z");
+                                        checked: root.pack.seven;
+                                        enabled: !root.remove;
+                                        accessible-description: self.enabled ? "" : root.seven-note;
+                                        clicked => { root.format(true); }
+                                    }
+                                }
                             }
                         }
-                        if root.password-again != "" && root.password != root.password-again: Text {
+                        if root.pack.seven || root.remove: Text {
+                            text: root.seven-note;
                             horizontal-alignment: Theme.text-lead;
-                            text: @tr("The passwords do not match.");
-                            color: Theme.danger;
-                            font-size: Theme.small-size;
                             wrap: word-wrap;
-                        }
-                        Text {
-                            horizontal-alignment: Theme.text-lead;
-                            text: root.pack.seven ? @tr("Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened.") : @tr("Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened.");
                             color: Theme.muted;
                             font-size: Theme.small-size;
+                        }
+                    }
+
+                    if root.pack.error != "": Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: root.pack.error;
+                        wrap: word-wrap;
+                        color: Theme.danger;
+                    }
+
+                    if root.pack.error == "" && root.pack.phase != PackPhase.planning: PackField {
+                        label: @tr("Save as");
+                        FlexboxLayout {
+                            flex-direction: Theme.flow;
+                            flex-wrap: no-wrap;
+                            alignment: stretch;
+                            spacing: 8px;
+                            PathLine {
+                                text: root.pack.archive;
+                                label: @tr("Save as");
+                                horizontal-stretch: 1;
+                            }
+                            if root.idle && !root.pack.resuming && !root.pack.restoring: Button {
+                                text: @tr("Choose…");
+                                clicked => {
+                                    root.change-output();
+                                }
+                            }
+                        }
+                    }
+
+                    if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: PackField {
+                        label: @tr("Options");
+                        if !root.pack.seven: VerticalLayout {
+                            spacing: 6px;
+                            // Its own width, so a right-to-left window can put it on the
+                            // right: the box itself always draws from its left edge.
+                            HorizontalLayout {
+                                alignment: Theme.lead;
+                                CheckBox {
+                                    text: @tr("Remove files from the folder as they are packed");
+                                    checked <=> root.remove;
+                                    toggled => {
+                                        root.remove-toggled();
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: Theme.rtl ? 0 : 28px;
+                                padding-right: Theme.rtl ? 28px : 0;
+                                Text {
+                                    horizontal-alignment: Theme.text-lead;
+                                    text: root.remove ? @tr("Each file is removed only after it is in the archive, flushed to disk and compared with the original. Files are not moved to the trash: the ZIP becomes the only copy.") : @tr("The folder is left exactly as it is.");
+                                    color: root.remove ? Theme.danger : Theme.muted;
+                                    font-size: Theme.small-size;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: Theme.lead;
+                                CheckBox {
+                                    text: @tr("Protect with a password");
+                                    checked <=> root.protect;
+                                }
+                            }
+                            if root.protect: VerticalLayout {
+                                padding-left: Theme.rtl ? 0 : 28px;
+                                padding-right: Theme.rtl ? 28px : 0;
+                                spacing: 6px;
+                                LineEdit {
+                                    input-type: root.show-password ? InputType.text : InputType.password;
+                                    placeholder-text: @tr("Password");
+                                    accessible-label: @tr("Password");
+                                    text <=> root.password;
+                                }
+                                LineEdit {
+                                    input-type: root.show-password ? InputType.text : InputType.password;
+                                    placeholder-text: @tr("Confirm password");
+                                    accessible-label: @tr("Confirm password");
+                                    text <=> root.password-again;
+                                }
+                                HorizontalLayout {
+                                    alignment: Theme.lead;
+                                    CheckBox {
+                                        text: @tr("Show password");
+                                        checked <=> root.show-password;
+                                    }
+                                }
+                                if root.password-again != "" && root.password != root.password-again: Text {
+                                    horizontal-alignment: Theme.text-lead;
+                                    text: @tr("The passwords do not match.");
+                                    color: Theme.danger;
+                                    font-size: Theme.small-size;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    horizontal-alignment: Theme.text-lead;
+                                    text: root.pack.seven ? @tr("Every file and the list of names are encrypted with AES-256, which 7-Zip opens. The password is not saved anywhere, and without it the files cannot be opened.") : @tr("Every file is encrypted with AES-256, which 7-Zip and WinZip open. File and folder names stay readable. The password is not saved anywhere, and without it the files cannot be opened.");
+                                    color: Theme.muted;
+                                    font-size: Theme.small-size;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.idle && root.pack.resuming: Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder.", root.pack.archive-name);
+                        wrap: word-wrap;
+                        font-weight: 600;
+                    }
+
+                    if root.idle && root.pack.restoring: Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again.", root.pack.archive-name);
+                        wrap: word-wrap;
+                        font-weight: 600;
+                    }
+
+                    // The run, once it started.
+                    if !root.idle && root.pack.phase != PackPhase.planning: VerticalLayout {
+                        spacing: 10px;
+                        Text {
+                            horizontal-alignment: Theme.text-lead;
+                            text: root.pack.phase == PackPhase.done ? @tr("Packing complete")
+                                : root.pack.phase == PackPhase.paused ? @tr("Packing paused")
+                                : root.pack.phase == PackPhase.failed ? @tr("Packing failed")
+                                : root.pack.phase == PackPhase.stopped ? @tr("Packing stopped")
+                                : root.pack.phase == PackPhase.restoring ? @tr("Putting the files back")
+                                : root.pack.phase == PackPhase.restored ? @tr("Restore complete")
+                                : @tr("Packing {}", root.pack.folder-name);
+                            font-weight: 600;
                             wrap: word-wrap;
+                        }
+                        if root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.paused: VerticalLayout {
+                            spacing: 8px;
+                            Meter {
+                                value: root.pack.fraction;
+                                accessible-role: progress-indicator;
+                                accessible-value: round(root.pack.fraction * 100);
+                                accessible-value-minimum: 0;
+                                accessible-value-maximum: 100;
+                            }
+                            Text {
+                                horizontal-alignment: Theme.text-lead;
+                                text: root.pack.amounts;
+                            }
+                        }
+                        if root.pack.phase == PackPhase.restoring: HorizontalLayout {
+                            alignment: Theme.lead;
+                            Spinner {
+                                indeterminate: true;
+                                width: 16px;
+                                height: 16px;
+                            }
+                        }
+                        Text {
+                            horizontal-alignment: Theme.text-lead;
+                            text: root.pack.phase == PackPhase.pausing ? @tr("Pausing after the current batch…")
+                                : root.pack.phase == PackPhase.paused ? @tr("Progress is saved: the files packed so far are in the archive. Packing can be continued now or later.")
+                                : root.pack.phase == PackPhase.stopped ? @tr("Nothing was kept, and the folder was not changed.")
+                                : root.pack.phase == PackPhase.done && !root.remove ? @tr("{} was created. The folder was not changed.", root.pack.archive-name)
+                                : root.pack.phase == PackPhase.done ? @tr("{} was created. The files were removed from the folder.", root.pack.archive-name)
+                                : root.pack.phase == PackPhase.restored ? @tr("The files were put back into {}. The archive was removed.", root.pack.folder-name)
+                                : root.pack.phase == PackPhase.failed ? root.pack.message
+                                : "";
+                            wrap: word-wrap;
+                            color: root.pack.phase == PackPhase.failed ? Theme.danger : Palette.foreground;
+                        }
+                        if root.pack.phase == PackPhase.done && root.pack.left > 0: Text {
+                            horizontal-alignment: Theme.text-lead;
+                            text: root.pack.left-text;
+                            wrap: word-wrap;
+                            color: Theme.muted;
+                        }
+                        if root.pack.skipped-names != "": ScrollView {
+                            height: min(skipped-lines.preferred-height, 110px);
+                            content-height: skipped-lines.preferred-height;
+                            skipped-lines := Text {
+                                horizontal-alignment: Theme.text-lead;
+                                width: parent.width - 14px;
+                                text: root.pack.skipped-names;
+                                wrap: word-wrap;
+                                font-size: Theme.small-size;
+                            }
+                        }
+                        if root.pack.phase == PackPhase.restored && root.pack.both > 0: Text {
+                            horizontal-alignment: Theme.text-lead;
+                            text: root.pack.both-text;
+                            wrap: word-wrap;
+                            color: Theme.muted;
+                        }
+                    }
+
+                    if root.pack.error == "" && !root.pack.restoring: Line { }
+                    if root.pack.error == "" && !root.pack.restoring: PackField {
+                        label: @tr("Disk space");
+                        PackSpace {
+                            pack: root.pack;
+                            remove: root.remove || root.pack.resuming;
                         }
                     }
                 }
             }
-
-            if root.idle && root.pack.resuming: Text {
-                horizontal-alignment: Theme.text-lead;
-                text: @tr("Packing this folder into {} was interrupted. The files already packed are in the archive and no longer in the folder.", root.pack.archive-name);
-                wrap: word-wrap;
-                font-weight: 600;
+            HorizontalLayout {
+                padding-left: Theme.gutter;
+                padding-right: Theme.gutter;
+                Line { }
             }
 
-            if root.idle && root.pack.restoring: Text {
-                horizontal-alignment: Theme.text-lead;
-                text: @tr("Putting the files back into this folder from {} was interrupted. The files already put back are in the folder again.", root.pack.archive-name);
-                wrap: word-wrap;
-                font-weight: 600;
-            }
-
-            // The run, once it started.
-            if !root.idle && root.pack.phase != PackPhase.planning: VerticalLayout {
-                spacing: 10px;
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: root.pack.phase == PackPhase.done ? @tr("Packing complete")
-                        : root.pack.phase == PackPhase.paused ? @tr("Packing paused")
-                        : root.pack.phase == PackPhase.failed ? @tr("Packing failed")
-                        : root.pack.phase == PackPhase.stopped ? @tr("Packing stopped")
-                        : root.pack.phase == PackPhase.restoring ? @tr("Putting the files back")
-                        : root.pack.phase == PackPhase.restored ? @tr("Restore complete")
-                        : @tr("Packing {}", root.pack.folder-name);
-                    font-weight: 600;
-                    wrap: word-wrap;
-                }
-                if root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing || root.pack.phase == PackPhase.paused: VerticalLayout {
-                    spacing: 8px;
-                    Meter {
-                        value: root.pack.fraction;
-                        accessible-role: progress-indicator;
-                        accessible-value: round(root.pack.fraction * 100);
-                        accessible-value-minimum: 0;
-                        accessible-value-maximum: 100;
-                    }
-                    Text {
-                        horizontal-alignment: Theme.text-lead;
-                        text: root.pack.amounts;
+            actions := FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: wrap;
+                vertical-stretch: 0;
+                padding: Theme.gutter;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+                alignment: end;
+                if !root.running: Button {
+                    min-height: Theme.macos ? 22px : 32px;
+                    min-width: 86px;
+                    text: root.idle && !root.pack.resuming && !root.pack.restoring ? @tr("Cancel") : @tr("Back");
+                    clicked => {
+                        root.back();
                     }
                 }
-                if root.pack.phase == PackPhase.restoring: HorizontalLayout {
-                    alignment: Theme.lead;
-                    Spinner {
-                        indeterminate: true;
-                        width: 16px;
-                        height: 16px;
+                if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: Button {
+                    min-height: Theme.macos ? 22px : 32px;
+                    min-width: 112px;
+                    text: root.remove ? @tr("Pack and remove files…") : @tr("Pack");
+                    primary: true;
+                    enabled: root.chosen.ready && root.chosen.fits && root.password-ok;
+                    clicked => {
+                        root.begin();
                     }
                 }
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: root.pack.phase == PackPhase.pausing ? @tr("Pausing after the current batch…")
-                        : root.pack.phase == PackPhase.paused ? @tr("Progress is saved: the files packed so far are in the archive. Packing can be continued now or later.")
-                        : root.pack.phase == PackPhase.stopped ? @tr("Nothing was kept, and the folder was not changed.")
-                        : root.pack.phase == PackPhase.done && !root.remove ? @tr("{} was created. The folder was not changed.", root.pack.archive-name)
-                        : root.pack.phase == PackPhase.done ? @tr("{} was created. The files were removed from the folder.", root.pack.archive-name)
-                        : root.pack.phase == PackPhase.restored ? @tr("The files were put back into {}. The archive was removed.", root.pack.folder-name)
-                        : root.pack.phase == PackPhase.failed ? root.pack.message
-                        : "";
-                    wrap: word-wrap;
-                    color: root.pack.phase == PackPhase.failed ? Theme.danger : Palette.foreground;
-                }
-                if root.pack.phase == PackPhase.done && root.pack.left > 0: Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: root.pack.left-text;
-                    wrap: word-wrap;
-                    color: Theme.muted;
-                }
-                if root.pack.skipped-names != "": ScrollView {
-                    height: min(skipped-lines.preferred-height, 110px);
-                    content-height: skipped-lines.preferred-height;
-                    skipped-lines := Text {
-                        horizontal-alignment: Theme.text-lead;
-                        width: parent.width - 14px;
-                        text: root.pack.skipped-names;
-                        wrap: word-wrap;
-                        font-size: Theme.small-size;
+                if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
+                    text: @tr("Put the files back");
+                    clicked => {
+                        root.put-back();
                     }
                 }
-                if root.pack.phase == PackPhase.restored && root.pack.both > 0: Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: root.pack.both-text;
-                    wrap: word-wrap;
-                    color: Theme.muted;
+                // A restore that stopped only goes on to its end.
+                if root.pack.restoring && (root.idle || root.pack.phase == PackPhase.failed): Button {
+                    text: @tr("Finish putting the files back");
+                    primary: true;
+                    clicked => {
+                        root.put-back();
+                    }
                 }
-            }
-
-            if root.pack.error == "" && !root.pack.restoring: Line { }
-            if root.pack.error == "" && !root.pack.restoring: PackField {
-                label: @tr("Disk space");
-                PackSpace {
-                    pack: root.pack;
-                    remove: root.remove || root.pack.resuming;
+                if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
+                    text: @tr("Continue packing");
+                    primary: true;
+                    enabled: !root.idle || root.pack.remove-plan.fits;
+                    clicked => {
+                        root.resume();
+                    }
+                }
+                // A pack that keeps the folder has nothing worth keeping halfway,
+                // so it is cancelled; one that removes files pauses between batches.
+                if root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing: Button {
+                    text: root.remove ? (root.pack.phase == PackPhase.pausing ? @tr("Pausing…") : @tr("Pause")) : @tr("Cancel");
+                    enabled: root.pack.phase == PackPhase.working;
+                    clicked => {
+                        root.pause();
+                    }
+                }
+                if root.pack.phase == PackPhase.done || root.pack.phase == PackPhase.restored: Button {
+                    text: @tr("Open folder");
+                    primary: true;
+                    clicked => {
+                        root.open-folder();
+                    }
                 }
             }
         }
     }
-    HorizontalLayout {
-        padding-left: root.inset;
-        padding-right: root.inset;
-        Line { }
-    }
-
-    FlexboxLayout {
-        flex-direction: Theme.flow;
-        flex-wrap: wrap;
-        vertical-stretch: 0;
-        padding: Theme.gutter;
-        padding-left: root.inset;
-        padding-right: root.inset;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: 8px;
-        alignment: end;
-        if !root.running: Button {
-            min-height: Theme.macos ? 22px : 32px;
-            min-width: 86px;
-            text: root.idle && !root.pack.resuming && !root.pack.restoring ? @tr("Cancel") : @tr("Back");
-            clicked => {
-                root.back();
-            }
-        }
-        if root.idle && root.pack.error == "" && !root.pack.resuming && !root.pack.restoring: Button {
-            min-height: Theme.macos ? 22px : 32px;
-            min-width: 112px;
-            text: root.remove ? @tr("Pack and remove files…") : @tr("Pack");
-            primary: true;
-            enabled: root.chosen.ready && root.chosen.fits && root.password-ok;
-            clicked => {
-                root.begin();
-            }
-        }
-        if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
-            text: @tr("Put the files back");
-            clicked => {
-                root.put-back();
-            }
-        }
-        // A restore that stopped only goes on to its end.
-        if root.pack.restoring && (root.idle || root.pack.phase == PackPhase.failed): Button {
-            text: @tr("Finish putting the files back");
-            primary: true;
-            clicked => {
-                root.put-back();
-            }
-        }
-        if !root.pack.restoring && ((root.idle && root.pack.resuming) || ((root.pack.phase == PackPhase.paused || root.pack.phase == PackPhase.failed) && root.pack.resumable)): Button {
-            text: @tr("Continue packing");
-            primary: true;
-            enabled: !root.idle || root.pack.remove-plan.fits;
-            clicked => {
-                root.resume();
-            }
-        }
-        // A pack that keeps the folder has nothing worth keeping halfway,
-        // so it is cancelled; one that removes files pauses between batches.
-        if root.pack.phase == PackPhase.working || root.pack.phase == PackPhase.pausing: Button {
-            text: root.remove ? (root.pack.phase == PackPhase.pausing ? @tr("Pausing…") : @tr("Pause")) : @tr("Cancel");
-            enabled: root.pack.phase == PackPhase.working;
-            clicked => {
-                root.pause();
-            }
-        }
-        if root.pack.phase == PackPhase.done || root.pack.phase == PackPhase.restored: Button {
-            text: @tr("Open folder");
-            primary: true;
-            clicked => {
-                root.open-folder();
-            }
-        }
-    }
-    Rectangle { vertical-stretch: 1; }
 }
 
 // Asked before a pack that removes the folder's files starts: the person
@@ -612,6 +656,7 @@ export component PackConfirm inherits Rectangle {
                     }
                     Text {
                         horizontal-alignment: Theme.text-lead;
+                        font-size: Theme.small-size;
                         text: @tr("Each file is permanently removed from {} as it is packed, not moved to the trash. {} becomes the only copy.", root.pack.folder-name, root.pack.archive-name);
                         wrap: word-wrap;
                     }
@@ -624,14 +669,19 @@ export component PackConfirm inherits Rectangle {
                     }
                     Text {
                         horizontal-alignment: Theme.text-lead;
+                        font-size: Theme.body-size;
                         text: @tr("To go ahead, type the folder's name: {}", root.pack.folder-name);
                         wrap: word-wrap;
                     }
-                    typed := LineEdit {
-                        accessible-label: @tr("Folder name");
-                        accepted => {
-                            if root.matches {
-                                root.confirm(self.text);
+                    HorizontalLayout {
+                        alignment: Theme.lead;
+                        typed := LineEdit {
+                            width: 220px;
+                            accessible-label: @tr("Folder name");
+                            accepted => {
+                                if root.matches {
+                                    root.confirm(self.text);
+                                }
                             }
                         }
                     }

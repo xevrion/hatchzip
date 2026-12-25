@@ -213,6 +213,12 @@ fn the_keyboard_packs_a_folder() {
     ui.show().unwrap();
     open_plan(&ui, &drops, &folder);
 
+    let sheet = ElementHandle::find_by_element_id(&ui, "PackScreen::pack-sheet")
+        .next()
+        .expect("Pack opens as a sheet");
+    let plan_height = sheet.size().height;
+    assert!(sheet.size().width < 640. && plan_height < 660.);
+
     let plan_stops = [
         "ZIP",
         "7z",
@@ -252,6 +258,22 @@ fn the_keyboard_packs_a_folder() {
     press(&ui, Key::Space);
     assert!(ui.get_pack_protect());
     // Protecting the ZIP does not lock out 7z, which encrypts too.
+    drawn(&ui);
+    // The password fields grow the sheet. At minimum window size they
+    // scroll, with the action row still in view.
+    let expanded = ElementHandle::find_by_element_id(&ui, "PackScreen::pack-sheet")
+        .next()
+        .unwrap();
+    assert!(expanded.size().height > plan_height);
+    ui.window().set_size(LogicalSize::new(640., 440.));
+    drawn(&ui);
+    let action = ElementHandle::find_by_accessible_label(&ui, "Pack")
+        .next()
+        .unwrap();
+    let bottom = action.absolute_position().y + action.size().height;
+    assert!(bottom <= expanded.absolute_position().y + expanded.size().height);
+    assert!(bottom <= 440.);
+    ui.window().set_size(LogicalSize::new(980., 660.));
     drawn(&ui);
     let seven = ElementHandle::find_by_accessible_label(&ui, "7z")
         .next()
