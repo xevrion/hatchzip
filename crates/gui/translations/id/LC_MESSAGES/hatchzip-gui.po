@@ -52,8 +52,8 @@ msgstr "Tentang HatchZip"
 msgid "Version {}"
 msgstr "Versi {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Mengekstrak arsip besar langsung di tempat. Arsip dihapus sedikit demi sedikit selama ekstraksi sehingga hanya diperlukan ruang untuk berkas hasil ekstraksi."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Mengekstrak arsip besar di tempat sambil mengosongkan ruang."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Berlisensi MIT atau Apache-2.0"
@@ -1173,3 +1173,54 @@ msgstr "Menonaktifkan opsi ini menghapus daftar. Berkas dan kemajuan tersimpan t
 
 msgid "This run is no longer available."
 msgstr "Operasi ini tidak lagi tersedia."
+
+msgid "Matches the system theme."
+msgstr "Mengikuti tema sistem."
+
+msgid "Turning this off clears only the list."
+msgstr "Menonaktifkan ini hanya menghapus daftar."
+
+msgid "Applies to extractions from the context menu."
+msgstr "Berlaku untuk ekstraksi dari menu konteks."
+
+msgid "Shown at most once every 30 days after freeing 5 GB or more."
+msgstr "Ditampilkan paling sering sekali tiap 30 hari setelah membebaskan minimal 5 GB."
+
+msgid "Checks daily and asks before installing."
+msgstr "Memeriksa setiap hari dan meminta izin sebelum memasang."
+
+msgid "Starts after 60 days without checking online."
+msgstr "Dimulai setelah 60 hari tanpa memeriksa secara daring."
+
+msgid "Deletes the archive as files are extracted."
+msgstr "Menghapus arsip seiring berjalannya ekstraksi."
+
+msgid "Keeps the archive and needs space for all files."
+msgstr "Arsip disimpan dan semua berkas memerlukan ruang."
+
+msgid "Checks every file before making changes."
+msgstr "Memeriksa setiap berkas sebelum membuat perubahan."
+
+msgid "Space left free on the destination drive."
+msgstr "Ruang yang dibiarkan kosong di drive tujuan."
+
+msgid "Adds Extract and Test to the archive menu."
+msgstr "Menambahkan Ekstrak dan Uji ke menu arsip."
+
+msgid "Passwords stay in the system password store."
+msgstr "Kata sandi tetap di penyimpanan kata sandi sistem."
+
+msgid "Type a password to remove it."
+msgstr "Ketik kata sandi untuk menghapusnya."
+
+msgid "Includes language and appearance."
+msgstr "Termasuk bahasa dan tampilan."
+
+msgid "Choose…"
+msgstr "Pilih…"
+
+msgid "Options"
+msgstr "Opsi"
+
+msgid "You have {}."
+msgstr "Versi Anda {}."

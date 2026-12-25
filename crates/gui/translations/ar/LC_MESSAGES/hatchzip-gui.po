@@ -52,8 +52,8 @@ msgstr "حول HatchZip"
 msgid "Version {}"
 msgstr "الإصدار {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "يستخرج الأرشيفات الكبيرة في مكانها. يُحذف الأرشيف تدريجيًا أثناء الاستخراج، لذا لا تلزم إلا مساحة الملفات المستخرجة."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "يفك ضغط الأرشيفات الكبيرة في مكانها ويحرر المساحة تدريجيًا."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "مرخّص بموجب MIT أو Apache-2.0"
@@ -1313,3 +1313,54 @@ msgstr "يؤدي إيقاف هذا الخيار إلى مسح القائمة. ت
 
 msgid "This run is no longer available."
 msgstr "لم تعد هذه العملية متاحة."
+
+msgid "Matches the system theme."
+msgstr "يتبع مظهر النظام."
+
+msgid "Turning this off clears only the list."
+msgstr "يؤدي إيقاف هذا الخيار إلى مسح القائمة فقط."
+
+msgid "Applies to extractions from the context menu."
+msgstr "ينطبق على فك الضغط من قائمة السياق."
+
+msgid "Shown at most once every 30 days after freeing 5 GB or more."
+msgstr "يظهر مرة واحدة كل 30 يومًا على الأكثر بعد تحرير 5 غيغابايت أو أكثر."
+
+msgid "Checks daily and asks before installing."
+msgstr "يتحقق يوميًا ويطلب الإذن قبل التثبيت."
+
+msgid "Starts after 60 days without checking online."
+msgstr "يبدأ بعد 60 يومًا دون التحقق عبر الإنترنت."
+
+msgid "Deletes the archive as files are extracted."
+msgstr "يحذف الأرشيف تدريجيًا أثناء فك الضغط."
+
+msgid "Keeps the archive and needs space for all files."
+msgstr "يحتفظ بالأرشيف ويتطلب مساحة لكل الملفات."
+
+msgid "Checks every file before making changes."
+msgstr "يتحقق من كل ملف قبل إجراء أي تغيير."
+
+msgid "Space left free on the destination drive."
+msgstr "المساحة التي تبقى خالية على قرص الوجهة."
+
+msgid "Adds Extract and Test to the archive menu."
+msgstr "يضيف فك الضغط والاختبار إلى قائمة الأرشيف."
+
+msgid "Passwords stay in the system password store."
+msgstr "تبقى كلمات المرور في مخزن كلمات مرور النظام."
+
+msgid "Type a password to remove it."
+msgstr "أدخل كلمة المرور لإزالتها."
+
+msgid "Includes language and appearance."
+msgstr "يشمل اللغة والمظهر."
+
+msgid "Choose…"
+msgstr "اختيار…"
+
+msgid "Options"
+msgstr "الخيارات"
+
+msgid "You have {}."
+msgstr "لديك الإصدار {}."

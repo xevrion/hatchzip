@@ -52,8 +52,8 @@ msgstr "О программе HatchZip"
 msgid "Version {}"
 msgstr "Версия {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Извлекает крупные архивы на месте. Архив постепенно удаляется в процессе извлечения, поэтому требуется место только для извлечённых файлов."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Распаковывает большие архивы на месте, освобождая место."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Лицензия MIT или Apache-2.0"
@@ -1232,3 +1232,54 @@ msgstr "При отключении список очищается. Файлы 
 
 msgid "This run is no longer available."
 msgstr "Эта операция больше недоступна."
+
+msgid "Matches the system theme."
+msgstr "Используется тема системы."
+
+msgid "Turning this off clears only the list."
+msgstr "При отключении очищается только список."
+
+msgid "Applies to extractions from the context menu."
+msgstr "Для распаковки из контекстного меню."
+
+msgid "Shown at most once every 30 days after freeing 5 GB or more."
+msgstr "Не чаще раза в 30 дней после освобождения 5 ГБ или больше."
+
+msgid "Checks daily and asks before installing."
+msgstr "Проверка каждый день, установка с вашего согласия."
+
+msgid "Starts after 60 days without checking online."
+msgstr "Через 60 дней, без проверки в интернете."
+
+msgid "Deletes the archive as files are extracted."
+msgstr "Архив удаляется по мере распаковки."
+
+msgid "Keeps the archive and needs space for all files."
+msgstr "Архив сохраняется, нужно место для всех файлов."
+
+msgid "Checks every file before making changes."
+msgstr "Проверяет каждый файл до внесения изменений."
+
+msgid "Space left free on the destination drive."
+msgstr "Свободное место на целевом диске."
+
+msgid "Adds Extract and Test to the archive menu."
+msgstr "Добавляет распаковку и проверку в меню архива."
+
+msgid "Passwords stay in the system password store."
+msgstr "Пароли остаются в системном хранилище паролей."
+
+msgid "Type a password to remove it."
+msgstr "Введите пароль, чтобы удалить его."
+
+msgid "Includes language and appearance."
+msgstr "Включая язык и оформление."
+
+msgid "Choose…"
+msgstr "Выбрать…"
+
+msgid "Options"
+msgstr "Параметры"
+
+msgid "You have {}."
+msgstr "У вас версия {}."

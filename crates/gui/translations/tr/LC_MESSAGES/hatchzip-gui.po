@@ -52,8 +52,8 @@ msgstr "HatchZip Hakkında"
 msgid "Version {}"
 msgstr "Sürüm {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Büyük arşivleri yerinde çıkarır. Arşiv çıkarıldıkça silinir, bu yüzden sadece çıkarılan dosyalar kadar boş alan gereklidir."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Büyük arşivleri yerinde açarken alan boşaltır."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT veya Apache-2.0 lisanslı"
@@ -1205,3 +1205,54 @@ msgstr "Kapatıldığında liste temizlenir. Dosyalar ve kaydedilen ilerleme dis
 
 msgid "This run is no longer available."
 msgstr "Bu işlem artık mevcut değil."
+
+msgid "Matches the system theme."
+msgstr "Sistem temasını kullanır."
+
+msgid "Turning this off clears only the list."
+msgstr "Kapatıldığında yalnızca liste temizlenir."
+
+msgid "Applies to extractions from the context menu."
+msgstr "Bağlam menüsünden yapılan çıkarmalar için geçerlidir."
+
+msgid "Shown at most once every 30 days after freeing 5 GB or more."
+msgstr "En az 5 GB boşaltıldığında 30 günde en fazla bir kez gösterilir."
+
+msgid "Checks daily and asks before installing."
+msgstr "Her gün denetler ve yüklemeden önce sorar."
+
+msgid "Starts after 60 days without checking online."
+msgstr "60 gün sonra çevrimiçi denetim yapmadan başlar."
+
+msgid "Deletes the archive as files are extracted."
+msgstr "Dosyalar çıkarıldıkça arşivi siler."
+
+msgid "Keeps the archive and needs space for all files."
+msgstr "Arşivi tutar ve tüm dosyalar için alan gerektirir."
+
+msgid "Checks every file before making changes."
+msgstr "Değişiklik yapmadan önce her dosyayı denetler."
+
+msgid "Space left free on the destination drive."
+msgstr "Hedef sürücüde boş bırakılan alan."
+
+msgid "Adds Extract and Test to the archive menu."
+msgstr "Arşiv menüsüne Çıkar ve Sına seçeneklerini ekler."
+
+msgid "Passwords stay in the system password store."
+msgstr "Parolalar sistemin parola deposunda kalır."
+
+msgid "Type a password to remove it."
+msgstr "Kaldırmak için parolayı yazın."
+
+msgid "Includes language and appearance."
+msgstr "Dil ve görünüm de dahildir."
+
+msgid "Choose…"
+msgstr "Seç…"
+
+msgid "Options"
+msgstr "Seçenekler"
+
+msgid "You have {}."
+msgstr "Yüklü sürüm {}."

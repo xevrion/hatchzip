@@ -2097,7 +2097,12 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
         PackPhase::Idle,
         "a wrong name starts nothing"
     );
-    click_control(&ui, "Cancel");
+    // The form behind the confirmation also has a Cancel button.
+    let cancel = ElementHandle::find_by_element_id(&ui, "PackConfirm::cancel-button")
+        .next()
+        .expect("the confirmation has a Cancel button");
+    assert_eq!(cancel.accessible_label().unwrap(), "Cancel");
+    click_element(&ui, cancel);
     assert!(!ui.get_pack_confirm_shown());
     assert_eq!(pack_phase(&ui), PackPhase::Idle);
     assert!(manifest(&folder) == before, "cancelling changed the folder");
@@ -2469,7 +2474,10 @@ fn drag_row(ui: &MainWindow, label: &str) {
 }
 
 fn click_control(ui: &MainWindow, label: &str) {
-    let button = inside_window(ui, label);
+    click_element(ui, inside_window(ui, label));
+}
+
+fn click_element(ui: &MainWindow, button: ElementHandle) {
     let p = button.absolute_position();
     let s = button.size();
     click_at(
@@ -3073,6 +3081,13 @@ fn saved_password_flow(data: &Path) {
     assert!(ui.get_password_can_remember());
     ui.show().unwrap();
     shot(ui.window(), "saved-11-password-remember");
+    if std::env::var_os("HATCHZIP_GUI_SHOTS").is_some() {
+        let palette = ui.global::<Palette>();
+        let original = palette.get_color_scheme();
+        palette.set_color_scheme(ColorScheme::Dark);
+        shot(ui.window(), "saved-11-password-dark");
+        palette.set_color_scheme(original);
+    }
     ui.invoke_password_ok("not it".into(), true);
     let w = ui.as_weak();
     wait_until("the prompt to come back", move || {

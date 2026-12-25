@@ -26,3 +26,26 @@ export component DialogButton inherits Button {
     min-width: Theme.macos ? 70px : 88px;
     min-height: Theme.macos ? 22px : 32px;
 }
+
+// Put the app icon beside the question, leaving the full width for actions.
+export component AlertBody inherits GridLayout {
+    spacing: 12px;
+    VerticalLayout {
+        row: 0;
+        col: Theme.rtl ? 1 : 0;
+        alignment: start;
+        Image {
+            source: @image-url("../../../assets/icon/hatchzip.svg");
+            width: 44px;
+            height: 44px;
+            accessible-role: none;
+        }
+    }
+    VerticalLayout {
+        row: 0;
+        col: Theme.rtl ? 0 : 1;
+        horizontal-stretch: 1;
+        spacing: 8px;
+        @children
+    }
+}

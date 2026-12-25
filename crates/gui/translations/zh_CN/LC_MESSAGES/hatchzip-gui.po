@@ -52,8 +52,8 @@ msgstr "关于 HatchZip"
 msgid "Version {}"
 msgstr "版本 {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "原地解压大型压缩包。解压时逐步删除压缩包，因此只需要容纳解压文件的空间。"
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "原地解压大型压缩包，边解压边释放空间。"
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "使用 MIT 或 Apache-2.0 许可证授权"
@@ -1178,3 +1178,54 @@ msgstr "关闭后会清空列表。文件和已保存的进度仍保留在磁盘
 
 msgid "This run is no longer available."
 msgstr "此任务已不可用。"
+
+msgid "Matches the system theme."
+msgstr "跟随系统主题。"
+
+msgid "Turning this off clears only the list."
+msgstr "关闭后仅清空列表。"
+
+msgid "Applies to extractions from the context menu."
+msgstr "适用于从右键菜单启动的解压。"
+
+msgid "Shown at most once every 30 days after freeing 5 GB or more."
+msgstr "释放至少 5 GB 空间后，每 30 天最多显示一次。"
+
+msgid "Checks daily and asks before installing."
+msgstr "每天检查一次，安装前会询问。"
+
+msgid "Starts after 60 days without checking online."
+msgstr "60 天后开始提醒，无需联网检查。"
+
+msgid "Deletes the archive as files are extracted."
+msgstr "边解压边删除压缩包。"
+
+msgid "Keeps the archive and needs space for all files."
+msgstr "保留压缩包，需留出容纳全部文件的空间。"
+
+msgid "Checks every file before making changes."
+msgstr "更改前检查每个文件。"
+
+msgid "Space left free on the destination drive."
+msgstr "目标驱动器上预留的可用空间。"
+
+msgid "Adds Extract and Test to the archive menu."
+msgstr "在压缩包菜单中添加解压和测试选项。"
+
+msgid "Passwords stay in the system password store."
+msgstr "密码保存在系统密码库中。"
+
+msgid "Type a password to remove it."
+msgstr "输入密码即可将其移除。"
+
+msgid "Includes language and appearance."
+msgstr "包括语言和外观。"
+
+msgid "Choose…"
+msgstr "选择…"
+
+msgid "Options"
+msgstr "选项"
+
+msgid "You have {}."
+msgstr "当前版本为 {}。"

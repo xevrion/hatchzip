@@ -128,7 +128,7 @@ fn every_setting_applies_at_once_and_is_saved() {
     assert_eq!(main_window::settings_window().unwrap().get_section(), 1);
 
     // General. Only System gets a note under Appearance.
-    let system_note = "Follows the light or dark setting of the operating system.";
+    let system_note = "Matches the system theme.";
     let shows_system_note = |settings: &SettingsWindow| {
         ElementHandle::find_by_accessible_label(settings, system_note)
             .next()

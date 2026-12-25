@@ -52,8 +52,8 @@ msgstr "Acerca de HatchZip"
 msgid "Version {}"
 msgstr "Versión {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Extrae archivos grandes en el mismo lugar. El archivo se elimina de forma progresiva durante la extracción, así que solo se necesita espacio para los ficheros extraídos."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Extrae archivos grandes en su sitio y libera espacio al avanzar."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Con licencia MIT o Apache-2.0"
@@ -1205,3 +1205,54 @@ msgstr "Al desactivar esta opción se borra la lista. Los ficheros y el progreso
 
 msgid "This run is no longer available."
 msgstr "Esta operación ya no está disponible."
+
+msgid "Matches the system theme."
+msgstr "Usa el tema del sistema."
+
+msgid "Turning this off clears only the list."
+msgstr "Al desactivar esta opción solo se borra la lista."
+
+msgid "Applies to extractions from the context menu."
+msgstr "Se aplica a las extracciones desde el menú contextual."
+
+msgid "Shown at most once every 30 days after freeing 5 GB or more."
+msgstr "Aparece como máximo una vez cada 30 días al liberar 5 GB o más."
+
+msgid "Checks daily and asks before installing."
+msgstr "Busca a diario y pregunta antes de instalar."
+
+msgid "Starts after 60 days without checking online."
+msgstr "Empieza a los 60 días sin consultar Internet."
+
+msgid "Deletes the archive as files are extracted."
+msgstr "Elimina el archivo a medida que se extraen los ficheros."
+
+msgid "Keeps the archive and needs space for all files."
+msgstr "Conserva el archivo y requiere espacio para todos los ficheros."
+
+msgid "Checks every file before making changes."
+msgstr "Comprueba cada fichero antes de hacer cambios."
+
+msgid "Space left free on the destination drive."
+msgstr "Espacio que se deja libre en el disco de destino."
+
+msgid "Adds Extract and Test to the archive menu."
+msgstr "Añade Extraer y Probar al menú del archivo."
+
+msgid "Passwords stay in the system password store."
+msgstr "Las contraseñas se guardan en el almacén del sistema."
+
+msgid "Type a password to remove it."
+msgstr "Escriba una contraseña para eliminarla."
+
+msgid "Includes language and appearance."
+msgstr "Incluye idioma y apariencia."
+
+msgid "Choose…"
+msgstr "Elegir…"
+
+msgid "Options"
+msgstr "Opciones"
+
+msgid "You have {}."
+msgstr "Tiene la versión {}."

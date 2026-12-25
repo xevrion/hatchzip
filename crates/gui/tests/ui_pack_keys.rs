@@ -216,10 +216,10 @@ fn the_keyboard_packs_a_folder() {
     let plan_stops = [
         "ZIP",
         "7z",
-        "Browse…",
+        "Choose…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
-        "Back",
+        "Cancel",
         "Pack",
     ];
     assert_eq!(
@@ -261,22 +261,22 @@ fn the_keyboard_packs_a_folder() {
     let protected = [
         "ZIP",
         "7z",
-        "Browse…",
+        "Choose…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
         "Password",
         "Confirm password",
         "Show password",
-        "Back",
+        "Cancel",
     ];
     // Each cycle starts after the focused stop, so from the last one.
-    tab_to(&ui, "Back");
+    tab_to(&ui, "Cancel");
     assert_eq!(tab_cycle(&ui, false), protected, "no password yet");
     tab_to(&ui, "Password");
     type_text(&ui, "secret");
     tab_to(&ui, "Confirm password");
     type_text(&ui, "secreT");
-    tab_to(&ui, "Back");
+    tab_to(&ui, "Cancel");
     assert_eq!(tab_cycle(&ui, false), protected, "the two differ");
     tab_to(&ui, "Confirm password");
     type_text(&ui, "secret");
@@ -310,7 +310,7 @@ fn the_keyboard_packs_a_folder() {
         &plan_stops[..plan_stops.len() - 1],
         "a pack that can't start is not a stop"
     );
-    tab_to(&ui, "Browse…");
+    tab_to(&ui, "Choose…");
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(ui.get_pack().phase, PackPhase::Idle);
@@ -340,9 +340,9 @@ fn the_keyboard_packs_a_folder() {
     assert_eq!(
         tab_cycle(&ui, false),
         [
-            "Browse…",
+            "Choose…",
             "Protect with a password",
-            "Back",
+            "Cancel",
             "Pack",
             "ZIP",
             "7z"

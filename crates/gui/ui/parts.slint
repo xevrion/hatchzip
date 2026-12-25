@@ -1,6 +1,6 @@
 import { Button, CheckBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
 import { Theme, Meter, Surface } from "theme.slint";
-import { Sheet, DialogActions, DialogButton } from "dialogs.slint";
+import { AlertBody, Sheet, DialogActions, DialogButton } from "dialogs.slint";
 
 export enum Phase {
     // Nothing running: the main window shows its settings and buttons.
@@ -836,40 +836,42 @@ export component PasswordPrompt inherits Rectangle {
         }
 
         Sheet {
-            width: min(Theme.macos ? 340px : 400px, root.width - 32px);
+            width: min(420px, root.width - 32px);
             height: card.preferred-height;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
                 spacing: 10px;
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Password required");
-                    font-size: Theme.heading-size;
-                    font-weight: Theme.heading-weight;
-                }
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Enter the password for {}.", root.name);
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
-                input := LineEdit {
-                    input-type: password;
-                    placeholder-text: @tr("Password");
-                    accessible-label: @tr("Password");
-                    accepted(text) => {
-                        root.ok(text, root.remember);
+                AlertBody {
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Password required");
+                        font-size: Theme.heading-size;
+                        font-weight: Theme.heading-weight;
                     }
-                }
-                if root.wrong: Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Incorrect password.");
-                    color: Theme.danger;
-                }
-                if root.can-remember: CheckBox {
-                    text: @tr("Remember this password");
-                    checked <=> root.remember;
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Enter the password for {}.", root.name);
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    input := LineEdit {
+                        input-type: password;
+                        placeholder-text: @tr("Password");
+                        accessible-label: @tr("Password");
+                        accepted(text) => {
+                            root.ok(text, root.remember);
+                        }
+                    }
+                    if root.wrong: Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Incorrect password.");
+                        color: Theme.danger;
+                    }
+                    if root.can-remember: CheckBox {
+                        text: @tr("Remember this password");
+                        checked <=> root.remember;
+                    }
                 }
                 DialogActions {
                     padding-top: Theme.macos ? 4px : 8px;
