@@ -1,43 +1,37 @@
 import { Button } from "std-widgets.slint";
-import { Theme, Surface, Line } from "theme.slint";
+import { Theme, Line } from "theme.slint";
 
-// What the empty window shows: the app's icon, one line on what it does and
-// the two ways in, as a quiet drop target in the content color. Both file
-// pickers are also in the File menu.
+// What the empty window's list area shows before an archive is open: the
+// app's icon and one line on what it does, as a file manager shows an
+// empty folder. Open and Pack are in the toolbar and the File menu.
 export component DropPanel inherits Rectangle {
     in property <bool> hover;
     in property <string> formats;
-    callback open-archive();
-    callback pack-folder();
-    min-height: copy.preferred-height + 48px;
-    border-radius: Theme.card-radius;
-    border-width: root.hover ? 2px : 1px;
-    border-color: root.hover ? Theme.accent : Theme.line;
-    background: root.hover ? Theme.drop-tint : Theme.surface;
-    animate border-color, background {
+    background: root.hover ? Theme.drop-tint : transparent;
+    border-width: root.hover ? 2px : 0px;
+    border-color: Theme.accent;
+    animate background {
         duration: Theme.reduce-motion ? 0ms : 120ms;
         easing: ease-out;
     }
-    copy := VerticalLayout {
-        x: 24px;
-        width: parent.width - 48px;
-        height: self.preferred-height;
+    VerticalLayout {
         alignment: center;
-        spacing: 8px;
+        padding: Theme.gutter;
+        spacing: 6px;
         HorizontalLayout {
             alignment: center;
-            padding-bottom: 4px;
+            padding-bottom: 6px;
             Image {
                 source: @image-url("../../../assets/icon/hatchzip.svg");
-                width: 64px;
-                height: 64px;
+                width: 48px;
+                height: 48px;
                 accessible-role: none;
             }
         }
         Text {
             text: root.hover ? @tr("Drop the archive to open it") : @tr("Drop an archive here");
-            font-size: Theme.title-size;
-            font-weight: 600;
+            font-size: Theme.heading-size;
+            font-weight: Theme.heading-weight;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
@@ -47,35 +41,18 @@ export component DropPanel inherits Rectangle {
             horizontal-alignment: center;
             wrap: word-wrap;
         }
-        // The default button and its companion, side by side, as a dialog
-        // sets them: the default one last on the Mac, first on Windows.
-        FlexboxLayout {
-            flex-direction: Theme.flow;
-            flex-wrap: wrap;
+        // Narrower than the area so the caption breaks into two even
+        // lines instead of leaving one word alone on the second.
+        HorizontalLayout {
             alignment: center;
-            spacing: 8px;
-            padding-top: 8px;
-            if !Theme.macos: Button {
-                text: @tr("Open archive…");
-                primary: true;
-                clicked => { root.open-archive(); }
+            Text {
+                max-width: 440px;
+                text: root.formats;
+                color: Theme.muted;
+                font-size: Theme.small-size;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
-            Button {
-                text: @tr("Pack a folder…");
-                clicked => { root.pack-folder(); }
-            }
-            if Theme.macos: Button {
-                text: @tr("Open archive…");
-                primary: true;
-                clicked => { root.open-archive(); }
-            }
-        }
-        Text {
-            text: root.formats;
-            color: Theme.muted;
-            font-size: Theme.small-size;
-            horizontal-alignment: center;
-            wrap: word-wrap;
         }
     }
 }
@@ -102,14 +79,18 @@ component RunGlyph inherits Path {
     accessible-role: none;
 }
 
-// The last runs, as a list in a group box: a row each, the action at its
-// end, and Clear history in the section's heading.
+// The last runs, as a table at the top of the list area: a header with
+// Clear history at its end, then a row each with its action.
 export component RecentList inherits VerticalLayout {
     in property <[RecentView]> runs;
     callback clear();
     callback choose(int);
-    spacing: 6px;
     FlexboxLayout {
+        min-height: Theme.header-height;
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
         flex-direction: Theme.flow;
         flex-wrap: no-wrap;
         cross-axis-alignment: center;
@@ -128,43 +109,42 @@ export component RecentList inherits VerticalLayout {
             clicked => { root.clear(); }
         }
     }
-    Surface {
-        height: rows.preferred-height;
-        rows := VerticalLayout {
-            for run[i] in root.runs: VerticalLayout {
-                if i > 0: Line { }
-                FlexboxLayout {
-                    min-height: Theme.macos ? 36px : 44px;
-                    padding-left: 12px;
-                    padding-right: 8px;
-                    padding-top: 4px;
-                    padding-bottom: 4px;
-                    spacing: 10px;
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    cross-axis-alignment: center;
-                    alignment: stretch;
-                    RunGlyph {
-                        stopped: run.stopped;
-                    }
-                    Text {
-                        horizontal-alignment: Theme.text-lead;
-                        horizontal-stretch: 1;
-                        overflow: elide;
-                        text: run.name;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        color: Theme.muted;
-                        text: @tr("{} freed", run.freed);
-                        vertical-alignment: center;
-                    }
-                    if !run.stopped || run.can-continue: Button {
-                        text: run.stopped ? @tr("Continue") : @tr("Open folder");
-                        clicked => { root.choose(i); }
-                    }
+    Line { }
+    for run[i] in root.runs: VerticalLayout {
+        Rectangle {
+            background: Theme.macos && mod(i, 2) == 1 ? Theme.stripe : transparent;
+            FlexboxLayout {
+                min-height: Theme.macos ? 32px : 40px;
+                padding-left: 12px;
+                padding-right: 8px;
+                padding-top: 2px;
+                padding-bottom: 2px;
+                spacing: 10px;
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                cross-axis-alignment: center;
+                alignment: stretch;
+                RunGlyph {
+                    stopped: run.stopped;
+                }
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    text: run.name;
+                    vertical-alignment: center;
+                }
+                Text {
+                    color: Theme.muted;
+                    text: @tr("{} freed", run.freed);
+                    vertical-alignment: center;
+                }
+                if !run.stopped || run.can-continue: Button {
+                    text: run.stopped ? @tr("Continue") : @tr("Open folder");
+                    clicked => { root.choose(i); }
                 }
             }
         }
+        if !Theme.macos: Line { }
     }
 }

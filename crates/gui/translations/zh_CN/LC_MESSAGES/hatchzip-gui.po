@@ -13,6 +13,12 @@ msgstr "大小"
 msgid "Modified"
 msgstr "修改日期"
 
+msgid "Open"
+msgstr "打开"
+
+msgid "View"
+msgstr "查看"
+
 msgid "File"
 msgstr "文件"
 

@@ -701,6 +701,103 @@ fn a_damaged_entry_in_the_middle_does_not_stop_the_ones_after_it() {
     }
 }
 
+/// Flips `bit` of the byte at `field` in the local header of `name`.
+fn damage_header(bytes: &mut [u8], name: &str, field: usize, bit: u8) {
+    let (spans, _) = layout(bytes);
+    let at = spans.iter().find(|s| s.0 == name).unwrap().1 as usize;
+    bytes[at + field] ^= 1 << bit;
+}
+
+#[test]
+fn a_damaged_size_does_not_hide_the_entries_after_it() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    // The high byte of the compressed size puts the end past the end of the
+    // file, the second byte inside a later entry. The last is the high byte
+    // of the extra field's length, which moves where the data starts.
+    for (field, bit) in [(21, 6), (19, 7), (29, 7)] {
+        for stream in [false, true] {
+            let full = zip_bytes(&entries, stream);
+            let (_, cd) = layout(&full);
+            for lost in ["a/one.bin", "three.bin", "four.txt"] {
+                let mut bytes = full.clone();
+                damage_header(&mut bytes, lost, field, bit);
+                let others: Vec<&str> = entries
+                    .iter()
+                    .map(|e| e.name)
+                    .filter(|n| *n != lost)
+                    .collect();
+                for indexed in [true, false] {
+                    // Without the index, a stored entry whose end is past the
+                    // end of the file, or whose descriptor is not found, is
+                    // the same as a file cut there.
+                    let no_end = field == 21 || (stream && field == 29);
+                    if !indexed && lost == "a/one.bin" && no_end {
+                        continue;
+                    }
+                    let len = if indexed { full.len() } else { cd as usize };
+                    let name = format!(
+                        "size-{field}-{stream}-{}-{indexed}.zip",
+                        lost.replace('/', "_")
+                    );
+                    let (o, out) = run(tmp.path(), &name, &bytes[..len]);
+                    assert_eq!(o.status.code(), Some(INCOMPLETE), "{name}\n{}", text(&o));
+                    assert_eq!(
+                        without_list(files_in(&out)),
+                        expected(&entries, &others),
+                        "{name}\n{}",
+                        text(&o)
+                    );
+                    let list = fs::read_to_string(out.join(LIST)).unwrap();
+                    assert!(list.contains(lost), "{name}\n{list}");
+                    if indexed {
+                        assert!(!list.contains("the archive ends"), "{name}\n{list}");
+                        assert!(!list.contains("without its index"), "{name}\n{list}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zip_stored_in_a_damaged_entry_is_not_taken_for_the_archive() {
+    let tmp = TempDir::new().unwrap();
+    let inner = zip_bytes(
+        &[
+            entry("inner/a.bin", noise(20_000, 5), STORED),
+            entry("inner/b.bin", noise(20_000, 6), STORED),
+        ],
+        false,
+    );
+    let entries = [
+        entry("before.txt", b"before".to_vec(), STORED),
+        entry("nested.zip", inner, STORED),
+        entry("after.txt", b"after".to_vec(), STORED),
+    ];
+    let full = zip_bytes(&entries, false);
+
+    let mut bytes = full.clone();
+    damage_header(&mut bytes, "nested.zip", 21, 6);
+    let (o, out) = run(tmp.path(), "size.zip", &bytes);
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &["before.txt", "after.txt"]),
+        "{}",
+        text(&o)
+    );
+
+    // Cut in the inner archive's second entry.
+    let cut = data_start(&full, "nested.zip") as usize + 30_000;
+    let (o, out) = run(tmp.path(), "cut.zip", &full[..cut]);
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &["before.txt"]),
+        "{}",
+        text(&o)
+    );
+}
+
 #[test]
 fn names_outside_the_output_folder_are_refused() {
     let tmp = TempDir::new().unwrap();

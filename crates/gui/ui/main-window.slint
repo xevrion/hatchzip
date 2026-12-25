@@ -29,8 +29,22 @@ export struct EntryRow {
 // Opens the Settings window from the end of the toolbar, where people look
 // for it in apps without a visible menu bar.
 component GearButton inherits ToolButton {
-    label: @tr("Settings");
+    text: @tr("Settings");
     glyph: Glyphs.gear;
+    stacked: true;
+}
+
+// The toolbar's row: the commands at the leading end, Settings at the
+// other, glyphs over labels, as an archive app's main toolbar.
+component Toolbar inherits FlexboxLayout {
+    height: Theme.macos ? 52px : 56px;
+    flex-direction: Theme.flow;
+    flex-wrap: no-wrap;
+    alignment: stretch;
+    cross-axis-alignment: center;
+    padding-left: 8px;
+    padding-right: 8px;
+    spacing: 2px;
 }
 
 // The archive's contents as a file manager's list view: a column header,
@@ -554,113 +568,136 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.screen == Screen.empty: Rectangle {
-        if Theme.menu-edge: Line {
-            y: 0;
-            width: parent.width;
+    if root.screen == Screen.empty: VerticalLayout {
+        if Theme.menu-edge: Line { }
+        Toolbar {
+            ToolButton {
+                text: @tr("Open");
+                label: @tr("Open archive…");
+                glyph: Glyphs.folder;
+                stacked: true;
+                enabled: root.can-open;
+                clicked => {
+                    root.open-archive();
+                }
+            }
+            ToolButton {
+                text: @tr("Pack");
+                label: @tr("Pack a folder…");
+                glyph: Glyphs.pack;
+                stacked: true;
+                enabled: root.can-open;
+                clicked => {
+                    root.pack-folder();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            GearButton {
+                clicked => {
+                    root.open-settings();
+                }
+            }
         }
-        // Dragging is the main way in, so the drop panel answers it, wherever
-        // on the window the archive is held.
-        home := ScrollView {
-            y: 0;
-            height: parent.height - (root.shell-menu-available ? 52px : 0px);
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: max(self.visible-height, stack.preferred-height);
-            stack := VerticalLayout {
-                width: min(600px, home.visible-width - 2 * Theme.gutter);
-                x: (home.visible-width - self.width) / 2;
-                height: home.content-height;
-                alignment: center;
-                padding-top: 48px;
-                padding-bottom: Theme.gutter;
-                spacing: 20px;
-                DropPanel {
-                    height: max(self.min-height, 280px);
-                    hover: root.drop-hover;
-                    formats: root.formats;
-                    open-archive => { root.open-archive(); }
-                    pack-folder => { root.pack-folder(); }
-                }
-                if root.recent.length > 0: RecentList {
-                    runs: root.recent;
-                    clear => { root.clear-recent(); }
-                    choose(index) => { root.choose-recent(index); }
-                }
-                // One quiet line, like the support line: Check for updates opens
-                // the download or shows the package manager's command, and Hide
-                // takes it away until the next reminder.
-                if root.old-version-text != "": FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    spacing: 8px;
-                    alignment: center;
-                    padding-top: 6px;
-                    Text {
-                        text: root.old-version-text;
-                        color: Theme.muted;
-                        font-size: Theme.small-size;
-                        vertical-alignment: center;
+        Line { }
+        // The list area, edge to edge in the content color: the last runs
+        // at the top, and the drop target filling the rest. Dragging is
+        // the main way in, so the area answers it wherever the archive is
+        // held over the window.
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface;
+            home := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, stack.preferred-height);
+                stack := VerticalLayout {
+                    width: home.visible-width;
+                    height: home.content-height;
+                    if root.recent.length > 0: RecentList {
+                        runs: root.recent;
+                        clear => { root.clear-recent(); }
+                        choose(index) => { root.choose-recent(index); }
                     }
-                    Text {
-                        text: @tr("Check for updates");
-                        color: Palette.accent-background;
-                        font-size: Theme.small-size;
-                        vertical-alignment: center;
-                        accessible-role: button;
-                        accessible-label: self.text;
-                        accessible-action-default => {
-                            root.check-for-updates();
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.check-for-updates();
-                            }
-                        }
-                    }
-                    Text {
-                        // Hides the reminder that this version is old.
-                        text: @tr("Hide");
-                        color: Theme.muted;
-                        font-size: Theme.small-size;
-                        vertical-alignment: center;
-                        accessible-role: button;
-                        accessible-label: self.text;
-                        accessible-action-default => {
-                            root.hide-old-version();
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.hide-old-version();
-                            }
-                        }
+                    DropPanel {
+                        vertical-stretch: 1;
+                        min-height: 200px;
+                        hover: root.drop-hover;
+                        formats: root.formats;
                     }
                 }
             }
         }
-        GearButton {
-            // Where the opened header puts it, so it doesn't jump on opening.
-            x: Theme.rtl ? 12px : parent.width - self.width - 12px;
-            y: Theme.menu-edge ? 9px : 8px;
-            width: self.preferred-width;
-            height: 28px;
-            clicked => {
-                root.open-settings();
-            }
-        }
-        // The same switch as in Settings, where a first-time user looks:
-        // most will use HatchZip from the right-click menu.
-        if root.shell-menu-available: HorizontalLayout {
-            y: parent.height - self.height - 20px;
-            height: self.preferred-height;
-            alignment: center;
-            CheckBox {
+        // The status bar: the right-click menu switch, where a first-time
+        // user looks (most will use HatchZip from that menu), and the
+        // reminder that this version is old.
+        if root.shell-menu-available || root.old-version-text != "": Line { }
+        if root.shell-menu-available || root.old-version-text != "": FlexboxLayout {
+            flex-direction: Theme.flow;
+            flex-wrap: no-wrap;
+            alignment: stretch;
+            cross-axis-alignment: center;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            if root.shell-menu-available: CheckBox {
                 text: root.shell-menu-label;
                 checked <=> root.shell-menu-on;
                 toggled => {
                     root.shell-menu-toggled();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            if root.old-version-text != "": FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                spacing: 8px;
+                alignment: center;
+                Text {
+                    text: root.old-version-text;
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: @tr("Check for updates");
+                    color: Palette.accent-background;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => {
+                        root.check-for-updates();
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.check-for-updates();
+                        }
+                    }
+                }
+                Text {
+                    // Hides the reminder that this version is old.
+                    text: @tr("Hide");
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => {
+                        root.hide-old-version();
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.hide-old-version();
+                        }
+                    }
                 }
             }
         }
@@ -766,18 +803,21 @@ export component MainWindow inherits Window {
             // filter field and Settings at the other, as a file manager's.
             // The archive's name is the window's title, so it is not
             // repeated here.
-            FlexboxLayout {
-                height: Theme.macos ? 44px : 48px;
-                flex-direction: Theme.flow;
-                flex-wrap: no-wrap;
-                alignment: stretch;
-                cross-axis-alignment: center;
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 4px;
+            Toolbar {
+                ToolButton {
+                    text: @tr("Open");
+                    label: @tr("Open archive…");
+                    glyph: Glyphs.folder;
+                    stacked: true;
+                    enabled: root.can-open;
+                    clicked => {
+                        root.open-archive();
+                    }
+                }
                 if root.mode == Mode.fresh: ToolButton {
                     text: @tr("Test");
                     glyph: Glyphs.test;
+                    stacked: true;
                     enabled: !root.open-entry-preparing && root.task.phase == Phase.idle;
                     clicked => {
                         root.test();
@@ -786,8 +826,10 @@ export component MainWindow inherits Window {
                 // Only what is chosen, into a folder picked now, and the
                 // archive is kept whatever the Remove setting says.
                 if root.mode == Mode.fresh && root.selection-count > 0 && !root.filtering: ToolButton {
-                    text: @tr("Extract selected…");
+                    text: @tr("Extract");
+                    label: @tr("Extract selected…");
                     glyph: Glyphs.extract;
+                    stacked: true;
                     // Not while the names are read again, which withholds
                     // the plan until the tree shows the new reading.
                     enabled: root.keep-free-valid && root.plan.ready && !root.open-entry-preparing && root.task.phase == Phase.idle;
@@ -796,8 +838,10 @@ export component MainWindow inherits Window {
                     }
                 }
                 if entry-list.cursor-can-open: ToolButton {
-                    text: @tr("Open from archive…");
+                    text: @tr("View");
+                    label: @tr("Open from archive…");
                     glyph: Glyphs.open;
+                    stacked: true;
                     clicked => {
                         root.open-entry(entry-list.cursor-row);
                     }
@@ -1158,7 +1202,9 @@ export component MainWindow inherits Window {
                 padding: Theme.gutter;
                 padding-top: 12px;
                 spacing: 10px;
-                if root.task.phase != Phase.failed: Text {
+                // The panel above already leads with the heading and the
+                // bar while it shows, so the footer doesn't say them again.
+                if root.task.phase != Phase.failed && !root.show-transfer: Text {
                     horizontal-alignment: Theme.text-lead;
                     text: root.task.heading;
                     font-weight: 600;
@@ -1167,7 +1213,7 @@ export component MainWindow inherits Window {
                 if root.task.phase == Phase.checking: Busy {
                     text: root.task.busy;
                 }
-                if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space: Progress {
+                if (root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space) && !root.show-transfer: Progress {
                     task: root.task;
                 }
                 if root.task.rest != "": Text {

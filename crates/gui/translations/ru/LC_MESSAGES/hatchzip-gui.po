@@ -13,6 +13,12 @@ msgstr "Размер"
 msgid "Modified"
 msgstr "Изменён"
 
+msgid "Open"
+msgstr "Открыть"
+
+msgid "View"
+msgstr "Просмотр"
+
 msgid "File"
 msgstr "Файл"
 

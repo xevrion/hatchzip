@@ -61,14 +61,14 @@ What they share and HatchZip follows: the list is the window, the actions sit in
 
 ### Start
 
-The window's content color holds one drop panel: the 64 px app icon, "Drop an archive here" at page-title size, one line on what HatchZip does, Open archive (default) and Pack a folder, and the formats in a caption. Dragging an archive over the window turns the panel's edge to the accent. Recent runs sit under it as a grouped list: a check or pause glyph, the name, what it freed and its action. Settings is the gear at the top right; the right-click menu switch stays at the bottom.
+The same window as an open archive, so nothing moves on opening: the toolbar (Open, Pack, Settings), the list area edge to edge in the content color, and a status bar. The list area holds the last runs as a table at its top (a check or pause glyph, the name, what it freed, its action) and the drop target in the rest: the 48 px app icon, "Drop an archive here" in heading style, one line on what HatchZip does and the formats in a caption. Dragging an archive over the window tints the area and draws its edge in the accent. The status bar holds the right-click menu switch and the note that a newer version is out.
 
 ### Archive view
 
-- Toolbar (44 pt on the Mac, 48 px on Windows, like a command bar): Test, Extract selected (with a selection) and Open from archive (on an openable file) as borderless glyph and label buttons at the leading end; the filter field and the gear at the other.
+- Toolbar (52 pt on the Mac, 56 px on Windows and Linux), glyph over label as 7-Zip, WinRAR and Keka draw theirs: Open, Test, Extract (with a selection, extracts only it) and View (on a file that can be opened) at the leading end; the filter field and Settings at the other. The labels are one word; the accessible names keep the full command ("Open archive…", "Extract selected…", "Open from archive…").
 - An encoding bar under it only for ZIPs whose names don't say their encoding.
 - The file list, edge to edge: Name, Size and Modified columns with a hairline between headers, folders that open in place, Finder's alternating rows on the Mac. The Modified column is dropped below 760 px of window width. There is no Packed column: the engine does not record a per-entry compressed size (a 7z solid block has none), and a made-up number would be worse than none.
-- The disk space plan as an inspector pane on the window color, separated by a hairline, not a card.
+- The disk space plan as an inspector pane on the window color, separated by a hairline, not a card. Its answer is a status glyph and the sentence in the text color; the glyph carries the color.
 - Footer on the window color: destination, reserve and the two options, then a status line (what is selected, or what the archive holds) and the buttons, the default one last.
 
 ### Running and done
@@ -77,7 +77,7 @@ One compact panel replaces the list. While running: a heading, the progress bar 
 
 ### Right-click task window
 
-The same panel at a small size: heading, detail, bar, buttons at the bottom right.
+Laid out like a system progress window: the app icon at the leading edge, the heading and detail beside it, then the bar and its numbers, buttons at the bottom right.
 
 ### Errors and not enough space
 
@@ -85,7 +85,7 @@ A status glyph, the headline in body bold, the reason in secondary text, the eng
 
 ### Secondary windows
 
-Settings keeps its sidebar, with the native selection (accent fill on the Mac, pill on Windows) and grouped rows. About is laid out like the systems' about panels: the app icon, the name, the version, the license, the link and Close. Updates, What's new and the update offer use page-title headings and the same button rows. The password, replace and pack prompts are sheets: the window dims, a card with the dialog radius, the title in heading style, buttons at the bottom right.
+Settings on the Mac uses toolbar tabs at the top (a glyph over a label, the chosen one tinted), like the system's own settings windows, with each page's rows grouped below. On Windows and Linux it keeps a sidebar with the Fluent selection pill. About is laid out like the systems' about panels: the app icon, the name, the version, the license, the link and Close. Updates, What's new and the update offer use page-title headings and the same button rows. The password, replace and pack prompts are sheets: the window dims, a card with the dialog radius, the title in heading style, buttons at the bottom right.
 
 ## Not done
 
