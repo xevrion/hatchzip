@@ -2337,6 +2337,7 @@ mod tests {
             r#","names":"gbk","keep":true"#,
             r#","names":"euc-kr","keep":true,"only":["a"]"#,
             r#","names":"cp866","skip_damaged":true"#,
+            r#","names":"cp857""#,
             r#","names":"big5","replace":{"moved":false}"#,
         ] {
             let paths = write_with(dir, NAMES_VERSION, extra);

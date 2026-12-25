@@ -1461,12 +1461,15 @@ def drive_gui_names(r: Run) -> dict:
     shots.mkdir()
     japanese = ["日本語ファイル.txt", "資料/説明書.txt", "表示.txt", "写真.txt"]
     western = ["café.txt", "Größe.txt", "résumé français.doc"]
+    turkish = ["İş fotoğrafı.txt", "çalışma kağıdı.txt", "Yeni klasör/şarkılar.txt"]
     cases = [
         # (archive, raw entries, name in the list on open, pick, names written)
         ("japanese.zip", [(n.encode("cp932"), f"jp {i}\n".encode() * 500) for i, n in enumerate(japanese)],
          "Japanese (Shift JIS / CP932)", None, japanese),
         ("western.zip", [(n.encode("cp437"), f"w {i}\n".encode() * 500) for i, n in enumerate(western)],
          "Western, DOS (CP437)", None, western),
+        ("turkish.zip", [(n.encode("cp857"), f"tr {i}\n".encode() * 500) for i, n in enumerate(turkish)],
+         "Turkish, DOS (CP857)", None, turkish),
         # One hiragana: too little to go on, so read as CP437 until the
         # person says it's Japanese.
         ("hint.zip", [("あ.txt".encode("cp932"), b"hint\n" * 500)],

@@ -112,6 +112,9 @@ msgstr "Sirilik, DOS (CP866)"
 msgid "Cyrillic, Windows (CP1251)"
 msgstr "Sirilik, Windows (CP1251)"
 
+msgid "Turkish, DOS (CP857)"
+msgstr "Turki, DOS (CP857)"
+
 msgid "Unicode (UTF-8)"
 msgstr "Unicode (UTF-8)"
 
