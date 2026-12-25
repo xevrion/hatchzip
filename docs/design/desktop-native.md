@@ -61,7 +61,7 @@ What they share and HatchZip follows: the list is the window, the actions sit in
 
 ### Start
 
-The same window as an open archive, so nothing moves on opening: the toolbar (Open, Pack, Settings), the list area edge to edge in the content color, and a status bar. The list area holds the last runs as a table at its top, its header shown even before the first run (a check or pause glyph, the name, what it freed, its action), and the drop target in the rest: "Drop an archive here" at body size and the formats in a caption, as a file manager words an empty folder. Dragging an archive over the window tints the area and draws its edge in the accent. The status bar holds the right-click menu switch and the note that a newer version is out.
+The same window as an open archive, so nothing moves on opening: the toolbar (Open, Pack, Settings), the list area edge to edge in the content color, and a status bar. The list area holds the last runs as a table at its top, its header shown even before the first run (a check or pause glyph, the name, what it freed, its action), and the drop target in the rest: "Drop an archive here" at body size and the supported formats in a caption, as a file manager words an empty folder. Dragging an archive over the window tints the area and draws its edge in the accent. The right-click menu switch is a setting and lives in Settings; the status bar shows only the note that a newer version is out. Row actions are borderless: Clear history in the table header, Continue on a stopped run, and Open folder, which shows while its row is pointed at or the button has the focus.
 
 ### Archive view
 

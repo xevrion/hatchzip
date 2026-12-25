@@ -19,7 +19,7 @@ fn system_locale_selects_hindi_or_falls_back_to_english() {
         match expected.as_str() {
             "hi" => assert!(ui.get_formats().contains("समर्थित फ़ॉर्मैट")),
             "zh" => assert!(ui.get_formats().contains("支持的格式")),
-            "fallback" => assert!(ui.get_formats().starts_with("Or drag an archive")),
+            "fallback" => assert!(ui.get_formats().starts_with("Supported formats")),
             other => panic!("unexpected test case: {other}"),
         }
         return;
