@@ -185,6 +185,15 @@ fn update_checks() {
     );
     assert!(!offer.get_working());
     shot(offer.window(), "update-busy");
+    offer.window().take_snapshot().unwrap();
+    let size = offer
+        .window()
+        .size()
+        .to_logical(offer.window().scale_factor());
+    let later = ElementHandle::find_by_accessible_label(&offer, "Later")
+        .next()
+        .unwrap();
+    assert!(later.absolute_position().y + later.size().height <= size.height);
     let install = &fake.asked("install")[0];
     for flag in ["--version", "--asset", "--app-pid", "--relaunch", "--seen"] {
         assert!(install.iter().any(|a| a == flag), "{flag} in {install:?}");

@@ -1,5 +1,6 @@
 import { Button, CheckBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
 import { Theme, Meter, Surface } from "theme.slint";
+import { Sheet, DialogActions, DialogButton } from "dialogs.slint";
 
 export enum Phase {
     // Nothing running: the main window shows its settings and buttons.
@@ -834,16 +835,9 @@ export component PasswordPrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
-            width: min(380px, root.width - 32px);
+        Sheet {
+            width: min(Theme.macos ? 340px : 400px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
@@ -852,7 +846,7 @@ export component PasswordPrompt inherits Rectangle {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("Password required");
                     font-size: Theme.heading-size;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
@@ -863,6 +857,7 @@ export component PasswordPrompt inherits Rectangle {
                 input := LineEdit {
                     input-type: password;
                     placeholder-text: @tr("Password");
+                    accessible-label: @tr("Password");
                     accepted(text) => {
                         root.ok(text, root.remember);
                     }
@@ -876,18 +871,15 @@ export component PasswordPrompt inherits Rectangle {
                     text: @tr("Remember this password");
                     checked <=> root.remember;
                 }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("OK");
                         primary: true;
                         clicked => {
@@ -946,16 +938,9 @@ export component ReplacePrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
+        Sheet {
             width: min(440px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
@@ -964,7 +949,7 @@ export component ReplacePrompt inherits Rectangle {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("Replace or skip files");
                     font-size: Theme.heading-size;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
@@ -982,30 +967,27 @@ export component ReplacePrompt inherits Rectangle {
                     text: root.rest;
                     checked <=> root.for-rest;
                 }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Keep both");
                         clicked => {
                             root.answer(2, root.for-rest);
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Skip");
                         clicked => {
                             root.answer(1, root.for-rest);
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Replace");
                         primary: true;
                         clicked => {
@@ -1058,16 +1040,9 @@ export component SafetyPrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
+        Sheet {
             width: min(460px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
@@ -1076,7 +1051,7 @@ export component SafetyPrompt inherits Rectangle {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("If something goes wrong");
                     font-size: Theme.heading-size;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
@@ -1131,18 +1106,15 @@ export component SafetyPrompt inherits Rectangle {
                     text: @tr("Don't show this again");
                     checked <=> root.dont-show;
                 }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Extract");
                         primary: true;
                         clicked => {
