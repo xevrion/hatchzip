@@ -160,11 +160,11 @@ msgstr "Çıkarmaya devam et"
 msgid "Finish"
 msgstr "Bitir"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "Ya da bu pencereye bir arşiv sürükle. Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst ve bölünmüş arşivler."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst ve bölünmüş arşivler."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "Ya da bu pencereye bir arşiv sürükle. Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR ve bölünmüş arşivler."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR ve bölünmüş arşivler."
 
 msgid "Opening {}…"
 msgstr "{} açılıyor…"

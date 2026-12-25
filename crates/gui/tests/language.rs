@@ -138,7 +138,7 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
     });
 
     choose(&settings, 1);
-    assert!(ui.get_formats().starts_with("Or drag an archive"));
+    assert!(ui.get_formats().starts_with("Supported formats"));
     assert!(ui.get_summary().contains("1 entry"), "{}", ui.get_summary());
     assert_eq!(ui.get_shell_menu_label(), english_label);
     assert_eq!(settings.get_language_index(), 1);
@@ -150,7 +150,7 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
     // Tests never follow the system, so here the system option is English;
     // what matters is that the choice is forgotten.
     choose(&settings, 0);
-    assert!(ui.get_formats().starts_with("Or drag an archive"));
+    assert!(ui.get_formats().starts_with("Supported formats"));
     assert_eq!(settings.get_language_index(), 0);
     let file = settings_file.clone();
     wait_until("the choice to be forgotten", move || {

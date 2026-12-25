@@ -160,11 +160,11 @@ msgstr "Lanjutkan ekstraksi"
 msgid "Finish"
 msgstr "Selesaikan"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "Atau seret arsip ke jendela ini. Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, dan arsip yang terbagi menjadi beberapa bagian."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, dan arsip yang terbagi menjadi beberapa bagian."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "Atau seret arsip ke jendela ini. Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, dan arsip yang terbagi menjadi beberapa bagian."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, dan arsip yang terbagi menjadi beberapa bagian."
 
 msgid "Opening {}…"
 msgstr "Membuka {}…"

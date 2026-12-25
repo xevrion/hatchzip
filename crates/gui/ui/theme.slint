@@ -289,6 +289,10 @@ export component ToolButton inherits Rectangle {
     // The glyph over a small label, as an archive app's main toolbar
     // shows its commands; off, the glyph sits beside the label.
     in property <bool> stacked;
+    // For a row action that shows only while the row is pointed at or the
+    // button has the focus.
+    out property <bool> hovered: touch.has-hover;
+    out property <bool> has-focus: focus.has-focus;
     callback clicked();
 
     min-width: root.stacked ? max(56px, column.min-width) : row.min-width;
@@ -360,10 +364,10 @@ export component ToolButton inherits Rectangle {
         flex-wrap: no-wrap;
         alignment: center;
         cross-axis-alignment: center;
-        padding-left: root.text == "" ? 6px : 8px;
-        padding-right: root.text == "" ? 6px : 10px;
+        padding-left: root.text == "" || root.glyph == "" ? 6px : 8px;
+        padding-right: root.text == "" ? 6px : root.glyph == "" ? 6px : 10px;
         spacing: 6px;
-        Path {
+        if root.glyph != "": Path {
             width: 16px;
             height: 16px;
             viewbox-width: 16;

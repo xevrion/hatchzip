@@ -526,5 +526,5 @@ fn bundled_hindi_and_english_fallback() {
         ui.global::<Messages>().invoke_entry_count("35".into(), 35),
         "35 entries"
     );
-    assert!(ui.get_formats().starts_with("Or drag an archive"));
+    assert!(ui.get_formats().starts_with("Supported formats"));
 }

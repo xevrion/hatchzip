@@ -160,11 +160,11 @@ msgstr "استئناف الاستخراج"
 msgid "Finish"
 msgstr "إتمام"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "أو اسحب أرشيفًا إلى هذه النافذة. التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، والأرشيفات المقسّمة."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، والأرشيفات المقسّمة."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "أو اسحب أرشيفًا إلى هذه النافذة. التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، RAR، والأرشيفات المقسّمة."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، RAR، والأرشيفات المقسّمة."
 
 msgid "Opening {}…"
 msgstr "جارٍ فتح {}…"
