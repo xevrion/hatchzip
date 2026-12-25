@@ -341,6 +341,7 @@ impl Task {
                 // stopped, not to this one or its result.
                 self.appeared = false;
                 self.damaged_part = None;
+                self.checked_first = false;
                 v.fraction = 0.0;
                 v.amounts = "".into();
                 v.rate = "".into();
@@ -1124,6 +1125,14 @@ mod tests {
             keep: false,
         });
         assert_eq!(plain.view.message, "");
+
+        // Resuming after a pause skips verification, so Step 2 of 2 must clear.
+        t.apply(Update::Checking);
+        t.apply(Update::Working {
+            output: "out".into(),
+            keep: false,
+        });
+        assert_eq!(t.view.message, "");
     }
 
     #[test]
