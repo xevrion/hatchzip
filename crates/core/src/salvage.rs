@@ -681,6 +681,8 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         let mut csize = u64::from(u32_(20));
         let mut size = u64::from(u32_(24));
         let mut offset = u64::from(u32_(42));
+        let raw_name = &var[..name_len];
+        let mut name = decode_name(raw_name, u16_(8) as u16);
         let mut mtime = None;
         let mut extra = &var[name_len..];
         while extra.len() >= 4 {
@@ -710,6 +712,10 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
                 }
             } else if id == 0x000a {
                 mtime = ntfs_mtime(field);
+            } else if id == 0x7075
+                && let Some(unicode) = unicode_path(field, raw_name)
+            {
+                name = unicode;
             }
             extra = &extra[4 + len..];
         }
@@ -719,7 +725,7 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         let host = fixed[5];
         let mode = u32_(38) >> 16;
         records.push(Record {
-            name: decode_name(&var[..name_len], u16_(8) as u16),
+            name,
             crc: u32_(16),
             csize,
             size,
@@ -1356,6 +1362,20 @@ enum Parsed {
     Cut(Option<String>),
 }
 
+/// Info-ZIP's Unicode path extra field (`0x7075`), valid while the CRC-32 of
+/// the raw name beside it matches.
+fn unicode_path(field: &[u8], raw_name: &[u8]) -> Option<String> {
+    if field.first() == Some(&1)
+        && field.len() > 5
+        && u32_at(field, 1) == Some(crc32fast::hash(raw_name))
+        && let Ok(s) = std::str::from_utf8(&field[5..])
+    {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
 fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
     let mut fixed = [0; 30];
     if src.read_at(at, &mut fixed)? < 30 {
@@ -1412,13 +1432,9 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
             // of the extended timestamp. `pack` does for a time that one
             // cannot hold.
             0x000a => mtime = ntfs_mtime(field).or(mtime),
-            // Info-ZIP's Unicode path, valid while the CRC-32 of the name
-            // beside it matches.
-            0x7075 if field.first() == Some(&1) && field.len() > 5 => {
-                if u32_at(field, 1) == Some(crc32fast::hash(raw_name))
-                    && let Ok(s) = std::str::from_utf8(&field[5..])
-                {
-                    name = s.to_string();
+            0x7075 => {
+                if let Some(unicode) = unicode_path(field, raw_name) {
+                    name = unicode;
                 }
             }
             _ => {}
@@ -1921,5 +1937,76 @@ mod tests {
             assert_eq!(done.lost.len(), 1, "{what}: {:?}", done.lost);
             assert_eq!(done.lost[0].name, "x", "{what}");
         }
+    }
+
+    #[test]
+    fn central_records_uses_unicode_path_extra_field() {
+        let raw_name = b"cafe_fallback.txt";
+        let unicode_name = "café.txt";
+        let mut extra = Vec::new();
+        extra.extend(0x7075u16.to_le_bytes());
+        extra.extend(((5 + unicode_name.len()) as u16).to_le_bytes());
+        extra.push(1);
+        extra.extend(crc32fast::hash(raw_name).to_le_bytes());
+        extra.extend(unicode_name.as_bytes());
+
+        // Local header: stored, empty, flag 0x08 (unsigned data descriptor),
+        // UTF-8 flag unset, with Info-ZIP 0x7075 Unicode path.
+        let mut z = Vec::new();
+        z.extend(LOCAL);
+        for v in [20u16, 0x0008, 0, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes()); // crc
+        z.extend(0u32.to_le_bytes()); // csize
+        z.extend(0u32.to_le_bytes()); // usize
+        z.extend((raw_name.len() as u16).to_le_bytes());
+        z.extend((extra.len() as u16).to_le_bytes());
+        z.extend(raw_name);
+        z.extend(&extra);
+        // Unsigned 12-byte data descriptor (crc=0, csize=0, usize=0).
+        z.extend([0u8; 12]);
+
+        let cd_offset = z.len() as u32;
+        z.extend(CENTRAL);
+        z.extend([20u8, 3]); // version made by: Unix
+        for v in [20u16, 0x0008, 0, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes()); // crc
+        z.extend(0u32.to_le_bytes()); // csize
+        z.extend(0u32.to_le_bytes()); // usize
+        z.extend((raw_name.len() as u16).to_le_bytes());
+        z.extend((extra.len() as u16).to_le_bytes());
+        z.extend(0u16.to_le_bytes()); // comment len
+        z.extend(0u16.to_le_bytes()); // disk start
+        z.extend(0u16.to_le_bytes()); // internal attrs
+        z.extend((0o100_644u32 << 16).to_le_bytes()); // external attrs
+        z.extend(0u32.to_le_bytes()); // local header offset
+        z.extend(raw_name);
+        z.extend(&extra);
+        let cd_size = (z.len() as u32) - cd_offset;
+
+        z.extend(END);
+        z.extend([0u8; 4]);
+        z.extend(1u16.to_le_bytes());
+        z.extend(1u16.to_le_bytes());
+        z.extend(cd_size.to_le_bytes());
+        z.extend(cd_offset.to_le_bytes());
+        z.extend(0u16.to_le_bytes());
+
+        let (_dir, mut src) = source(&z);
+        let records = central_records(&mut src, u64::from(cd_offset)).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, unicode_name);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("unicode.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &z).unwrap();
+        let done = salvage_zip(&archive, Some(&out), 0).unwrap();
+        assert_eq!(done.files, 1);
+        assert!(done.lost.is_empty(), "{:?}", done.lost);
+        assert!(out.join(unicode_name).exists());
     }
 }
