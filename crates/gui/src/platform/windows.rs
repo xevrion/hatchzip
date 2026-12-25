@@ -228,6 +228,16 @@ pub const IN_WINDOW_MENU: bool = false;
 /// The windows follow Windows' Fluent layout, type sizes and colors.
 pub const MAC_LOOK: bool = false;
 
+/// Winit asks DWM for Mica when it creates the HWND. Older Windows
+/// versions ignore the attribute. Keep the software surface opaque so the
+/// content stays readable with or without composition.
+pub(crate) fn window_attributes(
+    attrs: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    use slint::winit_030::winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    attrs.with_system_backdrop(BackdropType::MainWindow)
+}
+
 /// The Slint renderer name to select when SLINT_BACKEND is unset. FemtoVG
 /// (OpenGL) leaves an empty black window on machines where the driver cannot
 /// present the swapchain, so Windows defaults to the software renderer.
@@ -342,7 +352,19 @@ pub fn font_family(language: &str) -> &'static str {
         "zh_CN" => "Microsoft YaHei UI",
         "hi" => "Nirmala UI",
         "ko" => "Malgun Gothic",
-        _ => "Segoe UI",
+        _ => {
+            // Asking for a missing family would fall back to Arial on Windows 10.
+            static BODY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+            BODY.get_or_init(|| {
+                if std::env::var_os("SystemRoot")
+                    .is_some_and(|root| Path::new(&root).join(r"Fonts\SegUIVar.ttf").is_file())
+                {
+                    "Segoe UI Variable"
+                } else {
+                    "Segoe UI"
+                }
+            })
+        }
     }
 }
 

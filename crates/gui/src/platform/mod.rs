@@ -4,6 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) const LINUX_LOOK: bool = cfg!(target_os = "linux");
+
+#[cfg(not(windows))]
+pub(crate) fn window_attributes(
+    attrs: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    attrs
+}
+
 /// The queue and Show settings can create the config directory before
 /// the first save. Keep it private whichever gets there first.
 pub(crate) fn create_config_dir(dir: &Path) -> std::io::Result<()> {

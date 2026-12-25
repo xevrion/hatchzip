@@ -15,17 +15,18 @@ export global Theme {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme == ColorScheme.unknown && Palette.background.to-hsv().value < 0.5);
     // Set from Rust (`locale::style`): the window follows the Mac's
     // conventions, as the Cupertino style it is built with does, rather than
-    // Windows' Fluent ones, which Linux shares. The sizes and colors below
+    // Windows' Fluent ones or Linux's Adwaita ones. The sizes and colors below
     // are each system's own, measured from AppKit and taken from WinUI; see
     // docs/design/desktop-native.md.
     in property <bool> macos;
+    in property <bool> linux;
     // The window's own background, behind the toolbar, the footer and the
     // Settings sidebar: the Cupertino style's window color on macOS, Mica's
     // base color on Windows.
-    out property <color> canvas: macos ? (dark ? #262626 : #f0f0f0) : (dark ? #202020 : #f3f3f3);
+    out property <color> canvas: linux ? (dark ? #242424 : #fafafa) : macos ? (dark ? #262626 : #f0f0f0) : (dark ? #202020 : #f3f3f3);
     // Content: the file list, read-only fields, the drop area and grouped
     // settings. AppKit's controlBackgroundColor; WinUI's layer color.
-    out property <color> surface: macos ? (dark ? #1e1e1e : #ffffff) : (dark ? #1c1c1c : #fbfbfb);
+    out property <color> surface: (linux || macos) ? (dark ? #1e1e1e : #ffffff) : (dark ? #1c1c1c : #fbfbfb);
     // The system's accent, which both styles take from the system setting.
     out property <brush> accent: Palette.accent-background;
     out property <brush> on-accent: macos ? #ffffff : Palette.accent-foreground;
@@ -63,8 +64,8 @@ export global Theme {
     out property <brush> selected: macos ? (dark ? #ffffff1f : #0000001a) : (dark ? #ffffff0f : #00000009);
     // Rows chosen in the file list. The Mac fills them with the accent and
     // draws their text white; Windows tints them and marks them with an
-    // accent pill at the leading edge.
-    out property <brush> chosen: macos ? accent : (dark ? #ffffff15 : #0000000f);
+    // accent pill at the leading edge. Linux uses a tint of the accent.
+    out property <brush> chosen: linux ? accent.with-alpha(0.2) : macos ? accent : (dark ? #ffffff15 : #0000000f);
     out property <brush> on-chosen: macos ? #ffffff : Palette.foreground;
     // Every other row of the list, as Finder's list view draws them.
     out property <brush> stripe: macos ? (dark ? #ffffff0d : #f4f5f5) : transparent;
@@ -73,16 +74,17 @@ export global Theme {
     // Under the cards of prompts, so they lift off the dimmed window.
     out property <color> shadow: dark ? #00000080 : #00000040;
     // Sheets and dialogs: 10 on the Mac, WinUI's overlay radius of 8.
-    out property <length> card-radius: macos ? 10px : 8px;
+    out property <length> card-radius: linux ? 12px : macos ? 10px : 8px;
     // Grouped content and fields: 6 on the Mac, WinUI's control radius of 4.
-    out property <length> group-radius: macos ? 6px : 4px;
+    out property <length> group-radius: (linux || macos) ? 6px : 4px;
     // Behind a prompt, so the window reads as paused.
     out property <brush> scrim: dark ? #00000080 : #00000033;
-    // The window margin of both guidelines.
+    // The window margin.
     out property <length> gutter: 20px;
+    out property <length> tool-height: macos ? 28px : linux ? 34px : 32px;
     // The list's rows and column header: NSTableView's 24 and 28 points;
     // a dense list on Windows, between Explorer's compact and normal rows.
-    out property <length> row-height: macos ? 24px : 30px;
+    out property <length> row-height: linux ? 32px : macos ? 24px : 30px;
     out property <length> header-height: macos ? 28px : 32px;
     // Body text: the system font at 13 points on the Mac, Segoe UI at 14
     // pixels on Windows.
@@ -288,7 +290,7 @@ export component ToolButton inherits Rectangle {
 
     min-width: row.min-width;
     preferred-width: row.preferred-width;
-    min-height: 28px;
+    min-height: Theme.tool-height;
     horizontal-stretch: 0;
     border-radius: Theme.group-radius;
     background: !root.enabled ? transparent : touch.pressed ? Theme.track : touch.has-hover ? Theme.hover : transparent;
@@ -325,8 +327,8 @@ export component ToolButton inherits Rectangle {
         flex-wrap: no-wrap;
         alignment: center;
         cross-axis-alignment: center;
-        padding-left: root.text == "" ? 6px : 8px;
-        padding-right: root.text == "" ? 6px : 10px;
+        padding-left: root.text == "" ? (Theme.tool-height - 16px) / 2 : 8px;
+        padding-right: root.text == "" ? (Theme.tool-height - 16px) / 2 : 10px;
         spacing: 6px;
         Path {
             width: 16px;
