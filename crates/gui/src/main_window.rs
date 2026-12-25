@@ -1512,9 +1512,16 @@ impl App {
         let generation = self.next_generation();
         self.next_plan_generation();
         ui.set_plan(PlanView::default());
-        let mut password = self.password.borrow().clone();
+        let password = self.password.borrow().clone();
+        let selected = self.selected_parts();
         std::thread::spawn(move || {
-            let result = load(&path, &mut password, Some(names), &Arc::default());
+            let mut selection = PartSelection {
+                archive: path,
+                selected,
+                password,
+                names: Some(names),
+            };
+            let result = selection.open(&Arc::default());
             post(move |app| app.names_read(generation, result));
         });
     }
@@ -1758,6 +1765,13 @@ impl App {
         self.keep_free.set(bytes);
         self.change_settings(|s| s.keep_free = bytes);
         self.refresh_plan();
+        self.refresh_pack_plan();
+    }
+
+    fn refresh_pack_plan(&self) {
+        if self.ui().get_screen() == Screen::Pack && self.packing.phase.get() == PackPhase::Idle {
+            self.plan_pack();
+        }
     }
 
     fn set_verify_first(&self, on: bool) {
@@ -1927,6 +1941,7 @@ impl App {
         }
         self.follow_default_destination();
         self.refresh_plan();
+        self.refresh_pack_plan();
     }
 
     /// Opens the folder that holds the settings file, making it first if
