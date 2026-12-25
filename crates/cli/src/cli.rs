@@ -361,9 +361,9 @@ pub enum Command {
             anything is extracted, as without it.\n\n\
             With --salvage, a ZIP whose index (central directory) is missing or damaged, such \
             as a download that stopped early, is read from the front, entry by entry, instead \
-            of being refused. Stored, Deflate and Bzip2 entries are written only when complete \
-            and their CRC-32 and sizes match. If the header omits the sizes, they are checked \
-            against the data descriptor after the entry. \
+            of being refused. Stored, Deflate, Bzip2 and Zstandard entries are written only \
+            when complete and their CRC-32 and sizes match. If the header omits the sizes, \
+            they are checked against the data descriptor after the entry. \
             Entries that are cut off, damaged, encrypted or in another method are skipped and \
             listed, on screen and in hatchzip-damaged-entries.txt in the output folder, and \
             the run exits with status 6; so does a run on an archive that ends before its \
