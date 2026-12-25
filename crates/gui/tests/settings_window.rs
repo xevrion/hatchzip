@@ -172,6 +172,15 @@ fn every_setting_applies_at_once_and_is_saved() {
         s.after_extracting == AfterExtracting::Nothing
     });
 
+    assert!(settings.get_remember_runs());
+    settings.set_remember_runs(false);
+    settings.invoke_remember_runs_toggled();
+    saved(&file, "forget recent extractions", |s| !s.remember_runs);
+    settings.set_reduce_motion(true);
+    settings.invoke_reduce_motion_toggled();
+    saved(&file, "reduce motion", |s| s.reduce_motion);
+    assert!(ui.global::<hatchzip_gui::Theme>().get_reduce_motion());
+    assert!(settings.global::<hatchzip_gui::Theme>().get_reduce_motion());
     assert!(settings.get_close_when_done());
     settings.set_close_when_done(false);
     settings.invoke_close_when_done_toggled();

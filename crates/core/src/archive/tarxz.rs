@@ -1394,7 +1394,7 @@ impl Walker {
                     bail!(
                         "the journal's resume point names block {}, which the archive's \
                          xz stream does not hold",
-                        block + 1
+                        block.saturating_add(1)
                     );
                 };
                 if !matches!(s.at, TarAt::File { .. }) && r.written != 0 {
@@ -2052,6 +2052,22 @@ mod tests {
             inside::side(inside::MAX_DICT, &big),
             2 * (1000 + (64 << 10))
         );
+    }
+
+    /// Which block a point is at is a number from the journal, named one
+    /// higher in the refusal, as people count.
+    #[test]
+    fn a_point_at_the_last_block_a_number_can_name_is_refused() {
+        let point: Resume = serde_json::from_str(
+            r#"{"unit":0,"written":0,"bit":96,"crc":0,"stream":{"kind":"xz","member_start":false,"member_crc":0,"member_len":0,"window":"","block":18446744073709551615,"tar_pos":0,"at":"boundary"}}"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("multi.xz");
+        std::fs::write(&path, fixture("multi")).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let e = open(&storage, Some(&point)).err().unwrap();
+        assert!(format!("{e:#}").contains("names"), "{e:#}");
     }
 
     /// A build without the patched lzma-rust2, handed a journal whose point

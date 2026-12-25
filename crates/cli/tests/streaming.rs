@@ -395,6 +395,11 @@ fn a_streamed_entry_changed_before_a_resume_point_frees_nothing_past_the_last_on
                 assert!(!run.status.success(), "{what}: the run should have stopped");
                 assert!(stderr.contains(HUGE), "{what}: {stderr}");
                 assert!(stderr.contains(says), "{what}: {stderr}");
+                assert!(
+                    !stderr.contains("delete or move"),
+                    "{what}: must not tell the user to delete or move a part or resumed file: \
+                     {stderr}"
+                );
                 let point = check_stopped(&archive, &original, end, &what);
                 assert_eq!(
                     point.is_some(),
@@ -431,6 +436,10 @@ fn a_streamed_entry_replaced_before_its_commit_is_finished_again() {
     assert!(!run.status.success(), "the run should have stopped");
     assert!(stderr.contains(HUGE), "{stderr}");
     assert!(stderr.contains("does not read back"), "{stderr}");
+    assert!(
+        !stderr.contains("delete or move"),
+        "must not tell the user to delete or move a file with committed bytes: {stderr}"
+    );
     let point = check_stopped(&archive, &original, end, "replaced");
     assert!(point.is_some(), "the last point should still be in force");
 

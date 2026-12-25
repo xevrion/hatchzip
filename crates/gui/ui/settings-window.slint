@@ -36,9 +36,9 @@ component SectionItem inherits Rectangle {
 
     // The fill and the bar are the selection, focused or not; the ring is
     // only the keyboard's.
-    height: 32px;
-    border-radius: 6px;
-    background: root.selected ? Theme.track : touch.has-hover ? Theme.panel : transparent;
+    height: 38px;
+    border-radius: 8px;
+    background: root.selected ? Theme.selected : touch.has-hover ? Theme.track : transparent;
     accessible-role: list-item;
     accessible-label: root.text;
     accessible-item-selectable: true;
@@ -53,7 +53,7 @@ component SectionItem inherits Rectangle {
         width: 3px;
         height: 16px;
         border-radius: 1.5px;
-        background: Palette.accent-background;
+        background: Theme.accent;
     }
     // Inset, so it never covers the bar.
     if root.selected && root.focused: Rectangle {
@@ -71,6 +71,8 @@ component SectionItem inherits Rectangle {
         width: parent.width - 20px;
         height: parent.height;
         text: root.text;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected ? Theme.accent : Palette.foreground;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -160,7 +162,7 @@ component ResetPrompt inherits Rectangle {
     // Closing stays instant.
     opacity: self.shown ? 1 : 0;
     animate opacity {
-        duration: 150ms;
+        duration: Theme.reduce-motion ? 0ms : 150ms;
         easing: ease-out;
     }
     // Swallows clicks meant for what is underneath.
@@ -263,6 +265,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> appearance-index;
     // Do nothing, Open the folder.
     in-out property <int> after-index;
+    in-out property <bool> reduce-motion;
+    in-out property <bool> remember-runs;
     in-out property <bool> close-when-done: true;
     in-out property <bool> support-line: true;
     in-out property <bool> whats-new: true;
@@ -313,6 +317,8 @@ export component SettingsWindow inherits Window {
     callback choose-language(int);
     callback choose-appearance(int);
     callback choose-after(int);
+    callback reduce-motion-toggled();
+    callback remember-runs-toggled();
     callback close-when-done-toggled();
     callback support-line-toggled();
     callback whats-new-toggled();
@@ -344,7 +350,7 @@ export component SettingsWindow inherits Window {
     preferred-height: 580px;
     min-width: 600px;
     min-height: 420px;
-    background: Palette.background;
+    background: Theme.surface;
     default-font-family: Theme.font-family;
 
     init => {
@@ -386,10 +392,10 @@ export component SettingsWindow inherits Window {
                 }
 
                 Rectangle {
-                    background: Theme.panel;
+                    background: Theme.canvas;
                     VerticalLayout {
                         padding: 12px;
-                        spacing: 2px;
+                        spacing: 5px;
                         alignment: start;
                         SectionItem {
                             text: @tr("General");
@@ -505,6 +511,11 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
+                        SwitchRow {
+                            text: @tr("Reduce motion");
+                            checked <=> root.reduce-motion;
+                            toggled => { root.reduce-motion-toggled(); }
+                        }
                         Field {
                             label: @tr("After extracting");
                             note: root.after-index == 1 ? @tr("The destination folder opens in the file manager when an extraction completes.") : @tr("The result is shown in the window and nothing else is opened.");
@@ -519,6 +530,14 @@ export component SettingsWindow inherits Window {
                                         root.choose-after(self.current-index);
                                     }
                                 }
+                            }
+                        }
+                        Field {
+                            note: @tr("Turning this off clears the list. Files and saved progress stay on disk.");
+                            SwitchRow {
+                                text: @tr("Remember recent extractions on this device");
+                                checked <=> root.remember-runs;
+                                toggled => { root.remember-runs-toggled(); }
                             }
                         }
                         Field {

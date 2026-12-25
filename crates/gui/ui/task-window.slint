@@ -1,7 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Messages } from "messages.slint";
 import { Theme } from "theme.slint";
-import { Phase, PlanView, TaskView, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SpaceVerdict, SpaceNotes } from "parts.slint";
+import { Phase, PlanView, TaskView, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SpaceVerdict, SpaceNotes } from "parts.slint";
 
 // The small window a right-click opens. It does one thing and closes.
 export component TaskWindow inherits Window {
@@ -33,15 +33,23 @@ export component TaskWindow inherits Window {
 
     title: root.task.heading;
     preferred-width: 480px;
-    // Tall enough for the longest state and the password prompt, so the
-    // window never has to grow while it is on screen. The extra line for
-    // several archives ("Archive 2 of 3") is counted.
-    preferred-height: 270px;
+    preferred-height: 320px;
     min-width: 420px;
+    // A queue, larger fonts and translated actions that wrap onto a second
+    // row need more than the preferred height. Slint measures a window's own
+    // minimum at its preferred width, where the actions may still fit one
+    // row, so take what the content needs at the width it has now.
+    min-height: content.min-height;
     background: Palette.background;
     default-font-family: Theme.font-family;
 
-    VerticalLayout {
+    // Observe resizes separately: the meter contributes to the window's
+    // own layout constraints, so binding it to the height creates a cycle.
+    private property <bool> short;
+    init => { root.short = self.height < self.preferred-height; }
+    changed height => { root.short = self.height < self.preferred-height; }
+
+    content := VerticalLayout {
         padding: Theme.gutter;
         spacing: 12px;
 
@@ -86,6 +94,13 @@ export component TaskWindow inherits Window {
             }
         }
 
+        if root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.completed-space != ""): Transfer {
+            task: root.task;
+            compact: true;
+            // A short window needs room for the nested archive offer. Keep
+            // the freed total on completion and the live meter while working.
+            show-breakdown: root.task.completed-space == "" || !root.short;
+        }
         if root.task.phase == Phase.checking: Busy {
             text: root.task.busy;
         }
@@ -125,6 +140,10 @@ export component TaskWindow inherits Window {
         }
 
         TaskButtons {
+            // The translated actions can be wider than one row on Windows.
+            flex-wrap: wrap;
+            cross-axis-alignment: center;
+            vertical-stretch: 0;
             task: root.task;
             closable: true;
             offer-reserve: true;

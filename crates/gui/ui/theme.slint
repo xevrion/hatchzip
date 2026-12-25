@@ -4,10 +4,18 @@ import { Palette } from "std-widgets.slint";
 // `Palette`, so the app follows the system's light or dark setting, or the
 // one chosen in Settings.
 export global Theme {
+    // Avoid motion until the system preference arrives. A late response
+    // must never override a change made in Settings.
+    in property <bool> system-reduce-motion: true;
+    in property <bool> user-reduce-motion;
+    out property <bool> reduce-motion: system-reduce-motion || user-reduce-motion;
     // Choosing "System" again in Settings sets the scheme to `unknown`, which
     // the palette resolves against the system without saying which it got,
     // so its background tells.
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme == ColorScheme.unknown && Palette.background.to-hsv().value < 0.5);
+    out property <color> archive: #f7be38;
+    out property <color> output: dark ? #54d6b6 : #13ac8c;
+    out property <color> free: dark ? #56616d : #c9d0d6;
     out property <color> canvas: dark ? #181c20 : #f5f7f8;
     out property <color> surface: dark ? #21262b : #ffffff;
     out property <color> accent: dark ? #68dfbf : #006e5b;

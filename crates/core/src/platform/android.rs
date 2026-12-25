@@ -107,6 +107,29 @@ pub fn case_sensitive(_dir: &Path) -> bool {
     false
 }
 
+/// The identity to hold a file to once it is read, given the one it was
+/// listed with. Reading a file just written to shared storage can move its
+/// change time by a few milliseconds, with nothing having edited it: 8 of
+/// 24,000 files on a Samsung S25. So a byte is read here, and a new change
+/// time is taken when everything else is as listed. An edit after this still
+/// moves it again.
+pub fn settled_identity(file: &File, listed: super::Identity) -> super::Identity {
+    use std::os::unix::fs::FileExt;
+    let _ = file.read_at(&mut [0], 0);
+    match file_identity(file) {
+        Ok(now)
+            if now
+                == (super::Identity {
+                    ctime: now.ctime,
+                    ..listed
+                }) =>
+        {
+            now
+        }
+        _ => listed,
+    }
+}
+
 /// Whether `file` is on the file system `path` is on. A document picked
 /// through the system picker comes opened on the file system under shared
 /// storage (`/data/media`), while the output path goes through the FUSE
@@ -194,6 +217,12 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Never needed: ext4 and F2FS, which hold a phone's storage, answer
+/// `held_elsewhere` without a flush, and FUSE has no answer.
+pub fn flush_to_ask(_dir: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Four on the primary shared storage (`/storage/emulated`), a FUSE file
 /// system where every create and flush is a round trip: four threads each
 /// writing their own 1 MiB files were about twice as fast as one there on a
@@ -276,6 +305,27 @@ pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_change_time_is_taken_as_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, "a").unwrap();
+        let file = File::open(&path).unwrap();
+        let now = file_identity(&file).unwrap();
+        let listed = super::super::Identity {
+            ctime: (now.ctime.0 - 1, 0),
+            ..now
+        };
+        assert_eq!(settled_identity(&file, listed), now);
+        let mut edited = [listed; 3];
+        edited[0].size += 1;
+        edited[1].mtime.0 -= 1;
+        edited[2].file += 1;
+        for other in edited {
+            assert_eq!(settled_identity(&file, other), other);
+        }
+    }
 
     #[test]
     fn the_state_folder_lock_keeps_a_second_run_off_until_the_first_ends() {

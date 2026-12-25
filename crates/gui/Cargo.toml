@@ -53,6 +53,7 @@ objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
+    "NSAccessibility",
     "NSApplication",
     "NSDockTile",
     "NSDragging",
@@ -105,6 +106,10 @@ windows-core = "0.101.0"
 # on Wayland through the data device on winit's own connection. All already
 # in the tree through winit, at these versions.
 [target."cfg(target_os = \"linux\")".dependencies]
+# The Settings portal, using the async D-Bus stack already used for accessibility.
+async-io = "2.6.0"
+futures-lite = "2.6.1"
+zbus = { version = "5.19.0", default-features = false, features = ["async-io"] }
 wayland-backend = { version = "0.3.17", features = ["client_system"] }
 wayland-client = "0.31.15"
 x11-dl = "2.21.0"

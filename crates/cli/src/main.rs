@@ -3713,7 +3713,18 @@ fn extract(
                      at one unless --skip-damaged is given again."
                 );
             }
-            session::clear_uncommitted(&job, &journal.output)?;
+            if let Err(e) = session::clear_uncommitted(&job, &journal.output, Some(&STOP)) {
+                if STOP.load(Ordering::Relaxed) {
+                    if !opts.several {
+                        say!("Extraction paused. Run the same command to resume.");
+                    }
+                    return Ok(Ended::Stopped {
+                        code: EXIT_PAUSED,
+                        saved: true,
+                    });
+                }
+                return Err(e);
+            }
             (job, journal)
         }
         State::Fresh(mut job, out) => {

@@ -22,7 +22,7 @@ use sevenz_rust2::{
 use super::threads::{self, Queue, Work};
 use super::{Entry, Kind, Password, Plan, Stopped, check_source_meta, crash_before};
 use crate::archive::{self, storage::Storage};
-use crate::platform;
+use crate::platform::{self, Identity};
 
 pub(super) const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
 
@@ -181,7 +181,7 @@ enum Step<'a> {
     Empty(&'a Entry, ArchiveEntry),
     Block(&'a Entry, Result<PreparedBlock, sevenz_rust2::Error>),
     /// A file compressed as it is read, once nothing else is under way.
-    Large(&'a Entry, ArchiveEntry, File),
+    Large(&'a Entry, ArchiveEntry, File, Option<Identity>),
 }
 
 struct Adding<'a, 'r> {
@@ -213,8 +213,9 @@ fn describe(e: &Entry) -> ArchiveEntry {
     entry
 }
 
-fn unchanged(e: &Entry, file: &File) -> Result<()> {
-    check_source_meta(e, file, e.size(), "while it was read").map_err(anyhow::Error::msg)
+/// Says so if a file changed since it was opened, when it was `id`.
+fn unchanged(e: &Entry, id: Option<Identity>, file: &File) -> Result<()> {
+    check_source_meta(e, id, file, e.size(), "while it was read").map_err(anyhow::Error::msg)
 }
 
 impl<'a> Adding<'a, '_> {
@@ -235,8 +236,9 @@ impl<'a> Adding<'a, '_> {
             Kind::File(size) => size,
         };
         let file = platform::open_read_no_follow(&e.path)?;
-        check_source_meta(e, &file, size, "since the folder was listed")
+        check_source_meta(e, e.id, &file, size, "since the folder was listed")
             .map_err(anyhow::Error::msg)?;
+        let id = e.id.map(|id| platform::settled_identity(&file, id));
         let entry = describe(e);
         if size == 0 {
             queue.ready(Step::Empty(e, entry));
@@ -244,7 +246,7 @@ impl<'a> Adding<'a, '_> {
         }
         if size > CHUNK {
             // It takes all the room there is, so nothing is read ahead.
-            queue.ready_holding(MEMORY, Step::Large(e, entry, file));
+            queue.ready_holding(MEMORY, Step::Large(e, entry, file, id));
             return Ok(());
         }
         let mut data = Vec::with_capacity(size as usize);
@@ -261,7 +263,7 @@ impl<'a> Adding<'a, '_> {
                 n => data.extend_from_slice(&buf[..n]),
             }
         }
-        unchanged(e, &file)?;
+        unchanged(e, id, &file)?;
         let mut options = Lzma2Options::from_level(6);
         options.set_dictionary_size(dictionary(size) as u32);
         let methods = Arc::new(self.methods(options)?);
@@ -278,7 +280,13 @@ impl<'a> Adding<'a, '_> {
 
     /// Compresses a file larger than [`CHUNK`] on as many threads as there
     /// is memory for.
-    fn add_large(&mut self, e: &Entry, entry: ArchiveEntry, file: File) -> Result<()> {
+    fn add_large(
+        &mut self,
+        e: &Entry,
+        entry: ArchiveEntry,
+        file: File,
+        id: Option<Identity>,
+    ) -> Result<()> {
         // Besides the chunks being compressed, one waits and one is being
         // read. Always at least two threads: the crate's encoder for one
         // thread cuts chunks its own way.
@@ -319,7 +327,7 @@ impl<'a> Adding<'a, '_> {
         }
         // The block's CRC covers whatever the writer read, even across an
         // edit.
-        unchanged(e, &file)
+        unchanged(e, id, &file)
     }
 }
 
@@ -352,9 +360,9 @@ impl<'a> Work<'a, Step<'a>> for Adding<'a, '_> {
                 .and_then(|block| self.writer.push_prepared_block(block).map(|_| ()))
                 .map_err(error)
                 .with_context(|| adding(e)),
-            Step::Large(e, entry, file) => {
-                self.add_large(e, entry, file).with_context(|| adding(e))
-            }
+            Step::Large(e, entry, file, id) => self
+                .add_large(e, entry, file, id)
+                .with_context(|| adding(e)),
         }
     }
 }

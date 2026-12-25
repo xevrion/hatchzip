@@ -197,7 +197,7 @@ fn child() {
         }
         State::Resume(job, journal) => {
             assert_eq!(action, "reopen");
-            session::clear_uncommitted(&job, &journal.output).unwrap();
+            session::clear_uncommitted(&job, &journal.output, None).unwrap();
             (job, journal)
         }
         State::Orphan(_) => panic!("{action}: the block was left half done"),

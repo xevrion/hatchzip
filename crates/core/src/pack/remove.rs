@@ -945,6 +945,13 @@ fn planned(
             .map(|e| worst(e, method, encrypted))
     };
     let next = room(false).max().unwrap_or(0);
+    // Asking what is shared flushes a file written just before, and a hard
+    // disk seeks for each of those. One flush of the whole file system
+    // leaves them nothing to do. If it fails, each file is still flushed on
+    // its own, and a run stops at a file it cannot read back.
+    if files > 0 && platform::flush_to_ask(&source).unwrap_or(false) {
+        fsutil::log_step("flush-to-ask", &source);
+    }
     let shared = todo
         .iter()
         .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
@@ -1247,7 +1254,8 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
 fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
     let mut at = journal.committed_len;
     let mut missing = Vec::new();
-    while at + writer::LOCAL_FIXED <= len {
+    // A journal can say any length was committed, one past any file included.
+    while len.saturating_sub(at) >= writer::LOCAL_FIXED {
         let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
         let read = archive
             .seek(SeekFrom::Start(at))
@@ -1871,24 +1879,25 @@ const UNCHECKED: &str = "it was not checked when the folder was listed";
 const CHANGED: &str = "it changed since the folder was listed";
 
 impl files::Files for Adding<'_> {
-    fn open(&mut self, e: &Entry) -> Result<File, String> {
-        let listed = e.id.as_ref().ok_or(UNCHECKED)?;
+    fn open(&mut self, e: &Entry) -> Result<files::Opened, String> {
+        let listed = e.id.ok_or(UNCHECKED)?;
         touch("listed", self.source, Some(&e.name));
         let src = platform::open_source(&e.path)
             .map_err(|err| format!("it could not be opened: {err}"))?;
         match platform::file_identity(&src) {
-            Ok(id) if id == *listed => {}
+            Ok(id) if id == listed => {}
             _ => return Err(CHANGED.into()),
         }
+        let id = Some(platform::settled_identity(&src, listed));
         touch("reading", self.source, Some(&e.name));
-        Ok(src)
+        Ok(files::Opened { src, id })
     }
 
     /// Still the same file, under the same name, as when it was opened:
     /// nothing wrote to it and nothing took its place.
-    fn unchanged(&mut self, e: &Entry, src: &File) -> Result<(), String> {
-        let same = |id: io::Result<Identity>| id.is_ok_and(|id| Some(id) == e.id);
-        if same(platform::file_identity(src)) && same(platform::path_identity(&e.path)) {
+    fn unchanged(&mut self, e: &Entry, file: &files::Opened) -> Result<(), String> {
+        let same = |id: io::Result<Identity>| id.is_ok_and(|id| Some(id) == file.id);
+        if same(platform::file_identity(&file.src)) && same(platform::path_identity(&e.path)) {
             Ok(())
         } else {
             Err("it changed while it was read".into())
@@ -1925,11 +1934,11 @@ impl files::Files for Adding<'_> {
         Ok(())
     }
 
-    fn added(&mut self, w: &mut Writer, e: &Entry, how: Result<(), String>) -> Result<()> {
-        match (how, e.id) {
-            (Ok(()), Some(id)) => self.wrote(w, e, id),
-            (Ok(()), None) => bail!("'{}' was packed without being checked", e.name),
-            (Err(why), _) => self.leave(e, why),
+    fn added(&mut self, w: &mut Writer, e: &Entry, how: files::How) -> Result<()> {
+        match how {
+            Ok(Some(id)) => self.wrote(w, e, id),
+            Ok(None) => bail!("'{}' was packed without being checked", e.name),
+            Err(why) => self.leave(e, why),
         }
         Ok(())
     }
@@ -3264,7 +3273,7 @@ fn put_back(
                         );
                     }
                     // Its own part files, before the space is counted.
-                    session::clear_uncommitted(&job, &j.output)?;
+                    session::clear_uncommitted(&job, &j.output, None)?;
                     (job, j, false)
                 }
                 State::Fresh(mut job, out) => {
@@ -3375,6 +3384,12 @@ mod tests {
         let overflow = zip64_local(b"nested.zip", u64::MAX, 1);
         fs::write(&places.work, &overflow).unwrap();
         let file = File::open(&places.work).unwrap();
+        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+
+        // A journal with no record can say any length was committed. There is
+        // nothing past one no file has.
+        let mut journal = journal;
+        journal.committed_len = u64::MAX;
         refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
     }
 }

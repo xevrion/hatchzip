@@ -1216,17 +1216,23 @@ fn remove_leftover(temp: &Path, format: Format) -> Result<()> {
     removed
 }
 
-fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result<(), String> {
+fn check_source_meta(
+    e: &Entry,
+    id: Option<platform::Identity>,
+    src: &fs::File,
+    size: u64,
+    when: &str,
+) -> Result<(), String> {
     let m = src
         .metadata()
         .map_err(|err| format!("checking the file: {err}"))?;
     if m.len() != size || m.modified().ok() != e.mtime {
         return Err(format!("it changed {when}"));
     }
-    if let Some(listed) = &e.id {
+    if let Some(listed) = id {
         let now = platform::file_identity(src)
             .map_err(|err| format!("checking the file's identity: {err}"))?;
-        if now != *listed {
+        if now != listed {
             return Err(format!("it changed {when}"));
         }
     }
@@ -1276,16 +1282,17 @@ impl files::Files for Keep<'_> {
         crash_before(n);
     }
 
-    fn open(&mut self, e: &Entry) -> Result<fs::File, String> {
+    fn open(&mut self, e: &Entry) -> Result<files::Opened, String> {
         remove::touch("listed", self.source, Some(&e.name));
         let src = platform::open_read_no_follow(&e.path)
             .map_err(|err| format!("it could not be opened: {err}"))?;
-        check_source_meta(e, &src, e.size(), "since the folder was listed")?;
-        Ok(src)
+        check_source_meta(e, e.id, &src, e.size(), "since the folder was listed")?;
+        let id = e.id.map(|id| platform::settled_identity(&src, id));
+        Ok(files::Opened { src, id })
     }
 
-    fn unchanged(&mut self, e: &Entry, src: &fs::File) -> Result<(), String> {
-        check_source_meta(e, src, e.size(), "while it was read")
+    fn unchanged(&mut self, e: &Entry, file: &files::Opened) -> Result<(), String> {
+        check_source_meta(e, file.id, &file.src, e.size(), "while it was read")
     }
 
     fn add_other(&mut self, w: &mut Writer, e: &Entry) -> Result<()> {
@@ -1311,9 +1318,9 @@ impl files::Files for Keep<'_> {
         Ok(())
     }
 
-    fn added(&mut self, _: &mut Writer, e: &Entry, how: Result<(), String>) -> Result<()> {
+    fn added(&mut self, _: &mut Writer, e: &Entry, how: files::How) -> Result<()> {
         match how {
-            Ok(()) => self.written.push((e.name.clone(), ArchiveKind::File)),
+            Ok(_) => self.written.push((e.name.clone(), ArchiveKind::File)),
             Err(why) => self.left.push((e.name.clone(), why)),
         }
         Ok(())

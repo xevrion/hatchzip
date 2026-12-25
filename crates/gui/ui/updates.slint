@@ -12,7 +12,7 @@ export component WhatsNewWindow inherits Window {
     title: @tr("What's new in HatchZip {}", root.version);
     preferred-width: 480px;
     min-width: 380px;
-    background: Palette.background;
+    background: Theme.surface;
     default-font-family: Theme.font-family;
 
     init => {
@@ -36,15 +36,19 @@ export component WhatsNewWindow inherits Window {
             spacing: 14px;
 
             Text {
+                vertical-stretch: 0;
                 horizontal-alignment: Theme.text-lead;
                 text: root.title;
                 font-size: Theme.title-size;
+                color: Theme.accent;
                 font-weight: 600;
                 wrap: word-wrap;
             }
             // At most eight short lines, so the window fits them all.
             VerticalLayout {
-                spacing: 8px;
+                alignment: start;
+                vertical-stretch: 1;
+                spacing: 10px;
                 for line in root.highlights: HorizontalLayout {
                     spacing: 8px;
                     // A dot, not a glyph: some fonts have no bullet.
@@ -55,7 +59,7 @@ export component WhatsNewWindow inherits Window {
                             width: 5px;
                             height: 5px;
                             border-radius: 2.5px;
-                            background: Theme.muted;
+                            background: Theme.accent;
                         }
                     }
                     Text {
@@ -67,8 +71,12 @@ export component WhatsNewWindow inherits Window {
                     }
                 }
             }
-            HorizontalLayout {
-                alignment: Theme.trail;
+            FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: wrap;
+                cross-axis-alignment: center;
+                vertical-stretch: 0;
+                alignment: end;
                 spacing: 8px;
                 Button {
                     text: @tr("Full release notes");
@@ -98,7 +106,7 @@ export component UpdateCommandWindow inherits Window {
     title: @tr("Check for updates");
     preferred-width: 460px;
     min-width: 360px;
-    background: Palette.background;
+    background: Theme.surface;
     default-font-family: Theme.font-family;
 
     init => {
@@ -133,8 +141,12 @@ export component UpdateCommandWindow inherits Window {
                 horizontal-alignment: left;
                 accessible-label: root.command;
             }
-            HorizontalLayout {
-                alignment: Theme.trail;
+            FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: wrap;
+                cross-axis-alignment: center;
+                vertical-stretch: 0;
+                alignment: end;
                 spacing: 8px;
                 Button {
                     text: @tr("Copy");
@@ -163,7 +175,7 @@ export component UpdateAskWindow inherits Window {
     title: @tr("Check for updates automatically?");
     preferred-width: 480px;
     min-width: 380px;
-    background: Palette.background;
+    background: Theme.surface;
     default-font-family: Theme.font-family;
 
     init => {
@@ -190,6 +202,7 @@ export component UpdateAskWindow inherits Window {
                 horizontal-alignment: Theme.text-lead;
                 text: root.title;
                 font-size: Theme.title-size;
+                color: Theme.accent;
                 font-weight: 600;
                 wrap: word-wrap;
             }
@@ -199,8 +212,12 @@ export component UpdateAskWindow inherits Window {
                 wrap: word-wrap;
                 height: self.preferred-height;
             }
-            HorizontalLayout {
-                alignment: Theme.trail;
+            FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: wrap;
+                cross-axis-alignment: center;
+                vertical-stretch: 0;
+                alignment: end;
                 spacing: 8px;
                 Button {
                     text: @tr("Don't check");
@@ -243,7 +260,7 @@ export component UpdateWindow inherits Window {
     title: root.message-only ? root.message-title : @tr("HatchZip {} is available", root.version);
     preferred-width: 520px;
     min-width: 400px;
-    background: Palette.background;
+    background: Theme.surface;
     default-font-family: Theme.font-family;
 
     init => {
@@ -269,6 +286,7 @@ export component UpdateWindow inherits Window {
                 horizontal-alignment: Theme.text-lead;
                 text: root.title;
                 font-size: Theme.title-size;
+                color: Theme.accent;
                 font-weight: 600;
                 wrap: word-wrap;
                 height: self.preferred-height;
@@ -301,8 +319,12 @@ export component UpdateWindow inherits Window {
             if !root.show-notes: Rectangle {
                 vertical-stretch: 1;
             }
-            HorizontalLayout {
-                alignment: Theme.trail;
+            FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: wrap;
+                cross-axis-alignment: center;
+                vertical-stretch: 0;
+                alignment: end;
                 spacing: 8px;
                 if !root.message-only: Button {
                     text: @tr("Skip this version");

@@ -22,13 +22,24 @@ use super::threads::{self, Queue, Work};
 use super::writer::{Meta, Method, Open, PIECE, Packed, Stopped, Writer};
 use super::{Entry, Kind, Password};
 use crate::engine::crash_point;
-use crate::platform;
+use crate::platform::{self, Identity};
 
 /// How much of a piece the next one is compressed with: deflate's window.
 const WINDOW: usize = 32 * 1024;
 
 /// What a file is read with at a time.
 const READ: usize = 256 * 1024;
+
+/// A source, open, and what it has to still be once it is read. That is not
+/// always what the folder's listing says (see `platform::settled_identity`).
+pub(super) struct Opened {
+    pub src: File,
+    pub id: Option<Identity>,
+}
+
+/// A file is in the archive, and what it was while it was read, or why it
+/// is left out.
+pub(super) type How = Result<Option<Identity>, String>;
 
 /// What the two kinds of pack do differently with a file. Everything here
 /// runs on the calling thread. An `Err(String)` is why the file is left out
@@ -39,17 +50,17 @@ pub(super) trait Files {
 
     /// Opens a file, unless it is not what it was when the folder was
     /// listed.
-    fn open(&mut self, e: &Entry) -> Result<File, String>;
+    fn open(&mut self, e: &Entry) -> Result<Opened, String>;
 
     /// Says so if a file changed since it was opened. Asked once all of it
     /// was read.
-    fn unchanged(&mut self, e: &Entry, src: &File) -> Result<(), String>;
+    fn unchanged(&mut self, e: &Entry, file: &Opened) -> Result<(), String>;
 
     /// Writes the entry of a folder or a link.
     fn add_other(&mut self, w: &mut Writer, e: &Entry) -> Result<()>;
 
     /// The file is in the archive, or nothing of it is.
-    fn added(&mut self, w: &mut Writer, e: &Entry, how: Result<(), String>) -> Result<()>;
+    fn added(&mut self, w: &mut Writer, e: &Entry, how: How) -> Result<()>;
 }
 
 /// Adds `entries` to `w` in their order. `read` hears how many bytes each
@@ -110,7 +121,7 @@ enum Step<'a> {
     Other(&'a Entry),
     /// A file that is left out, before anything of it was written.
     Left(&'a Entry, String),
-    Whole(&'a Entry, io::Result<Packed>),
+    Whole(&'a Entry, Option<Identity>, io::Result<Packed>),
     /// A file in pieces, and its size.
     Begin(&'a Entry, u64),
     Piece(&'a Entry, io::Result<Packed>),
@@ -148,7 +159,7 @@ impl<'a, F: Files> Work<'a, Step<'a>> for Adding<'a, '_, F> {
                         Step::Piece(e, Packed::piece(data, &before, last, method))
                     });
                     if last {
-                        let read = self.files.unchanged(e, &file.src).map(|()| file);
+                        let read = self.files.unchanged(e, &file.opened).map(|()| file);
                         queue.ready(Step::End(e, read));
                     } else {
                         self.reading = Some(file);
@@ -165,7 +176,7 @@ impl<'a, F: Files> Work<'a, Step<'a>> for Adding<'a, '_, F> {
             return Ok(true);
         };
         let mut file = match self.files.open(e) {
-            Ok(src) => Reading::new(e, src, size),
+            Ok(opened) => Reading::new(e, opened, size),
             Err(why) => {
                 queue.ready(Step::Left(e, why));
                 return Ok(true);
@@ -177,15 +188,15 @@ impl<'a, F: Files> Work<'a, Step<'a>> for Adding<'a, '_, F> {
             return Ok(true);
         }
         let read = match self.reader.piece(&mut file)? {
-            Ok(data) => self.files.unchanged(e, &file.src).map(|()| data),
+            Ok(data) => self.files.unchanged(e, &file.opened).map(|()| data),
             Err(why) => Err(why),
         };
         match read {
             Err(why) => queue.ready(Step::Left(e, why)),
             Ok(data) => {
-                let password = self.password.clone();
+                let (id, password) = (file.opened.id, self.password.clone());
                 queue.run(data.len() as u64, move || {
-                    Step::Whole(e, Packed::file(data, method, password.as_deref()))
+                    Step::Whole(e, id, Packed::file(data, method, password.as_deref()))
                 });
             }
         }
@@ -197,7 +208,7 @@ impl<'a, F: Files> Work<'a, Step<'a>> for Adding<'a, '_, F> {
         self.reader.go_on()?;
         let (Step::Other(e)
         | Step::Left(e, _)
-        | Step::Whole(e, _)
+        | Step::Whole(e, ..)
         | Step::Begin(e, _)
         | Step::Piece(e, _)
         | Step::End(e, _)) = step;
@@ -219,9 +230,9 @@ impl<'a, F: Files> Adding<'a, '_, F> {
         match step {
             Step::Other(e) => self.files.add_other(self.w, e),
             Step::Left(e, why) => self.files.added(self.w, e, Err(why)),
-            Step::Whole(e, file) => {
+            Step::Whole(e, id, file) => {
                 self.w.add_file(&meta(e), &file?)?;
-                self.files.added(self.w, e, Ok(()))
+                self.files.added(self.w, e, Ok(id))
             }
             Step::Begin(e, size) => {
                 let mark = self.w.mark();
@@ -243,9 +254,9 @@ impl<'a, F: Files> Adding<'a, '_, F> {
                         self.w.rewind(mark)?;
                         self.store(file)?
                     }
-                    Ok(_) => {
+                    Ok(file) => {
                         self.w.end(open)?;
-                        Ok(())
+                        Ok(file.opened.id)
                     }
                     Err(why) => Err(why),
                 };
@@ -258,9 +269,9 @@ impl<'a, F: Files> Adding<'a, '_, F> {
     }
 
     /// Writes a file stored, from its beginning.
-    fn store(&mut self, mut file: Reading<'a>) -> Result<Result<(), String>> {
+    fn store(&mut self, mut file: Reading<'a>) -> Result<How> {
         let e = file.e;
-        if let Err(err) = file.src.seek(SeekFrom::Start(0)) {
+        if let Err(err) = file.opened.src.seek(SeekFrom::Start(0)) {
             return Ok(Err(unreadable(&err)));
         }
         file.done = 0;
@@ -277,18 +288,18 @@ impl<'a, F: Files> Adding<'a, '_, F> {
                 Err(why) => return Ok(Err(why)),
             }
         }
-        if let Err(why) = self.files.unchanged(e, &file.src) {
+        if let Err(why) = self.files.unchanged(e, &file.opened) {
             return Ok(Err(why));
         }
         self.w.end(open)?;
-        Ok(Ok(()))
+        Ok(Ok(file.opened.id))
     }
 }
 
 /// A file part of the way through.
 struct Reading<'a> {
     e: &'a Entry,
-    src: File,
+    opened: Opened,
     /// What it held when it was listed, and [`Files::open`] found.
     size: u64,
     done: u64,
@@ -297,10 +308,10 @@ struct Reading<'a> {
 }
 
 impl<'a> Reading<'a> {
-    fn new(e: &'a Entry, src: File, size: u64) -> Self {
+    fn new(e: &'a Entry, opened: Opened, size: u64) -> Self {
         Self {
             e,
-            src,
+            opened,
             size,
             done: 0,
             window: Vec::new(),
@@ -342,7 +353,7 @@ impl Reader<'_> {
             // The last piece is read on until nothing comes, which is how a
             // file that grew shows.
             let room = if last { READ } else { left.min(READ) };
-            let n = match file.src.read(&mut self.buf[..room]) {
+            let n = match file.opened.src.read(&mut self.buf[..room]) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Ok(Err(unreadable(&e))),
@@ -379,20 +390,29 @@ pub(super) mod tests {
     struct Plain {
         order: Vec<String>,
         left: BTreeMap<String, String>,
+        /// What each file was opened as. Not what the disk says, as on
+        /// Android, where reading can move a change time: this one has to
+        /// come back with the file at every step.
+        opened: BTreeMap<String, Identity>,
         /// Called when a file is asked about after it was read.
         read: Option<OnRead>,
     }
 
     impl Files for Plain {
-        fn open(&mut self, e: &Entry) -> Result<File, String> {
-            File::open(&e.path).map_err(|e| e.to_string())
+        fn open(&mut self, e: &Entry) -> Result<Opened, String> {
+            let src = File::open(&e.path).map_err(|e| e.to_string())?;
+            let mut id = platform::file_identity(&src).map_err(|e| e.to_string())?;
+            id.ctime.0 += 1 + self.opened.len() as i64;
+            self.opened.insert(e.name.clone(), id);
+            Ok(Opened { src, id: Some(id) })
         }
 
-        fn unchanged(&mut self, e: &Entry, src: &File) -> Result<(), String> {
+        fn unchanged(&mut self, e: &Entry, file: &Opened) -> Result<(), String> {
+            assert_eq!(file.id.as_ref(), self.opened.get(&e.name), "{}", e.name);
             if let Some(read) = &mut self.read {
                 read(e);
             }
-            match src.metadata() {
+            match file.src.metadata() {
                 Ok(m) if m.len() == e.size() => Ok(()),
                 _ => Err("another size".into()),
             }
@@ -408,9 +428,12 @@ pub(super) mod tests {
             Ok(())
         }
 
-        fn added(&mut self, _: &mut Writer, e: &Entry, how: Result<(), String>) -> Result<()> {
+        fn added(&mut self, _: &mut Writer, e: &Entry, how: How) -> Result<()> {
             match how {
-                Ok(()) => self.order.push(e.name.clone()),
+                Ok(id) => {
+                    assert_eq!(id.as_ref(), self.opened.get(&e.name), "{}", e.name);
+                    self.order.push(e.name.clone());
+                }
                 Err(why) => {
                     self.left.insert(e.name.clone(), why);
                 }

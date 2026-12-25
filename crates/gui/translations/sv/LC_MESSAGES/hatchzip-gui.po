@@ -1157,3 +1157,45 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "Frigjort {0} av {1}"
+
+msgid "Extracted files"
+msgstr "Uppackade filer"
+
+msgid "Archive remaining"
+msgstr "Arkiv kvar"
+
+msgid "Free at destination"
+msgstr "Ledigt på målet"
+
+msgid "{}% extracted"
+msgstr "{} % uppackat"
+
+msgid "{} of archive space freed"
+msgstr "{} arkivutrymme frigjort"
+
+msgid "Reduce motion"
+msgstr "Minska rörelse"
+
+msgid "Recent runs"
+msgstr "Senaste körningar"
+
+msgid "Clear history"
+msgstr "Rensa historik"
+
+msgid "Continue"
+msgstr "Fortsätt"
+
+msgid "{} freed"
+msgstr "{} frigjort"
+
+msgid "Remember recent extractions on this device"
+msgstr "Kom ihåg senaste uppackningar på den här enheten"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "När du stänger av detta rensas listan. Filer och sparade förlopp finns kvar på disken."
+
+msgid "This run is no longer available."
+msgstr "Den här körningen är inte längre tillgänglig."
