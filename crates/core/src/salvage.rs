@@ -242,15 +242,29 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         let header = match read_header(&mut src, at)? {
             Parsed::Header(h) => h,
             Parsed::Cut(name) => {
+                // An entry the index lists is not cut: its header's lengths
+                // are damaged.
+                let next = index_cache.next_after(&mut src, at)?;
                 done.lost.push(Lost {
                     name: name.unwrap_or_else(|| "(entry without a name yet)".into()),
                     at,
-                    why: Loss::Cut,
+                    why: if next.is_some() {
+                        Loss::Decode
+                    } else {
+                        Loss::Cut
+                    },
                 });
-                break;
+                match next {
+                    Some(n) => {
+                        at = n;
+                        continue;
+                    }
+                    None => break,
+                }
             }
         };
-        match salvage_one(
+        let lost = done.lost.len();
+        let next = salvage_one(
             &mut src,
             &header,
             &out,
@@ -258,12 +272,20 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
             &mut done,
             &mut written,
             &mut index_cache,
-        )? {
+        )?;
+        let next = match done.lost.get_mut(lost) {
+            Some(l) => after_lost(&mut src, &header, next, &mut l.why, &mut index_cache)?,
+            None => next,
+        };
+        // Searched for from the header on, not from the data: the lengths
+        // that say where the data starts may be damaged too.
+        let from = header.at + LOCAL.len() as u64;
+        match next {
             Next::At(n) => at = n,
-            Next::Search => match next_entry(&mut src, header.data_start)? {
+            Next::Search => match next_entry(&mut src, from)? {
                 Some(n) => at = n,
                 None => {
-                    index_at = find_index(&mut src, header.data_start)?;
+                    index_at = find_index(&mut src, from)?;
                     done.index_reached = index_at.is_some();
                     break;
                 }
@@ -313,6 +335,46 @@ enum Next {
     /// The entry's end is unknown: look for the next header after its start.
     Search,
     Stop,
+}
+
+/// Where the scan goes after an entry that was lost. The size that gave
+/// `next` may itself be what is damaged, and following it would pass over
+/// intact entries, or end the scan, without a word about them. So it is
+/// followed only to something that can come after an entry. Otherwise the
+/// index says where the next one is, and without an index it is searched
+/// for.
+fn after_lost(
+    src: &mut Source,
+    h: &Header,
+    next: Next,
+    why: &mut Loss,
+    index: &mut IndexCache,
+) -> Result<Next> {
+    let checked = match why {
+        Loss::Cut | Loss::Checksum | Loss::Decode => true,
+        Loss::Encrypted | Loss::Method(_) => false,
+        // The data matched its CRC-32, so its end is right.
+        _ => return Ok(next),
+    };
+    if let Next::At(n) = next {
+        let mut sig = [0; 4];
+        if n == src.len || (src.read_at(n, &mut sig)? == 4 && is_next_signature(&sig)) {
+            return Ok(next);
+        }
+    }
+    if let Some(n) = index.next_after(src, h.at)? {
+        if *why == Loss::Cut {
+            *why = Loss::Decode;
+        }
+        return Ok(Next::At(n));
+    }
+    Ok(match next {
+        // Most likely a file cut short, with nothing after this entry. A
+        // search would take the entries of a ZIP stored in it for its own.
+        Next::Stop => Next::Stop,
+        Next::At(n) if !checked && n > src.len => next,
+        _ => Next::Search,
+    })
 }
 
 /// What becomes of an entry's data.
@@ -554,6 +616,8 @@ impl Record {
 
 struct IndexCache {
     first: u64,
+    /// Where the index starts, once `records` are read.
+    at: u64,
     records: Option<Vec<Record>>,
 }
 
@@ -561,22 +625,41 @@ impl IndexCache {
     fn new(first: u64) -> Self {
         Self {
             first,
+            at: 0,
             records: None,
         }
     }
 
-    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
-        let records = match &self.records {
-            Some(r) => r,
+    fn load(&mut self, src: &mut Source) -> Result<&[Record]> {
+        Ok(match self.records {
+            Some(ref r) => r,
             None => {
-                let mut records = reachable_index(src, self.first)?;
+                let (at, mut records) = reachable_index(src, self.first)?;
+                self.at = at;
                 // Keep the first record for a repeated offset and name, even
                 // when it contradicts an empty descriptor. Most indexes are
                 // already in local header order.
                 records.sort_by(|a, b| a.location().cmp(&b.location()));
                 self.records.insert(records)
             }
-        };
+        })
+    }
+
+    /// Where the entry after the one at `at` starts, or the index after the
+    /// last one. None when the index does not list the entry at `at`: it may
+    /// be another archive's, such as a ZIP stored in this one.
+    fn next_after(&mut self, src: &mut Source, at: u64) -> Result<Option<u64>> {
+        let records = self.load(src)?;
+        let i = records.partition_point(|r| r.offset < at);
+        if records.get(i).is_none_or(|r| r.offset != at) {
+            return Ok(None);
+        }
+        let next = records[i..].iter().map(|r| r.offset).find(|&o| o > at);
+        Ok(Some(next.unwrap_or(self.at)).filter(|&n| n > at))
+    }
+
+    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
+        let records = self.load(src)?;
         let key = (h.at, h.name.as_str());
         let i = records.partition_point(|r| r.location() < key);
         Ok(records
@@ -587,13 +670,13 @@ impl IndexCache {
 }
 
 /// Reads the central directory reachable from the end of `src`, when the
-/// archive is single-disk and its end record is intact.
-fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
+/// archive is single-disk and its end record is intact, and where it starts.
+fn reachable_index(src: &mut Source, first: u64) -> Result<(u64, Vec<Record>)> {
     const LOC64: [u8; 4] = *b"PK\x06\x07";
     const MAX_TAIL: u64 = 22 + 0xFFFF;
     let tail_len = src.len.min(MAX_TAIL) as usize;
     if tail_len < 22 {
-        return Ok(Vec::new());
+        return Ok((0, Vec::new()));
     }
     let base = src.len - tail_len as u64;
     let mut tail = vec![0; tail_len];
@@ -610,7 +693,7 @@ fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
         let eocd_at = base + i as u64;
         let (disk, cd_disk) = (u16_(4), u16_(6));
         if (disk != 0 && disk != 0xFFFF) || (cd_disk != 0 && cd_disk != 0xFFFF) {
-            return Ok(Vec::new());
+            return Ok((0, Vec::new()));
         }
         let mut cd_size = u64::from(u32_at(&tail, i + 12).expect("in EOCD"));
         let mut cd_off = u64::from(u32_at(&tail, i + 16).expect("in EOCD"));
@@ -627,7 +710,7 @@ fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
                     let mut z64 = [0; 56];
                     if src.read_at(z64_at, &mut z64)? == 56 && z64.starts_with(&END64) {
                         if u32_at(&z64, 16) != Some(0) || u32_at(&z64, 20) != Some(0) {
-                            return Ok(Vec::new());
+                            return Ok((0, Vec::new()));
                         }
                         cd_size = u64_at(&z64, 40).expect("in ZIP64 EOCD");
                         cd_off = u64_at(&z64, 48).expect("in ZIP64 EOCD");
@@ -651,12 +734,12 @@ fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
                 for r in &mut records {
                     r.offset = r.offset.saturating_add(delta);
                 }
-                return Ok(records);
+                return Ok((cand, records));
             }
         }
-        return Ok(Vec::new());
+        return Ok((0, Vec::new()));
     }
-    Ok(Vec::new())
+    Ok((0, Vec::new()))
 }
 
 const S_IFMT: u32 = 0o170_000;
