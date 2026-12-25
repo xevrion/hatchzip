@@ -43,7 +43,7 @@ The space bar keeps three colors: the accent for extracted files, the icon's gol
 
 The window uses Adwaita's light and dark backgrounds (`#FAFAFA` and `#242424`) around a white or `#1E1E1E` file list. The toolbar has 34 px controls with 6 px corners. Rows are 32 px high and selection uses a tint of the accent. Dialogs inside the window have 12 px corners. The compositor controls the outer frame so tiling, maximizing and resizing keep their usual behavior.
 
-GNOME uses Cantarell where installed. Other desktops use the fontconfig default. The body and caption sizes match the Windows column.
+GNOME prefers Adwaita Sans, then Cantarell, then the system default. Other desktops use the fontconfig default. The body and caption sizes match the Windows column.
 
 ## References
 

@@ -206,7 +206,7 @@ pub fn font_family(language: &str) -> &'static str {
                 .any(|name| name.eq_ignore_ascii_case("gnome"))
         }) =>
         {
-            "Cantarell"
+            super::installed_family(&["Adwaita Sans", "Cantarell"]).unwrap_or("")
         }
         _ => "",
     }

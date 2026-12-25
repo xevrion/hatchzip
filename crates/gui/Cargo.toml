@@ -42,6 +42,8 @@ slint = { version = "~1.19.1", default-features = false, features = [
     "software-renderer-path",
     "raw-window-handle-06",
     "unstable-winit-030",
+    # Look up desktop fonts in the collection the renderer actually uses.
+    "unstable-fontique-012",
 ] }
 
 # Receives the files Finder opens with HatchZip, drags entries out of the

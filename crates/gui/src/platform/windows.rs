@@ -352,19 +352,8 @@ pub fn font_family(language: &str) -> &'static str {
         "zh_CN" => "Microsoft YaHei UI",
         "hi" => "Nirmala UI",
         "ko" => "Malgun Gothic",
-        _ => {
-            // Asking for a missing family would fall back to Arial on Windows 10.
-            static BODY: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
-            BODY.get_or_init(|| {
-                if std::env::var_os("SystemRoot")
-                    .is_some_and(|root| Path::new(&root).join(r"Fonts\SegUIVar.ttf").is_file())
-                {
-                    "Segoe UI Variable"
-                } else {
-                    "Segoe UI"
-                }
-            })
-        }
+        _ => super::installed_family(&["Segoe UI Variable Text", "Segoe UI Variable"])
+            .unwrap_or("Segoe UI"),
     }
 }
 
