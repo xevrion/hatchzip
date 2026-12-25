@@ -457,6 +457,7 @@ pub enum Command {
                 "password",
                 "password_file",
                 "password_stdin",
+                "saved_passwords",
                 "name_encoding",
             ]
         )]

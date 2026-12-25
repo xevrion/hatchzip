@@ -2810,7 +2810,9 @@ fn extract_stdin(command: Command) -> Result<u8> {
             secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin,
             "a password",
         ),
+        (secret.saved_passwords, "--saved-passwords"),
         (secret.name_encoding.is_some(), "--name-encoding"),
+        (target.parts, "--parts"),
     ];
     if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
         Cli::command()
