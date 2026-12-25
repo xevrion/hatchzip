@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use hatchzip_gui::SettingsWindow;
-use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ParentItemTraversalMode;
 use i_slint_core::window::WindowInner;
@@ -127,6 +127,46 @@ fn the_keyboard_reaches_everything() {
         press(&w, key);
         assert_eq!(w.get_section(), want);
     }
+    // At minimum size, navigation stays above the form on the Mac and
+    // beside it elsewhere. Both layouts must leave room for all sections.
+    w.window().set_size(slint::LogicalSize::new(600., 420.));
+    let theme = w.global::<hatchzip_gui::Theme>();
+    for macos in [false, true] {
+        theme.set_macos(macos);
+        w.window().take_snapshot().unwrap();
+        let section = |label| {
+            ElementHandle::find_by_accessible_label(&w, label)
+                .find(|item| {
+                    item.accessible_role()
+                        == Some(i_slint_backend_testing::AccessibleRole::ListItem)
+                })
+                .unwrap()
+        };
+        let first = section("General");
+        let last = section("Advanced");
+        let start = first.absolute_position();
+        let end = last.absolute_position();
+        assert!(first.size().width > 80. && last.size().width > 80.);
+        assert!(end.x + last.size().width <= 600.);
+        assert!(end.y + last.size().height <= 420.);
+        if macos {
+            assert!(end.x > start.x && end.y == start.y);
+        } else {
+            assert!(end.y > start.y && end.x == start.x);
+        }
+    }
+
+    // The Mac toolbar also follows the visual direction of the tabs.
+    for rtl in [false, true] {
+        theme.set_rtl(rtl);
+        press(&w, if rtl { Key::LeftArrow } else { Key::RightArrow });
+        assert_eq!(w.get_section(), 1);
+        press(&w, if rtl { Key::RightArrow } else { Key::LeftArrow });
+        assert_eq!(w.get_section(), 0);
+    }
+    theme.set_rtl(false);
+    theme.set_macos(false);
+
     // Without the right-click menu, Integration is skipped both ways.
     w.set_shell_menu_available(false);
     press(&w, Key::DownArrow);
