@@ -13,6 +13,12 @@ msgstr "आकार"
 msgid "Modified"
 msgstr "संशोधित"
 
+msgid "Open"
+msgstr "खोलें"
+
+msgid "View"
+msgstr "देखें"
+
 msgid "File"
 msgstr "फ़ाइल"
 

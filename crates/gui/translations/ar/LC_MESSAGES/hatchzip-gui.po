@@ -13,6 +13,12 @@ msgstr "الحجم"
 msgid "Modified"
 msgstr "تاريخ التعديل"
 
+msgid "Open"
+msgstr "فتح"
+
+msgid "View"
+msgstr "عرض"
+
 msgid "File"
 msgstr "ملف"
 
