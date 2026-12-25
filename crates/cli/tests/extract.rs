@@ -777,6 +777,37 @@ fn handles_a_self_extractor_stub_in_front() {
 }
 
 #[test]
+fn joined_zips_refuse_in_place_and_extract_with_keep_archive() {
+    let tmp = TempDir::new().unwrap();
+    let first = Files::from([("first.txt".to_string(), b"one".to_vec())]);
+    // Too large for the first ZIP's end record to be near the end.
+    let last = Files::from([("last.bin".to_string(), noise(200_000, 3))]);
+    let mut joined = fs::read(build_zip(tmp.path(), &first)).unwrap();
+    joined.extend(fs::read(build_zip(tmp.path(), &last)).unwrap());
+    let archive = tmp.path().join("joined.zip");
+    fs::write(&archive, joined).unwrap();
+    let before = snapshot(&archive);
+    let out = tmp.path().join("out");
+
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "in-place extract should fail");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("holds another ZIP joined"), "{stderr}");
+    assert!(stderr.contains("--keep-archive"), "{stderr}");
+    assert_unchanged(&before);
+
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let kept = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--keep-archive"],
+        &[],
+    );
+    assert_ok(&kept);
+    assert_eq!(fs::read(out.join("last.bin")).unwrap(), last["last.bin"]);
+    assert!(!out.join("first.txt").exists());
+    assert_unchanged(&before);
+}
+
+#[test]
 fn a_resumed_run_stays_in_its_output_folder() {
     let tmp = TempDir::new().unwrap();
     let archive = build_zip(tmp.path(), &sample_files());

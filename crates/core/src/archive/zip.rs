@@ -129,7 +129,10 @@ pub(crate) fn open(
             }
             (
                 fresh_checks(&mut zip, storage.reader(None))?,
-                index_doubt(storage, &mut zip)?,
+                match index_doubt(storage, &mut zip)? {
+                    None => joined_zip(storage, &zip)?,
+                    doubt => doubt,
+                },
             )
         }
     };
@@ -1050,6 +1053,48 @@ fn index_doubt<R: Read + Seek>(
         });
     }
     Ok((holding.len() > 1).then(|| two.into()))
+}
+
+/// Why the archive may not be cut if it is more than one ZIP, joined as
+/// `cat a.zip b.zip` does. The crate reads one of them and the files of the
+/// others would be deleted unseen. It reads the last one and takes what is
+/// before it for a self-extractor's program, or the first one if the offsets
+/// in the last index fit that too, as they do for two of the same size.
+/// [`index_doubt`] sees both only when both end near the end of the file.
+fn joined_zip<R: Read + Seek>(storage: &Storage, zip: &ZipArchive<R>) -> Result<Option<String>> {
+    let meta = zip.metadata();
+    let first = (0..meta.len())
+        .filter_map(|i| meta.entry(i).ok())
+        .map(|e| e.header_start())
+        .min()
+        .unwrap_or(0);
+    let own = zip.central_directory_start();
+    let mut r = storage.reader(None);
+    // Another ZIP ends in front of the first entry or with the file.
+    for end in [first, storage.original_len()] {
+        let want = end.min(END_SEARCH);
+        let base = end - want;
+        let t = read_at(&mut r, base, want as usize)?;
+        for at in eocd_candidates(&t) {
+            // An index between the first entry and the one that was read is
+            // in an entry's data, such as a stored ZIP.
+            let start = claimed_start(&mut r, &t, base, at);
+            let Some(start) = start.filter(|start| !(first..=own).contains(start)) else {
+                continue;
+            };
+            // A program can hold the signature, even as a whole empty
+            // record. Only one that points at a central directory with an
+            // entry in it has files to lose.
+            if u32_at(&read_at(&mut r, start, 4)?, 0) == Some(CDFH) {
+                return Ok(Some(format!(
+                    "{} holds another ZIP joined to the one that is read, which extracting in \
+                     place would delete. Nothing was modified",
+                    storage.primary().display()
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Where the central directory the end record at `at` in `t` (which starts
@@ -2934,6 +2979,50 @@ mod tests {
         // records are the only bytes after it.
         let bytes = stored_entries(&[("lib.jar", &inner)]);
         assert_eq!(in_place_refusal(&bytes), None);
+    }
+
+    /// The crate reads one of joined ZIPs, however large they are, and the
+    /// files of the others would be deleted with the archive.
+    #[test]
+    fn joined_zips_refuse_in_place() {
+        let mut zip64 = stored_zip(100);
+        let eocd = zip64.len() - 22;
+        let cd_size = u64::from(u32_at(&zip64, eocd + 12).unwrap());
+        let cd_offset = u64::from(u32_at(&zip64, eocd + 16).unwrap());
+        zip64.truncate(eocd);
+        end_records(&mut zip64, true, 0, 1, cd_size, cd_offset, &[]);
+        let large = stored_zip(200_000);
+        for (what, front) in [
+            ("plain", stored_zip(100)),
+            ("larger", stored_zip(300_000)),
+            // The offsets of the last index fit the first ZIP too, so that
+            // is the one the crate reads.
+            ("same size", large.clone()),
+            ("ZIP64", zip64),
+            ("commented", with_comment(stored_zip(100), &[b'x'; 0xFFFF])),
+            ("two", [stored_zip(100), large.clone()].concat()),
+            ("padded", [stored_zip(100), vec![0; 512]].concat()),
+        ] {
+            let why = in_place_refusal(&[front, large.clone()].concat());
+            let why = why.unwrap_or_else(|| panic!("{what}: in place should be refused"));
+            assert!(why.contains("holds another ZIP joined"), "{what}: {why}");
+        }
+    }
+
+    /// A self-extractor's program can hold the end record's signature, and
+    /// even a whole empty record, and still has no files to lose.
+    #[test]
+    fn a_program_in_front_of_a_zip_extracts_in_place() {
+        let program = vec![0x90; 8_192];
+        let mut broken = empty_end_record(0);
+        broken[12..16].copy_from_slice(&64u32.to_le_bytes());
+        let mut past = empty_end_record(0);
+        past[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+        for held in [vec![], empty_end_record(0), broken, past] {
+            let front = [&program[..], &held, &program].concat();
+            let bytes = [front, stored_zip(200_000)].concat();
+            assert_eq!(in_place_refusal(&bytes), None, "{held:?}");
+        }
     }
 
     /// An entry's data does not excuse a whole ZIP in the comment: it lies
