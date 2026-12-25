@@ -1201,17 +1201,23 @@ fn remove_leftover(temp: &Path, format: Format) -> Result<()> {
     removed
 }
 
-fn check_source_meta(e: &Entry, src: &fs::File, size: u64, when: &str) -> Result<(), String> {
+fn check_source_meta(
+    e: &Entry,
+    id: Option<platform::Identity>,
+    src: &fs::File,
+    size: u64,
+    when: &str,
+) -> Result<(), String> {
     let m = src
         .metadata()
         .map_err(|err| format!("checking the file: {err}"))?;
     if m.len() != size || m.modified().ok() != e.mtime {
         return Err(format!("it changed {when}"));
     }
-    if let Some(listed) = &e.id {
+    if let Some(listed) = id {
         let now = platform::file_identity(src)
             .map_err(|err| format!("checking the file's identity: {err}"))?;
-        if now != *listed {
+        if now != listed {
             return Err(format!("it changed {when}"));
         }
     }
@@ -1232,12 +1238,13 @@ fn add_source(
         Ok(src) => src,
         Err(err) => return Ok(Err(format!("it could not be opened: {err}"))),
     };
-    if let Err(why) = check_source_meta(e, &src, size, "since the folder was listed") {
+    if let Err(why) = check_source_meta(e, e.id, &src, size, "since the folder was listed") {
         return Ok(Err(why));
     }
+    let id = e.id.map(|id| platform::settled_identity(&src, id));
     let mark = w.mark();
     let added = match w.add_file(meta, &mut src, size, method, stop, read) {
-        Ok(()) => check_source_meta(e, &src, size, "while it was read"),
+        Ok(()) => check_source_meta(e, id, &src, size, "while it was read"),
         Err(err) if err.get_ref().is_some_and(|e| e.is::<writer::Changed>()) => {
             Err("it changed while it was read".into())
         }
