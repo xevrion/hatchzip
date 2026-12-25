@@ -55,19 +55,19 @@ What they share and HatchZip follows: the list is the window, the actions sit in
 
 ### Start
 
-The same window as an open archive, so nothing moves on opening: the toolbar (Open, Pack, Settings), the list area edge to edge in the content color, and a status bar. The list area holds the last runs as a table at its top (a check or pause glyph, the name, what it freed, its action) and the drop target in the rest: the 48 px app icon, "Drop an archive here" in heading style, one line on what HatchZip does and the formats in a caption. Dragging an archive over the window tints the area and draws its edge in the accent. The status bar holds the right-click menu switch and the note that a newer version is out.
+The same window as an open archive, so nothing moves on opening: the toolbar (Open, Pack, Settings), the list area edge to edge in the content color, and a status bar. The list area holds the last runs as a table at its top, its header shown even before the first run (a check or pause glyph, the name, what it freed, its action), and the drop target in the rest: "Drop an archive here" at body size and the formats in a caption, as a file manager words an empty folder. Dragging an archive over the window tints the area and draws its edge in the accent. The status bar holds the right-click menu switch and the note that a newer version is out.
 
 ### Archive view
 
 - Toolbar (52 pt on the Mac, 56 px on Windows and Linux), glyph over label as 7-Zip, WinRAR and Keka draw theirs: Open, Test, Extract (with a selection, extracts only it) and View (on a file that can be opened) at the leading end; the filter field and Settings at the other. The labels are one word; the accessible names keep the full command ("Open archive…", "Extract selected…", "Open from archive…").
 - An encoding bar under it only for ZIPs whose names don't say their encoding.
 - The file list, edge to edge: Name, Size and Modified columns with a hairline between headers, folders that open in place, Finder's alternating rows on the Mac. The Modified column is dropped below 760 px of window width. There is no Packed column: the engine does not record a per-entry compressed size (a 7z solid block has none), and a made-up number would be worse than none.
-- The disk space plan as an inspector pane on the window color, separated by a hairline, not a card. Its answer is a status glyph and the sentence in the text color; the glyph carries the color.
+- The disk space plan as an inspector pane on the window color, separated by a hairline, not a card. Its answer is a status glyph and the sentence in the text color; the glyph carries the color. Under it three rows: Available, what this run needs as it is set up, and what is left after it. The reserve is in the footer.
 - Footer on the window color: destination, reserve and the two options, then a status line (what is selected, or what the archive holds) and the buttons, the default one last.
 
 ### Running and done
 
-One compact panel replaces the list. While running: a heading, the progress bar with percent, amounts and rate, and the space bar. Once done: a status glyph and one headline ("Extraction complete"), the freed line, the space bar with aligned legend, and the destination; no progress bar. The footer under it holds only the message's detail and the buttons, never the same headline again.
+While running, one compact panel replaces the list: a heading, the progress bar with percent, amounts and rate, and the space bar with its legend. Once done, the list comes back, as a file manager's does after a copy, with a slim bar above it: a check glyph, "Extraction complete" and what was freed. A failed run keeps the panel, led by a problem glyph. The footer under either holds only the message's detail and the buttons, never the same headline again.
 
 ### Right-click task window
 

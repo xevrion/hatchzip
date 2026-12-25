@@ -70,9 +70,6 @@ msgstr "आर्काइव खोलने के लिए यहाँ छ�
 msgid "Drop an archive here"
 msgstr "आर्काइव यहाँ छोड़ें"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip एक्सट्रैक्ट करते समय आर्काइव हटाता जाता है, इसलिए केवल फ़ाइलों के लिए जगह चाहिए।"
-
 msgid "Open archive…"
 msgstr "आर्काइव खोलें…"
 

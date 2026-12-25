@@ -70,9 +70,6 @@ msgstr "Arşivi açmak için bırak"
 msgid "Drop an archive here"
 msgstr "Arşivi buraya bırak"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip arşivi çıkardıkça siler, bu yüzden sadece dosyalar kadar boş alan gereklidir."
-
 msgid "Open archive…"
 msgstr "Arşiv aç…"
 

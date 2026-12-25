@@ -1,9 +1,9 @@
-import { Button } from "std-widgets.slint";
+import { Button, Palette } from "std-widgets.slint";
 import { Theme, Line } from "theme.slint";
 
-// What the empty window's list area shows before an archive is open: the
-// app's icon and one line on what it does, as a file manager shows an
-// empty folder. Open and Pack are in the toolbar and the File menu.
+// What the empty window's list area shows under the recent runs: one line
+// on dropping an archive and the formats, as a file manager words an empty
+// folder. Open and Pack are in the toolbar and the File menu.
 export component DropPanel inherits Rectangle {
     in property <bool> hover;
     in property <string> formats;
@@ -17,27 +17,10 @@ export component DropPanel inherits Rectangle {
     VerticalLayout {
         alignment: center;
         padding: Theme.gutter;
-        spacing: 6px;
-        HorizontalLayout {
-            alignment: center;
-            padding-bottom: 6px;
-            Image {
-                source: @image-url("../../../assets/icon/hatchzip.svg");
-                width: 48px;
-                height: 48px;
-                accessible-role: none;
-            }
-        }
+        spacing: 4px;
         Text {
             text: root.hover ? @tr("Drop the archive to open it") : @tr("Drop an archive here");
-            font-size: Theme.heading-size;
-            font-weight: Theme.heading-weight;
-            horizontal-alignment: center;
-            wrap: word-wrap;
-        }
-        Text {
-            text: @tr("HatchZip deletes the archive as it extracts, so you only need space for the files.");
-            color: Theme.muted;
+            color: root.hover ? Palette.foreground : Theme.muted;
             horizontal-alignment: center;
             wrap: word-wrap;
         }
@@ -85,8 +68,10 @@ export component RecentList inherits VerticalLayout {
     in property <[RecentView]> runs;
     callback clear();
     callback choose(int);
+    alignment: start;
     FlexboxLayout {
         min-height: Theme.header-height;
+        vertical-stretch: 0;
         padding-left: 12px;
         padding-right: 8px;
         padding-top: 2px;
@@ -104,7 +89,7 @@ export component RecentList inherits VerticalLayout {
             font-weight: 600;
             vertical-alignment: center;
         }
-        Button {
+        if root.runs.length > 0: Button {
             text: @tr("Clear history");
             clicked => { root.clear(); }
         }
