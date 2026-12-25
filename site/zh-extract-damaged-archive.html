@@ -234,7 +234,7 @@ The archive was not modified.</code></pre>
 <li>没有写入任何 <code>part09.txt</code> 的内容。只有当一个文件的头部、名称和全部数据都在压缩包中，并且 CRC-32 校验和匹配时，<code>--salvage</code> 才会写出它。</li>
 <li>存放在截断位置之后的文件，这里是第 10 到第 12 个，根本不在下载的文件中，任何工具都无法找回。消息中会说明这一点，因为丢失的索引是它们名称的唯一记录。</li>
 </ul>
-<p><code>--salvage</code> 只适用于 ZIP 文件，包括存储和 deflate 压缩的条目，并且只读取一个文件：不会合并分卷压缩包的各个部分。索引存在但已损坏时，它也能派上用场。</p>
+<p><code>--salvage</code> 只适用于 ZIP 文件，可以恢复未压缩的条目和用 Deflate 压缩的条目。从 0.2.1 起，还可以恢复用 Bzip2 或 Zstandard 压缩的条目。对于分卷 ZIP，指定第一卷（<code>.zip.001</code> 或 <code>.z01</code>）即可，HatchZip 会依次读取各卷。索引存在但已损坏时，它也能派上用场。</p>
 </section>
 
 <section aria-labelledby="before">

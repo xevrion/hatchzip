@@ -390,9 +390,10 @@ pub enum Command {
             status 3 at the first file that does not fit, or when the disk fills while one is \
             written, keeping the files before it. A stream that ends before the tar's end \
             marker, or whose compression does not decode to its end, exits with status 4. It \
-            takes no other archive and none of --keep-archive, --replace, --only, --exclude, \
-            --nested, --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, \
-            --progress-json, a password or --name-encoding."
+            takes no other archive and none of --parts, --keep-archive, --replace, --keep-both, \
+            --only, --exclude, --nested, --verify-first, --sha256, --skip-damaged, --salvage, \
+            --wait-for-space, --writers, --progress-json, a password, --saved-passwords or \
+            --name-encoding."
     )]
     Extract {
         #[command(flatten)]
@@ -660,12 +661,12 @@ pub enum Command {
         #[arg(long)]
         saved_passwords: bool,
     },
-    /// Pack a folder into a ZIP or 7z archive (--keep-source or --remove-sources)
+    /// Pack a folder into ZIP or 7z, or compress one file with Zstandard
     #[command(
         after_long_help = PACK_EXAMPLES,
         group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
-        long_about = "Pack a folder into a new archive (ZIP by default). One of --keep-source and \
-            --remove-sources is required.\n\n\
+        long_about = "Pack a folder into a new archive (ZIP by default) or compress one file with \
+            Zstandard. One of --keep-source and --remove-sources is required.\n\n\
             Several files or folders of one folder go into one archive, each at its top level, \
             when they are named together with -o; the folder they are in stays. A symbolic link \
             named alone is followed and the folder it leads to is packed; one named among \
@@ -776,11 +777,11 @@ pub enum Command {
     Pack {
         /// The folder to pack, or a single file for zst. With --restore or --finish, the archive of
         /// the pack to stop
-        #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
+        #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
-        /// More files or folders in the same folder as FOLDER, packed with it
+        /// More files or folders in the same folder as PATH, packed with it
         /// into one archive, each at its top level. A symbolic link among
-        /// several is packed as a link; FOLDER alone is followed. Requires -o
+        /// several is packed as a link; PATH alone is followed. Requires -o
         #[arg(value_name = "ITEM", value_hint = ValueHint::AnyPath)]
         more: Vec<PathBuf>,
         /// Archive format. 7z and zst require --keep-source. zst takes one regular file

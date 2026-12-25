@@ -1,5 +1,4 @@
 [toolchain]
-# sevenz-rust2 needs 1.93. Pinned so CI and every machine build with the
-# same compiler and clippy lints.
+# Keep the compiler and Clippy lints the same locally and in CI.
 channel = "1.95.0"
 components = ["rustfmt", "clippy"]
