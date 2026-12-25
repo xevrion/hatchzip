@@ -610,6 +610,29 @@ fn a_finished_pack_needs_no_password_to_take_its_name() {
     assert_eq!(manifest(&t.src), before);
 }
 
+#[test]
+fn restore_after_pack_done_checks_password_before_renaming_work_file() {
+    let t = tree();
+    let before = manifest(&t.src);
+    let out = remove(
+        &t,
+        &["--encrypt"],
+        &[
+            ("HATCHZIP_PASSWORD", &*PW),
+            ("HATCHZIP_CRASH_AT", "pack-after-done"),
+        ],
+    );
+    assert!(!out.status.success(), "should have crashed: {out:?}");
+    let crashed = state(&t);
+
+    assert_status(&restore(&t, &pw(&OTHER)), 5, "wrong password");
+    assert_eq!(state(&t), crashed, "wrong password must modify nothing");
+
+    assert_ok(&restore(&t, &pw(&PW)));
+    assert_eq!(manifest(&t.src), before);
+    assert!(!t.archive.exists() && !t.journal.exists());
+}
+
 /// A pack begun on a computer that encrypts the password in another form
 /// (forced here with the debug knob, as a Central European Windows would)
 /// goes on and is put back on this one with the same password: the check
