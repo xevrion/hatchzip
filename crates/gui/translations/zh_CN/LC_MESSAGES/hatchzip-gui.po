@@ -1130,3 +1130,45 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "已释放 {0}，共 {1}"
+
+msgid "Extracted files"
+msgstr "已解压文件"
+
+msgid "Archive remaining"
+msgstr "压缩包剩余大小"
+
+msgid "Free at destination"
+msgstr "目标位置可用空间"
+
+msgid "{}% extracted"
+msgstr "已解压 {}%"
+
+msgid "{} of archive space freed"
+msgstr "已释放 {} 压缩包空间"
+
+msgid "Reduce motion"
+msgstr "减少动态效果"
+
+msgid "Recent runs"
+msgstr "最近的任务"
+
+msgid "Clear history"
+msgstr "清除历史记录"
+
+msgid "Continue"
+msgstr "继续"
+
+msgid "{} freed"
+msgstr "已释放 {}"
+
+msgid "Remember recent extractions on this device"
+msgstr "在此设备上记住最近的解压任务"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "关闭后会清空列表。文件和已保存的进度仍保留在磁盘上。"
+
+msgid "This run is no longer available."
+msgstr "此任务已不可用。"

@@ -1184,3 +1184,45 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "Освобождено {0} из {1}"
+
+msgid "Extracted files"
+msgstr "Извлечённые файлы"
+
+msgid "Archive remaining"
+msgstr "Остаток архива"
+
+msgid "Free at destination"
+msgstr "Свободно в месте назначения"
+
+msgid "{}% extracted"
+msgstr "Извлечено {} %"
+
+msgid "{} of archive space freed"
+msgstr "Освобождено {} места архива"
+
+msgid "Reduce motion"
+msgstr "Уменьшить движение"
+
+msgid "Recent runs"
+msgstr "Недавние операции"
+
+msgid "Clear history"
+msgstr "Очистить историю"
+
+msgid "Continue"
+msgstr "Продолжить"
+
+msgid "{} freed"
+msgstr "Освобождено {}"
+
+msgid "Remember recent extractions on this device"
+msgstr "Запоминать последние распаковки на этом устройстве"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "При отключении список очищается. Файлы и сохранённый ход работы остаются на диске."
+
+msgid "This run is no longer available."
+msgstr "Эта операция больше недоступна."

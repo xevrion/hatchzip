@@ -194,6 +194,12 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Never needed: ext4 and F2FS, which hold a phone's storage, answer
+/// `held_elsewhere` without a flush, and FUSE has no answer.
+pub fn flush_to_ask(_dir: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Four on the primary shared storage (`/storage/emulated`), a FUSE file
 /// system where every create and flush is a round trip: four threads each
 /// writing their own 1 MiB files were about twice as fast as one there on a

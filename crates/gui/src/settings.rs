@@ -3,12 +3,14 @@
 //! next change, keeping a broken one as `settings.json.broken` first.
 
 use std::ffi::OsStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::{Context, Result};
+use hatchzip_core::{FileIdentity, session};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -48,6 +50,10 @@ fn merge(before: &Map<String, Value>, new: &Map<String, Value>, disk: &mut Map<S
         if before.get(key) != Some(value) {
             disk.insert(key.clone(), value.clone());
         }
+    }
+    // A second window may finish after the first turns history off.
+    if disk.get("remember_runs") == Some(&Value::Bool(false)) {
+        disk.remove("recent");
     }
     for key in before.keys() {
         // `language` and `destination_folder` vanish when set back to none,
@@ -102,9 +108,46 @@ pub enum Existing {
     KeepBoth,
 }
 
+/// Only the locations needed to reopen an archive or reveal its output.
+/// Credentials and entry lists never belong in the settings file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentRun {
+    pub archive: PathBuf,
+    pub output: PathBuf,
+    pub freed: u64,
+    pub stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<FileIdentity>,
+}
+
+impl RecentRun {
+    // The volume the user picked may already have been removed. Resume
+    // always starts at the first volume, beside the journal.
+    fn paused_identity(archive: &Path) -> Option<FileIdentity> {
+        let (first, paths) = session::locate(archive).ok()?;
+        let meta = first.symlink_metadata().ok()?;
+        if !meta.is_file() || !paths.exists() {
+            return None;
+        }
+        hatchzip_core::meta_identity(&first, &meta).ok()
+    }
+
+    pub(crate) fn can_continue(&self) -> bool {
+        self.stopped
+            && self.identity.is_some()
+            && self.identity == Self::paused_identity(&self.archive)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "true_or_default")]
+    pub remember_runs: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub recent: Vec<RecentRun>,
+    #[serde(deserialize_with = "or_default")]
+    pub reduce_motion: bool,
     #[serde(deserialize_with = "keep_free_or_default")]
     pub keep_free: u64,
     #[serde(deserialize_with = "or_default")]
@@ -233,6 +276,9 @@ impl Default for Settings {
             keep_archive: false,
             close_when_done: true,
             support_line: true,
+            remember_runs: true,
+            recent: Vec::new(),
+            reduce_motion: false,
             safety_note_shown: false,
             language: None,
             appearance: Appearance::System,
@@ -258,7 +304,84 @@ pub fn file() -> Option<PathBuf> {
     Some(platform::config_dir()?.join("settings.json"))
 }
 
+type Save = (Settings, Settings, PathBuf);
+
+fn write_pending(job: Option<Box<Save>>) {
+    if let Some(job) = job
+        && let Err(e) = job.0.save_to(&job.1, &job.2)
+    {
+        eprintln!("hatchzip-gui: could not save settings: {e:#}");
+    }
+}
+
+enum Pending {
+    Write(Box<Save>),
+    Flush(Sender<()>),
+}
+static SAVER: OnceLock<Sender<Pending>> = OnceLock::new();
+
+/// A shell task can close its own window immediately after the last
+/// extraction. Give the saved history the same chance to land as a setting.
+pub(crate) fn flush() {
+    if let Some(saver) = SAVER.get() {
+        let (tx, rx) = channel();
+        if saver.send(Pending::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
+    }
+}
+
 impl Settings {
+    pub(crate) fn record_result(&mut self, task: &crate::task::Task, archive: &Path) {
+        if !self.remember_runs || task.view.is_test || task.extracts_selection() {
+            return;
+        }
+        let Ok(archive) = std::path::absolute(archive) else {
+            return;
+        };
+        if task.is_restoring() {
+            if task.view.phase == crate::Phase::Done {
+                self.recent.retain(|run| run.archive != archive);
+            }
+            return;
+        }
+        let stopped = task.view.phase == crate::Phase::Paused || task.resumable_failure.is_some();
+        if !stopped && !task.extracted() {
+            return;
+        }
+        let Some(output) = &task.output else { return };
+        let Ok(output) = std::path::absolute(output) else {
+            return;
+        };
+        let freed = if stopped {
+            task.original
+                .saturating_sub(task.remaining_archive_bytes.unwrap_or(task.original))
+        } else {
+            task.freed
+        };
+        self.remember(RecentRun {
+            identity: if stopped {
+                RecentRun::paused_identity(&archive)
+            } else {
+                None
+            },
+            archive,
+            output,
+            freed,
+            stopped,
+        });
+    }
+
+    fn remember(&mut self, run: RecentRun) {
+        // A path that cannot be serialized must not break unrelated settings.
+        if !self.remember_runs || run.archive.to_str().is_none() || run.output.to_str().is_none() {
+            return;
+        }
+        self.recent.retain(|old| old.archive != run.archive);
+        self.recent.insert(0, run);
+        self.recent.truncate(3);
+    }
+
     /// The folder archives go into, each in a folder named after it, or
     /// `None` for next to the archive. A folder that is gone, or on a drive
     /// that was unplugged, counts as none: extracting would make the path
@@ -323,12 +446,18 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    fn clears_history(&self, before: &Settings) -> bool {
+        (!self.remember_runs && before.remember_runs)
+            || (self.recent.is_empty() && !before.recent.is_empty())
+    }
+
     /// Saves this state, merging the keys that changed since `before` into
     /// the file on disk. Another instance may have written the keys this one
     /// did not touch, so those stay as they are.
     pub fn save_to(&self, before: &Settings, path: &Path) -> Result<()> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            platform::create_config_dir(dir)
+                .with_context(|| format!("creating {}", dir.display()))?;
         }
         // Two instances read, merge and write the same file. The lock keeps
         // one from replacing a file the other has not read yet, and it stays
@@ -344,6 +473,8 @@ impl Settings {
         lock.lock()
             .with_context(|| format!("locking {}", lock_path.display()))?;
 
+        let forget = self.clears_history(before) || !self.remember_runs;
+        let previous_runs = &before.recent;
         let before = serde_json::to_value(before)?;
         let new = serde_json::to_value(self)?;
         let before = before
@@ -355,10 +486,19 @@ impl Settings {
         // A missing or broken file is replaced whole. A broken one is most
         // likely a hand edit with one typo, so a copy stays beside it for the
         // user to fix, replacing any older copy.
+        let broken = beside(path, ".broken");
+        // A malformed backup cannot reliably be scrubbed of private paths.
+        // Never recreate it from a broken settings file during a clear.
+        if forget
+            && let Err(e) = std::fs::remove_file(&broken)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e).with_context(|| format!("removing {}", broken.display()));
+        }
         let mut disk = match read_object(path) {
             Some(disk) => disk,
+            None if forget => new_object.clone(),
             None => {
-                let broken = beside(path, ".broken");
                 match std::fs::copy(path, &broken) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     r => {
@@ -368,7 +508,30 @@ impl Settings {
                 new_object.clone()
             }
         };
-        merge(before, new_object, &mut disk);
+        // Merge only this window's changes. A task finishing from an old
+        // settings snapshot must not restore paths cleared by another window.
+        if previous_runs != &self.recent && !self.recent.is_empty() {
+            let mut runs: Vec<RecentRun> = disk
+                .get("recent")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            runs.retain(|r| !previous_runs.contains(r) || self.recent.contains(r));
+            for run in self
+                .recent
+                .iter()
+                .rev()
+                .filter(|r| !previous_runs.contains(r))
+            {
+                runs.retain(|r| r.archive != run.archive);
+                runs.insert(0, run.clone());
+            }
+            runs.truncate(3);
+            let mut combined = new_object.clone();
+            combined.insert("recent".into(), serde_json::to_value(runs)?);
+            merge(before, &combined, &mut disk);
+        } else {
+            merge(before, new_object, &mut disk);
+        }
 
         let json = serde_json::to_vec_pretty(&Value::Object(disk))?;
         // Unique per process and save: a fixed name lets one instance rename
@@ -381,7 +544,11 @@ impl Settings {
                 NEXT_TMP.fetch_add(1, Ordering::Relaxed)
             ),
         );
-        if let Err(e) = std::fs::write(&tmp, json) {
+        let mut file = platform::new_settings_file(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
+        let written = file.write_all(&json);
+        drop(file);
+        if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| format!("writing {}", tmp.display()));
         }
@@ -409,26 +576,42 @@ impl Settings {
     /// the baseline for what this change wrote. Saves are queued in order, so
     /// the last change always wins.
     pub fn save(&self, before: &Settings, path: &Path) {
-        type Job = (Settings, Settings, PathBuf);
-        static SAVER: OnceLock<Sender<Job>> = OnceLock::new();
+        if self == before {
+            return;
+        }
         let saver = SAVER.get_or_init(|| {
-            let (tx, rx) = channel::<Job>();
+            let (tx, rx) = channel();
             std::thread::spawn(move || {
-                while let Ok(mut job) = rx.recv() {
-                    // Only the newest state of a burst is worth writing, but
-                    // it must be merged from the oldest baseline or the
-                    // changes in between are lost.
-                    while let Ok(newer) = rx.try_recv() {
-                        job = (newer.0, job.1, newer.2);
+                while let Ok(pending) = rx.recv() {
+                    let mut job: Option<Box<Save>> = None;
+                    // Coalesce changes for one file up to the next flush.
+                    for request in std::iter::once(pending).chain(rx.try_iter()) {
+                        match request {
+                            Pending::Write(next) => {
+                                if let Some(previous) = job.as_mut()
+                                    && previous.2 == next.2
+                                    // A clear must reach disk even if another run finishes immediately.
+                                    && !previous.0.clears_history(&previous.1)
+                                    && !next.0.clears_history(&next.1)
+                                {
+                                    previous.0 = next.0;
+                                } else {
+                                    write_pending(job.replace(next));
+                                }
+                            }
+                            Pending::Flush(finished) => {
+                                write_pending(job.take());
+                                let _ = finished.send(());
+                            }
+                        }
                     }
-                    if let Err(e) = job.0.save_to(&job.1, &job.2) {
-                        eprintln!("hatchzip-gui: could not save settings: {e:#}");
-                    }
+                    write_pending(job);
                 }
             });
             tx
         });
-        let _ = saver.send((self.clone(), before.clone(), path.to_path_buf()));
+        let save = (self.clone(), before.clone(), path.to_path_buf());
+        let _ = saver.send(Pending::Write(Box::new(save)));
     }
 }
 
@@ -446,6 +629,118 @@ mod tests {
     }
 
     #[test]
+    fn history_resolves_both_paths_before_saving() {
+        let mut settings = Settings::default();
+        let mut task =
+            crate::task::Task::extract("Tool.app.zip", Some(Path::new("Tool.app")), false);
+        task.view.phase = crate::Phase::Done;
+        settings.record_result(&task, Path::new("Tool.app.zip"));
+        let run = &settings.recent[0];
+        assert_eq!(run.archive, std::path::absolute("Tool.app.zip").unwrap());
+        assert_eq!(run.output, std::path::absolute("Tool.app").unwrap());
+    }
+
+    #[test]
+    fn clearing_or_disabling_history_removes_even_a_broken_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let broken = beside(&file, ".broken");
+        let mut before = Settings::default();
+        let mut task = crate::task::Task::extract("private.zip", Some(Path::new("private")), false);
+        task.view.phase = crate::Phase::Done;
+        before.record_result(&task, Path::new("private.zip"));
+        for remember_runs in [true, false] {
+            std::fs::write(&broken, b"old private paths").unwrap();
+            if remember_runs {
+                before.save_to(&Settings::default(), &file).unwrap();
+            } else {
+                std::fs::write(&file, b"{ broken private paths").unwrap();
+            }
+            let cleared = Settings {
+                remember_runs,
+                ..Settings::default()
+            };
+            cleared.save_to(&before, &file).unwrap();
+            assert!(!broken.exists());
+            assert!(!std::fs::read_to_string(&file).unwrap().contains("private"));
+        }
+    }
+
+    #[test]
+    fn recent_runs_are_bounded_and_replace_a_resumed_archive() {
+        let mut settings = Settings::default();
+        for id in [1, 2, 3, 4, 2] {
+            settings.remember(RecentRun {
+                archive: format!("{id}.zip").into(),
+                output: format!("folder{id}").into(),
+                freed: id,
+                stopped: false,
+                identity: None,
+            });
+        }
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let saved: Settings = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            saved.recent.iter().map(|r| r.freed).collect::<Vec<_>>(),
+            [2, 4, 3]
+        );
+        settings.remember_runs = false;
+        settings.recent.clear();
+        settings.remember(saved.recent[0].clone());
+        assert!(settings.recent.is_empty());
+    }
+
+    #[test]
+    fn another_window_cannot_bring_back_cleared_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut before = Settings::default();
+        before.remember(RecentRun {
+            archive: "old.zip".into(),
+            output: "old".into(),
+            freed: 10,
+            stopped: false,
+            identity: None,
+        });
+        before.save_to(&Settings::default(), &file).unwrap();
+        Settings::default().save_to(&before, &file).unwrap();
+        let mut task = before.clone();
+        task.remember(RecentRun {
+            archive: "new.zip".into(),
+            output: "new".into(),
+            freed: 20,
+            stopped: false,
+            identity: None,
+        });
+        task.save_to(&before, &file).unwrap();
+        let saved = Settings::load_from(&file);
+        assert_eq!(saved.recent, task.recent[..1]);
+    }
+
+    #[test]
+    fn disabling_history_wins_over_a_second_window_finishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let before = Settings::default();
+        let mut task = before.clone();
+        let mut preferences = before.clone();
+        preferences.remember_runs = false;
+        preferences.save_to(&before, &file).unwrap();
+        task.remember(RecentRun {
+            archive: "a.zip".into(),
+            output: "a".into(),
+            freed: 100,
+            stopped: false,
+            identity: None,
+        });
+        task.save(&before, &file);
+        flush();
+        let saved = Settings::load_from(&file);
+        assert!(!saved.remember_runs);
+        assert!(saved.recent.is_empty());
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deep/hatchzip/settings.json");
@@ -455,6 +750,9 @@ mod tests {
             keep_archive: true,
             close_when_done: false,
             support_line: false,
+            remember_runs: false,
+            recent: Vec::new(),
+            reduce_motion: true,
             safety_note_shown: true,
             language: Some("zh_CN".into()),
             appearance: Appearance::Dark,

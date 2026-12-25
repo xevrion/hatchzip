@@ -1942,6 +1942,11 @@ pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     })
 }
 
+/// Never needed: [`held_elsewhere`] answers by the file system alone.
+pub fn flush_to_ask(_dir: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Whether anything has the file at `path` open. This process counts too,
 /// so the caller must hold no handle to it. A program that closed the file
 /// and kept it mapped is not seen.
@@ -2046,6 +2051,12 @@ fn holders(path: &Path) -> Vec<String> {
 /// volume's real cluster size, which reaches 2 MiB on NTFS and 32 MiB on
 /// exFAT, so nothing short of exFAT's largest is capped.
 pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
+
+/// Nothing to give back: only APFS was seen to keep blocks it took ahead of a
+/// file (see `macos.rs`).
+pub fn give_back_ahead(_file: &File) -> io::Result<bool> {
+    Ok(false)
+}
 
 /// Nothing: only APFS was seen to keep blocks past a large file's data
 /// (see `macos.rs`); the file systems here were not measured.

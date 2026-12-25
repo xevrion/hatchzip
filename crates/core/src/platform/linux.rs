@@ -591,6 +591,23 @@ pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     }
 }
 
+/// Writes out everything the file system of `dir` still has in memory, for
+/// a caller about to ask [`held_elsewhere`] about many files: on btrfs and
+/// XFS each answer waits for that file's own data to be written. Returns
+/// whether there was a reason to; the other file systems answer without.
+#[cfg(target_os = "linux")]
+pub fn flush_to_ask(dir: &Path) -> io::Result<bool> {
+    if !matches!(filesystem(dir), Some((BTRFS_MAGIC | XFS_MAGIC, _))) {
+        return Ok(false);
+    }
+    let dir = File::open(dir)?;
+    // SAFETY: a plain call on an open descriptor.
+    match unsafe { libc::syncfs(dir.as_raw_fd()) } {
+        0 => Ok(true),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 fn shared_extents(file: &File) -> io::Result<super::Held> {
     const FS_IOC_FIEMAP: u32 = 0xC020_660B;
     /// Flush first, so that every extent has its place on disk.
@@ -726,6 +743,14 @@ fn holders(file: &File) -> io::Result<Vec<String>> {
 const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
 const NFS_MAGIC: i64 = 0x6969;
+#[cfg(target_os = "linux")]
+const XFS_MAGIC: i64 = 0x5846_5342;
+
+/// Nothing to give back: only APFS was seen to keep blocks it took ahead of a
+/// file (see `macos.rs`).
+pub fn give_back_ahead(_file: &File) -> io::Result<bool> {
+    Ok(false)
+}
 
 /// Nothing: only APFS was seen to keep blocks past a large file's data
 /// (see `macos.rs`); the file systems here were not measured.

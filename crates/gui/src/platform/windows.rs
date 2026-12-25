@@ -31,6 +31,29 @@ use windows_core::{BOOL, HRESULT, PCWSTR, implement};
 
 use crate::drag::Drag;
 
+pub(super) fn system_motion(apply: impl FnOnce(bool)) {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    apply(*REDUCED.get_or_init(reduce_motion));
+}
+
+fn reduce_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut enabled = 1i32;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to pvParam.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::addr_of_mut!(enabled).cast()),
+            Default::default(),
+        )
+        .is_ok()
+            && enabled == 0
+    }
+}
+
 pub(crate) fn new_preview_dir() -> io::Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .prefix(crate::open_entry::PREVIEW_PREFIX)
@@ -333,6 +356,25 @@ pub fn shown_path(path: &Path) -> String {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
         _ => text,
     }
+}
+
+fn folder_command(path: &Path) -> io::Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+
+    let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+    let mut explorer = std::process::Command::new(PathBuf::from(root).join("explorer.exe"));
+    // Explorer splits even a single argument on commas. Pass an absolute
+    // folder directly to Explorer and quote it even if it has no spaces.
+    let folder = shown_path(path);
+    if !path.is_absolute() || folder.contains('"') {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    explorer.raw_arg(format!(r#""{folder}""#));
+    Ok(explorer)
+}
+
+pub(crate) fn open_folder(path: &Path) -> io::Result<()> {
+    folder_command(path)?.spawn().map(|_| ())
 }
 
 /// Explorer starts a classic menu verb once per selected file, so the first
@@ -654,6 +696,18 @@ mod tests {
     use super::*;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn explorer_opens_the_folder_with_a_single_quoted_path() {
+        for (path, expected) in [
+            (r"C:\a,b", r#""C:\a,b""#),
+            (r"\\?\C:\My Downloads", r#""C:\My Downloads""#),
+        ] {
+            let cmd = folder_command(Path::new(path)).unwrap();
+            assert!(Path::new(cmd.get_program()).ends_with("explorer.exe"));
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), [expected]);
+        }
+    }
 
     #[test]
     fn a_marked_preview_requires_a_writable_download_mark() {

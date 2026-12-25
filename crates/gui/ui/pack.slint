@@ -582,7 +582,7 @@ export component PackConfirm inherits Rectangle {
     background: Theme.scrim;
     opacity: self.shown ? 1 : 0;
     animate opacity {
-        duration: 150ms;
+        duration: Theme.reduce-motion ? 0ms : 150ms;
         easing: ease-out;
     }
     TouchArea { }

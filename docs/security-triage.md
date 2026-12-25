@@ -7,7 +7,7 @@ How security findings reach HatchZip, how they are handled, and a log of the one
 | Source | What it runs | Where findings go |
 |---|---|---|
 | Private reports | [Private vulnerability reporting](https://github.com/xevrion/hatchzip/security/advisories/new) | A draft security advisory |
-| Fuzzing | cargo-fuzz with libFuzzer and AddressSanitizer on the parsers and decoders (`fuzz/`, [fuzz.yml](../.github/workflows/fuzz.yml)): nightly, and on every push to `main` that changes `crates/core` or `fuzz/`. The `rar` target builds UnRAR's C++ code with clang under AddressSanitizer and libFuzzer's coverage hooks, so memory errors in it are found too; the salvage and checksums targets are run locally | A failed run with the crashing input as an artifact |
+| Fuzzing | cargo-fuzz with libFuzzer and AddressSanitizer on the parsers and decoders (`fuzz/`, [fuzz.yml](../.github/workflows/fuzz.yml)): nightly, and on every push to `main` that changes `crates/core` or `fuzz/`. The `rar` target builds UnRAR's C++ code with clang under AddressSanitizer and libFuzzer's coverage hooks, so memory errors in it are found too | A failed run with the crashing input as an artifact |
 | Static analysis | CodeQL on the Rust code and the workflows ([codeql.yml](../.github/workflows/codeql.yml)), nightly and on every push to `main` | Security, Code scanning |
 | Dependencies | `cargo deny` against the RustSec advisory database on every pull request that changes Rust code or [deny.toml](../deny.toml); Dependabot alerts and security updates | A failed check, or a Dependabot pull request |
 | Repository practices | OpenSSF Scorecard ([scorecard.yml](../.github/workflows/scorecard.yml)) | Security, Code scanning |

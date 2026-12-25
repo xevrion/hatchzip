@@ -347,6 +347,7 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(ui.get_task().phase, Phase::Idle);
     inside_window(&ui, "Don't show this again");
     shot(ui.window(), &format!("{tag}-4-safety-note"));
+    let size = hatchzip_core::human(archive.metadata().unwrap().len());
     ui.invoke_safety_extract(true);
     assert!(!ui.get_safety_shown());
     let w = ui.as_weak();
@@ -364,6 +365,17 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
         "All entries were extracted. The archive was removed."
     );
     assert_eq!(ui.get_task().heading, "Extraction complete");
+    let result = ui.get_task();
+    assert_eq!(result.completed_space, size);
+    let recent = ui.get_recent().row_data(0).unwrap();
+    assert!(!recent.stopped);
+    assert_eq!(recent.freed, size);
+    ui.invoke_clear_recent();
+    assert_eq!(ui.get_recent().row_count(), 0);
+    assert!(out.join("Northwind/data/level03.pak").is_file());
+    assert_eq!(result.released, size);
+    assert_eq!(result.archive_share, 0.0);
+    assert!(!result.available.is_empty());
     assert_eq!(
         ui.get_task().detail,
         format!("Destination: {}", out.display())
@@ -601,24 +613,19 @@ fn nested_task_window_flow() {
         ui.get_task().inside,
         "Extraer y eliminar el archivo que contiene"
     );
-    let _ = ui.window().take_snapshot().unwrap();
-    ui.window().set_size(LogicalSize::new(420.0, 270.0));
-    let _ = ui.window().take_snapshot().unwrap();
-    let button =
-        ElementHandle::find_by_accessible_label(&ui, "Extraer y eliminar el archivo que contiene")
-            .next()
-            .expect("the offer is visible");
-    let p = button.absolute_position();
-    let s = button.size();
-    let window = ui.window().size().to_logical(ui.window().scale_factor());
-    assert!(
-        p.x >= 0.0
-            && p.y >= 0.0
-            && p.x + s.width <= window.width + 0.5
-            && p.y + s.height <= window.height + 0.5,
-        "the offer fits at 420 x 270: position {p:?}, size {s:?}, window {window:?}"
-    );
-    ui.invoke_extract_inside();
+    assert!(!ui.get_task().completed_space.is_empty());
+    for (width, height) in [(480.0, 320.0), (420.0, 270.0)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        for label in [
+            "Cerrar",
+            "Extraer y eliminar el archivo que contiene",
+            "Abrir carpeta",
+        ] {
+            inside_window(&ui, label);
+        }
+        shot(ui.window(), &format!("nested-task-{width}x{height}"));
+    }
+    click_labelled(&ui, "Extraer y eliminar el archivo que contiene");
     let nested = dir.path().join("game/data/inner.zip");
     let w = ui.as_weak();
     wait_until("the nested extraction", move || {
@@ -1694,20 +1701,9 @@ fn task_window_states(scheme: ColorScheme, tag: &str) {
 /// Clicks the control whose accessible label is `label`, after checking it
 /// sits entirely inside the window.
 fn click_labelled(ui: &TaskWindow, label: &str) {
-    let _ = ui.window().take_snapshot().unwrap();
-    let element = ElementHandle::find_by_accessible_label(ui, label)
-        .next()
-        .unwrap_or_else(|| panic!("missing control: {label}"));
+    let element = inside_window(ui, label);
     let p = element.absolute_position();
     let s = element.size();
-    let window = ui.window().size().to_logical(ui.window().scale_factor());
-    assert!(
-        p.x >= 0.0
-            && p.y >= 0.0
-            && p.x + s.width <= window.width + 0.5
-            && p.y + s.height <= window.height + 0.5,
-        "{label}: position {p:?}, size {s:?}, window {window:?}"
-    );
     let at = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position: at });
@@ -2432,7 +2428,7 @@ fn pack_identity_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
-fn inside_window(ui: &MainWindow, label: &str) -> ElementHandle {
+fn inside_window(ui: &impl ComponentHandle, label: &str) -> ElementHandle {
     let _ = ui.window().take_snapshot().unwrap();
     let element = ElementHandle::find_by_accessible_label(ui, label)
         .next()
@@ -4131,6 +4127,7 @@ fn names_guards_flow() {
     // SAFETY: as above, the run has stopped.
     unsafe { std::env::remove_var("HATCHZIP_BATCH_ENTRIES") };
     assert_eq!(ui.get_task().phase, Phase::Paused);
+    assert!(ui.get_recent().row_data(0).unwrap().stopped);
     let journal = session::locate(&many).unwrap().1.journal;
     let text = std::fs::read_to_string(&journal).unwrap();
     assert!(text.contains(r#""names":"gbk""#), "{text}");
@@ -4150,6 +4147,54 @@ fn names_guards_flow() {
     assert_eq!(ui.get_mode(), hatchzip_gui::Mode::Resume);
     assert_eq!(ui.get_names_index(), 1);
     assert!(ui.get_names_locked());
+    ui.hide().unwrap();
+
+    // Continue in a new window must read the journal and present the
+    // resume plan. Choosing a recent run must never start extraction.
+    let file = dir.path().join("settings.json");
+    main_window::current_settings()
+        .unwrap()
+        .save_to(&Settings::default(), &file)
+        .unwrap();
+    let settings = Settings::load_from(&file);
+    let ui = main_window::build(None, &Drops::default(), settings.clone(), None).unwrap();
+    assert!(ui.get_recent().row_data(0).unwrap().can_continue);
+    ui.invoke_choose_recent(0);
+    let w = ui.as_weak();
+    wait_until("the recent archive to reopen", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_mode(), Mode::Resume);
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    ui.invoke_clear_recent();
+    assert!(journal.is_file());
+    ui.hide().unwrap();
+
+    // Swap in a different file with the same size and timestamp after
+    // showing Continue. A stale click must neither open it nor use its journal.
+    let ui = main_window::build(None, &Drops::default(), settings.clone(), None).unwrap();
+    assert!(ui.get_recent().row_data(0).unwrap().can_continue);
+    let meta = many.metadata().unwrap();
+    std::fs::rename(&many, dir.path().join("original.zip")).unwrap();
+    let replacement = std::fs::File::create_new(&many).unwrap();
+    replacement.set_len(meta.len()).unwrap();
+    replacement.set_modified(meta.modified().unwrap()).unwrap();
+    drop(replacement);
+    ui.invoke_choose_recent(0);
+    assert_eq!(ui.get_screen(), Screen::Empty);
+    assert_eq!(ui.get_notice(), "This run is no longer available.");
+    assert!(!ui.get_recent().row_data(0).unwrap().can_continue);
+    assert!(journal.is_file());
+    ui.hide().unwrap();
+
+    let ui = main_window::build(None, &Drops::default(), settings, None).unwrap();
+    assert!(!ui.get_recent().row_data(0).unwrap().can_continue);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Continue")
+            .next()
+            .is_none()
+    );
     ui.hide().unwrap();
 
     // A reading that fails for another reason than the names says that

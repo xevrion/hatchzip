@@ -25,16 +25,30 @@ pub struct Counters {
     pub total: AtomicU64,
     /// What is left of the archive on disk; zero while only testing.
     pub archive: AtomicU64,
+    pub original: AtomicU64,
+    pub split: AtomicBool,
+    // Zero means no reading. Encode a full disk as one.
+    pub available: AtomicU64,
     pub stop: AtomicBool,
     /// How far opening has read through the archive, while checking.
     pub reading: Arc<Reads>,
 }
 
 impl Counters {
+    fn sample_space(&self, out: &Path) {
+        let reading = session::free_space(out)
+            .ok()
+            .map_or(0, |n| n.saturating_add(1));
+        self.available.store(reading, Ordering::Relaxed);
+    }
+
     pub fn reset(&self) {
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
         self.archive.store(0, Ordering::Relaxed);
+        self.original.store(0, Ordering::Relaxed);
+        self.split.store(false, Ordering::Relaxed);
+        self.available.store(0, Ordering::Relaxed);
         self.stop.store(false, Ordering::Relaxed);
         self.reading.reset();
     }
@@ -747,6 +761,11 @@ fn extract(
     );
     // A kept archive never shrinks, so there is nothing to count down.
     if !keep {
+        counters.original.store(freed, Ordering::Relaxed);
+        counters
+            .split
+            .store(journal.parts.len() > 1, Ordering::Relaxed);
+        counters.sample_space(&output);
         counters
             .archive
             .store(journal.committed_len, Ordering::Relaxed);
@@ -757,6 +776,9 @@ fn extract(
     });
 
     let (c1, c2) = (counters.clone(), counters.clone());
+    let destination = output.clone();
+    let started = std::time::Instant::now();
+    let sample = AtomicU64::new(0);
     let run = Run {
         job,
         journal,
@@ -766,7 +788,15 @@ fn extract(
             on_bytes: Box::new(move |n| {
                 c1.done.fetch_add(n, Ordering::Relaxed);
             }),
-            on_commit: Box::new(move |len| c2.archive.store(len, Ordering::Relaxed)),
+            on_commit: Box::new(move |len| {
+                // The engine reports the length after a cut or punch. Output
+                // bytes alone say nothing about how much was released.
+                c2.archive.store(len, Ordering::Relaxed);
+                let interval = (started.elapsed().as_millis() / 500) as u64;
+                if sample.swap(interval, Ordering::Relaxed) != interval {
+                    c2.sample_space(&destination);
+                }
+            }),
         },
         keep_free,
     };
@@ -780,6 +810,9 @@ fn extract(
     match outcome {
         Outcome::Finished(done) => {
             counters.archive.store(0, Ordering::Relaxed);
+            if !keep {
+                counters.sample_space(&output);
+            }
             let parent_primary = session::locate(archive).ok().map(|(p, _)| p);
             // A damaged entry is saved as NAME.damaged, so nothing of it is
             // at its own path.

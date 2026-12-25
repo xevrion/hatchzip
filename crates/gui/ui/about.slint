@@ -9,7 +9,7 @@ export component AboutWindow inherits Window {
     title: @tr("About HatchZip");
     preferred-width: 420px;
     min-width: 380px;
-    background: Palette.background;
+    background: Theme.surface;
     default-font-family: Theme.font-family;
 
     // Escape reaches it even before Tab has focused anything.
@@ -41,8 +41,7 @@ export component AboutWindow inherits Window {
                 spacing: 14px;
                 alignment: start;
                 Image {
-                    // Drawn on a 16 px grid, so 48 keeps every edge sharp.
-                    source: @image-url("../../../assets/icon/png/hatchzip-48.png");
+                    source: @image-url("art/load.svg");
                     width: 48px;
                     height: 48px;
                     // The name sits right beside it, so a screen reader skips it.
@@ -54,13 +53,13 @@ export component AboutWindow inherits Window {
                     Text {
                         horizontal-alignment: Theme.text-lead;
                         text: "HatchZip";
-                        font-size: Theme.title-size;
-                        font-weight: 600;
+                        font-size: 26px;
+                        font-weight: 700;
                     }
                     Text {
                         horizontal-alignment: Theme.text-lead;
                         text: @tr("Version {}", root.version);
-                        color: Theme.muted;
+                        color: Theme.accent;
                     }
                 }
             }

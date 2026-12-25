@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
-use flate2::{Decompress, FlushDecompress, Status};
 
 use crate::archive::safe_path;
 use crate::archive::storage::{Reader, Storage};
@@ -69,7 +68,9 @@ impl Loss {
             Loss::Decode => "its data does not decode".into(),
             Loss::Encrypted => "it is encrypted, and salvage does not decrypt".into(),
             Loss::Method(m) => {
-                format!("compression method {m} is not one salvage decodes (stored and deflate)")
+                format!(
+                    "compression method {m} is not one salvage decodes (stored, Deflate and Bzip2)"
+                )
             }
             Loss::Name(why) => (*why).into(),
             Loss::Exists => "something is already at its path in the output folder, and \
@@ -358,13 +359,18 @@ fn salvage_one(
             false => Next::Search,
         });
     }
-    if h.method != 0 && h.method != 8 {
-        lose(done, Loss::Method(h.method));
-        return Ok(match sized {
-            true => Next::At(after(src, h.data_end())?),
-            false => Next::Search,
-        });
-    }
+    let decoder = match h.method {
+        0 => None,
+        8 => Some(Decoder::Deflate(flate2::Decompress::new(false))),
+        12 => Some(Decoder::Bzip2(bzip2::Decompress::new(false))),
+        other => {
+            lose(done, Loss::Method(other));
+            return Ok(match sized {
+                true => Next::At(after(src, h.data_end())?),
+                false => Next::Search,
+            });
+        }
+    };
 
     let dest = destination(h, out);
     let part = match &dest {
@@ -412,7 +418,8 @@ fn salvage_one(
         }
     };
 
-    let result = match decode(src, h, sized, part.as_ref().map(|(_, f, _)| f), index) {
+    let sink = part.as_ref().map(|(_, f, _)| f);
+    let result = match decode(src, h, sized, decoder, sink, index) {
         Ok(r) => r,
         Err(e) => {
             drop_part(&mut part);
@@ -869,19 +876,19 @@ struct Fail {
 
 /// Decodes `h`'s data into `sink`, checking its CRC-32 and sizes. Returns
 /// where the next header should start, the entry's size and its CRC-32.
-/// The outer error
-/// is a failed read or write, which stops the run.
+/// A failed read, write or memory allocation stops the run.
 fn decode(
     src: &mut Source,
     h: &Header,
     sized: bool,
+    decoder: Option<Decoder>,
     sink: Option<&File>,
     index: &mut IndexCache,
 ) -> Result<Result<(u64, u64, u32), Fail>> {
-    let got = match (h.method, sized) {
-        (0, true) => stored(src, h.data_start, h.csize, sink)?,
-        (0, false) => return stored_to_descriptor(src, h, sink, index),
-        _ => deflated(src, h.data_start, sized.then_some(h.csize), sink)?,
+    let got = match decoder {
+        Some(d) => compressed(src, h.data_start, sized.then_some(h.csize), sink, d)?,
+        None if sized => stored(src, h.data_start, h.csize, sink)?,
+        None => return stored_to_descriptor(src, h, sink, index),
     };
     // Past the data of an entry whose values cannot be checked, the
     // descriptor is skipped by its layout alone.
@@ -901,7 +908,7 @@ fn decode(
             return Ok(Err(Fail { why, end }));
         }
     };
-    // A deflate stream that ends before the size its header gives leaves
+    // A stream that ends before the size its header gives leaves
     // bytes that belong to no entry. Its CRC-32 may still match, but the
     // header and data disagree, which is damage.
     let end = match sized {
@@ -1129,13 +1136,51 @@ fn plausible_after(src: &mut Source, at: u64) -> Result<bool> {
     Ok(false)
 }
 
-fn deflated(
+enum Decoder {
+    Deflate(flate2::Decompress),
+    Bzip2(bzip2::Decompress),
+}
+
+enum Step {
+    More,
+    End,
+    Invalid,
+}
+
+impl Decoder {
+    // Only bytes the decoder consumed count. The input buffer can already
+    // hold the descriptor and the next local header when the stream ends.
+    fn totals(&self) -> (u64, u64) {
+        match self {
+            Self::Deflate(d) => (d.total_in(), d.total_out()),
+            Self::Bzip2(d) => (d.total_in(), d.total_out()),
+        }
+    }
+
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Step> {
+        Ok(match self {
+            Self::Deflate(d) => match d.decompress(input, output, flate2::FlushDecompress::None) {
+                Ok(flate2::Status::StreamEnd) => Step::End,
+                Ok(_) => Step::More,
+                Err(_) => Step::Invalid,
+            },
+            Self::Bzip2(d) => match d.decompress(input, output) {
+                Ok(bzip2::Status::StreamEnd) => Step::End,
+                Ok(bzip2::Status::MemNeeded) => bail!("not enough memory to decode a Bzip2 entry"),
+                Ok(_) => Step::More,
+                Err(_) => Step::Invalid,
+            },
+        })
+    }
+}
+
+fn compressed(
     src: &mut Source,
     start: u64,
     limit: Option<u64>,
     sink: Option<&File>,
+    mut decoder: Decoder,
 ) -> Result<Result<Got, Fail>> {
-    let mut d = Decompress::new(false);
     let mut crc = crc32fast::Hasher::new();
     let mut input = vec![0; CHUNK];
     let mut output = vec![0; CHUNK];
@@ -1153,26 +1198,25 @@ fn deflated(
             (have, used) = (n, 0);
             eof = n == 0;
         }
-        let (was_in, was_out) = (d.total_in(), d.total_out());
-        let status = match d.decompress(&input[used..have], &mut output, FlushDecompress::None) {
-            Ok(s) => s,
-            Err(_) => {
-                return Ok(Err(Fail {
-                    why: Loss::Decode,
-                    end: limit.map(|l| start.saturating_add(l)),
-                }));
-            }
-        };
-        let took = (d.total_in() - was_in) as usize;
-        let made = (d.total_out() - was_out) as usize;
+        let (was_in, was_out) = decoder.totals();
+        let step = decoder.step(&input[used..have], &mut output)?;
+        if matches!(step, Step::Invalid) {
+            return Ok(Err(Fail {
+                why: Loss::Decode,
+                end: limit.map(|l| start.saturating_add(l)),
+            }));
+        }
+        let (csize, usize) = decoder.totals();
+        let took = (csize - was_in) as usize;
+        let made = (usize - was_out) as usize;
         used += took;
         crc.update(&output[..made]);
         put(sink, &output[..made])?;
-        if status == Status::StreamEnd {
+        if matches!(step, Step::End) {
             return Ok(Ok(Got {
                 crc: crc.finalize(),
-                csize: d.total_in(),
-                usize: d.total_out(),
+                csize,
+                usize,
             }));
         }
         if took == 0 && made == 0 && (eof || used < have) {
@@ -1863,7 +1907,8 @@ mod tests {
     fn a_zip64_size_near_the_limit_is_lost_without_overflowing() {
         let cases = [
             ("encrypted", huge_entry(1, 0, b"junkjunk")),
-            ("unknown method", huge_entry(0, 12, b"junkjunk")),
+            ("unsupported method", huge_entry(0, 14, b"junkjunk")),
+            ("bad bzip2", huge_entry(0, 12, b"junkjunk")),
             ("bad deflate", huge_entry(0, 8, &[0xFF; 4])),
             ("short deflate", huge_entry(0, 8, &[3, 0])),
         ];

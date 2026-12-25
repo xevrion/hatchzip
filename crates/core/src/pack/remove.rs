@@ -944,6 +944,13 @@ fn planned(
             .map(|e| worst(e, method, encrypted))
     };
     let next = room(false).max().unwrap_or(0);
+    // Asking what is shared flushes a file written just before, and a hard
+    // disk seeks for each of those. One flush of the whole file system
+    // leaves them nothing to do. If it fails, each file is still flushed on
+    // its own, and a run stops at a file it cannot read back.
+    if files > 0 && platform::flush_to_ask(&source).unwrap_or(false) {
+        fsutil::log_step("flush-to-ask", &source);
+    }
     let shared = todo
         .iter()
         .filter(|e| e.keep.is_none() && matches!(e.kind, Kind::File(_)))
@@ -1246,7 +1253,8 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
 fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
     let mut at = journal.committed_len;
     let mut missing = Vec::new();
-    while at + writer::LOCAL_FIXED <= len {
+    // A journal can say any length was committed, one past any file included.
+    while len.saturating_sub(at) >= writer::LOCAL_FIXED {
         let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
         let read = archive
             .seek(SeekFrom::Start(at))
@@ -3352,6 +3360,12 @@ mod tests {
         let overflow = zip64_local(b"nested.zip", u64::MAX, 1);
         fs::write(&places.work, &overflow).unwrap();
         let file = File::open(&places.work).unwrap();
+        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+
+        // A journal with no record can say any length was committed. There is
+        // nothing past one no file has.
+        let mut journal = journal;
+        journal.committed_len = u64::MAX;
         refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
     }
 }

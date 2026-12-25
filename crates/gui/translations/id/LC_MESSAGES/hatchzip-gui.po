@@ -1125,3 +1125,45 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "{0} dari {1} dibebaskan"
+
+msgid "Extracted files"
+msgstr "Berkas yang diekstrak"
+
+msgid "Archive remaining"
+msgstr "Sisa arsip"
+
+msgid "Free at destination"
+msgstr "Ruang kosong di tujuan"
+
+msgid "{}% extracted"
+msgstr "{}% diekstrak"
+
+msgid "{} of archive space freed"
+msgstr "{} ruang arsip dibebaskan"
+
+msgid "Reduce motion"
+msgstr "Kurangi gerakan"
+
+msgid "Recent runs"
+msgstr "Operasi terbaru"
+
+msgid "Clear history"
+msgstr "Hapus riwayat"
+
+msgid "Continue"
+msgstr "Lanjutkan"
+
+msgid "{} freed"
+msgstr "{} dibebaskan"
+
+msgid "Remember recent extractions on this device"
+msgstr "Ingat ekstraksi terbaru di perangkat ini"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "Menonaktifkan opsi ini menghapus daftar. Berkas dan kemajuan tersimpan tetap ada di disk."
+
+msgid "This run is no longer available."
+msgstr "Operasi ini tidak lagi tersedia."

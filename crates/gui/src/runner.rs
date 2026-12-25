@@ -24,7 +24,10 @@ thread_local! {
     static RUNNER: RefCell<Option<Rc<Runner>>> = const { RefCell::new(None) };
 }
 
+type Finished = Box<dyn Fn(&Task, &std::path::Path)>;
+
 pub struct Runner {
+    finished: RefCell<Option<Finished>>,
     pub task: RefCell<Option<Task>>,
     request: RefCell<Option<Request>>,
     counters: Arc<Counters>,
@@ -74,6 +77,7 @@ impl Runner {
             outcomes: RefCell::default(),
             when_extracted: RefCell::new(None),
             when_ended: RefCell::new(None),
+            finished: RefCell::new(None),
             thanks: RefCell::new(None),
         });
         RUNNER.with(|r| *r.borrow_mut() = Some(runner.clone()));
@@ -93,6 +97,11 @@ impl Runner {
     /// failure, whose outcome is still on screen.
     pub fn when_extracted(&self, f: impl Fn() + 'static) {
         *self.when_extracted.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Called before advancing the queue, including a pause on close.
+    pub fn on_result(&self, f: impl Fn(&Task, &std::path::Path) + 'static) {
+        *self.finished.borrow_mut() = Some(Box::new(f));
     }
 
     /// Runs `f` each time a run stops, however it stopped, unless the next
@@ -500,6 +509,12 @@ impl Runner {
         self.tick();
         self.update(|t| t.apply(u));
         if !self.running() {
+            if let Some(record) = self.finished.borrow().as_ref()
+                && let Some(archive) = self.archive()
+                && let Some(task) = self.task.borrow().as_ref()
+            {
+                record(task, &archive);
+            }
             if !self.quit_when_stopped.get() && self.next_in_queue() {
                 return;
             }

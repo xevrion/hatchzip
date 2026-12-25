@@ -543,6 +543,7 @@ pub fn run(archive: Option<PathBuf>, pick_pack: bool, drops: Rc<Drops>) -> Resul
     crate::backend::when_drawn(ui.window(), || {});
     std::thread::spawn(drag::clean_stale);
     let ran = ui.run();
+    settings::flush();
     if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
         app.close_previews();
     }
@@ -565,6 +566,9 @@ pub fn build(
     crate::password::set_try_saved(settings.saved_passwords);
     locale::apply(settings.language.as_deref());
     locale::style(ui.global::<Theme>());
+    platform::init_motion(&ui);
+    ui.global::<Theme>()
+        .set_user_reduce_motion(settings.reduce_motion);
     ui.set_keep_free(gb_text(settings.keep_free).into());
     ui.set_verify_first(settings.verify_first);
     ui.set_remove_archive(!settings.keep_archive);
@@ -656,6 +660,13 @@ pub fn build(
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     wire(&ui, &app);
+    app.show_recent();
+    app.runner.on_result(|task, archive| {
+        with_app(|app| {
+            app.change_settings(|s| s.record_result(task, archive));
+            app.show_recent();
+        });
+    });
     // Read when it happens, so a change in Settings counts for a run
     // already going.
     app.runner.when_extracted(|| {
@@ -904,6 +915,33 @@ fn show_chosen(ui: &MainWindow, count: usize) {
 }
 
 fn wire(ui: &MainWindow, app: &Rc<App>) {
+    ui.on_clear_recent(|| {
+        with_app(|app| {
+            app.change_settings(|s| s.recent.clear());
+            app.show_recent();
+        })
+    });
+    ui.on_choose_recent(|index| {
+        with_app(|app| {
+            if app.ui().get_screen() != Screen::Empty || !app.settings.borrow().remember_runs {
+                return;
+            }
+            let run = app.settings.borrow().recent.get(index as usize).cloned();
+            let Some(run) = run else { return };
+            if run.stopped {
+                // Recheck the journal and show the plan before offering Resume.
+                if run.can_continue() {
+                    app.open(run.archive);
+                    return;
+                }
+                app.show_recent();
+            } else if run.output.is_dir() {
+                open_folder_or_parent(&run.output);
+                return;
+            }
+            app.notify(&app.ui().global::<Messages>().invoke_recent_missing(), true);
+        })
+    });
     let a = app.clone();
     ui.on_navigate_entry(move |row, right| {
         let entries = a.entries.borrow();
@@ -1866,8 +1904,11 @@ impl App {
                 ..Settings::default()
             }
         });
+        self.show_recent();
         let defaults = Settings::default();
         let ui = self.ui();
+        ui.global::<Theme>()
+            .set_user_reduce_motion(defaults.reduce_motion);
         ui.set_keep_free(gb_text(defaults.keep_free).into());
         ui.set_keep_free_valid(true);
         ui.set_verify_first(defaults.verify_first);
@@ -1894,7 +1935,7 @@ impl App {
             return;
         };
         std::thread::spawn(move || {
-            if std::fs::create_dir_all(&dir).is_ok() {
+            if platform::create_config_dir(&dir).is_ok() {
                 open_folder_or_parent(&dir);
             }
         });
@@ -1910,6 +1951,7 @@ impl App {
             Some(w) => w,
             None => {
                 let Ok(w) = SettingsWindow::new() else { return };
+                platform::init_motion(&w);
                 locale::style(w.global::<Theme>());
                 let settings = self.settings.borrow().clone();
                 if settings.appearance != Appearance::System {
@@ -1936,6 +1978,28 @@ impl App {
         let _ = w.show();
         // Opening it again brings the one already open to the front.
         w.window().with_winit_window(|w| w.focus_window());
+    }
+
+    fn show_recent(&self) {
+        let settings = self.settings.borrow();
+        let rows: Vec<_> = settings
+            .recent
+            .iter()
+            .take(if settings.remember_runs { 3 } else { 0 })
+            .map(|run| crate::RecentView {
+                name: run
+                    .archive
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref()
+                    .into(),
+                freed: human(run.freed).into(),
+                stopped: run.stopped,
+                can_continue: run.can_continue(),
+            })
+            .collect();
+        self.ui().set_recent(ModelRc::from(rows.as_slice()));
     }
 
     fn change_settings(&self, f: impl FnOnce(&mut Settings)) {
@@ -2533,6 +2597,7 @@ impl App {
         self.packing.skipped.borrow_mut().clear();
         let ui = self.ui();
         ui.set_pack(PackView::default());
+        self.show_recent();
         ui.set_screen(Screen::Empty);
     }
 
@@ -3775,6 +3840,29 @@ fn wire_settings(w: &SettingsWindow) {
         })
     });
     let weak = w.as_weak();
+    w.on_reduce_motion_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_reduce_motion());
+        with_app(|app| {
+            app.change_settings(|s| s.reduce_motion = on);
+            app.ui().global::<Theme>().set_user_reduce_motion(on);
+            app.show_choices();
+        });
+    });
+    let weak = w.as_weak();
+    w.on_remember_runs_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_remember_runs());
+        with_app(|app| {
+            app.change_settings(|s| {
+                s.remember_runs = on;
+                if !on {
+                    s.recent.clear();
+                }
+            });
+            app.show_recent();
+            app.show_choices();
+        });
+    });
+    let weak = w.as_weak();
     w.on_close_when_done_toggled(move || {
         let on = weak.upgrade().is_some_and(|w| w.get_close_when_done());
         with_app(|app| {
@@ -3887,9 +3975,8 @@ pub fn open_sponsor_page() {
     let _ = open::that_detached(page);
 }
 
-/// Opens `folder` in the file manager. Once the person has moved or deleted
-/// it, the nearest folder above it that still exists opens instead, so the
-/// click still lands somewhere. A failure is logged rather than dropped.
+/// Show the output or its closest surviving parent in the file manager.
+/// Opening a directory as a document can launch an extracted app bundle.
 pub(crate) fn open_folder_or_parent(folder: &Path) {
     let Some(target) = nearest_existing(folder) else {
         eprintln!(
@@ -3898,7 +3985,7 @@ pub(crate) fn open_folder_or_parent(folder: &Path) {
         );
         return;
     };
-    if let Err(e) = open::that_detached(target) {
+    if let Err(e) = std::path::absolute(target).and_then(|p| platform::open_folder(&p)) {
         eprintln!("hatchzip-gui: could not open {}: {e}", target.display());
     }
 }

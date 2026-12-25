@@ -98,9 +98,10 @@ pub fn run(mut args: TaskArgs, queue: Option<Owner>) -> Result<()> {
         };
         args.kind = TaskKind::ExtractFiles(Some(folder));
     }
-    let (ui, start) = build_in(ui, args, settings, queue)?;
+    let (ui, start) = build_in(ui, args, settings, queue, crate::settings::file())?;
     crate::backend::when_drawn(ui.window(), start);
     ui.run()?;
+    crate::settings::flush();
     Ok(())
 }
 
@@ -230,7 +231,7 @@ pub(crate) fn nested_job(
 pub fn build(args: TaskArgs, settings: Settings) -> Result<(TaskWindow, impl FnOnce() + 'static)> {
     let ui = TaskWindow::new()?;
     crate::locale::apply(settings.language.as_deref());
-    build_in(ui, args, settings, None)
+    build_in(ui, args, settings, None, None)
 }
 
 /// The first volume of a split set stands for all of it, so selecting every
@@ -259,11 +260,15 @@ fn build_in(
     args: TaskArgs,
     settings: Settings,
     queue: Option<Owner>,
+    history_file: Option<std::path::PathBuf>,
 ) -> Result<(TaskWindow, impl FnOnce() + 'static)> {
     if args.kind == TaskKind::ExtractFiles(None) {
         anyhow::bail!("no destination folder was chosen");
     }
     crate::locale::style(ui.global::<crate::Theme>());
+    crate::platform::init_motion(&ui);
+    ui.global::<crate::Theme>()
+        .set_user_reduce_motion(settings.reduce_motion);
     if settings.appearance != Appearance::System {
         ui.global::<Palette>()
             .set_color_scheme(crate::settings_window::color_scheme(settings.appearance));
@@ -294,6 +299,17 @@ fn build_in(
         }
     });
     runner.go_on_after_failure();
+    if let Some(file) = history_file.filter(|_| settings.remember_runs) {
+        let history = RefCell::new(settings.clone());
+        runner.on_result(move |task, archive| {
+            let mut state = history.borrow_mut();
+            let before = state.clone();
+            state.record_result(task, archive);
+            if state.recent != before.recent {
+                state.save(&before, &file);
+            }
+        });
+    }
     let queue = Rc::new(RefCell::new(queue));
     let taking = Rc::new(Timer::default());
     let weak = ui.as_weak();

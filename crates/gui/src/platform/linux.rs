@@ -4,6 +4,57 @@ use std::path::{Path, PathBuf};
 mod drag_wayland;
 mod drag_x11;
 
+fn folder_to_show(path: &Path) -> &Path {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    }
+}
+
+pub(crate) fn open_folder(path: &Path) -> std::io::Result<()> {
+    open::that_detached(folder_to_show(path))
+}
+
+pub(super) fn system_motion(apply: impl FnOnce(bool) + Send + 'static) {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&value) = REDUCED.get() {
+        apply(value);
+        return;
+    }
+    std::thread::spawn(move || {
+        // Never wait for another window's in-flight query on the UI thread.
+        let value = *REDUCED.get_or_init(|| {
+            async_io::block_on(futures_lite::future::or(portal_motion(), async {
+                // Bound connection setup as well as the method call.
+                async_io::Timer::after(std::time::Duration::from_millis(500)).await;
+                None
+            }))
+            .unwrap_or(false)
+        });
+        let _ = slint::invoke_from_event_loop(move || apply(value));
+    });
+}
+
+async fn portal_motion() -> Option<bool> {
+    let bus = zbus::Connection::session().await.ok()?;
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "ReadOne",
+            &("org.freedesktop.appearance", "reduced-motion"),
+        )
+        .await
+        .ok()?;
+    let value: zbus::zvariant::OwnedValue = reply.body().deserialize().ok()?;
+    Some(u32::try_from(value).ok()? == 1)
+}
+
 /// The preview directory belongs to this user and the file is read-only.
 pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
@@ -138,8 +189,15 @@ fn update_url_for(appimage: bool, x86_64: bool) -> String {
 }
 
 /// fontconfig already picks a face with the script's glyphs and weights.
-pub fn font_family(_language: &str) -> &'static str {
-    ""
+/// Devanagari is named anyway: as a fallback it shares a line with the
+/// default face, and parley 0.11 then measures its joined letters too narrow,
+/// which cut the end off button labels. Without Noto installed the name is
+/// skipped and fontconfig picks as before.
+pub fn font_family(language: &str) -> &'static str {
+    match language {
+        "hi" => "Noto Sans Devanagari",
+        _ => "",
+    }
 }
 
 /// A path as the file manager shows it, which here is the path itself.
@@ -339,6 +397,13 @@ pub fn hide_console(_command: &mut std::process::Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_bundle_shows_its_parent() {
+        let dir = Path::new("/tmp/out");
+        assert_eq!(folder_to_show(&dir.join("Tool.app")), dir);
+        assert_eq!(folder_to_show(dir), dir);
+    }
 
     #[test]
     fn only_an_executable_inside_the_appimage_counts() {
