@@ -1080,7 +1080,7 @@ impl Bridge {
                     0,
                     journal.keep,
                 ))?)?;
-                core(session::clear_uncommitted(&job, &journal.output))?;
+                core(session::clear_uncommitted(&job, &journal.output, None))?;
                 (job, journal)
             }
             // The run got past its last commit before it was stopped: only

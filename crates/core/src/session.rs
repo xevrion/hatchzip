@@ -2258,14 +2258,19 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
 /// there if it is still the file `compared` describes.
-fn removed_if_same(out: &Path, rel: &Path, compared: &crate::platform::Identity) -> bool {
+fn removed_if_same(
+    out: &Path,
+    rel: &Path,
+    compared: &crate::platform::Identity,
+) -> std::io::Result<bool> {
     let name: Vec<_> = rel
         .components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
     match crate::platform::remove_same(out, &name.join("/"), compared) {
-        Ok(removed) => removed,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(removed) => Ok(removed),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
     }
 }
 
@@ -2348,7 +2353,7 @@ pub(crate) fn reconcile(
             continue;
         }
         let single = crate::platform::names(&path, &meta).is_ok_and(|n| n <= 1);
-        if remove_same && single && removed_if_same(&out, &rel, id) {
+        if remove_same && single && removed_if_same(&out, &rel, id).unwrap_or(false) {
             crate::engine::crash_point("reconcile-removed");
             continue;
         }
@@ -2631,14 +2636,18 @@ pub fn find_checksum_file(storage: &Storage) -> Option<crate::sha256::ChecksumFi
 
 /// Before continuing a crashed run, deletes what it wrote for batches it
 /// never committed.
-pub fn clear_uncommitted(job: &Job, out: &Path) -> Result<()> {
-    clear_output(job, out, false, None).map(drop)
+pub fn clear_uncommitted(
+    job: &Job,
+    out: &Path,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<()> {
+    clear_output(job, out, false, None, stop).map(drop)
 }
 
 /// For a restore, what [`clear_uncommitted`] deletes, or for a kept run
 /// also its open file (`discard`), with one difference: a file at an
 /// entry's own path goes only while it holds the entry's bytes, or what a
-/// power cut leaves of them ([`Job::compare_written`]). The run stopped,
+/// power cut leaves of them ([`Job::compare_partial`]). The run stopped,
 /// so the person may have put a file of their own there since, and
 /// nothing but its bytes tells it from the run's. Restore puts
 /// the entry back into the archive either way, so a file left loses
@@ -2653,7 +2662,7 @@ pub(crate) fn clear_for_restore(
     out: &Path,
     discard: bool,
 ) -> Result<Left> {
-    clear_output(job, out, discard, Some(compare))
+    clear_output(job, out, discard, Some(compare), None)
 }
 
 /// The files at entries' own paths that [`clear_for_restore`] compares
@@ -2691,7 +2700,13 @@ pub(crate) struct Left {
     pub unchecked: Vec<PathBuf>,
 }
 
-fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> Result<Left> {
+fn clear_output(
+    job: &Job,
+    out: &Path,
+    discard: bool,
+    compare: Option<&Job>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Left> {
     check_no_links_on_the_way(job, out)?;
     let mut found = if discard {
         job.discarded_output(out)
@@ -2713,12 +2728,12 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
                 && crate::engine::empty_name_left(&path, &meta, item.size)
                 && let Ok(id) = crate::platform::meta_identity(&path, &meta)
             {
-                removed_if_same(out, &item.path, &id);
+                let _ = removed_if_same(out, &item.path, &id);
             }
         }
     }
     let mut named = Vec::new();
-    if compare.is_some() {
+    if compare.is_some() || !discard {
         let entries = file_entries(job);
         found.retain(|(p, _)| match p.strip_prefix(out) {
             Ok(rel) if entries.contains(rel) => {
@@ -2728,55 +2743,144 @@ fn clear_output(job: &Job, out: &Path, discard: bool, compare: Option<&Job>) -> 
             _ => true,
         });
     }
+    let checker = compare.unwrap_or(job);
+    let (same, unchecked) = if compare.is_some() || !discard {
+        same_as_entries_stopping(checker, out, &named, true, stop)?
+    } else {
+        (HashMap::new(), Vec::new())
+    };
+    if compare.is_none() && !discard {
+        let mut changed = Vec::new();
+        let mut not_checked = Vec::new();
+        for rel in &named {
+            if !same.contains_key(rel) {
+                let path = format!("'{}'", out.join(rel).display());
+                if unchecked.contains(rel) {
+                    not_checked.push(path);
+                } else {
+                    changed.push(path);
+                }
+            }
+        }
+        let restore_hint = if job.has_resume_point() {
+            ""
+        } else {
+            ", or use Restore to keep changed files"
+        };
+        let total = changed.len() + not_checked.len();
+        if total == 1 {
+            let (path, why) = if let Some(p) = changed.first() {
+                (
+                    p.as_str(),
+                    "does not match what this extraction wrote there",
+                )
+            } else {
+                (
+                    not_checked[0].as_str(),
+                    "could not be compared with the archive",
+                )
+            };
+            bail!(
+                "{path} {why}, so resuming would delete it. Move it out of the way (or delete it \
+                 if this extraction wrote it) and start the extraction again{restore_hint}. \
+                 Nothing was removed"
+            );
+        }
+        if total > 1 {
+            let summary = match (changed.is_empty(), not_checked.is_empty()) {
+                (false, true) => format!(
+                    "{} do not match what this extraction wrote there",
+                    format_named(&changed)
+                ),
+                (true, false) => format!(
+                    "{} could not be compared with the archive",
+                    format_named(&not_checked)
+                ),
+                (false, false) => {
+                    let verb = if changed.len() == 1 { "does" } else { "do" };
+                    format!(
+                        "{} {verb} not match what this extraction wrote there, and {} could not be \
+                         compared with the archive",
+                        format_named(&changed),
+                        format_named(&not_checked)
+                    )
+                }
+                (true, true) => unreachable!(),
+            };
+            bail!(
+                "{summary}, so resuming would delete them. Move them out of the way (or delete \
+                 them if this extraction wrote them) and start the extraction again{restore_hint}. \
+                 Nothing was removed"
+            );
+        }
+    }
     for (p, _) in found {
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
     let mut left = Left::default();
-    let Some(compare) = compare else {
+    if compare.is_some() {
+        for rel in named {
+            match same.get(&rel) {
+                Some(id) if removed_if_same(out, &rel, id).unwrap_or(false) => {}
+                _ if unchecked.contains(&rel) => left.unchecked.push(rel),
+                _ => left.changed.push(rel),
+            }
+        }
         return Ok(left);
-    };
-    let (same, unchecked) = same_as_entries(compare, out, &named, true);
+    }
     for rel in named {
-        match same.get(&rel) {
-            Some(id) if removed_if_same(out, &rel, id) => {}
-            _ if unchecked.contains(&rel) => left.unchecked.push(rel),
-            _ => left.changed.push(rel),
+        if let Some(id) = same.get(&rel) {
+            let p = out.join(&rel);
+            if !removed_if_same(out, &rel, id)
+                .with_context(|| format!("removing stale {}", p.display()))?
+            {
+                bail!(
+                    "'{}' changed before it could be removed. Move it out of the way (or \
+                     delete it if this extraction wrote it) and start the extraction again",
+                    p.display()
+                );
+            }
         }
     }
     Ok(left)
 }
 
-/// Compares the files at `rels` with their entries: [`Job::compare_written`]
-/// with `zeroed`, otherwise [`Job::compare_existing`]. A unit that can't be
-/// decoded, such as a damaged one or an encrypted one without its
-/// password, puts its files in the second list instead, as not checked.
-/// A file not found the same is never removed or written over, so an error
-/// here costs nothing but a file left where it is.
+const MAX_NAMED_FILES: usize = 10;
+
+fn format_named(paths: &[String]) -> String {
+    if paths.len() <= MAX_NAMED_FILES {
+        return paths.join(", ");
+    }
+    let more = paths.len() - MAX_NAMED_FILES;
+    format!("{}, and {more} more", paths[..MAX_NAMED_FILES].join(", "))
+}
+
+/// Compares the files at `rels` with their entries via [`Job::compare_partial`].
+/// A unit that can't be decoded, such as a damaged one or an encrypted one
+/// without its password, puts its unreached files in the second list instead,
+/// as not checked. A file not found the same is never removed or written over,
+/// so an error here costs nothing but a file left where it is.
 pub(crate) fn same_as_entries(
     job: &Job,
     out: &Path,
     rels: &[PathBuf],
     zeroed: bool,
 ) -> (HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>) {
-    let compare = |rels: &HashSet<PathBuf>| match zeroed {
-        true => job.compare_written(out, rels),
-        false => job.compare_existing(out, rels),
-    };
+    same_as_entries_stopping(job, out, rels, zeroed, None).unwrap_or_default()
+}
+
+fn same_as_entries_stopping(
+    job: &Job,
+    out: &Path,
+    rels: &[PathBuf],
+    zeroed: bool,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(HashMap<PathBuf, crate::platform::Identity>, Vec<PathBuf>)> {
     if rels.is_empty() {
-        return (HashMap::new(), Vec::new());
+        return Ok((HashMap::new(), Vec::new()));
     }
-    if let Ok(same) = compare(&rels.iter().cloned().collect()) {
-        return (same, Vec::new());
-    }
-    let mut same = HashMap::new();
-    let mut unchecked = Vec::new();
-    for rel in rels {
-        match compare(&HashSet::from([rel.clone()])) {
-            Ok(one) => same.extend(one),
-            Err(_) => unchecked.push(rel.clone()),
-        }
-    }
-    (same, unchecked)
+    let all: HashSet<PathBuf> = rels.iter().cloned().collect();
+    job.compare_partial(out, &all, zeroed, stop)
 }
 
 /// Refuses to delete `path` unless every name from `out` down to it is
@@ -3196,5 +3300,20 @@ mod tests {
         assert!(keeps_archive(&journal, false).unwrap());
         assert!(keeps_archive(&journal, true).unwrap());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn format_named_caps_long_lists() {
+        let short: Vec<String> = (1..=3).map(|i| format!("'{i}'")).collect();
+        assert_eq!(format_named(&short), "'1', '2', '3'");
+
+        let exact: Vec<String> = (1..=MAX_NAMED_FILES).map(|i| format!("'{i}'")).collect();
+        assert_eq!(format_named(&exact), exact.join(", "));
+
+        let long: Vec<String> = (1..=12).map(|i| format!("'{i}'")).collect();
+        assert_eq!(
+            format_named(&long),
+            "'1', '2', '3', '4', '5', '6', '7', '8', '9', '10', and 2 more"
+        );
     }
 }
