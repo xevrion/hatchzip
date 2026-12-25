@@ -234,7 +234,7 @@ The archive was not modified.</code></pre>
 <li>Nothing of <code>part09.txt</code> was written. <code>--salvage</code> writes a file only when its header, its name and all its data are in the archive and its CRC-32 checksum matches.</li>
 <li>Files stored after the cut, 10 to 12 here, are not in the download at all, and no tool can get them back. The message says so, since the missing index was the only list of their names.</li>
 </ul>
-<p><code>--salvage</code> works for ZIP files only, stored or deflated, and reads one file: the parts of a split set are not joined. It also helps when the index is there but damaged.</p>
+<p><code>--salvage</code> works only on ZIP files. It recovers stored and Deflate entries. From 0.2.1 it also recovers Bzip2 and Zstandard entries. For a split ZIP, give the first part (<code>.zip.001</code> or <code>.z01</code>) and HatchZip reads across the parts. It also helps when the index is there but damaged.</p>
 </section>
 
 <section aria-labelledby="before">
