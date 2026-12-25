@@ -646,11 +646,26 @@ fn a_7z_with_bytes_outside_its_blocks_is_not_vouched_for() {
 #[test]
 fn data_under_a_folder_or_a_link_is_not_vouched_for() {
     let lost = noise(700, 6);
-    for (kind, name, target) in [
-        (tar::EntryType::Directory, "folder/", None),
-        (tar::EntryType::Link, "again.txt", Some("game/readme.txt")),
+    let pax = tar_record(b'x', &pax_record("mtime", "1700000000"));
+    let (pax, none) = (&pax[..], &[][..]);
+    // The size counts for a V7 folder, which is a file whose name ends in
+    // `/`, and for a hard link with a pax record. Any other link or folder
+    // has no data, so what lies there is read as a header, which it is not.
+    let (counted, bad_header) = (&["unlisted"][..], &["damaged", "unreadable"][..]);
+    let readme = Some("game/readme.txt");
+    for (records, kind, name, target, reasons) in [
+        (none, tar::EntryType::Regular, "folder/", None, counted),
+        (pax, tar::EntryType::Link, "again.txt", readme, counted),
+        (none, tar::EntryType::Directory, "folder/", None, bad_header),
+        (none, tar::EntryType::Link, "again.txt", readme, bad_header),
         #[cfg(unix)]
-        (tar::EntryType::Symlink, "link.txt", Some("game/readme.txt")),
+        (
+            none,
+            tar::EntryType::Symlink,
+            "link.txt",
+            readme,
+            bad_header,
+        ),
     ] {
         let mut h = tar::Header::new_ustar();
         h.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
@@ -663,6 +678,7 @@ fn data_under_a_folder_or_a_link_is_not_vouched_for() {
         h.set_cksum();
         let mut bytes = tar_bytes_of(&small());
         bytes.truncate(bytes.len() - 1_024);
+        bytes.extend(records);
         bytes.extend(h.as_bytes());
         bytes.extend(&lost);
         bytes.resize(bytes.len().next_multiple_of(512) + 1_024, 0);
@@ -677,8 +693,9 @@ fn data_under_a_folder_or_a_link_is_not_vouched_for() {
             fs::write(tmp.path().join(archive), bytes).unwrap();
             age(tmp.path());
             let v = one(tmp.path(), &[], &[]);
-            assert_eq!(v["removable"], false, "{archive} {name}: {v}");
-            assert_eq!(v["reason"], "unlisted", "{archive} {name}: {v}");
+            assert_status(&v, "skipped");
+            let reason = v["reason"].as_str().unwrap();
+            assert!(reasons.contains(&reason), "{archive} {name} {kind:?}: {v}");
         }
     }
     let tmp = TempDir::new().unwrap();

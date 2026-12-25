@@ -37,7 +37,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use crate::archive::tar::{describe, settle_label};
+use crate::archive::tar::{data_size, describe, settle_label};
 use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
@@ -350,7 +350,7 @@ fn read_entries(
                 unnamed: unnamed.as_mut(),
             };
             entry(&mut e, &mut at)?;
-            e.size()
+            data_size(&mut e)?
         };
         let read = counted.read;
         skip_rest(input, size, read)?;
@@ -507,7 +507,8 @@ struct Run<'a> {
     unnamed: Option<&'a mut Unnamed>,
 }
 
-/// Writes one entry, or notes what is to be made of it at the end.
+/// Writes one entry, or notes what is to be made of it at the end. Data it
+/// leaves unread is skipped by the caller, which knows how much there is.
 fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> {
     let Some((item, target)) = describe(e)? else {
         return Ok(());
@@ -523,7 +524,7 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
             _ => None,
         };
         if working_name(path) || link_into.is_some_and(working_name) {
-            io::copy(e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
+            pass_over(e, &item)?;
             run.done.skipped.push(path.clone());
             return Ok(());
         }
@@ -564,7 +565,7 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
             }
         }
         _ if taken != platform::Lookup::Missing => {
-            io::copy(e, &mut io::sink()).map_err(|err| unreadable(err, path))?;
+            pass_over(e, &item)?;
             done.kept.push(path.clone());
         }
         Kind::Symlink => {
@@ -613,6 +614,15 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Reads past a file's data. The size of any other entry may be of data
+/// that is not there, so nothing is read for one.
+fn pass_over<R: Read>(e: &mut ::tar::Entry<'_, R>, item: &Item) -> Result<()> {
+    if item.kind == Kind::File {
+        io::copy(e, &mut io::sink()).map_err(|err| unreadable(err, &item.path))?;
     }
     Ok(())
 }

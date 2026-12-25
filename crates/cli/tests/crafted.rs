@@ -473,19 +473,31 @@ fn tar_cut_off(kind: tar::EntryType) -> Vec<u8> {
 }
 
 /// Its end lies past the end of the file, and nothing past the end can be
-/// truncated or saved; a folder there was dropped and never made.
+/// truncated or saved.
 #[test]
 fn a_tar_entry_past_the_end_of_the_file_is_refused() {
-    for kind in [tar::EntryType::Directory, tar::EntryType::Regular] {
-        let tmp = TempDir::new().unwrap();
-        let archive = tmp.path().join("cut.tar");
-        fs::write(&archive, tar_cut_off(kind)).unwrap();
-        refused(
-            &archive,
-            &tmp.path().join("out"),
-            "past the end of the file",
-        );
-    }
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("cut.tar");
+    fs::write(&archive, tar_cut_off(tar::EntryType::Regular)).unwrap();
+    refused(
+        &archive,
+        &tmp.path().join("out"),
+        "past the end of the file",
+    );
+}
+
+/// A folder has no data, whatever its size says, so nothing of it is past
+/// the end. It was dropped there once and never made.
+#[test]
+fn a_tar_folder_with_a_size_at_the_end_of_the_file_is_made() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("cut.tar");
+    fs::write(&archive, tar_cut_off(tar::EntryType::Directory)).unwrap();
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("first.txt")).unwrap(), b"data");
+    assert!(out.join("last").is_dir());
+    assert_consumed(&archive);
 }
 
 /// Everything after the last entry is read into memory and kept there for
