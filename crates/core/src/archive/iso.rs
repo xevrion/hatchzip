@@ -584,7 +584,9 @@ fn take_links_and_modes(found: &mut [Found], rock_ridge: &[Found]) -> bool {
     for r in rock_ridge {
         let same = at.get(&key(&r.path)).copied().flatten();
         let Some(f) = same.map(|i| &mut found[i]) else {
-            placed &= r.kind != Kind::Symlink;
+            // A link held as data is in the image's bytes, which the check
+            // for data no file lists covers.
+            placed &= r.kind != Kind::Symlink || !r.extents.is_empty();
             continue;
         };
         if r.kind == Kind::Symlink && f.kind == Kind::File {
@@ -779,10 +781,12 @@ fn walk(
             found.push(Found {
                 path: checked(&path)?,
                 kind,
-                extents: if target.is_some() {
-                    Vec::new()
-                } else {
+                // A target held as data goes with the unit it lies in, so a
+                // cut never takes it before the link is made.
+                extents: if target.is_none() || rr.link_in_data {
                     extents
+                } else {
+                    Vec::new()
                 },
                 size,
                 mode: rr.mode,
@@ -960,6 +964,8 @@ struct RockRidge {
     mode: Option<u32>,
     /// A link's target, empty when it can't be read.
     link: Option<Vec<u8>>,
+    /// The target is the record's data, which stays in the image.
+    link_in_data: bool,
     /// A folder moved elsewhere to keep the tree shallow (`CL`).
     child: Option<u64>,
     /// The moved folder itself, listed again where it was moved to (`RE`).
@@ -1073,15 +1079,38 @@ fn rock_ridge_fields(
         out.name = Some(String::from_utf8_lossy(&name).into_owned());
     }
     // `PX` says that a record is a link even where its target is lost.
-    if linked || super::is_symlink_mode(out.mode) {
+    if linked {
         let lost = more || broken;
         out.link = Some(if lost { Vec::new() } else { link });
+    } else if super::is_symlink_mode(out.mode) {
+        // hdiutil writes no `SL`: the target is the record's data.
+        out.link = Some(data_target(reader, r, len)?.unwrap_or_default());
+        out.link_in_data = true;
     } else if cut && out.mode.is_none() && r.size == 0 && r.flags & DIR == 0 {
         // Nothing left tells an empty file from a link.
         out.unread = Some(damaged("a Rock Ridge field is malformed"));
     }
     out.mode = out.mode.map(|m| m & 0o7777);
     Ok(out)
+}
+
+/// The most bytes of data taken as a link's target, as Linux's `PATH_MAX`.
+const MOST_LINK_BYTES: u64 = 4096;
+
+/// The target a link without `SL` holds as its data, as `hdiutil makehybrid`
+/// writes it; `None` when there is none that can be read.
+fn data_target(reader: &mut Reader, r: &Record, len: u64) -> Result<Option<Vec<u8>>> {
+    let whole = r.flags & (DIR | MULTI_EXTENT) == 0 && !r.interleaved;
+    if !whole || r.size == 0 || r.size > MOST_LINK_BYTES {
+        return Ok(None);
+    }
+    match read_at(reader, r.extent, r.size, len) {
+        // Zeros are what a cut leaves, never a path.
+        Ok(target) => Ok(Some(target).filter(|t| !t.contains(&0))),
+        // The drive failed, which says nothing about the image.
+        Err(e) if e.is::<std::io::Error>() => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 impl Format for Iso {
@@ -1509,6 +1538,27 @@ mod tests {
                 .find(|i| i.kind == Kind::Symlink);
             assert_eq!(link.expect(want).size, want.len() as u64, "{want}");
         }
+        Ok(())
+    }
+
+    /// `hdiutil makehybrid` writes a link's `PX` but no `SL`, and its target
+    /// as the record's data.
+    #[test]
+    fn a_rock_ridge_link_held_as_data_is_made() -> Result<()> {
+        let mut px = [&b"PX\x24\x01"[..], &[0; 32]].concat();
+        px[4..12].copy_from_slice(&both32(0o120777));
+        let image = |target: &[u8]| {
+            let su = [rr_nm("link"), px.clone()].concat();
+            let file = ("A.TXT;1", 23, &b"data"[..], rr_nm("a.txt"));
+            two_tree_iso(&[file, ("LINK.;1", 24, target, su)], &[], true)
+        };
+        let (opened, _path, _dir) = open_iso(&image(b"a.txt"))?;
+        let items = opened.units.iter().flat_map(|u| &u.items);
+        let link = items.clone().find(|i| i.kind == Kind::Symlink);
+        assert_eq!(link.expect("the link").size, 5);
+        // What a cut leaves is no target.
+        let e = open_iso(&image(b"a\0txt")).err().expect("zeros");
+        assert!(format!("{e:#}").contains("'link' is a link"), "{e:#}");
         Ok(())
     }
 

@@ -1424,6 +1424,58 @@ fn both_trees_of_a_bridge_image_are_restored() {
     }
 }
 
+/// `hdiutil makehybrid` writes a link's Rock Ridge `PX` but no `SL`, and
+/// its target as the file's data. Beside UDF it is made from the UDF tree,
+/// in place; in an image of ISO 9660 alone, from that data. Runs where
+/// hdiutil is.
+#[cfg(unix)]
+#[test]
+fn hdiutil_links_are_made() {
+    for (how, keep) in [(&["-iso", "-udf"][..], false), (&["-iso"][..], true)] {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("game")).unwrap();
+        fs::write(src.join("game/pak.bin"), b"pak").unwrap();
+        std::os::unix::fs::symlink("pak.bin", src.join("game/latest")).unwrap();
+        let archive = tmp.path().join("game.iso");
+        let made = Command::new("hdiutil")
+            .arg("makehybrid")
+            .args(how)
+            .args(["-quiet", "-o"])
+            .arg(&archive)
+            .arg(&src)
+            .status();
+        let Ok(made) = made else {
+            return;
+        };
+        assert!(made.success(), "hdiutil makehybrid failed");
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        assert_ok(&hatchzip(&args, &[]));
+        assert_eq!(archive.exists(), keep, "{how:?}");
+        let game = fs::read_dir(&out)
+            .unwrap()
+            .next()
+            .expect("a folder")
+            .unwrap()
+            .path();
+        let link = fs::read_dir(&game)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_symlink())
+            .unwrap_or_else(|| panic!("{how:?}: no link"));
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("pak.bin"),
+            "{how:?}"
+        );
+    }
+}
+
 #[test]
 fn rock_ridge_without_names_takes_the_joliet_names() {
     let tmp = TempDir::new().unwrap();
