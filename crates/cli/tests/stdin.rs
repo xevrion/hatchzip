@@ -438,6 +438,8 @@ fn options_that_need_a_file_are_refused() {
         &["--keep-archive"],
         &["--only", "x"],
         &["--password-stdin"],
+        &["--saved-passwords"],
+        &["--parts"],
     ] {
         let run = pipe(b"", &out, flag, &[]);
         assert_eq!(run.status.code(), Some(2), "{flag:?}: {}", stderr(&run));
