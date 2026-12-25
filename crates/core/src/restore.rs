@@ -754,14 +754,22 @@ fn left_in(job: &Job) -> HashSet<String> {
         .collect()
 }
 
-/// The password restore uses: only a RAR's. Restoring rewrites the index
-/// only and never decrypts file data, so it needs none, except where the
-/// file names are encrypted too. A RAR's new end header can be encrypted
-/// like the rest of its headers; a 7z with an encrypted header would get a
-/// new header that is not, so it is refused even with the password.
+/// Whether restore can use a password to read encrypted file names: always
+/// for RAR (whose new end header can be encrypted), and for any kept
+/// extraction (discarding progress never writes to the archive).
+fn can_decrypt_names(journal: &Journal) -> bool {
+    journal.format == archive::RAR || journal.keep
+}
+
+/// The password restore uses to open the archive. Restoring rewrites the
+/// index only and never decrypts file data, so it needs none, except where
+/// the file names are encrypted too. A RAR's new end header can be
+/// encrypted like the rest of its headers, and a kept extraction never
+/// writes to the archive; an in-place 7z with an encrypted header would
+/// get a new header that is not, so it is refused even with the password.
 fn password_for<'a>(journal: &Journal, password: Password<'a>) -> Option<&'a str> {
     match password {
-        Password::Given(p) if journal.format == archive::RAR => p,
+        Password::Given(p) if can_decrypt_names(journal) => p,
         _ => None,
     }
 }
@@ -778,13 +786,13 @@ fn open_left(
     Job::resume(journal, tail, true, given, Default::default()).map_err(|e| {
         if !e.is::<archive::PasswordNeeded>() {
             e
-        } else if matches!(password, Password::Given(_)) && journal.format == archive::RAR {
+        } else if matches!(password, Password::Given(_)) && can_decrypt_names(journal) {
             e.context(format!(
                 "{} has encrypted file names, so it can only be {what} with the password",
                 primary.display()
             ))
         } else {
-            names_encrypted(primary, what, journal.format == archive::RAR)
+            names_encrypted(primary, what, can_decrypt_names(journal))
         }
     })
 }
@@ -792,8 +800,8 @@ fn open_left(
 /// An archive that can't be read without a password the front end has no
 /// way to take, or a 7z whose new header restore could not encrypt, is
 /// refused with what to do instead.
-fn names_encrypted(primary: &Path, what: &str, rar: bool) -> anyhow::Error {
-    let why = if rar {
+fn names_encrypted(primary: &Path, what: &str, can_decrypt: bool) -> anyhow::Error {
+    let why = if can_decrypt {
         "that needs the password, which restore does not take here"
     } else {
         "restore cannot write an encrypted header for a 7z archive"
