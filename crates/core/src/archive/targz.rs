@@ -724,7 +724,7 @@ pub(super) fn begin_entry(
         .next()
         .ok_or_else(|| anyhow!("reading the tar headers: an entry is incomplete"))?
         .context("reading the tar headers")?;
-    let size = e.size();
+    let size = super::tar::data_size(&mut e)?;
     let described = super::tar::describe(&mut e)?;
     let data_start = *tar_pos;
     let span = size

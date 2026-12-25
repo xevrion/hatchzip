@@ -645,6 +645,33 @@ fn a_long_name_record_then_the_end_marker_at_the_start_is_damage() {
     assert!(stderr(&run).contains("not a tar"), "{}", stderr(&run));
 }
 
+/// The size some writers give a hard link is of data that is not there, also
+/// when the link is read past because something is at its path already.
+#[test]
+fn a_size_on_a_hard_link_hides_no_entry() {
+    for size in [8_000, 1_000_000] {
+        let (tar, files) = tar_with_sized(tar::EntryType::Link, size);
+        for env in [&[][..], &[("HATCHZIP_PIPE_UNSUPPORTED", "1")]] {
+            let tmp = TempDir::new().unwrap();
+            let out = tmp.path().join("out");
+            assert_ok(&pipe(&tar, &out, &[], env));
+            let mut all = files.clone();
+            all.insert("sized".into(), files["a.bin"].clone());
+            let check = || {
+                for (file, data) in &all {
+                    let there = fs::read(out.join(file)).ok();
+                    assert!(there.as_ref() == Some(data), "{env:?} {size}: {file}");
+                }
+            };
+            check();
+
+            fs::remove_file(out.join("after3.bin")).unwrap();
+            assert_ok(&pipe(&tar, &out, &[], env));
+            check();
+        }
+    }
+}
+
 #[test]
 fn hard_links_on_fallback_path_go_only_to_files_this_run_wrote() {
     let mut b = tar::Builder::new(Vec::new());
