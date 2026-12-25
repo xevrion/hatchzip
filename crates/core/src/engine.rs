@@ -2830,6 +2830,11 @@ impl Job {
         (zeros && reads.gaps.load(Ordering::Relaxed) == gaps).then_some(found)
     }
 
+    /// Whether a resume point is recorded for an entry or stream in this job.
+    pub(crate) fn has_resume_point(&self) -> bool {
+        self.resume.is_some()
+    }
+
     /// Output a crashed stream wrote past its last resume point. It is cut
     /// off before the stream continues, so it counts as free.
     pub fn past_resume_point(&self, out: &Path) -> u64 {
@@ -8250,6 +8255,18 @@ fn open_compared(path: &Path, partial: bool) -> (Option<File>, bool) {
     match platform::open_source(path) {
         Ok(file) => (Some(file), false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            if let Ok(Some(mode)) = platform::unlock_file_no_follow(path) {
+                let opened = platform::open_source(path);
+                let _ = platform::set_mode_no_follow(path, mode);
+                return match opened {
+                    Ok(file) => (Some(file), false),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
+                    Err(_) => (None, partial),
+                };
+            }
+            (None, partial)
+        }
         Err(_) => (None, partial),
     }
 }

@@ -1246,3 +1246,61 @@ fn resume_refuses_an_uncommitted_file_in_a_damaged_unit_and_keeps_it() {
     assert!(stderr.contains("could not be compared"), "{stderr}");
     assert_eq!(fs::read(out.join("first.txt")).unwrap(), b"keep-me");
 }
+
+#[cfg(unix)]
+#[test]
+fn resume_compares_owner_unreadable_uncommitted_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("modes.zip");
+    {
+        let mut w = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        w.start_file("d/a", stored).unwrap();
+        w.write_all(b"alpha").unwrap();
+        w.start_file("d/b", stored.unix_permissions(0o200)).unwrap();
+        w.write_all(b"write-only").unwrap();
+        w.start_file("d/c", stored).unwrap();
+        w.write_all(b"gamma").unwrap();
+        w.finish().unwrap();
+    }
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+
+    let locked = out.join("d/b");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&locked), 0o200);
+
+    // If the unreadable file was changed, resume refuses it and keeps its mode.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&locked, b"changed!!!").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o200)).unwrap();
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "must refuse changed 0200 file");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("d/b"), "{stderr}");
+    assert!(stderr.contains("does not match"), "{stderr}");
+    assert_eq!(mode(&locked), 0o200);
+
+    // Restoring the original bytes lets resume compare and finish cleanly.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&locked, b"write-only").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o200)).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(mode(&locked), 0o200);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(out.join("d/a")).unwrap(), b"alpha");
+    assert_eq!(fs::read(&locked).unwrap(), b"write-only");
+    assert_eq!(fs::read(out.join("d/c")).unwrap(), b"gamma");
+    assert_consumed(&archive);
+}

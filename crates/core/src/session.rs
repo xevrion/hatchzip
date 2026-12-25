@@ -2762,6 +2762,11 @@ fn clear_output(
                 }
             }
         }
+        let restore_hint = if job.has_resume_point() {
+            ""
+        } else {
+            ", or use Restore to keep changed files"
+        };
         let total = changed.len() + not_checked.len();
         if total == 1 {
             let (path, why) = if let Some(p) = changed.first() {
@@ -2777,35 +2782,35 @@ fn clear_output(
             };
             bail!(
                 "{path} {why}, so resuming would delete it. Move it out of the way (or delete it \
-                 if this extraction wrote it) and start the extraction again, or use Restore to \
-                 keep changed files. Nothing was removed"
+                 if this extraction wrote it) and start the extraction again{restore_hint}. \
+                 Nothing was removed"
             );
         }
         if total > 1 {
             let summary = match (changed.is_empty(), not_checked.is_empty()) {
                 (false, true) => format!(
                     "{} do not match what this extraction wrote there",
-                    changed.join(", ")
+                    format_named(&changed)
                 ),
                 (true, false) => format!(
                     "{} could not be compared with the archive",
-                    not_checked.join(", ")
+                    format_named(&not_checked)
                 ),
                 (false, false) => {
                     let verb = if changed.len() == 1 { "does" } else { "do" };
                     format!(
                         "{} {verb} not match what this extraction wrote there, and {} could not be \
                          compared with the archive",
-                        changed.join(", "),
-                        not_checked.join(", ")
+                        format_named(&changed),
+                        format_named(&not_checked)
                     )
                 }
                 (true, true) => unreachable!(),
             };
             bail!(
                 "{summary}, so resuming would delete them. Move them out of the way (or delete \
-                 them if this extraction wrote them) and start the extraction again, or use \
-                 Restore to keep changed files. Nothing was removed"
+                 them if this extraction wrote them) and start the extraction again{restore_hint}. \
+                 Nothing was removed"
             );
         }
     }
@@ -2838,6 +2843,16 @@ fn clear_output(
         }
     }
     Ok(left)
+}
+
+const MAX_NAMED_FILES: usize = 10;
+
+fn format_named(paths: &[String]) -> String {
+    if paths.len() <= MAX_NAMED_FILES {
+        return paths.join(", ");
+    }
+    let more = paths.len() - MAX_NAMED_FILES;
+    format!("{}, and {more} more", paths[..MAX_NAMED_FILES].join(", "))
 }
 
 /// Compares the files at `rels` with their entries via [`Job::compare_partial`].
@@ -3285,5 +3300,20 @@ mod tests {
         assert!(keeps_archive(&journal, false).unwrap());
         assert!(keeps_archive(&journal, true).unwrap());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn format_named_caps_long_lists() {
+        let short: Vec<String> = (1..=3).map(|i| format!("'{i}'")).collect();
+        assert_eq!(format_named(&short), "'1', '2', '3'");
+
+        let exact: Vec<String> = (1..=MAX_NAMED_FILES).map(|i| format!("'{i}'")).collect();
+        assert_eq!(format_named(&exact), exact.join(", "));
+
+        let long: Vec<String> = (1..=12).map(|i| format!("'{i}'")).collect();
+        assert_eq!(
+            format_named(&long),
+            "'1', '2', '3', '4', '5', '6', '7', '8', '9', '10', and 2 more"
+        );
     }
 }
