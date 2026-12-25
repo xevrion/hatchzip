@@ -70,9 +70,6 @@ msgstr "Suelta el archivo para abrirlo"
 msgid "Drop an archive here"
 msgstr "Suelta un archivo aquí"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip elimina el archivo a medida que lo extrae, así que solo se necesita espacio para los ficheros."
-
 msgid "Open archive…"
 msgstr "Abrir archivo…"
 

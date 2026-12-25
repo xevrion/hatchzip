@@ -70,9 +70,6 @@ msgstr "Lepaskan arsip untuk membukanya"
 msgid "Drop an archive here"
 msgstr "Lepaskan arsip di sini"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip menghapus arsip sambil mengekstraknya sehingga Anda hanya memerlukan ruang untuk berkas hasil ekstraksi."
-
 msgid "Open archive…"
 msgstr "Buka arsip…"
 

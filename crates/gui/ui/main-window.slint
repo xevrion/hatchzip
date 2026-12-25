@@ -129,8 +129,11 @@ component EntryList inherits VerticalLayout {
                 horizontal-alignment: Theme.text-trail;
                 width: root.size-width;
             }
-            if root.show-dates: Rectangle { width: 12px; }
+            // The hairline sits in the middle of the gap, so the header
+            // starts where the dates under it do and doesn't touch the line.
+            if root.show-dates: Rectangle { width: 6px; }
             if root.show-dates: VLine { height: 14px; }
+            if root.show-dates: Rectangle { width: 5px; }
             if root.show-dates: Text {
                 // The column of dates in the file list.
                 text: @tr("Modified");
@@ -410,6 +413,9 @@ export component MainWindow inherits Window {
     callback clear-recent();
     callback choose-recent(int);
     in property <TaskView> task;
+    // A finished run: the list stays, as a file manager's does after a
+    // copy, and a slim bar above it says what happened.
+    private property <bool> finished: root.task.completed-space != "" && root.task.phase != Phase.failed;
     private property <bool> show-transfer: root.task.completed-space != "" || root.task.phase == Phase.failed
         || (root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.paused || root.task.phase == Phase.pausing));
     // Set from Rust only when it changes: the menu bar is a native menu on
@@ -615,7 +621,10 @@ export component MainWindow inherits Window {
                 stack := VerticalLayout {
                     width: home.visible-width;
                     height: home.content-height;
-                    if root.recent.length > 0: RecentList {
+                    // The table's header shows even before the first run, so
+                    // the window reads as a list from the start.
+                    RecentList {
+                        vertical-stretch: 0;
                         runs: root.recent;
                         clear => { root.clear-recent(); }
                         choose(index) => { root.choose-recent(index); }
@@ -717,6 +726,21 @@ export component MainWindow inherits Window {
         alignment: center;
         spacing: 12px;
         padding: 40px;
+        // A status glyph over the headline, as a system alert leads.
+        HorizontalLayout {
+            alignment: center;
+            Path {
+                width: 32px;
+                height: 32px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.danger;
+                stroke-width: 2px;
+                fill: transparent;
+                commands: Glyphs.problem;
+                accessible-role: none;
+            }
+        }
         Text {
             text: @tr("Unable to open {}", root.archive-name);
             font-size: Theme.heading-size;
@@ -929,6 +953,40 @@ export component MainWindow inherits Window {
                 }
             }
             Line { }
+            if root.finished: FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                alignment: start;
+                cross-axis-alignment: center;
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                Path {
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke: Theme.success;
+                    stroke-width: 1.5px;
+                    fill: transparent;
+                    commands: Glyphs.done;
+                    accessible-role: none;
+                }
+                Text {
+                    text: root.task.heading;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                if root.task.original != "": Text {
+                    text: @tr("{} of archive space freed", root.task.completed-space);
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if root.finished: Line { }
 
             Rectangle {
                 vertical-stretch: 1;
@@ -941,7 +999,7 @@ export component MainWindow inherits Window {
                 changed height => {
                     root.footer-top = self.y + self.height;
                 }
-                if root.show-transfer: meter := ScrollView {
+                if root.show-transfer && !root.finished: meter := ScrollView {
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     content-height: max(self.visible-height, transfer.preferred-height);
@@ -954,7 +1012,7 @@ export component MainWindow inherits Window {
                 // The list fills the window edge to edge, as a file manager's
                 // does, with the disk space beside it as an inspector pane.
                 GridLayout {
-                    visible: !root.show-transfer;
+                    visible: !root.show-transfer || root.finished;
                     entry-list := EntryList {
                         row: 0;
                         col: Theme.rtl ? 2 : 0;
