@@ -1157,6 +1157,44 @@ fn check_maps_a_half_extracted_block_from_its_point() {
     assert_eq!(block["searched_uncompressed_size_bytes"], rest, "{report}");
 }
 
+#[test]
+fn check_maps_a_half_extracted_bcj2_block_from_its_point() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/archive/fixtures/7z/bcj2-stream.7z");
+    let mut output = 0u64;
+    sevenz_rust2::ArchiveReader::open(&fixture, sevenz_rust2::Password::empty())
+        .unwrap()
+        .for_each_entries(|entry, _| {
+            if !entry.is_directory() && entry.name().starts_with("game/") {
+                output += entry.size();
+            }
+            Ok(true)
+        })
+        .unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("bcj2.7z");
+    fs::copy(&fixture, &archive).unwrap();
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ]),
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    let j = journal(&archive);
+    let tar_pos = j["resume"]["stream"]["tar_pos"].as_u64().unwrap();
+    assert!(tar_pos > 0, "{j}");
+
+    let report = check_json(&archive, &stream_env(&[]));
+    let block = &report["solid_blocks"][0];
+    let rest = output - tar_pos;
+    assert_eq!(block["uncompressed_size_bytes"], rest, "{report}");
+}
+
 /// The bytes past a resumed file's point count as free only as far as the
 /// file occupies them: a tail with holes in it gives nothing back when it
 /// is cut, and counting its length could spend the reserve.

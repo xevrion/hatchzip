@@ -1383,9 +1383,9 @@ impl Format for SevenZ {
         // from where the point's output is.
         let (packed, unpacked) = match &mapped {
             Ok((s, Some(at), None)) => (s.len - at.packed, s.output - at.output),
-            Ok((_, Some(at), Some(_))) => (
+            Ok((_, Some(at), Some(l))) => (
                 packed.saturating_sub(at.packed),
-                unit.size().saturating_sub(
+                l.size.saturating_sub(
                     self.resume
                         .as_ref()
                         .and_then(|r| sevenz_walk::point_of(r).ok())
