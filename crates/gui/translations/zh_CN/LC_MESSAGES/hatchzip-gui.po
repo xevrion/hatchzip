@@ -70,9 +70,6 @@ msgstr "松开以打开压缩包"
 msgid "Drop an archive here"
 msgstr "将压缩包拖到这里"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip 边解压边删除压缩包，因此只需为解压出的文件预留空间。"
-
 msgid "Open archive…"
 msgstr "打开压缩包…"
 

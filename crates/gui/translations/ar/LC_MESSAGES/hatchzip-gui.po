@@ -70,9 +70,6 @@ msgstr "أفلت الأرشيف لفتحه"
 msgid "Drop an archive here"
 msgstr "أفلت أرشيفًا هنا"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "يحذف HatchZip الأرشيف أثناء الاستخراج، لذا لا تحتاج إلا إلى مساحة للملفات."
-
 msgid "Open archive…"
 msgstr "فتح أرشيف…"
 

@@ -338,33 +338,22 @@ export component SpacePanel inherits VerticalLayout {
             plan: root.plan;
             stale: root.stale;
         }
-        Meter {
-            value: root.plan.meter;
-            bad: !root.plan.fits;
-            opacity: root.stale ? 0.5 : 1;
-        }
+        // Three rows, as a file manager's info pane: what is free, what
+        // this run needs the way it is set up, and what is left. The other
+        // way's need and the reserve are in the notes and the footer.
         Row {
             label: @tr("Available");
             value: root.plan.free;
             stale: root.stale;
         }
-        // Both ways, the chosen one in bold, so the difference the archive
-        // makes is in plain view.
-        Row {
+        if !root.plan.keep-archive: Row {
             label: @tr("Required, archive removed");
             value: root.plan.in-place;
-            strong: !root.plan.keep-archive;
             stale: root.stale;
         }
-        Row {
+        if root.plan.keep-archive: Row {
             label: @tr("Required, archive kept");
             value: root.plan.normal;
-            strong: root.plan.keep-archive;
-            stale: root.stale;
-        }
-        Row {
-            label: @tr("Reserved");
-            value: root.plan.keep;
             stale: root.stale;
         }
         // A bare dash read as missing data; the row names the problem.

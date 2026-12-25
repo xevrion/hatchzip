@@ -70,9 +70,6 @@ msgstr "압축 파일을 놓으면 열립니다"
 msgid "Drop an archive here"
 msgstr "여기에 압축 파일을 끌어다 놓으세요"
 
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip은 압축을 풀면서 압축 파일을 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
-
 msgid "Open archive…"
 msgstr "압축 파일 열기…"
 
