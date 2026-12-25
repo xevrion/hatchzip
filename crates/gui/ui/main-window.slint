@@ -380,7 +380,7 @@ export component MainWindow inherits Window {
     in-out property <bool> remove-archive: true;
     // The formats line under the Open button; RAR only in builds with it.
     in property <bool> supports-rar;
-    in property <string> formats: root.supports-rar ? @tr("Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives.") : @tr("Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives.");
+    in property <string> formats: root.supports-rar ? @tr("Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives.") : @tr("Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives.");
     // The half-extracted run being resumed keeps its archive.
     in property <bool> kept-run;
     in property <bool> kept-only;
@@ -638,11 +638,10 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        // The status bar: the right-click menu switch, where a first-time
-        // user looks (most will use HatchZip from that menu), and the
-        // reminder that this version is old.
-        if root.shell-menu-available || root.old-version-text != "": Line { }
-        if root.shell-menu-available || root.old-version-text != "": FlexboxLayout {
+        // The status bar, only for the note that a newer version is out.
+        // The right-click menu switch is a setting, in Settings.
+        if root.old-version-text != "": Line { }
+        if root.old-version-text != "": FlexboxLayout {
             flex-direction: Theme.flow;
             flex-wrap: no-wrap;
             alignment: stretch;
@@ -652,13 +651,6 @@ export component MainWindow inherits Window {
             padding-top: 6px;
             padding-bottom: 6px;
             spacing: 8px;
-            if root.shell-menu-available: CheckBox {
-                text: root.shell-menu-label;
-                checked <=> root.shell-menu-on;
-                toggled => {
-                    root.shell-menu-toggled();
-                }
-            }
             Rectangle {
                 horizontal-stretch: 1;
             }

@@ -1,5 +1,5 @@
-import { Button, Palette } from "std-widgets.slint";
-import { Theme, Line } from "theme.slint";
+import { Palette } from "std-widgets.slint";
+import { Theme, Line, ToolButton } from "theme.slint";
 
 // What the empty window's list area shows under the recent runs: one line
 // on dropping an archive and the formats, as a file manager words an empty
@@ -89,7 +89,8 @@ export component RecentList inherits VerticalLayout {
             font-weight: 600;
             vertical-alignment: center;
         }
-        if root.runs.length > 0: Button {
+        // A borderless command in the header, as a list's own action.
+        if root.runs.length > 0: ToolButton {
             text: @tr("Clear history");
             clicked => { root.clear(); }
         }
@@ -98,35 +99,43 @@ export component RecentList inherits VerticalLayout {
     for run[i] in root.runs: VerticalLayout {
         Rectangle {
             background: Theme.macos && mod(i, 2) == 1 ? Theme.stripe : transparent;
-            FlexboxLayout {
-                min-height: Theme.macos ? 32px : 40px;
-                padding-left: 12px;
-                padding-right: 8px;
-                padding-top: 2px;
-                padding-bottom: 2px;
-                spacing: 10px;
-                flex-direction: Theme.flow;
-                flex-wrap: no-wrap;
-                cross-axis-alignment: center;
-                alignment: stretch;
-                RunGlyph {
-                    stopped: run.stopped;
-                }
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    horizontal-stretch: 1;
-                    overflow: elide;
-                    text: run.name;
-                    vertical-alignment: center;
-                }
-                Text {
-                    color: Theme.muted;
-                    text: @tr("{} freed", run.freed);
-                    vertical-alignment: center;
-                }
-                if !run.stopped || run.can-continue: Button {
-                    text: run.stopped ? @tr("Continue") : @tr("Open folder");
-                    clicked => { root.choose(i); }
+            // The row's pointer, so its quiet action can show under it.
+            row-hover := TouchArea {
+                FlexboxLayout {
+                    min-height: Theme.macos ? 32px : 40px;
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 10px;
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
+                    cross-axis-alignment: center;
+                    alignment: stretch;
+                    RunGlyph {
+                        stopped: run.stopped;
+                    }
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        text: run.name;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        color: Theme.muted;
+                        text: @tr("{} freed", run.freed);
+                        vertical-alignment: center;
+                    }
+                    // Continue is how a stopped run goes on, so it always
+                    // shows. Open folder is a convenience: it shows while the
+                    // row is pointed at or the button has the focus, and Tab
+                    // still reaches it.
+                    if !run.stopped || run.can-continue: action := ToolButton {
+                        text: run.stopped ? @tr("Continue") : @tr("Open folder");
+                        opacity: run.stopped || row-hover.has-hover || self.hovered || self.has-focus ? 1 : 0;
+                        clicked => { root.choose(i); }
+                    }
                 }
             }
         }

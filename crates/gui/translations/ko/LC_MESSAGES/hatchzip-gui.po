@@ -160,11 +160,11 @@ msgstr "압축 풀기 이어서 하기"
 msgid "Finish"
 msgstr "마무리"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
 
 msgid "Opening {}…"
 msgstr "{} 여는 중…"
