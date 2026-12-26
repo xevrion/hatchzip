@@ -356,17 +356,22 @@ fn after_lost(
         // The data matched its CRC-32, so its end is right.
         _ => return Ok(next),
     };
+    if let Next::At(n) = next {
+        let inside_record = index
+            .record_for(src, h)?
+            .is_some_and(|r| n < h.data_start.saturating_add(r.csize));
+        let mut sig = [0; 4];
+        if !inside_record
+            && (n == src.len || (src.read_at(n, &mut sig)? == 4 && is_next_signature(&sig)))
+        {
+            return Ok(next);
+        }
+    }
     if let Some(n) = index.next_after(src, h.at)? {
         if *why == Loss::Cut {
             *why = Loss::Decode;
         }
         return Ok(Next::At(n));
-    }
-    if let Next::At(n) = next {
-        let mut sig = [0; 4];
-        if n == src.len || (src.read_at(n, &mut sig)? == 4 && is_next_signature(&sig)) {
-            return Ok(next);
-        }
     }
     Ok(match next {
         // Most likely a file cut short, with nothing after this entry. A
@@ -441,16 +446,18 @@ fn salvage_one(
             let need = keep_free.saturating_add(if sized { h.usize } else { 0 });
             let free = fsutil::available_space(out)?;
             if free < need {
+                let past_eof = h.csize > src.len.saturating_sub(h.data_start);
                 let usize_damaged = sized
                     && ((h.csize == 0 && h.usize > 0)
-                        || (h.method == 0
-                            && (h.usize != h.csize
-                                || h.csize > src.len.saturating_sub(h.data_start)))
+                        || (h.method == 0 && (h.usize != h.csize || past_eof))
                         || index.record_for(src, h)?.is_some_and(|r| r.size != h.usize));
                 if usize_damaged {
-                    let mut why = Loss::Decode;
-                    let end = after(src, h.data_end())?;
-                    let next = after_lost(src, h, Next::At(end), &mut why, index)?;
+                    let (mut why, next) = if past_eof {
+                        (Loss::Cut, Next::Stop)
+                    } else {
+                        (Loss::Decode, Next::At(after(src, h.data_end())?))
+                    };
+                    let next = after_lost(src, h, next, &mut why, index)?;
                     lose(done, why);
                     return Ok(next);
                 }
@@ -2211,6 +2218,84 @@ mod tests {
         assert_eq!(done.lost.len(), 1);
         assert_eq!(done.lost[0].name, "x");
         assert_eq!(fs::read(out.join("after.txt")).unwrap(), b"ok");
+    }
+
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, body) in entries {
+            w.start_file(*name, opts).unwrap();
+            io::Write::write_all(&mut w, body).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_cut_stored_nested_zip_with_tight_keep_free_stops_instead_of_extracting_inner_files() {
+        let inner = stored_zip(&[("inner.txt", b"secret")]);
+        let mut outer = stored_zip(&[("nested.zip", &inner)]);
+        outer.truncate(30 + "nested.zip".len() + inner.len() - 10);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("cut.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &outer).unwrap();
+        let done = salvage_zip(&archive, Some(&out), u64::MAX - 1).unwrap();
+        assert_eq!(done.files, 0);
+        assert_eq!(done.lost.len(), 1);
+        assert_eq!(done.lost[0].name, "nested.zip");
+        assert!(matches!(done.lost[0].why, Loss::Cut));
+        assert!(!out.join("inner.txt").exists());
+    }
+
+    #[test]
+    fn an_intact_entry_missing_from_the_index_is_still_salvaged_after_a_damaged_one() {
+        let mut z = stored_zip(&[
+            ("a.txt", b"broken-payload"),
+            ("b.txt", b"from-b"),
+            ("c.txt", b"from-c"),
+        ]);
+        // Corrupt a.txt's body so it fails CRC-32.
+        let a_body = z
+            .windows(b"broken-payload".len())
+            .position(|w| w == b"broken-payload")
+            .unwrap();
+        z[a_body] ^= 0xff;
+        // Remove b.txt's central-directory record while keeping a.txt and c.txt indexed.
+        let cd_start = z.windows(4).position(|w| w == CENTRAL).unwrap();
+        let eocd = z.windows(4).rposition(|w| w == END).unwrap();
+        let mut recs = Vec::new();
+        let mut p = cd_start;
+        while p < eocd {
+            let nlen = u16::from_le_bytes([z[p + 28], z[p + 29]]) as usize;
+            let xlen = u16::from_le_bytes([z[p + 30], z[p + 31]]) as usize;
+            let clen = u16::from_le_bytes([z[p + 32], z[p + 33]]) as usize;
+            let end = p + 46 + nlen + xlen + clen;
+            let name = &z[p + 46..p + 46 + nlen];
+            if name != b"b.txt" {
+                recs.extend_from_slice(&z[p..end]);
+            }
+            p = end;
+        }
+        let mut rebuilt = z[..cd_start].to_vec();
+        rebuilt.extend_from_slice(&recs);
+        let mut tail = z[eocd..].to_vec();
+        tail[8..10].copy_from_slice(&2u16.to_le_bytes());
+        tail[10..12].copy_from_slice(&2u16.to_le_bytes());
+        tail[12..16].copy_from_slice(&(recs.len() as u32).to_le_bytes());
+        rebuilt.extend_from_slice(&tail);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("missing-b.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &rebuilt).unwrap();
+        let done = salvage_zip(&archive, Some(&out), 0).unwrap();
+        assert_eq!(done.files, 2);
+        assert_eq!(done.lost.len(), 1);
+        assert_eq!(done.lost[0].name, "a.txt");
+        assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"from-b");
+        assert_eq!(fs::read(out.join("c.txt")).unwrap(), b"from-c");
     }
 
     #[test]
