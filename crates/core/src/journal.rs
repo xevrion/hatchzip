@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::archive::bound_volume::VolumeBinding;
-use crate::archive::names::NameEncoding;
+use crate::archive::names::{NameEncoding, NameMode};
 use crate::archive::storage::{self, Storage, Tail};
 pub use crate::archive::targz::{StreamPoint, TarAt};
 use crate::fsutil;
@@ -1781,6 +1781,15 @@ impl Journal {
 
     /// The version a journal with these fields is written as, for any but
     /// selected volumes.
+    pub(crate) fn name_mode(&self) -> NameMode {
+        let recorded = self.names.unwrap_or(NameEncoding::Cp437);
+        if self.names_explicit {
+            NameMode::Explicit(recorded)
+        } else {
+            NameMode::Detected(recorded)
+        }
+    }
+
     fn version_now(&self) -> u32 {
         if self.names_explicit {
             return EXPLICIT_NAMES_VERSION;

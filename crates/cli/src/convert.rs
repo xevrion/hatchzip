@@ -59,7 +59,9 @@ pub(crate) fn convert(mut args: Args) -> Result<u8> {
         Some(journal) => {
             same_choices(&journal, &args)?;
             // Read as they were at first, given again or not.
-            args.secret.name_encoding = journal.planned.names.or(args.secret.name_encoding);
+            if journal.planned.names_explicit {
+                args.secret.name_encoding = journal.planned.names.or(args.secret.name_encoding);
+            }
             if args.check {
                 say!(
                     "{} is being converted into {}. Run the command without --check to go on. \
