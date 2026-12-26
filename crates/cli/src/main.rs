@@ -619,6 +619,8 @@ fn run(mut command: Command) -> Result<u8> {
             check,
             keep_source,
             remove_sources,
+            #[cfg(debug_assertions)]
+            resume,
             yes,
             keep_free,
             keep_hard_links,
@@ -648,6 +650,48 @@ fn run(mut command: Command) -> Result<u8> {
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
             // for extraction.
             let encrypt = encrypt || given(&secret);
+            #[cfg(debug_assertions)]
+            if format == "zst" && remove_sources {
+                if !yes
+                    || !more.is_empty()
+                    || output.is_some()
+                    || store
+                    || level.is_some()
+                    || encrypt
+                    || check
+                    || keep_hard_links
+                    || drop_metadata
+                    || allow_sparse
+                    || restore
+                    || finish
+                    || into.is_some()
+                {
+                    bail!(
+                        "the in-place zst lab takes one file with --format zst --remove-sources \
+                         --yes, and only --keep-free and --resume besides. Nothing was modified"
+                    );
+                }
+                let done = pack::inplace::run(
+                    &folder,
+                    keep_free.unwrap_or(2_000_000_000),
+                    resume,
+                    &mut |names| {
+                        println!("Working source:  {}", names.work.display());
+                        println!("Partial archive: {}", names.part.display());
+                        println!("Final archive:   {}", names.output.display());
+                        println!(
+                            "The source is released as it is packed. If the run stops, run the \
+                             same command with --resume to continue; keep the working files."
+                        );
+                    },
+                )?;
+                println!("Packed {} bytes into {} bytes.", done.input, done.archive);
+                return Ok(0);
+            }
+            #[cfg(debug_assertions)]
+            if resume {
+                bail!("--resume is only available for the in-place zst lab");
+            }
             if format == "zst" {
                 if !keep_source
                     || yes

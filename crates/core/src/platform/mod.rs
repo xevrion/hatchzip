@@ -42,6 +42,11 @@ pub(crate) fn punch_unit(file: &fs::File, offset: u64, len: u64) -> std::io::Res
     punch_hole(file, offset, len)
 }
 
+/// Whether [`open_exclusive`] keeps every other program from writing to the
+/// file. Elsewhere its lock is advisory, and only the file's times tell.
+#[cfg(debug_assertions)]
+pub(crate) const EXCLUDES_WRITERS: bool = cfg!(windows);
+
 /// Where the hole `file` ends in at `end` begins, on the systems where
 /// [`REPUNCH_AFTER_APPEND`] holds. Only a range the filesystem itself
 /// reports as unallocated, so it reads as zeros. An error means the file's
@@ -519,6 +524,43 @@ fn path_key_with(path: &Path, fold: bool) -> Vec<u8> {
         path.to_string_lossy().to_lowercase().into_bytes()
     } else {
         path.as_os_str().as_encoded_bytes().to_vec()
+    }
+}
+
+/// Only Linux and Windows can tell a file's holes; the lab refuses the rest.
+#[cfg(all(debug_assertions, not(any(target_os = "linux", windows))))]
+pub(crate) fn data_ranges(
+    _file: &std::fs::File,
+    _start: u64,
+    _end: u64,
+) -> std::io::Result<Vec<(u64, u64)>> {
+    Err(std::io::Error::other(
+        "in-place lab is unsupported on this platform",
+    ))
+}
+
+#[cfg(all(test, debug_assertions, any(target_os = "linux", windows)))]
+mod range_tests {
+    #[test]
+    fn data_ranges_leave_out_a_punched_hole() {
+        const MIB: u64 = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.path().join("file"))
+            .unwrap();
+        super::write_all_at(&file, &vec![1; 4 * MIB as usize], 0).unwrap();
+        file.sync_all().unwrap();
+        let covered = |ranges: &[(u64, u64)]| ranges.iter().map(|(lo, hi)| hi - lo).sum::<u64>();
+        let all = super::data_ranges(&file, 0, 4 * MIB).unwrap();
+        assert_eq!(covered(&all), 4 * MIB, "{all:?}");
+        assert!(super::punch_hole(&file, MIB, 2 * MIB).unwrap());
+        file.sync_all().unwrap();
+        let left = super::data_ranges(&file, 0, 4 * MIB).unwrap();
+        assert_eq!(left, [(0, MIB), (3 * MIB, 4 * MIB)]);
+        assert_eq!(super::data_ranges(&file, MIB, 3 * MIB).unwrap(), []);
     }
 }
 
