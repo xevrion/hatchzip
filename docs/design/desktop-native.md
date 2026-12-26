@@ -2,7 +2,7 @@
 
 The desktop app (`crates/gui`) should look like an archive app made for the system it runs on: Archive Utility, Keka and The Unarchiver on a Mac, 7-Zip, NanaZip and WinRAR on Windows. Those apps are studied here for conventions only: sizes, spacing, where things go. Their names, icons and artwork are not used.
 
-The style is picked at build time (`crates/gui/build.rs`): Cupertino on macOS, Fluent on Windows and Linux. `Theme.macos` (`ui/theme.slint`, set from `platform::MAC_LOOK`) switches the few values the two styles don't already give.
+The style is picked at build time (`crates/gui/build.rs`): Cupertino on macOS, Fluent on Windows and Linux. `Theme.macos` and `Theme.linux` in `ui/theme.slint` select platform colors and sizes within those styles.
 
 ## Principles
 
@@ -16,9 +16,9 @@ The style is picked at build time (`crates/gui/build.rs`): Cupertino on macOS, F
 
 macOS values were read from AppKit on macOS 27 (`NSColor` in the Aqua and Dark Aqua appearances, `NSFont.systemFontSize`, `NSButton` and `NSTableView` default sizes). Windows values are WinUI 3's published defaults.
 
-| | macOS | Windows (Fluent), Linux |
+| | macOS | Windows (Fluent) |
 |---|---|---|
-| Body text | 13 pt system font | 14 px Segoe UI |
+| Body text | 13 pt system font | 14 px Segoe UI Variable, falling back to Segoe UI |
 | Caption | 11 pt | 12 px |
 | Heading in a window | 13 pt bold (alert title) | 16 px semibold |
 | Page title (Settings section) | 17 pt semibold | 20 px semibold (Subtitle) |
@@ -38,6 +38,12 @@ macOS values were read from AppKit on macOS 27 (`NSColor` in the Aqua and Dark A
 Secondary text is a little stronger than AppKit's 50% on the Mac so 11 pt captions keep 4.5:1 on the window color (about 5.5:1 light, 6.4:1 dark).
 
 The space bar keeps three colors: the accent for extracted files, the icon's gold `#F2B705` for the archive that is left, and the empty track for free space.
+
+### Linux
+
+The window uses Adwaita's light and dark backgrounds (`#FAFAFA` and `#242424`) around a white or `#1E1E1E` file list. The toolbar has 34 px controls with 6 px corners. Rows are 32 px high and selection uses a tint of the accent. Dialogs inside the window have 12 px corners. The compositor controls the outer frame so tiling, maximizing and resizing keep their usual behavior.
+
+GNOME prefers Adwaita Sans, then Cantarell, then the system default. Other desktops use the fontconfig default. The body and caption sizes match the Windows column.
 
 ## References
 
@@ -84,5 +90,5 @@ Settings on the Mac uses toolbar tabs at the top (a glyph over a label, the chos
 ## Not done
 
 - Merging the title bar with the toolbar on macOS (transparent title bar, full-size content view) is possible through winit's window attributes, but the result can't be checked without a real window on screen, and a mistake leaves content under the window buttons or a window that can't be dragged. Left for a change that can be checked on a Mac by hand.
-- Mica on Windows needs a transparent window background, which the software renderer used there doesn't draw. The window uses Mica's base color instead.
+- Windows requests [Mica](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwm_systembackdrop_type) for the frame through winit. The software renderer draws opaque content, so the toolbar and footer use Mica's solid base colors. Windows versions without the backdrop attribute keep the standard frame.
 - Button order on Windows: WinUI and NanaZip dialogs put the default button first (OK, then Cancel). Rows here keep one order on both systems, with the default last, except the start screen.
