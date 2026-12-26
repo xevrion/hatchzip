@@ -1615,35 +1615,42 @@ fn give_back_on_screen_flow(scheme: ColorScheme, tag: &str) {
 
 /// Only where the menu entries are plain files under `$XDG_DATA_HOME`, which
 /// the test points at a temporary folder; elsewhere it would touch the real
-/// registry.
+/// registry. The switch lives in Settings, and the main window keeps its
+/// state for the next time Settings opens.
 fn shell_switch_flow(scheme: ColorScheme, tag: &str, data: &Path) {
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     assert!(ui.get_shell_menu_available());
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    assert!(settings.get_shell_menu_available());
+    settings.set_section(2);
 
-    ui.set_shell_menu_on(true);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(true);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be added", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() != ""
     });
-    assert_eq!(ui.get_notice(), "Context menu entries added.");
-    assert!(!ui.get_notice_bad());
+    assert_eq!(settings.get_shell_notice(), "Context menu entries added.");
+    assert!(!settings.get_shell_notice_bad());
     // The startup check, answering late, didn't flip the switch back.
+    assert!(settings.get_shell_menu_on());
     assert!(ui.get_shell_menu_on());
     assert!(data.join("kio/servicemenus/hatchzip.desktop").exists());
-    shot(ui.window(), &format!("{tag}-13-right-click-menu"));
+    shot(settings.window(), &format!("{tag}-13-right-click-menu"));
 
-    ui.set_notice("".into());
-    ui.set_shell_menu_on(false);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(false);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be removed", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() == "Context menu entries removed."
     });
+    assert!(!ui.get_shell_menu_on());
     assert!(!data.join("kio/servicemenus/hatchzip.desktop").exists());
+    settings.hide().unwrap();
     ui.hide().unwrap();
 }
 
