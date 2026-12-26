@@ -32,6 +32,7 @@ def full_filesystem(cli, parent):
             os.chown(lab, 65534, 65534)
             state = lab / "state"
             state.mkdir()
+            (lab / "hatchzip-inplace-lab").touch()
             os.chown(state, 65534, 65534)
             source = lab / "input.bin"
             expected = random.Random(19).randbytes(3 * 1024 * 1024 + 7)
@@ -82,6 +83,7 @@ def main():
         lab = Path(tmp).resolve()
         state = lab / "state"
         state.mkdir()
+        (lab / "hatchzip-inplace-lab").touch()
         source = lab / "input.bin"
         expected = random.Random(18).randbytes(3 * 1024 * 1024 + 7)
         source.write_bytes(expected)

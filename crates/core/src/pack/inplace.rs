@@ -439,8 +439,17 @@ struct Paths {
     record: PathBuf,
 }
 
-/// Holds the run to a disposable lab folder.
+/// The file that marks a folder as a lab. Without it any folder holding a
+/// `state` folder would do.
+const MARKER: &str = "hatchzip-inplace-lab";
+
+/// Holds the run to a disposable lab folder. A resume comes through here too,
+/// so what must never run has to be refused here and not in [`preflight`].
 fn gate(path: &Path) -> Result<(Paths, File)> {
+    ensure!(
+        platform::INPLACE_LAB,
+        "the in-place lab is not supported on this system"
+    );
     let env = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -453,6 +462,11 @@ fn gate(path: &Path) -> Result<(Paths, File)> {
         "lab, state and source paths must be absolute"
     );
     let lab = fs::canonicalize(&lab_arg).context("opening the lab folder")?;
+    ensure!(
+        fs::symlink_metadata(lab.join(MARKER)).is_ok_and(|m| m.is_file()),
+        "this folder is not marked as a lab; create an empty file named {MARKER} in it, only if \
+         everything there can be lost"
+    );
     let state_dir = fs::canonicalize(&state_arg).context("opening the lab state folder")?;
     ensure!(
         state_dir == lab.join("state")
@@ -476,6 +490,7 @@ fn gate(path: &Path) -> Result<(Paths, File)> {
         .context("the source name is not UTF-8")?;
     ensure!(
         !name.contains(':')
+            && !name.eq_ignore_ascii_case(MARKER)
             && platform::name_problem(name).is_none()
             && super::reserved(&name.to_lowercase()).is_none(),
         "this source name is not allowed"
@@ -1143,6 +1158,22 @@ mod tests {
             );
             assert!((len + pad).is_multiple_of(ALIGN), "{len} {pad}");
             assert_eq!(pad == 0, len.is_multiple_of(ALIGN));
+        }
+    }
+
+    /// Runs on every system, unlike the end to end tests: where the lab is
+    /// unsupported, a resume must stop at that and look at nothing else.
+    #[test]
+    fn inplace_unsupported_systems_are_refused_before_anything_else() {
+        for resume in [false, true] {
+            let e = run(Path::new("missing"), 0, resume, &mut |_| {})
+                .err()
+                .unwrap();
+            assert_eq!(
+                e.to_string().contains("not supported on this system"),
+                !platform::INPLACE_LAB,
+                "{e:#}"
+            );
         }
     }
 

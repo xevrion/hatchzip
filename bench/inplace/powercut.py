@@ -66,6 +66,7 @@ def main():
                 os.chown(lab, 65534, 65534)
                 state = lab / "state"
                 state.mkdir()
+                (lab / "hatchzip-inplace-lab").touch()
                 os.chown(state, 65534, 65534)
                 source = lab / "input.bin"
                 source.write_bytes(original)

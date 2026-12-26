@@ -1,16 +1,17 @@
 # In-place Zstandard packing: the debug lab
 
-This describes the experiment in [`pack/inplace.rs`](../../crates/core/src/pack/inplace.rs), which implements the [design](single-file-zstd.md) for one file. It is compiled only into debug builds and runs only in a folder named by an environment variable. It is not ready for users: see [What blocks release](#what-blocks-release).
+This describes the experiment in [`pack/inplace.rs`](../../crates/core/src/pack/inplace.rs), which implements the [design](single-file-zstd.md) for one file. It is compiled only into debug builds and runs only on Linux and Windows, in a folder that is named by an environment variable and holds a marker file. It is not ready for users: see [What blocks release](#what-blocks-release).
 
 ## Running it
 
 ```sh
 mkdir -p /scratch/lab/state   # put a file you can recreate in /scratch/lab
+touch /scratch/lab/hatchzip-inplace-lab   # says that everything here can be lost
 HATCHZIP_INPLACE_LAB=/scratch/lab HATCHZIP_STATE_DIR=/scratch/lab/state \
   target/debug/hatchzip pack /scratch/lab/disk.img --format zst --remove-sources --yes
 ```
 
-The source is destroyed as it is packed. After a stop, the same command with `--resume` continues. A run without `--resume` never touches an interrupted one. The names, for a source `disk.img`:
+The source is destroyed as it is packed. After a stop, the same command with `--resume` continues. A run without `--resume` never touches an interrupted one. Both are refused without the marker file, and on other systems. The names, for a source `disk.img`:
 
 | Name | What it is |
 |---|---|

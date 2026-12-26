@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const FRAME: usize = 1_048_576;
+const MARKER: &str = "hatchzip-inplace-lab";
 const FRAME_POINTS: &[&str] = &[
     "before-frame",
     "mid-frame",
@@ -65,6 +66,7 @@ impl Lab {
         let tmp = TempDir::new().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         fs::create_dir(dir.join("state")).unwrap();
+        fs::write(dir.join(MARKER), "").unwrap();
         let source = dir.join("input.bin");
         fs::write(&source, &original).unwrap();
         Self {
@@ -490,6 +492,41 @@ fn hard_link_and_held_lock_are_refused() {
     fs::remove_file(twin).unwrap();
     let lock = fs::File::create(lab.dir.join("state/inplace.lock")).unwrap();
     lock.try_lock().unwrap();
+    refused_unchanged(&lab, false, "0");
+}
+
+#[test]
+fn a_folder_without_the_marker_file_is_refused() {
+    let lab = Lab::new(noise(FRAME * 2 + 1, 21));
+    let marker = lab.dir.join(MARKER);
+    let lock = lab.dir.join("state/inplace.lock");
+    let refused = |resume: bool| {
+        let before = snapshot(&lab.dir);
+        let result = lab.run(resume, None, "0");
+        assert!(!result.status.success() && !aborted(&result), "{result:?}");
+        let said = String::from_utf8_lossy(&result.stderr);
+        assert!(said.contains("not marked as a lab"), "{said}");
+        assert_eq!(snapshot(&lab.dir), before);
+    };
+    fs::remove_file(&marker).unwrap();
+    refused(false);
+    assert!(!lock.exists(), "refused before the lock was made");
+    fs::create_dir(&marker).unwrap();
+    refused(false);
+    fs::remove_dir(&marker).unwrap();
+
+    // A resume is held to it as well, and goes on once it is back.
+    fs::write(&marker, "").unwrap();
+    crash(&lab, false, "HATCHZIP_INPLACE_CRASH", "after-punch:1");
+    fs::remove_file(&marker).unwrap();
+    refused(true);
+    fs::write(&marker, "").unwrap();
+    lab.finish();
+
+    // The marker is not something to pack.
+    let mut lab = Lab::new(noise(FRAME + 1, 22));
+    lab.source = lab.dir.join(MARKER);
+    fs::write(&lab.source, &lab.original).unwrap();
     refused_unchanged(&lab, false, "0");
 }
 

@@ -49,6 +49,7 @@ def trial(a, zstd, original, root, wanted, delay):
         lab = mount / "lab"
         state = lab / "state"
         state.mkdir(parents=True)
+        (lab / "hatchzip-inplace-lab").touch()
         source, final = lab / "input.bin", lab / "input.bin.zst"
         work = lab / "input.bin.hatchzip-inplace-source"
         part = lab / "input.bin.zst.hatchzip-inplace-part"
