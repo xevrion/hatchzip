@@ -418,6 +418,8 @@ export component MainWindow inherits Window {
     private property <bool> finished: root.task.completed-space != "" && root.task.phase != Phase.failed;
     private property <bool> show-transfer: root.task.completed-space != "" || root.task.phase == Phase.failed
         || (root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.paused || root.task.phase == Phase.pausing));
+    // The file list is on screen, so the filter box and Ctrl+F work.
+    private property <bool> list-shown: !root.show-transfer || root.finished;
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
     // is replaced on every progress tick.
@@ -433,9 +435,9 @@ export component MainWindow inherits Window {
     // Before the first extraction that removes the archive.
     in property <bool> safety-shown;
     // The right-click menu setting exists where hatchzip-shell supports it.
+    // The switch is in Settings; the app keeps its state here so the window
+    // shows it as it is each time it opens.
     in property <bool> shell-menu-available;
-    // Names the file manager where the platform has one name for it.
-    in property <string> shell-menu-label;
     in-out property <bool> shell-menu-on;
     // A short message at the bottom of the window, such as the outcome of
     // changing the right-click menu.
@@ -476,7 +478,6 @@ export component MainWindow inherits Window {
     callback password-cancel();
     callback replace-answer(int, bool);
     callback replace-cancel();
-    callback shell-menu-toggled();
     callback give-back();
     callback skip-damaged();
     callback verify-first-toggled();
@@ -805,7 +806,7 @@ export component MainWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            if !root.show-transfer && event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F") {
+            if root.list-shown && event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F") {
                 filter-box.focus();
                 filter-box.select-all();
                 return accept;
@@ -871,7 +872,7 @@ export component MainWindow inherits Window {
                     // Named for a screen reader and Tab, as the other fields are.
                     accessible-label: @tr("Filter by name");
                     horizontal-alignment: Theme.text-lead;
-                    enabled: !root.show-transfer;
+                    enabled: root.list-shown;
                     width: clamp(root.width * 0.25, 140px, 240px);
                     edited => {
                         entry-list.filtered();
@@ -966,16 +967,32 @@ export component MainWindow inherits Window {
                     commands: Glyphs.done;
                     accessible-role: none;
                 }
-                Text {
-                    text: root.task.heading;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                if root.task.original != "": Text {
-                    text: @tr("{} of archive space freed", root.task.completed-space);
-                    color: Theme.muted;
-                    vertical-alignment: center;
-                    overflow: elide;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    FlexboxLayout {
+                        flex-direction: Theme.flow;
+                        flex-wrap: no-wrap;
+                        alignment: start;
+                        spacing: 8px;
+                        Text {
+                            text: root.task.heading;
+                            font-weight: 600;
+                        }
+                        if root.task.original != "": Text {
+                            text: @tr("{} of archive space freed", root.task.completed-space);
+                            color: Theme.muted;
+                            overflow: elide;
+                        }
+                    }
+                    // Where the files went: the list shows what, this says where.
+                    if root.task.detail != "": Text {
+                        text: root.task.detail;
+                        color: Theme.muted;
+                        font-size: Theme.small-size;
+                        horizontal-alignment: Theme.text-lead;
+                        overflow: elide;
+                    }
                 }
             }
             if root.finished: Line { }
@@ -1004,7 +1021,7 @@ export component MainWindow inherits Window {
                 // The list fills the window edge to edge, as a file manager's
                 // does, with the disk space beside it as an inspector pane.
                 GridLayout {
-                    visible: !root.show-transfer || root.finished;
+                    visible: root.list-shown;
                     entry-list := EntryList {
                         row: 0;
                         col: Theme.rtl ? 2 : 0;

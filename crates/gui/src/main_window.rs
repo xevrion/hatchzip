@@ -575,7 +575,6 @@ pub fn build(
     ui.set_supports_rar(hatchzip_core::archive::RAR_SUPPORTED);
     ui.set_shell_menu_available(platform::shell_menu());
     ui.set_drag_out_available(platform::DRAG_OUT);
-    show_shell_menu_label(&ui);
     // Left alone when it follows the system, so the style's own binding to
     // the system's setting stays in place.
     if settings.appearance != Appearance::System {
@@ -1054,11 +1053,6 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_remove_archive_toggled(move || {
         let keep = !a.ui().get_remove_archive();
         a.set_keep_archive(keep);
-    });
-    let a = app.clone();
-    ui.on_shell_menu_toggled(move || {
-        let on = a.ui().get_shell_menu_on();
-        a.shell_menu_toggled(on, false);
     });
     let a = app.clone();
     ui.on_open_settings(move || a.show_settings());
@@ -1633,7 +1627,6 @@ impl App {
         self.show_old_version(self.old_version_months.get());
         // Text bound to @tr in the .slint files follows by itself; these were
         // worded once from Rust and would stay in the old language.
-        show_shell_menu_label(&ui);
         if let Some(w) = self.settings_window.borrow().as_ref() {
             sw::show_languages(w, choice.as_deref());
         }
@@ -2061,9 +2054,9 @@ impl App {
         });
     }
 
-    /// The right-click switch, flipped in the main window or, with
-    /// `in_settings`, in the Settings window, which then says how it went.
-    fn shell_menu_toggled(&self, on: bool, in_settings: bool) {
+    /// The right-click switch, flipped in the Settings window, which then
+    /// says how it went.
+    fn shell_menu_toggled(&self, on: bool) {
         self.shell_touched.set(true);
         self.ui().set_shell_menu_on(on);
         if let Some(w) = self.settings_window.borrow().as_ref() {
@@ -2115,12 +2108,11 @@ impl App {
                         (text, true)
                     }
                 };
-                let shown_in_settings = in_settings
-                    && app.settings_window.borrow().as_ref().is_some_and(|w| {
-                        w.set_shell_notice(text.as_str().into());
-                        w.set_shell_notice_bad(bad);
-                        w.window().is_visible()
-                    });
+                let shown_in_settings = app.settings_window.borrow().as_ref().is_some_and(|w| {
+                    w.set_shell_notice(text.as_str().into());
+                    w.set_shell_notice_bad(bad);
+                    w.window().is_visible()
+                });
                 if !shown_in_settings {
                     app.notify(&text, bad);
                 }
@@ -3841,14 +3833,6 @@ impl App {
     }
 }
 
-fn show_shell_menu_label(ui: &MainWindow) {
-    ui.set_shell_menu_label(match platform::SHELL_MENU_NAME {
-        platform::ShellMenuName::Explorer => ui.global::<Messages>().invoke_shell_explorer(),
-        platform::ShellMenuName::Finder => ui.global::<Messages>().invoke_shell_finder(),
-        platform::ShellMenuName::Files => ui.global::<Messages>().invoke_shell_files(),
-    });
-}
-
 /// Each control of the Settings window calls the app, found through
 /// [`with_app`] so the window doesn't keep it alive.
 fn wire_settings(w: &SettingsWindow) {
@@ -3945,7 +3929,7 @@ fn wire_settings(w: &SettingsWindow) {
     let weak = w.as_weak();
     w.on_shell_menu_toggled(move || {
         let on = weak.upgrade().is_some_and(|w| w.get_shell_menu_on());
-        with_app(|app| app.shell_menu_toggled(on, true));
+        with_app(|app| app.shell_menu_toggled(on));
     });
     let weak = w.as_weak();
     w.on_saved_passwords_toggled(move || {

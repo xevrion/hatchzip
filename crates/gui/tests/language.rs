@@ -99,7 +99,6 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
         ]
     );
     assert_eq!(settings.get_language_index(), 0);
-    let english_label = ui.get_shell_menu_label();
     assert!(ui.get_formats().contains("Supported formats"));
     assert!(ui.get_summary().contains("1 entry"), "{}", ui.get_summary());
 
@@ -114,12 +113,6 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
         ui.get_summary().contains("1 个条目"),
         "{}",
         ui.get_summary()
-    );
-    // Set once from Rust at startup, so it has to be worded again.
-    assert!(
-        ui.get_shell_menu_label().contains("右键菜单"),
-        "{}",
-        ui.get_shell_menu_label()
     );
     assert_eq!(settings.get_language_index(), chinese);
     // The first entry is worded again; the names stay in their own scripts
@@ -140,7 +133,6 @@ fn choosing_a_language_switches_the_window_and_is_saved() {
     choose(&settings, 1);
     assert!(ui.get_formats().starts_with("Supported formats"));
     assert!(ui.get_summary().contains("1 entry"), "{}", ui.get_summary());
-    assert_eq!(ui.get_shell_menu_label(), english_label);
     assert_eq!(settings.get_language_index(), 1);
     let file = settings_file.clone();
     wait_until("English to be saved", move || {
