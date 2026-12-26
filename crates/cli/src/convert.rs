@@ -59,7 +59,7 @@ pub(crate) fn convert(mut args: Args) -> Result<u8> {
         Some(journal) => {
             same_choices(&journal, &args)?;
             // Read as they were at first, given again or not.
-            if journal.planned.names_explicit {
+            if !journal.planned.names_auto {
                 args.secret.name_encoding = journal.planned.names.or(args.secret.name_encoding);
             }
             if args.check {

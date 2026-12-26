@@ -2041,6 +2041,10 @@ impl Job {
         self.format.names_explicit()
     }
 
+    pub(crate) fn names_auto(&self) -> bool {
+        self.format.names_auto()
+    }
+
     /// Why the archive can't be extracted at all, if it can't, though it
     /// can be listed.
     pub fn extraction_refusal(&self) -> Option<String> {
