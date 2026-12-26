@@ -210,6 +210,49 @@ fn the_keyboard_reaches_everything() {
         back.reverse();
         assert_eq!(tab_cycle(&w, true), back, "Shift+Tab in section {section}");
     }
+    // The caption and the focused control must explain the same consequences
+    // without a pointer, including when a different conflict policy is chosen.
+    // The testing backend only returns items inside the viewport.
+    w.window().set_size(slint::LogicalSize::new(820., 920.));
+    let caption = |label: &str, expected: &str| {
+        w.window().take_snapshot().unwrap();
+        let control = ElementHandle::find_by_accessible_label(&w, label)
+            .next()
+            .unwrap_or_else(|| panic!("missing {label}"));
+        assert_eq!(control.accessible_description().unwrap(), expected);
+        assert!(
+            ElementHandle::find_by_accessible_label(&w, expected)
+                .next()
+                .is_some()
+        );
+    };
+    w.set_section(0);
+    caption(
+        "After extracting",
+        "The result is shown in the window and nothing else is opened.",
+    );
+    caption(
+        "Remind me when this version is old",
+        "One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online.",
+    );
+    w.set_section(1);
+    caption(
+        "Default destination",
+        "Each archive is extracted into a folder named after it, next to the archive.",
+    );
+    w.set_existing_index(1);
+    caption(
+        "When a file already exists",
+        "Existing files are replaced. The old copies are kept until the extraction completes, then deleted.",
+    );
+    w.set_existing_index(2);
+    caption(
+        "When a file already exists",
+        "Existing files are kept, and the archive's copies of them are not.",
+    );
+    w.set_existing_index(0);
+    w.window().set_size(slint::LogicalSize::new(600., 420.));
+
     // With a default folder, Browse… is a stop of its own.
     w.set_section(1);
     w.set_destination_index(1);

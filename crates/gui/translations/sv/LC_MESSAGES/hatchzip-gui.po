@@ -1209,48 +1209,6 @@ msgstr "När du stänger av detta rensas listan. Filer och sparade förlopp finn
 msgid "This run is no longer available."
 msgstr "Den här körningen är inte längre tillgänglig."
 
-msgid "Matches the system theme."
-msgstr "Följer systemets tema."
-
-msgid "Turning this off clears only the list."
-msgstr "Bara listan rensas när du stänger av detta."
-
-msgid "Applies to extractions from the context menu."
-msgstr "Gäller uppackning från snabbmenyn."
-
-msgid "Shown at most once every 30 days after freeing 5 GB or more."
-msgstr "Visas högst en gång var 30:e dag när minst 5 GB frigjorts."
-
-msgid "Checks daily and asks before installing."
-msgstr "Söker dagligen och frågar före installation."
-
-msgid "Starts after 60 days without checking online."
-msgstr "Börjar efter 60 dagar utan att söka på nätet."
-
-msgid "Deletes the archive as files are extracted."
-msgstr "Arkivet tas bort efter hand som filerna packas upp."
-
-msgid "Keeps the archive and needs space for all files."
-msgstr "Arkivet sparas och alla filer behöver utrymme."
-
-msgid "Checks every file before making changes."
-msgstr "Kontrollerar varje fil innan något ändras."
-
-msgid "Space left free on the destination drive."
-msgstr "Utrymme som lämnas ledigt på måldisken."
-
-msgid "Adds Extract and Test to the archive menu."
-msgstr "Lägger till Packa upp och Testa i arkivmenyn."
-
-msgid "Passwords stay in the system password store."
-msgstr "Lösenorden sparas i systemets lösenordslager."
-
-msgid "Type a password to remove it."
-msgstr "Skriv lösenordet för att ta bort det."
-
-msgid "Includes language and appearance."
-msgstr "Gäller även språk och utseende."
-
 msgid "Choose…"
 msgstr "Välj…"
 

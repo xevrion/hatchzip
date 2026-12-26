@@ -1177,48 +1177,6 @@ msgstr "끄면 목록이 지워집니다. 파일과 저장된 진행 상황은 �
 msgid "This run is no longer available."
 msgstr "더 이상 이 작업을 사용할 수 없습니다."
 
-msgid "Matches the system theme."
-msgstr "시스템 테마를 따릅니다."
-
-msgid "Turning this off clears only the list."
-msgstr "끄면 목록만 지워집니다."
-
-msgid "Applies to extractions from the context menu."
-msgstr "상황에 맞는 메뉴에서 압축을 풀 때 적용됩니다."
-
-msgid "Shown at most once every 30 days after freeing 5 GB or more."
-msgstr "5GB 이상 확보하면 30일에 한 번만 표시됩니다."
-
-msgid "Checks daily and asks before installing."
-msgstr "매일 확인하고 설치 전에 묻습니다."
-
-msgid "Starts after 60 days without checking online."
-msgstr "온라인 확인 없이 60일 후부터 알립니다."
-
-msgid "Deletes the archive as files are extracted."
-msgstr "파일을 풀면서 압축 파일을 삭제합니다."
-
-msgid "Keeps the archive and needs space for all files."
-msgstr "압축 파일을 유지하며 모든 파일을 위한 공간이 필요합니다."
-
-msgid "Checks every file before making changes."
-msgstr "변경 전에 모든 파일을 검사합니다."
-
-msgid "Space left free on the destination drive."
-msgstr "대상 드라이브에 남겨 둘 여유 공간입니다."
-
-msgid "Adds Extract and Test to the archive menu."
-msgstr "압축 파일 메뉴에 압축 풀기와 테스트를 추가합니다."
-
-msgid "Passwords stay in the system password store."
-msgstr "암호는 시스템 암호 저장소에 보관됩니다."
-
-msgid "Type a password to remove it."
-msgstr "삭제하려면 암호를 입력하세요."
-
-msgid "Includes language and appearance."
-msgstr "언어와 모양도 포함됩니다."
-
 msgid "Choose…"
 msgstr "선택…"
 

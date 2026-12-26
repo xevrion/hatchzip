@@ -1209,48 +1209,6 @@ msgstr "{}% एक्सट्रैक्ट हुआ"
 msgid "{} of archive space freed"
 msgstr "आर्काइव की {} जगह खाली हुई"
 
-msgid "Matches the system theme."
-msgstr "सिस्टम की थीम अपनाता है।"
-
-msgid "Turning this off clears only the list."
-msgstr "इसे बंद करने पर सिर्फ़ सूची साफ़ होती है।"
-
-msgid "Applies to extractions from the context menu."
-msgstr "संदर्भ मेन्यू से निकालने पर लागू होता है।"
-
-msgid "Shown at most once every 30 days after freeing 5 GB or more."
-msgstr "5 GB या ज़्यादा जगह खाली होने पर 30 दिन में अधिकतम एक बार दिखता है।"
-
-msgid "Checks daily and asks before installing."
-msgstr "रोज़ जाँचता है और इंस्टॉल करने से पहले पूछता है।"
-
-msgid "Starts after 60 days without checking online."
-msgstr "60 दिन बाद शुरू होता है, बिना ऑनलाइन जाँच के।"
-
-msgid "Deletes the archive as files are extracted."
-msgstr "फ़ाइलें निकालते हुए आर्काइव मिटाता है।"
-
-msgid "Keeps the archive and needs space for all files."
-msgstr "आर्काइव रखता है और सभी फ़ाइलों के लिए जगह चाहिए।"
-
-msgid "Checks every file before making changes."
-msgstr "बदलाव से पहले हर फ़ाइल जाँचता है।"
-
-msgid "Space left free on the destination drive."
-msgstr "गंतव्य ड्राइव पर खाली रखी जाने वाली जगह।"
-
-msgid "Adds Extract and Test to the archive menu."
-msgstr "आर्काइव मेन्यू में निकालें और जाँचें जोड़ता है।"
-
-msgid "Passwords stay in the system password store."
-msgstr "पासवर्ड सिस्टम के पासवर्ड भंडार में रहते हैं।"
-
-msgid "Type a password to remove it."
-msgstr "हटाने के लिए पासवर्ड लिखें।"
-
-msgid "Includes language and appearance."
-msgstr "भाषा और रूप भी शामिल हैं।"
-
 msgid "Choose…"
 msgstr "चुनें…"
 
