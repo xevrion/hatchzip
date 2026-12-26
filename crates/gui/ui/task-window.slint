@@ -42,7 +42,10 @@ export component TaskWindow inherits Window {
     min-height: content.min-height;
     background: Palette.background;
     default-font-family: Theme.font-family;
-    default-font-size: Theme.body-size;
+    // A progress window uses the caption size, as Windows' copy dialog
+    // does at 9 pt. At 14 px the Linux fonts push the nested archive offer
+    // out of a 420 by 270 window in Spanish.
+    default-font-size: Theme.macos ? Theme.body-size : Theme.small-size;
 
     // Observe resizes separately: the meter contributes to the window's
     // own layout constraints, so binding it to the height creates a cycle.
