@@ -58,8 +58,8 @@ msgstr "حول HatchZip"
 msgid "Version {}"
 msgstr "الإصدار {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "يستخرج الأرشيفات الكبيرة في مكانها. يُحذف الأرشيف تدريجيًا أثناء الاستخراج، لذا لا تلزم إلا مساحة الملفات المستخرجة."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "يفك ضغط الأرشيفات الكبيرة في مكانها ويحرر المساحة تدريجيًا."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "مرخّص بموجب MIT أو Apache-2.0"
@@ -1316,3 +1316,12 @@ msgstr "يؤدي إيقاف هذا الخيار إلى مسح القائمة. ت
 
 msgid "This run is no longer available."
 msgstr "لم تعد هذه العملية متاحة."
+
+msgid "Choose…"
+msgstr "اختيار…"
+
+msgid "Options"
+msgstr "الخيارات"
+
+msgid "You have {}."
+msgstr "لديك الإصدار {}."

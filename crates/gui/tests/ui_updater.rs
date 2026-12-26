@@ -155,7 +155,15 @@ fn update_checks() {
     assert_eq!(offer.get_version(), "9.9.9");
     assert_eq!(offer.get_notes(), "Fixed\n\n- A fix (#1).");
     assert!(offer.get_installs());
+    assert_eq!(offer.get_installed_version(), env!("CARGO_PKG_VERSION"));
     shot(offer.window(), "update-offer");
+    if std::env::var_os("HATCHZIP_GUI_SHOTS").is_some() {
+        let palette = offer.global::<hatchzip_gui::Palette>();
+        let original = palette.get_color_scheme();
+        palette.set_color_scheme(slint::language::ColorScheme::Dark);
+        shot(offer.window(), "update-offer-dark");
+        palette.set_color_scheme(original);
+    }
     let check = &fake.asked("check")[0];
     assert_eq!(&check[1..3], ["--current", hatchzip_gui::updates::VERSION]);
     assert!(!check.iter().any(|a| a.contains('?')));
@@ -185,6 +193,15 @@ fn update_checks() {
     );
     assert!(!offer.get_working());
     shot(offer.window(), "update-busy");
+    offer.window().take_snapshot().unwrap();
+    let size = offer
+        .window()
+        .size()
+        .to_logical(offer.window().scale_factor());
+    let later = ElementHandle::find_by_accessible_label(&offer, "Later")
+        .next()
+        .unwrap();
+    assert!(later.absolute_position().y + later.size().height <= size.height);
     let install = &fake.asked("install")[0];
     for flag in ["--version", "--asset", "--app-pid", "--relaunch", "--seen"] {
         assert!(install.iter().any(|a| a == flag), "{flag} in {install:?}");

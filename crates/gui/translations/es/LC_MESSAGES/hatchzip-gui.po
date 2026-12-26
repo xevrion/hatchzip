@@ -58,8 +58,8 @@ msgstr "Acerca de HatchZip"
 msgid "Version {}"
 msgstr "Versión {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Extrae archivos grandes en el mismo lugar. El archivo se elimina de forma progresiva durante la extracción, así que solo se necesita espacio para los ficheros extraídos."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Extrae archivos grandes en su sitio y libera espacio al avanzar."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Con licencia MIT o Apache-2.0"
@@ -1208,3 +1208,12 @@ msgstr "Al desactivar esta opción se borra la lista. Los ficheros y el progreso
 
 msgid "This run is no longer available."
 msgstr "Esta operación ya no está disponible."
+
+msgid "Choose…"
+msgstr "Elegir…"
+
+msgid "Options"
+msgstr "Opciones"
+
+msgid "You have {}."
+msgstr "Tiene la versión {}."

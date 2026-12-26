@@ -1,5 +1,6 @@
-import { AboutSlint, Button, Palette } from "std-widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
 import { Theme, Line } from "theme.slint";
+import { DialogActions, DialogButton } from "dialogs.slint";
 
 export component AboutWindow inherits Window {
     in property <string> version;
@@ -7,9 +8,9 @@ export component AboutWindow inherits Window {
     callback dismiss();
 
     title: @tr("About HatchZip");
-    preferred-width: 420px;
+    preferred-width: 380px;
     min-width: 380px;
-    background: Theme.surface;
+    background: Theme.canvas;
     default-font-family: Theme.font-family;
     default-font-size: Theme.body-size;
 
@@ -32,52 +33,49 @@ export component AboutWindow inherits Window {
         }
 
         VerticalLayout {
-            padding: 24px;
-            spacing: 10px;
+            padding: Theme.gutter;
+            spacing: 8px;
             alignment: start;
 
-            FlexboxLayout {
-                flex-direction: Theme.flow;
-                flex-wrap: no-wrap;
-                spacing: 14px;
-                alignment: start;
+            HorizontalLayout {
+                alignment: center;
                 Image {
-                    source: @image-url("art/load.svg");
+                    source: @image-url("../../../assets/icon/hatchzip.svg");
                     width: 48px;
                     height: 48px;
-                    // The name sits right beside it, so a screen reader skips it.
                     accessible-role: none;
                 }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    Text {
-                        horizontal-alignment: Theme.text-lead;
-                        text: "HatchZip";
-                        font-size: 26px;
-                        font-weight: 700;
-                    }
-                    Text {
-                        horizontal-alignment: Theme.text-lead;
-                        text: @tr("Version {}", root.version);
-                        color: Theme.accent;
-                    }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    horizontal-alignment: center;
+                    text: "HatchZip";
+                    font-size: Theme.title-size;
+                    font-weight: 600;
+                }
+                Text {
+                    horizontal-alignment: center;
+                    text: @tr("Version {}", root.version);
+                    font-size: Theme.small-size;
+                    color: Theme.muted;
                 }
             }
             // A little short of the padding: some Devanagari runs draw wider
             // than they are measured, and the last letters ran past the edge.
             HorizontalLayout {
-                padding-left: Theme.rtl ? 8px : 0;
-                padding-right: Theme.rtl ? 0 : 8px;
+                padding-left: 4px;
+                padding-right: 4px;
                 Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required.");
+                    horizontal-alignment: center;
+                    text: @tr("Extracts large archives in place, freeing space as it goes.");
                     wrap: word-wrap;
                     height: self.preferred-height;
                 }
             }
             Text {
-                horizontal-alignment: Theme.text-lead;
+                horizontal-alignment: center;
+                font-size: Theme.small-size;
                 text: @tr("Licensed under MIT or Apache-2.0");
                 color: Theme.muted;
                 wrap: word-wrap;
@@ -98,15 +96,15 @@ export component AboutWindow inherits Window {
                     reject
                 }
                 HorizontalLayout {
-                    alignment: Theme.lead;
+                    alignment: center;
                     label := Text {
                         text: "github.com/xevrion/hatchzip";
-                        color: Palette.accent-background;
+                        color: Theme.accent;
                         accessible-role: none;
                         Rectangle {
                             y: parent.height;
                             height: 1px;
-                            background: link.has-focus ? Palette.accent-background : transparent;
+                            background: link.has-focus ? Theme.accent : transparent;
                         }
                     }
                 }
@@ -117,18 +115,20 @@ export component AboutWindow inherits Window {
                     }
                 }
             }
-            Rectangle {
-                height: 6px;
-            }
             Line { }
             // The licence asks for it; it shouldn't outweigh the app's own name.
-            AboutSlint {
-                max-height: 110px;
+            Rectangle {
+                height: 76px;
+                AboutSlint {
+                    width: 108px;
+                    transform-scale: 0.75;
+                    height: 104px;
+                }
             }
-            HorizontalLayout {
-                alignment: Theme.trail;
-                Button {
+            if !Theme.macos: DialogActions {
+                DialogButton {
                     text: @tr("Close");
+                    primary: true;
                     clicked => {
                         root.dismiss();
                     }

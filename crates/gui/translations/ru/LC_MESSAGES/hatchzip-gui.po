@@ -58,8 +58,8 @@ msgstr "О программе HatchZip"
 msgid "Version {}"
 msgstr "Версия {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Извлекает крупные архивы на месте. Архив постепенно удаляется в процессе извлечения, поэтому требуется место только для извлечённых файлов."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Распаковывает большие архивы на месте, освобождая место."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Лицензия MIT или Apache-2.0"
@@ -1235,3 +1235,12 @@ msgstr "При отключении список очищается. Файлы 
 
 msgid "This run is no longer available."
 msgstr "Эта операция больше недоступна."
+
+msgid "Choose…"
+msgstr "Выбрать…"
+
+msgid "Options"
+msgstr "Параметры"
+
+msgid "You have {}."
+msgstr "У вас версия {}."

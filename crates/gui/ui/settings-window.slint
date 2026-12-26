@@ -1,5 +1,6 @@
 import { Button, ComboBox, LineEdit, Palette, ScrollView, Switch } from "std-widgets.slint";
-import { Theme, Line, VLine, PathBlock, PathLine } from "theme.slint";
+import { Theme, Glyphs, Surface, Line, PathBlock, PathLine } from "theme.slint";
+import { Sheet, DialogActions, DialogButton } from "dialogs.slint";
 
 // Which file manager the right-click menu belongs to, so the labels can
 // name it and still follow a language change.
@@ -25,9 +26,10 @@ export enum PasswordNotice {
     too-long,
 }
 
-// One entry of the sidebar.
+// The same focus scope drives the Mac toolbar and the Fluent sidebar.
 component SectionItem inherits Rectangle {
     in property <string> text;
+    in property <string> glyph;
     in property <bool> selected;
     // The sidebar has the keyboard and it got there by the keyboard, so the
     // selected entry shows a ring. A click or opening the window doesn't.
@@ -36,9 +38,10 @@ component SectionItem inherits Rectangle {
 
     // The fill and the bar are the selection, focused or not; the ring is
     // only the keyboard's.
-    height: 38px;
-    border-radius: 8px;
-    background: root.selected ? Theme.selected : touch.has-hover ? Theme.track : transparent;
+    height: Theme.macos ? 50px : 38px;
+    horizontal-stretch: 1;
+    border-radius: Theme.group-radius;
+    background: root.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
     accessible-label: root.text;
     accessible-item-selectable: true;
@@ -47,7 +50,7 @@ component SectionItem inherits Rectangle {
         root.clicked();
     }
 
-    if root.selected: Rectangle {
+    if root.selected && !Theme.macos: Rectangle {
         x: Theme.rtl ? parent.width - self.width : 0;
         y: (parent.height - self.height) / 2;
         width: 3px;
@@ -65,14 +68,29 @@ component SectionItem inherits Rectangle {
         border-width: 1px;
         border-color: Palette.accent-background;
     }
+    if Theme.macos: Path {
+        x: (parent.width - self.width) / 2;
+        y: 5px;
+        width: 21px;
+        height: 21px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: root.selected ? Theme.accent : Theme.icon;
+        stroke-width: 1.3px;
+        fill: transparent;
+        commands: root.glyph;
+        accessible-role: none;
+    }
     Text {
-        horizontal-alignment: Theme.text-lead;
-        x: 12px;
-        width: parent.width - 20px;
-        height: parent.height;
+        horizontal-alignment: Theme.macos ? center : Theme.text-lead;
+        x: Theme.macos ? 2px : 12px;
+        y: Theme.macos ? 26px : 0;
+        width: parent.width - 2 * self.x;
+        height: parent.height - self.y;
+        font-size: Theme.macos ? Theme.small-size : Theme.body-size;
         text: root.text;
         font-weight: root.selected ? 600 : 400;
-        color: root.selected ? Theme.accent : Palette.foreground;
+        color: root.selected && Theme.macos ? Theme.accent : Palette.foreground;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -83,71 +101,95 @@ component SectionItem inherits Rectangle {
     }
 }
 
-// A setting: its name, its control, and a line on what it does.
-component Field inherits VerticalLayout {
-    in property <string> label;
-    in property <string> note;
-    spacing: 6px;
-    // Wrapped text needs its height bound, or the page counts it as one
-    // line and the pane can't scroll to the last setting.
-    if root.label != "": Text {
-        horizontal-alignment: Theme.text-lead;
-        text: root.label;
-        font-weight: 600;
-        wrap: word-wrap;
-        height: self.preferred-height;
-    }
-    @children
-    if root.note != "": Text {
-        horizontal-alignment: Theme.text-lead;
-        text: root.note;
-        color: Theme.muted;
-        font-size: Theme.small-size;
-        wrap: word-wrap;
-        height: self.preferred-height;
+component SettingsGroup inherits Surface {
+    height: rows.preferred-height;
+    rows := VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        @children
     }
 }
 
-// A switch whose label wraps. Switch's own text never does, so a long or
-// translated label ran past the edge of a narrow window.
-component SwitchRow inherits GridLayout {
-    in property <string> text;
-    in-out property <bool> checked;
-    callback toggled();
-
-    // The gap Switch puts before its own text.
-    spacing: 12px;
-    Switch {
-        row: 0;
-        col: Theme.rtl ? 1 : 0;
-        accessible-label: root.text;
-        checked <=> root.checked;
-        toggled => {
-            root.toggled();
+// Paths and password entry use a whole row. Other controls sit beside
+// their descriptions, which can grow to several lines in translation.
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <string> help;
+    in property <bool> wide;
+    in property <bool> first;
+    in property <bool> toggle;
+    callback label-clicked();
+    if !root.first: Line { }
+    GridLayout {
+        min-height: Theme.macos ? 36px : 48px;
+        padding-top: Theme.macos ? 7px : 10px;
+        padding-bottom: root.help != "" ? 3px : Theme.macos ? 7px : 10px;
+        spacing: root.wide ? 6px : 12px;
+        Rectangle {
+            row: 0;
+            col: !root.wide && Theme.rtl ? 1 : 0;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                if root.label != "": Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.label;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
+                    accessible-role: none;
+                }
+                if root.note != "": Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.note;
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    wrap: word-wrap;
+                    height: self.preferred-height;
+                }
+            }
+            if root.toggle: TouchArea {
+                clicked => { root.label-clicked(); }
+            }
+        }
+        VerticalLayout {
+            row: root.wide ? 1 : 0;
+            col: root.wide || Theme.rtl ? 0 : 1;
+            horizontal-stretch: 0;
+            alignment: center;
+            spacing: 6px;
+            @children
         }
     }
-    Rectangle {
-        row: 0;
-        col: Theme.rtl ? 0 : 1;
-        horizontal-stretch: 1;
-        VerticalLayout {
-            alignment: center;
-            Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.text;
-                wrap: word-wrap;
-                height: self.preferred-height;
-                // The switch already carries this as its name.
-                accessible-role: none;
-            }
+    if root.help != "": VerticalLayout {
+        padding-bottom: Theme.macos ? 7px : 10px;
+        Text {
+            text: root.help;
+            horizontal-alignment: Theme.text-lead;
+            color: Theme.muted;
+            font-size: Theme.small-size;
+            wrap: word-wrap;
+            height: self.preferred-height;
         }
-        // Clicking the label still toggles, as it did inside the Switch.
-        TouchArea {
-            clicked => {
-                root.checked = !root.checked;
-                root.toggled();
-            }
-        }
+    }
+}
+
+component SwitchRow inherits Field {
+    in-out property <bool> checked;
+    callback toggled();
+    toggle: true;
+    label-clicked => {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+    Switch {
+        accessible-label: root.label;
+        accessible-description: root.help;
+        checked <=> root.checked;
+        toggled => { root.toggled(); }
     }
 }
 
@@ -187,25 +229,18 @@ component ResetPrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
+        Sheet {
             width: min(400px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
-                padding: 24px;
+                padding: Theme.gutter;
                 spacing: 10px;
                 Text {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("Reset all settings?");
                     font-size: Theme.heading-size;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
@@ -214,22 +249,15 @@ component ResetPrompt inherits Rectangle {
                     wrap: word-wrap;
                     height: self.preferred-height;
                 }
-                // Room between the question and the answers.
-                Rectangle {
-                    height: 8px;
-                }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    cancel-button := Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    cancel-button := DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    reset-button := Button {
+                    reset-button := DialogButton {
                         text: @tr("Reset");
                         primary: true;
                         clicked => {
@@ -254,6 +282,9 @@ component ResetPrompt inherits Rectangle {
 // Every setting in one place. Changes apply and are saved at once, so there
 // is no Save button; the main window's own controls follow along.
 export component SettingsWindow inherits Window {
+    private property <string> saved-summary: root.saved-count-known ? @tr("{} password is saved." | "{} passwords are saved." % root.saved-count, root.saved-count) : "";
+    private property <string> password-help: @tr("Saved passwords are never shown. To remove one, type it and choose Remove.");
+
     // 0 General, 1 Extraction, 2 Integration, 3 Passwords, 4 Advanced.
     in-out property <int> section: 0;
 
@@ -346,11 +377,11 @@ export component SettingsWindow inherits Window {
     }
 
     title: @tr("Settings");
-    preferred-width: 760px;
+    preferred-width: Theme.macos ? 660px : 760px;
     preferred-height: 580px;
     min-width: 600px;
     min-height: 420px;
-    background: Theme.surface;
+    background: Theme.canvas;
     default-font-family: Theme.font-family;
     default-font-size: Theme.body-size;
 
@@ -377,15 +408,18 @@ export component SettingsWindow inherits Window {
         GridLayout {
             sidebar := FocusScope {
                 row: 0;
-                col: Theme.rtl ? 2 : 0;
-                width: 200px;
+                col: !Theme.macos && Theme.rtl ? 2 : 0;
+                min-width: Theme.macos ? 0px : 184px;
+                max-width: Theme.macos ? 65535px : 184px;
+                min-height: Theme.macos ? 62px : 0px;
+                max-height: Theme.macos ? 62px : 65535px;
                 key-pressed(event) => {
                     root.keyboard-nav = true;
-                    if event.text == Key.UpArrow {
+                    if event.text == Key.UpArrow || (Theme.macos && event.text == (Theme.rtl ? Key.RightArrow : Key.LeftArrow)) {
                         root.step-section(-1);
                         return accept;
                     }
-                    if event.text == Key.DownArrow {
+                    if event.text == Key.DownArrow || (Theme.macos && event.text == (Theme.rtl ? Key.LeftArrow : Key.RightArrow)) {
                         root.step-section(1);
                         return accept;
                     }
@@ -394,11 +428,14 @@ export component SettingsWindow inherits Window {
 
                 Rectangle {
                     background: Theme.canvas;
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 5px;
-                        alignment: start;
+                    FlexboxLayout {
+                        flex-direction: Theme.macos ? Theme.flow : column;
+                        flex-wrap: no-wrap;
+                        padding: Theme.macos ? 6px : 10px;
+                        spacing: 4px;
+                        alignment: Theme.macos ? stretch : start;
                         SectionItem {
+                            glyph: Glyphs.gear;
                             text: @tr("General");
                             selected: root.section == 0;
                             focused: sidebar.has-focus && root.keyboard-nav;
@@ -409,6 +446,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         SectionItem {
+                            glyph: Glyphs.extract;
                             text: @tr("Extraction");
                             selected: root.section == 1;
                             focused: sidebar.has-focus && root.keyboard-nav;
@@ -419,6 +457,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.shell-menu-available: SectionItem {
+                            glyph: Glyphs.open;
                             text: @tr("Integration");
                             selected: root.section == 2;
                             focused: sidebar.has-focus && root.keyboard-nav;
@@ -429,6 +468,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         SectionItem {
+                            glyph: "M 3 7 H 13 V 14 H 3 Z M 5 7 V 5 A 3 3 0 0 1 11 5 V 7 M 8 9 V 12";
                             text: @tr("Passwords");
                             selected: root.section == 3;
                             focused: sidebar.has-focus && root.keyboard-nav;
@@ -439,6 +479,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         SectionItem {
+                            glyph: "M 1 4 H 5 M 8 4 H 15 M 1 12 H 9 M 12 12 H 15 M 8 4 A 1.5 1.5 0 1 1 5 4 A 1.5 1.5 0 1 1 8 4 M 12 12 A 1.5 1.5 0 1 1 9 12 A 1.5 1.5 0 1 1 12 12";
                             text: @tr("Advanced");
                             selected: root.section == 4;
                             focused: sidebar.has-focus && root.keyboard-nav;
@@ -451,14 +492,19 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
-            VLine {
-                row: 0;
-                col: 1;
+            Rectangle {
+                row: Theme.macos ? 1 : 0;
+                col: Theme.macos ? 0 : 1;
+                min-width: Theme.macos ? 0px : 1px;
+                max-width: Theme.macos ? 65535px : 1px;
+                min-height: Theme.macos ? 1px : 0px;
+                max-height: Theme.macos ? 1px : 65535px;
+                background: Theme.line;
             }
 
             pane := ScrollView {
-                row: 0;
-                col: Theme.rtl ? 0 : 2;
+                row: Theme.macos ? 2 : 0;
+                col: Theme.macos || Theme.rtl ? 0 : 2;
                 horizontal-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
@@ -466,26 +512,27 @@ export component SettingsWindow inherits Window {
 
                 page := VerticalLayout {
                     width: pane.visible-width;
-                    padding: 24px;
+                    padding: Theme.gutter;
                     padding-bottom: 32px;
-                    spacing: 20px;
+                    spacing: 6px;
                     alignment: start;
 
-                    Text {
+                    if !Theme.macos: Text {
                         horizontal-alignment: Theme.text-lead;
                         text: root.section == 0 ? @tr("General") : root.section == 1 ? @tr("Extraction") : root.section == 2 ? @tr("Integration") : root.section == 3 ? @tr("Passwords") : @tr("Advanced");
                         font-size: Theme.title-size;
                         font-weight: 600;
                     }
 
-                    if root.section == 0: VerticalLayout {
-                        spacing: 20px;
-                        Field {
+                    if root.section == 0: SettingsGroup {
+                        language-field := Field {
+                            first: true;
                             label: @tr("Language");
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 ComboBox {
-                                    min-width: 260px;
+                                    accessible-description: language-field.help;
+                                    width: 220px;
                                     accessible-label: @tr("Language");
                                     model: root.language-names;
                                     current-index <=> root.language-index;
@@ -495,14 +542,15 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        Field {
+                        appearance-field := Field {
                             label: @tr("Appearance");
                             // Only System needs explaining; Light and Dark say it.
-                            note: root.appearance-index == 0 ? @tr("Follows the light or dark setting of the operating system.") : "";
+                            help: root.appearance-index == 0 ? @tr("Follows the light or dark setting of the operating system.") : "";
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 ComboBox {
-                                    min-width: 260px;
+                                    accessible-description: appearance-field.help;
+                                    width: Theme.macos ? 220px : 192px;
                                     accessible-label: @tr("Appearance");
                                     model: [@tr("System"), @tr("Light"), @tr("Dark")];
                                     current-index <=> root.appearance-index;
@@ -513,17 +561,18 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         SwitchRow {
-                            text: @tr("Reduce motion");
+                            label: @tr("Reduce motion");
                             checked <=> root.reduce-motion;
                             toggled => { root.reduce-motion-toggled(); }
                         }
-                        Field {
+                        after-field := Field {
                             label: @tr("After extracting");
-                            note: root.after-index == 1 ? @tr("The destination folder opens in the file manager when an extraction completes.") : @tr("The result is shown in the window and nothing else is opened.");
+                            help: root.after-index == 1 ? @tr("The destination folder opens in the file manager when an extraction completes.") : @tr("The result is shown in the window and nothing else is opened.");
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 ComboBox {
-                                    min-width: 260px;
+                                    accessible-description: after-field.help;
+                                    width: Theme.macos ? 220px : 192px;
                                     accessible-label: @tr("After extracting");
                                     model: [@tr("Do nothing"), @tr("Open the folder")];
                                     current-index <=> root.after-index;
@@ -533,98 +582,84 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        Field {
-                            note: @tr("Turning this off clears the list. Files and saved progress stay on disk.");
-                            SwitchRow {
-                                text: @tr("Remember recent extractions on this device");
-                                checked <=> root.remember-runs;
-                                toggled => { root.remember-runs-toggled(); }
+                        SwitchRow {
+                            help: @tr("Turning this off clears the list. Files and saved progress stay on disk.");
+                            label: @tr("Remember recent extractions on this device");
+                            checked <=> root.remember-runs;
+                            toggled => { root.remember-runs-toggled(); }
+                        }
+                        SwitchRow {
+                            help: @tr("Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open.");
+                            label: @tr("Close the progress window when extraction completes");
+                            checked <=> root.close-when-done;
+                            toggled => {
+                                root.close-when-done-toggled();
                             }
                         }
-                        Field {
-                            note: @tr("Applies to the window the right-click menu opens. A test, a pause or a failure keeps it open.");
-                            SwitchRow {
-                                text: @tr("Close the progress window when extraction completes");
-                                checked <=> root.close-when-done;
-                                toggled => {
-                                    root.close-when-done-toggled();
-                                }
+                        SwitchRow {
+                            help: @tr("One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked.");
+                            label: @tr("Ask for support after a large extraction");
+                            checked <=> root.support-line;
+                            toggled => {
+                                root.support-line-toggled();
                             }
                         }
-                        Field {
-                            note: @tr("One line under the result after an extraction frees 5 GB or more, at most once every 30 days. It opens the sponsor page only when clicked.");
-                            SwitchRow {
-                                text: @tr("Ask for support after a large extraction");
-                                checked <=> root.support-line;
-                                toggled => {
-                                    root.support-line-toggled();
-                                }
+                        SwitchRow {
+                            help: @tr("The first time a new version starts, a window lists its main changes, from the release notes built into the app.");
+                            label: @tr("Show what's new after an update");
+                            checked <=> root.whats-new;
+                            toggled => {
+                                root.whats-new-toggled();
                             }
                         }
-                        Field {
-                            note: @tr("The first time a new version starts, a window lists its main changes, from the release notes built into the app.");
-                            SwitchRow {
-                                text: @tr("Show what's new after an update");
-                                checked <=> root.whats-new;
-                                toggled => {
-                                    root.whats-new-toggled();
-                                }
-                            }
-                        }
-                        if root.updates-available: Field {
-                            note: @tr("Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now.");
-                            SwitchRow {
-                                text: @tr("Check for updates automatically");
-                                checked <=> root.check-updates;
-                                toggled => {
-                                    root.check-updates-toggled();
-                                }
+                        if root.updates-available: SwitchRow {
+                            help: @tr("Once a day, the separate hatchzip-updater program downloads one signed file from GitHub. Nothing about you is sent. An update installs only when you click Update now.");
+                            label: @tr("Check for updates automatically");
+                            checked <=> root.check-updates;
+                            toggled => {
+                                root.check-updates-toggled();
                             }
                         }
                         // Checking online makes the reminder redundant.
-                        if root.old-version-available && !(root.updates-available && root.check-updates): Field {
-                            note: @tr("One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online.");
-                            SwitchRow {
-                                text: @tr("Remind me when this version is old");
-                                checked <=> root.old-version-reminder;
-                                toggled => {
-                                    root.old-version-reminder-toggled();
-                                }
+                        if root.old-version-available && !(root.updates-available && root.check-updates): SwitchRow {
+                            help: @tr("One line on the start screen once this version is 60 days old, at most once every 14 days. The app does not check online.");
+                            label: @tr("Remind me when this version is old");
+                            checked <=> root.old-version-reminder;
+                            toggled => {
+                                root.old-version-reminder-toggled();
                             }
                         }
                     }
 
-                    if root.section == 1: VerticalLayout {
-                        spacing: 20px;
-                        Field {
-                            note: root.remove-archive ? @tr("The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
-                            SwitchRow {
-                                text: @tr("Remove the archive during extraction");
-                                checked <=> root.remove-archive;
-                                toggled => {
-                                    root.remove-archive-toggled();
-                                }
+                    if root.section == 1: SettingsGroup {
+                        SwitchRow {
+                            first: true;
+                            help: root.remove-archive ? @tr("The archive is deleted as files are extracted. An interrupted extraction can be resumed, and the archive can often be restored.") : @tr("The archive is kept unchanged, so space is required for all extracted files. An interrupted extraction can be resumed.");
+                            label: @tr("Remove the archive during extraction");
+                            checked <=> root.remove-archive;
+                            toggled => {
+                                root.remove-archive-toggled();
                             }
                         }
-                        Field {
-                            note: @tr("Every entry is read and checked before anything is extracted or removed, which takes longer.");
-                            SwitchRow {
-                                text: @tr("Verify archive before extracting");
-                                checked <=> root.verify-first;
-                                toggled => {
-                                    root.verify-first-toggled();
-                                }
+                        SwitchRow {
+                            help: @tr("Every entry is read and checked before anything is extracted or removed, which takes longer.");
+                            label: @tr("Verify archive before extracting");
+                            checked <=> root.verify-first;
+                            toggled => {
+                                root.verify-first-toggled();
                             }
                         }
-                        Field {
+                        reserve-field := Field {
                             label: @tr("Reserved space");
-                            note: @tr("Free space left untouched on the destination drive, so the system and other programs keep room to work.");
+                            wide: !root.keep-free-valid;
+                            help: @tr("Free space left untouched on the destination drive, so the system and other programs keep room to work.");
                             FlexboxLayout {
                                 flex-direction: Theme.flow;
                                 flex-wrap: no-wrap;
                                 spacing: 8px;
                                 alignment: start;
                                 LineEdit {
+                                    accessible-description: reserve-field.help;
                                     width: 90px;
                                     accessible-label: @tr("Reserved space");
                                     text <=> root.keep-free;
@@ -642,13 +677,15 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        Field {
+                        destination-field := Field {
                             label: @tr("Default destination");
-                            note: root.destination-index == 1 ? @tr("Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive.") : @tr("Each archive is extracted into a folder named after it, next to the archive.");
+                            wide: root.destination-index == 1;
+                            help: root.destination-index == 1 ? @tr("Each archive is extracted into a folder named after it inside the chosen folder. \"Extract here\" in the right-click menu still extracts next to the archive.") : @tr("Each archive is extracted into a folder named after it, next to the archive.");
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 ComboBox {
-                                    min-width: 260px;
+                                    accessible-description: destination-field.help;
+                                    width: Theme.macos ? 220px : 192px;
                                     accessible-label: @tr("Default destination");
                                     model: [@tr("Next to the archive"), @tr("Always in a folder")];
                                     current-index <=> root.destination-index;
@@ -662,6 +699,7 @@ export component SettingsWindow inherits Window {
                             if root.destination-index == 1: GridLayout {
                                 spacing: 8px;
                                 PathBlock {
+                                    accessible-description: destination-field.help;
                                     row: 0;
                                     col: Theme.rtl ? 1 : 0;
                                     text: root.destination-folder != "" ? root.destination-folder : @tr("No folder chosen");
@@ -673,6 +711,7 @@ export component SettingsWindow inherits Window {
                                     col: Theme.rtl ? 0 : 1;
                                     alignment: start;
                                     Button {
+                                        accessible-description: destination-field.help;
                                         text: @tr("Browse…");
                                         clicked => {
                                             root.browse-destination();
@@ -681,13 +720,14 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        Field {
+                        existing-field := Field {
                             label: @tr("When a file already exists");
-                            note: root.existing-index == 1 ? @tr("Existing files are replaced. The old copies are kept until the extraction completes, then deleted.") : root.existing-index == 2 ? @tr("Existing files are kept, and the archive's copies of them are not.") : root.existing-index == 3 ? @tr("Existing files are kept, and the archive's copies are added beside them with a number after their names.") : @tr("Each file already in the destination is shown, with the choice to replace it, skip it or keep both.");
+                            help: root.existing-index == 1 ? @tr("Existing files are replaced. The old copies are kept until the extraction completes, then deleted.") : root.existing-index == 2 ? @tr("Existing files are kept, and the archive's copies of them are not.") : root.existing-index == 3 ? @tr("Existing files are kept, and the archive's copies are added beside them with a number after their names.") : @tr("Each file already in the destination is shown, with the choice to replace it, skip it or keep both.");
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 ComboBox {
-                                    min-width: 260px;
+                                    accessible-description: existing-field.help;
+                                    width: Theme.macos ? 220px : 192px;
                                     accessible-label: @tr("When a file already exists");
                                     model: [@tr("Ask"), @tr("Replace"), @tr("Skip"), @tr("Keep both")];
                                     current-index <=> root.existing-index;
@@ -699,27 +739,25 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    if root.section == 2 && root.shell-menu-available: VerticalLayout {
-                        spacing: 20px;
-                        Field {
-                            note: @tr("Adds HatchZip's extract and test entries to the right-click menu of archives.");
-                            SwitchRow {
-                                text: root.file-manager == FileManager.explorer ? @tr("Show in the Explorer context menu") : root.file-manager == FileManager.finder ? @tr("Show in the Finder context menu") : @tr("Show in the file manager's context menu");
-                                checked <=> root.shell-menu-on;
-                                toggled => {
-                                    root.shell-menu-toggled();
-                                }
+                    if root.section == 2 && root.shell-menu-available: SettingsGroup {
+                        SwitchRow {
+                            first: true;
+                            help: @tr("Adds HatchZip's extract and test entries to the right-click menu of archives.");
+                            label: root.file-manager == FileManager.explorer ? @tr("Show in the Explorer context menu") : root.file-manager == FileManager.finder ? @tr("Show in the Finder context menu") : @tr("Show in the file manager's context menu");
+                            checked <=> root.shell-menu-on;
+                            toggled => {
+                                root.shell-menu-toggled();
                             }
-                            // macOS adds Quick Actions turned off, and only
-                            // the person may turn them on.
-                            if root.file-manager == FileManager.finder && root.shell-menu-on: Text {
-                                horizontal-alignment: Theme.text-lead;
-                                text: @tr("macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions.");
-                                color: Theme.muted;
-                                font-size: Theme.small-size;
-                                wrap: word-wrap;
-                                height: self.preferred-height;
-                            }
+                        }
+                        // macOS adds Quick Actions turned off, and only
+                        // the person may turn them on.
+                        if root.file-manager == FileManager.finder && root.shell-menu-on: Text {
+                            horizontal-alignment: Theme.text-lead;
+                            text: @tr("macOS adds these turned off. Turn them on once: right-click an archive in Finder, choose Quick Actions, then Customize…, and tick the HatchZip actions.");
+                            color: Theme.muted;
+                            font-size: Theme.small-size;
+                            wrap: word-wrap;
+                            height: self.preferred-height;
                         }
                         if root.shell-notice != "": Text {
                             horizontal-alignment: Theme.text-lead;
@@ -729,27 +767,28 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    if root.section == 3: VerticalLayout {
-                        spacing: 20px;
-                        Field {
-                            note: @tr("When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file.");
-                            SwitchRow {
-                                text: @tr("Try saved passwords");
-                                checked <=> root.saved-passwords;
-                                toggled => {
-                                    root.saved-passwords-toggled();
-                                }
+                    if root.section == 3: SettingsGroup {
+                        SwitchRow {
+                            first: true;
+                            help: @tr("When an archive needs a password, the saved passwords are tried first. Each one is checked on an encrypted file before anything is extracted or removed. They are kept in the system's password store, never in the settings file.");
+                            label: @tr("Try saved passwords");
+                            checked <=> root.saved-passwords;
+                            toggled => {
+                                root.saved-passwords-toggled();
                             }
                         }
                         if root.saved-passwords: Field {
+                            wide: true;
                             label: @tr("Saved passwords");
-                            note: root.saved-count-known ? @tr("{} password is saved." | "{} passwords are saved." % root.saved-count, root.saved-count) : "";
+                            help: root.password-help;
+                            note: root.saved-summary;
                             FlexboxLayout {
                                 flex-direction: Theme.flow;
                                 flex-wrap: no-wrap;
                                 alignment: stretch;
                                 spacing: 8px;
                                 LineEdit {
+                                    accessible-description: root.password-help;
                                     horizontal-stretch: 1;
                                     input-type: password;
                                     placeholder-text: @tr("Password");
@@ -763,6 +802,7 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                                 Button {
+                                    accessible-description: root.password-help;
                                     text: @tr("Add");
                                     enabled: root.password-text != "" && !root.passwords-busy;
                                     clicked => {
@@ -771,6 +811,7 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                                 Button {
+                                    accessible-description: root.password-help;
                                     text: @tr("Remove");
                                     enabled: root.password-text != "" && !root.passwords-busy;
                                     clicked => {
@@ -781,10 +822,10 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.saved-passwords: Field {
-                            note: @tr("Saved passwords are never shown. To remove one, type it and choose Remove.");
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 Button {
+                                    accessible-description: root.saved-summary;
                                     text: @tr("Remove all saved passwords");
                                     enabled: !root.passwords-busy && (!root.saved-count-known || root.saved-count > 0);
                                     clicked => {
@@ -812,11 +853,12 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    if root.section == 4: VerticalLayout {
-                        spacing: 20px;
-                        Field {
+                    if root.section == 4: SettingsGroup {
+                        file-field := Field {
+                            first: true;
+                            wide: true;
                             label: @tr("Settings file");
-                            note: @tr("Settings are saved here as soon as they change.");
+                            help: @tr("Settings are saved here as soon as they change.");
                             FlexboxLayout {
                                 flex-direction: Theme.flow;
                                 flex-wrap: no-wrap;
@@ -825,6 +867,7 @@ export component SettingsWindow inherits Window {
                                 // One line: the button beside it shows the
                                 // file, and a wrapped path broke its words.
                                 PathLine {
+                                    accessible-description: file-field.help;
                                     text: root.settings-path;
                                     label: @tr("Settings file");
                                     horizontal-stretch: 1;
@@ -832,6 +875,7 @@ export component SettingsWindow inherits Window {
                                 VerticalLayout {
                                     alignment: start;
                                     Button {
+                                        accessible-description: file-field.help;
                                         text: root.file-manager == FileManager.explorer ? @tr("Show in Explorer") : root.file-manager == FileManager.finder ? @tr("Show in Finder") : @tr("Show in the file manager");
                                         enabled: root.settings-path != "";
                                         clicked => {
@@ -843,11 +887,12 @@ export component SettingsWindow inherits Window {
                         }
                         // The button names it; a heading saying the same
                         // was one bold line too many.
-                        Field {
-                            note: @tr("Every setting returns to its default, including the language and the appearance.");
+                        reset-field := Field {
+                            help: @tr("Every setting returns to its default, including the language and the appearance.");
                             HorizontalLayout {
-                                alignment: Theme.lead;
+                                alignment: Theme.trail;
                                 Button {
+                                    accessible-description: reset-field.help;
                                     text: @tr("Reset all settings…");
                                     clicked => {
                                         root.confirm-reset = true;

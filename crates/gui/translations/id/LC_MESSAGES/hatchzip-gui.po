@@ -58,8 +58,8 @@ msgstr "Tentang HatchZip"
 msgid "Version {}"
 msgstr "Versi {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Mengekstrak arsip besar langsung di tempat. Arsip dihapus sedikit demi sedikit selama ekstraksi sehingga hanya diperlukan ruang untuk berkas hasil ekstraksi."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Mengekstrak arsip besar di tempat sambil mengosongkan ruang."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Berlisensi MIT atau Apache-2.0"
@@ -1176,3 +1176,12 @@ msgstr "Menonaktifkan opsi ini menghapus daftar. Berkas dan kemajuan tersimpan t
 
 msgid "This run is no longer available."
 msgstr "Operasi ini tidak lagi tersedia."
+
+msgid "Choose…"
+msgstr "Pilih…"
+
+msgid "Options"
+msgstr "Opsi"
+
+msgid "You have {}."
+msgstr "Versi Anda {}."

@@ -58,8 +58,8 @@ msgstr "HatchZip 정보"
 msgid "Version {}"
 msgstr "버전 {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "큰 압축 파일을 그 자리에서 풉니다. 압축을 푸는 동안 압축 파일을 조금씩 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "대용량 압축 파일을 제자리에서 풀면서 공간을 확보합니다."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT 또는 Apache-2.0 라이선스"
@@ -1176,3 +1176,12 @@ msgstr "끄면 목록이 지워집니다. 파일과 저장된 진행 상황은 �
 
 msgid "This run is no longer available."
 msgstr "더 이상 이 작업을 사용할 수 없습니다."
+
+msgid "Choose…"
+msgstr "선택…"
+
+msgid "Options"
+msgstr "옵션"
+
+msgid "You have {}."
+msgstr "현재 버전은 {}입니다."

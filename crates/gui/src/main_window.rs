@@ -3536,6 +3536,7 @@ impl App {
         let mut window = self.update_window.borrow_mut();
         if window.is_none() {
             let w = UpdateWindow::new().ok()?;
+            w.set_installed_version(updates::VERSION.into());
             self.style_window(w.global::<Theme>(), w.global::<Palette>());
             w.on_update_now(|| with_app(|app| app.update_now()));
             let weak = w.as_weak();

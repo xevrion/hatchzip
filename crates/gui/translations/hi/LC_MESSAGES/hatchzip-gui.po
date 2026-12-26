@@ -58,8 +58,8 @@ msgstr "HatchZip के बारे में"
 msgid "Version {}"
 msgstr "संस्करण {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "बड़े आर्काइव को उसी जगह एक्सट्रैक्ट करता है। एक्सट्रैक्शन के दौरान आर्काइव धीरे-धीरे हटता है, इसलिए केवल एक्सट्रैक्ट की गई फ़ाइलों के लिए जगह चाहिए।"
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "बड़े आर्काइव को उसी जगह निकालते हुए जगह खाली करता है।"
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT या Apache-2.0 लाइसेंस के तहत उपलब्ध"
@@ -1208,3 +1208,12 @@ msgstr "{}% एक्सट्रैक्ट हुआ"
 
 msgid "{} of archive space freed"
 msgstr "आर्काइव की {} जगह खाली हुई"
+
+msgid "Choose…"
+msgstr "चुनें…"
+
+msgid "Options"
+msgstr "विकल्प"
+
+msgid "You have {}."
+msgstr "आपके पास संस्करण {} है।"
