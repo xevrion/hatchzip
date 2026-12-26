@@ -911,3 +911,121 @@ fn resume_preserves_detected_vs_explicit_name_encoding() {
     );
     assert_consumed(&archive);
 }
+
+#[test]
+fn restore_verifies_explicit_and_detected_name_encodings() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Explicit --name-encoding cp1251.
+    let cp_dir = tmp.path().join("cp1251");
+    fs::create_dir(&cp_dir).unwrap();
+    let archive = write_zip(
+        &cp_dir,
+        "cp1251.zip",
+        &[
+            Entry::legacy(encoding_rs::WINDOWS_1251, "отчёт.txt", b"one"),
+            Entry::legacy(encoding_rs::WINDOWS_1251, "данные.txt", b"two"),
+        ],
+    );
+    let out = tmp.path().join("cp1251-out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp1251",
+        ],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&hatchzip(&["restore", a], &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["данные.txt".to_string()])
+    );
+    let listed = hatchzip(&["list", a, "--name-encoding", "cp1251"], &[]);
+    assert_ok(&listed);
+    assert!(stdout(&listed).contains("отчёт.txt"), "{}", stdout(&listed));
+
+    // 2. Auto-detected CP857 whose remaining entry alone no longer triggers detection.
+    let tr_dir = tmp.path().join("cp857");
+    fs::create_dir(&tr_dir).unwrap();
+    let archive = write_zip(
+        &tr_dir,
+        "cp857.zip",
+        &[
+            Entry {
+                name: b"da\xa7.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: b"\x9fark\x8d.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("cp857-out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&hatchzip(&["restore", a], &[]));
+    assert_eq!(names_under(&out), BTreeSet::from(["şarkı.txt".to_string()]));
+}
+
+#[test]
+fn convert_resume_keeps_auto_detected_names_without_promoting_to_explicit() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_zip(
+        tmp.path(),
+        "mixed.zip",
+        &[
+            Entry {
+                name: b"\x9fark\x8d.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: "café.txt".as_bytes().to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("converted.zip");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &["convert", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "convert-after-journal")],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&hatchzip(
+        &["convert", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[],
+    ));
+    let listed = hatchzip(&["list", o], &[]);
+    assert_ok(&listed);
+    let text = stdout(&listed);
+    assert!(text.contains("şarkı.txt"), "{text}");
+    assert!(text.contains("café.txt"), "{text}");
+}

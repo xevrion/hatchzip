@@ -173,6 +173,8 @@ pub struct Planned {
     /// What its names were read as, if they needed reading as anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<NameEncoding>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_auto: bool,
     entries: Vec<Listed>,
 }
 
@@ -182,6 +184,7 @@ impl Planned {
             len: job.storage.original_len(),
             encrypted: job.units.iter().any(|u| u.encrypted),
             names: job.name_encoding(),
+            names_auto: job.names_auto(),
             entries: job
                 .units
                 .iter()
@@ -1125,6 +1128,7 @@ mod tests {
                 len: 0,
                 encrypted: false,
                 names: None,
+                names_auto: false,
                 entries: Vec::new(),
             },
         };
