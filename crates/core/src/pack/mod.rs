@@ -17,11 +17,16 @@
 //!
 //! Packing as 7z always keeps the source. Each non-empty file gets its
 //! own LZMA2 block so extraction can free it as it goes.
+//!
+//! Compression runs on several threads (see `threads.rs`). Everything else,
+//! from opening a source to writing the archive, stays on the calling one.
 
 mod aes;
+mod files;
 mod journal;
 pub mod remove;
 mod sevenz;
+mod threads;
 mod writer;
 mod zst;
 
@@ -110,6 +115,16 @@ struct Entry {
     id: Option<platform::Identity>,
     /// Why a pack that removes its sources leaves this one where it is.
     keep: Option<&'static str>,
+}
+
+impl Entry {
+    /// What a file held when the folder was walked.
+    fn size(&self) -> u64 {
+        match self.kind {
+            Kind::File(size) => size,
+            _ => 0,
+        }
+    }
 }
 
 /// What a pack that removes its sources also looks at in every item, since
@@ -1266,41 +1281,6 @@ fn check_source_meta(
     Ok(())
 }
 
-/// Writes a regular file, or rolls back its entry if the source could not be packed.
-fn add_source(
-    w: &mut Writer,
-    e: &Entry,
-    meta: &Meta,
-    size: u64,
-    method: Method,
-    stop: &AtomicBool,
-    read: &mut dyn FnMut(u64),
-) -> io::Result<Result<(), String>> {
-    let mut src = match platform::open_read_no_follow(&e.path) {
-        Ok(src) => src,
-        Err(err) => return Ok(Err(format!("it could not be opened: {err}"))),
-    };
-    if let Err(why) = check_source_meta(e, e.id, &src, size, "since the folder was listed") {
-        return Ok(Err(why));
-    }
-    let id = e.id.map(|id| platform::settled_identity(&src, id));
-    let mark = w.mark();
-    let added = match w.add_file(meta, &mut src, size, method, stop, read) {
-        Ok(()) => check_source_meta(e, id, &src, size, "while it was read"),
-        Err(err) if err.get_ref().is_some_and(|e| e.is::<writer::Changed>()) => {
-            Err("it changed while it was read".into())
-        }
-        Err(err) if err.get_ref().is_some_and(|e| e.is::<writer::SourceRead>()) => {
-            Err(format!("it could not be read: {err}"))
-        }
-        Err(err) => return Err(err),
-    };
-    if added.is_err() {
-        w.rewind(mark)?;
-    }
-    Ok(added)
-}
-
 fn write(
     plan: &Plan,
     file: fs::File,
@@ -1324,22 +1304,70 @@ fn write(
     Ok((file, Report { size, left }))
 }
 
-fn write_entries<'a>(
-    plan: &'a Plan,
-    stop: &AtomicBool,
-    mut add: impl FnMut(&'a Entry) -> Result<()>,
-) -> Result<()> {
-    let crash_after: Option<usize> = knob("HATCHZIP_PACK_CRASH_AFTER").and_then(|v| v.parse().ok());
-    for (i, e) in plan.entries.iter().enumerate() {
-        if crash_after == Some(i) {
-            std::process::abort();
-        }
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(Stopped.into());
-        }
-        add(e).with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
+/// Aborts before entry `n` is written, when the test suite asks for it.
+fn crash_before(n: usize) {
+    if knob("HATCHZIP_PACK_CRASH_AFTER").is_some_and(|v| v.parse() == Ok(n)) {
+        std::process::abort();
     }
-    Ok(())
+}
+
+/// The files of a pack that keeps its sources: one that changed or can't be
+/// read is skipped and listed.
+struct Keep<'a> {
+    source: &'a Path,
+    left: &'a mut Vec<(String, String)>,
+    /// The entries written, as the index has to list them.
+    written: Vec<(String, ArchiveKind)>,
+}
+
+impl files::Files for Keep<'_> {
+    fn begins(&mut self, n: usize) {
+        crash_before(n);
+    }
+
+    fn open(&mut self, e: &Entry) -> Result<files::Opened, String> {
+        remove::touch("listed", self.source, Some(&e.name));
+        let src = platform::open_read_no_follow(&e.path)
+            .map_err(|err| format!("it could not be opened: {err}"))?;
+        check_source_meta(e, e.id, &src, e.size(), "since the folder was listed")?;
+        let id = e.id.map(|id| platform::settled_identity(&src, id));
+        Ok(files::Opened { src, id })
+    }
+
+    fn unchanged(&mut self, e: &Entry, file: &files::Opened) -> Result<(), String> {
+        check_source_meta(e, file.id, &file.src, e.size(), "while it was read")
+    }
+
+    fn add_other(&mut self, w: &mut Writer, e: &Entry) -> Result<()> {
+        let meta = Meta {
+            name: &e.name,
+            mode: e.mode,
+            mtime: e.mtime,
+        };
+        let kind = match &e.kind {
+            Kind::Link(target) => {
+                w.add_link(&meta, target)?;
+                ArchiveKind::Symlink
+            }
+            _ => {
+                w.add_dir(&Meta {
+                    name: &format!("{}/", e.name),
+                    ..meta
+                })?;
+                ArchiveKind::Dir
+            }
+        };
+        self.written.push((e.name.clone(), kind));
+        Ok(())
+    }
+
+    fn added(&mut self, _: &mut Writer, e: &Entry, how: files::How) -> Result<()> {
+        match how {
+            Ok(_) => self.written.push((e.name.clone(), ArchiveKind::File)),
+            Err(why) => self.left.push((e.name.clone(), why)),
+        }
+        Ok(())
+    }
 }
 
 fn write_zip(
@@ -1353,37 +1381,17 @@ fn write_zip(
 ) -> Result<fs::File> {
     let mut w = Writer::new(file, knob("HATCHZIP_PACK_ZIP64").is_some());
     w.protect(password.cloned());
-    let mut expected = Vec::with_capacity(plan.entries.len());
-    write_entries(plan, stop, |e| {
-        let meta = Meta {
-            name: &e.name,
-            mode: e.mode,
-            mtime: e.mtime,
-        };
-        let kind = match &e.kind {
-            Kind::Dir => {
-                w.add_dir(&Meta {
-                    name: &format!("{}/", e.name),
-                    ..meta
-                })?;
-                ArchiveKind::Dir
-            }
-            Kind::Link(target) => {
-                w.add_link(&meta, target)?;
-                ArchiveKind::Symlink
-            }
-            Kind::File(size) => {
-                remove::touch("listed", &plan.source, Some(&e.name));
-                if let Err(why) = add_source(&mut w, e, &meta, *size, method, stop, read)? {
-                    left.push((e.name.clone(), why));
-                    return Ok(());
-                }
-                ArchiveKind::File
-            }
-        };
-        expected.push((e.name.as_str(), kind));
-        Ok(())
-    })?;
+    let mut keep = Keep {
+        source: &plan.source,
+        left,
+        written: Vec::with_capacity(plan.entries.len()),
+    };
+    files::add(&mut w, &plan.entries, method, &mut keep, stop, read)?;
+    let expected: Vec<(&str, ArchiveKind)> = keep
+        .written
+        .iter()
+        .map(|(name, kind)| (name.as_str(), kind.clone()))
+        .collect();
     let file = w.finish().context("writing the archive's index")?;
     file.sync_all().context("flushing the archive to disk")?;
     verify_index(&file, &expected)?;

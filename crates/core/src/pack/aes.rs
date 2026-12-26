@@ -239,6 +239,14 @@ impl<W: Write> Encrypt<W> {
     }
 }
 
+impl Encrypt<Vec<u8>> {
+    /// What was encrypted since the last call, for a writer that hands the
+    /// data over in pieces.
+    pub fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner)
+    }
+}
+
 impl<W: Write> Write for Encrypt<W> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.buf.clear();

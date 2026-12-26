@@ -1024,6 +1024,102 @@ fn a_resume_after_the_folder_is_removed_says_it_is_gone() {
     assert_packed(&t, "resumed after the folder was removed");
 }
 
+/// The sample and a file compressed in several pieces.
+fn tree_with_a_large_file() -> Tree {
+    let mut t = tree();
+    let log: Vec<u8> = (0..250_000u32)
+        .flat_map(|i| format!("{i} {:x}\n", i.wrapping_mul(0x9E37_79B1)).into_bytes())
+        .collect();
+    assert!(log.len() > 3 << 20);
+    let path = t.src.join("deep/large.log");
+    fs::write(&path, log).unwrap();
+    common::set_mtime(&path, 1_200_000_000);
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    t
+}
+
+/// Several threads compress and one commits: a run killed at any step,
+/// between two pieces of a file too, loses nothing, and one that goes on
+/// with another number of cores writes the archive an uninterrupted one
+/// does.
+#[test]
+fn killed_while_several_threads_compress() {
+    let whole = tree_with_a_large_file();
+    assert_ok(&pack(&whole, &[], &[("HATCHZIP_CORES", "1")]));
+    let whole = entries_of(&whole.archive);
+    let points = [
+        ("pack-after-piece", 0),
+        ("pack-after-piece", 2),
+        ("pack-after-entry", 1),
+        ("pack-after-compress", 0),
+        ("pack-after-flush", 0),
+        ("pack-after-verify", 0),
+        ("pack-after-journal", 0),
+        ("pack-after-remove", 2),
+    ];
+    for (i, (point, after)) in points.into_iter().enumerate() {
+        let (first, second) = [("4", "1"), ("7", "4")][i % 2];
+        let when = format!("{point}#{after} on {first} cores, then {second}");
+        let t = tree_with_a_large_file();
+        let out = pack(
+            &t,
+            &[],
+            &[
+                ("HATCHZIP_CORES", first),
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+            ],
+        );
+        assert!(!out.status.success(), "{when} should have crashed");
+        assert_nothing_lost(&t, &when);
+        if !point.ends_with("remove") {
+            assert_eq!(holdings(&t.src), t.held, "{when}: a file was removed");
+        }
+        assert_ok(&pack(&t, &[], &[("HATCHZIP_CORES", second)]));
+        assert!(!t.src.exists(), "{when}: the folder is still there");
+        assert_eq!(entries_of(&t.archive), whole, "{when}");
+        assert_ok(&extract(&t.archive, &t.src, &[]));
+        assert_eq!(manifest(&t.src), t.before, "{when}");
+    }
+}
+
+/// A file found changed once some of its pieces are in the archive is taken
+/// back out, left as it is now, and what follows it is packed.
+#[cfg(unix)]
+#[test]
+fn a_large_source_changed_while_it_is_read_is_left_out() {
+    let name = "deep/large.log";
+    for how in ["grow", "shrink", "replace"] {
+        let t = tree_with_a_large_file();
+        let Held::File(was) = t.held[name].clone() else {
+            panic!("{name} is a file");
+        };
+        let spec = format!("reading:{how}:{name}");
+        let env = [("HATCHZIP_CORES", "4"), ("HATCHZIP_PACK_TOUCH", &spec)];
+        let out = pack(&t, &[], &env);
+        assert_eq!(out.status.code(), Some(1), "{how}: {out:?}");
+        assert!(text(&out.stderr).contains(name), "{how}: {out:?}");
+        let now = fs::read(t.src.join(name)).unwrap();
+        assert!(Some(now) == touched(how, &was), "{how}: it was changed");
+        assert_eq!(holdings(&t.src).len(), 1, "{how}: other files were left");
+        unzip_tests(&t.archive);
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        for (other, held) in &t.held {
+            let Held::File(bytes) = held else {
+                continue;
+            };
+            let mut data = Vec::new();
+            match zip.by_name(other) {
+                Ok(mut e) if other != name => e.read_to_end(&mut data).unwrap(),
+                Err(_) if other == name => continue,
+                _ => panic!("{how}: {other}"),
+            };
+            assert!(data == *bytes, "{how}: {other} differs in the archive");
+        }
+    }
+}
+
 /// Killed again and again, at the removal of every second file, until a
 /// run gets through.
 #[test]

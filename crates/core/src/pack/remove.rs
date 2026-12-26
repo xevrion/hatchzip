@@ -41,9 +41,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::aes::{self, CheckFailed, Decrypt};
+use super::files;
 pub use super::journal::FolderId;
 use super::journal::{self, Folder, Journal, Kept};
-use super::writer::{self, Changed, Known, Meta, Record, SourceRead, Writer};
+use super::writer::{self, Known, Meta, Record, Writer};
 use super::{Checks, Entry, Kind, Method, NoSpace, Notes, Outside, Password, Stopped, Walk};
 use crate::archive::Kind as ArchiveKind;
 use crate::archive::storage::Shared;
@@ -1847,6 +1848,102 @@ struct Pending {
     gone: bool,
 }
 
+/// Puts the entries of a batch into the archive. A source that is not the
+/// file that was listed is left out of it and left alone.
+struct Adding<'a> {
+    source: &'a Path,
+    left: &'a mut Vec<(String, String)>,
+    pending: Vec<Pending>,
+}
+
+impl Adding<'_> {
+    /// The entry the writer holds last is `e`, whose source was `id`.
+    fn wrote(&mut self, w: &Writer, e: &Entry, id: Identity) {
+        let r = w.last().expect("an entry was just written");
+        self.pending.push(Pending {
+            entry: packed(e, r, id),
+            id,
+            keep: e.keep.map(str::to_owned),
+            same: false,
+            gone: false,
+        });
+        crash_point("pack-after-entry");
+    }
+
+    fn leave(&mut self, e: &Entry, why: String) {
+        self.left.push((e.name.clone(), why));
+    }
+}
+
+const UNCHECKED: &str = "it was not checked when the folder was listed";
+const CHANGED: &str = "it changed since the folder was listed";
+
+impl files::Files for Adding<'_> {
+    fn open(&mut self, e: &Entry) -> Result<files::Opened, String> {
+        let listed = e.id.ok_or(UNCHECKED)?;
+        touch("listed", self.source, Some(&e.name));
+        let src = platform::open_source(&e.path)
+            .map_err(|err| format!("it could not be opened: {err}"))?;
+        match platform::file_identity(&src) {
+            Ok(id) if id == listed => {}
+            _ => return Err(CHANGED.into()),
+        }
+        let id = Some(platform::settled_identity(&src, listed));
+        touch("reading", self.source, Some(&e.name));
+        Ok(files::Opened { src, id })
+    }
+
+    /// Still the same file, under the same name, as when it was opened:
+    /// nothing wrote to it and nothing took its place.
+    fn unchanged(&mut self, e: &Entry, file: &files::Opened) -> Result<(), String> {
+        let same = |id: io::Result<Identity>| id.is_ok_and(|id| Some(id) == file.id);
+        if same(platform::file_identity(&file.src)) && same(platform::path_identity(&e.path)) {
+            Ok(())
+        } else {
+            Err("it changed while it was read".into())
+        }
+    }
+
+    fn add_other(&mut self, w: &mut Writer, e: &Entry) -> Result<()> {
+        let Kind::Link(target) = &e.kind else {
+            self.leave(e, "it is a folder".into());
+            return Ok(());
+        };
+        let Some(listed) = e.id else {
+            self.leave(e, UNCHECKED.into());
+            return Ok(());
+        };
+        touch("listed", self.source, Some(&e.name));
+        let now = fs::read_link(&e.path)
+            .ok()
+            .and_then(|t| platform::zip_link_target(&t));
+        match platform::path_identity(&e.path) {
+            Ok(id) if id == listed && now.as_deref() == Some(target) => {}
+            _ => {
+                self.leave(e, CHANGED.into());
+                return Ok(());
+            }
+        }
+        let meta = Meta {
+            name: &e.name,
+            mode: e.mode,
+            mtime: e.mtime,
+        };
+        w.add_link(&meta, target)?;
+        self.wrote(w, e, listed);
+        Ok(())
+    }
+
+    fn added(&mut self, w: &mut Writer, e: &Entry, how: files::How) -> Result<()> {
+        match how {
+            Ok(Some(id)) => self.wrote(w, e, id),
+            Ok(None) => bail!("'{}' was packed without being checked", e.name),
+            Err(why) => self.leave(e, why),
+        }
+        Ok(())
+    }
+}
+
 impl Run<'_> {
     fn save(&self) -> Result<()> {
         self.journal.save(&self.places.journal)
@@ -2009,100 +2106,26 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Writes one entry, or says why its source is left out. An error is
-    /// the archive's, and ends the batch.
-    fn add(&mut self, e: &Entry, read: &mut dyn FnMut(u64)) -> Result<Result<Identity, String>> {
-        let source = &self.places.source;
-        let stop = self.stop;
-        let Some(listed) = &e.id else {
-            return Ok(Err("it was not checked when the folder was listed".into()));
-        };
-        let meta = Meta {
-            name: &e.name,
-            mode: e.mode,
-            mtime: e.mtime,
-        };
-        touch("listed", source, Some(&e.name));
-        let changed = || Ok(Err("it changed since the folder was listed".to_string()));
-        match &e.kind {
-            Kind::Dir => Ok(Err("it is a folder".into())),
-            Kind::Link(target) => {
-                let now = fs::read_link(&e.path)
-                    .ok()
-                    .and_then(|t| platform::zip_link_target(&t));
-                match platform::path_identity(&e.path) {
-                    Ok(id) if id == *listed && now.as_deref() == Some(target) => {}
-                    _ => return changed(),
-                }
-                self.writer
-                    .add_link(&meta, target)
-                    .with_context(|| format!("adding {}", platform::shown_path(&e.path)))?;
-                Ok(Ok(*listed))
-            }
-            Kind::File(_) => {
-                let mut src = match platform::open_source(&e.path) {
-                    Ok(f) => f,
-                    Err(err) => return Ok(Err(format!("it could not be opened: {err}"))),
-                };
-                match platform::file_identity(&src) {
-                    Ok(id) if id == *listed => {}
-                    _ => return changed(),
-                }
-                let listed = &platform::settled_identity(&src, *listed);
-                let mark = self.writer.mark();
-                touch("reading", source, Some(&e.name));
-                let added =
-                    self.writer
-                        .add_file(&meta, &mut src, listed.size, self.method, stop, read);
-                if let Err(err) = added {
-                    let inner = |err: &io::Error| err.get_ref().map(|i| i.is::<Changed>());
-                    if inner(&err) == Some(true) {
-                        self.writer.rewind(mark)?;
-                        return Ok(Err("it changed while it was read".into()));
-                    }
-                    if err.get_ref().is_some_and(|i| i.is::<SourceRead>()) {
-                        self.writer.rewind(mark)?;
-                        return Ok(Err(format!("it could not be read: {err}")));
-                    }
-                    return Err(err)
-                        .with_context(|| format!("adding {}", platform::shown_path(&e.path)));
-                }
-                // Still the same file, under the same name, as when it was
-                // opened: nothing wrote to it and nothing took its place.
-                let same = |id: io::Result<Identity>| id.is_ok_and(|id| id == *listed);
-                if !same(platform::file_identity(&src)) || !same(platform::path_identity(&e.path)) {
-                    self.writer.rewind(mark)?;
-                    return Ok(Err("it changed while it was read".into()));
-                }
-                Ok(Ok(*listed))
-            }
-        }
-    }
-
     fn batch(&mut self, batch: &[Entry], progress: &mut Progress) -> Result<()> {
         let places = self.places;
         let source = &places.source;
         self.writer.reposition()?;
-        let mut pending: Vec<Pending> = Vec::new();
-        for e in batch {
-            if self.stop.load(Ordering::Relaxed) {
-                return Err(Stopped.into());
-            }
-            match self.add(e, &mut *progress.read)? {
-                Err(why) => self.left.push((e.name.clone(), why)),
-                Ok(id) => {
-                    let r = self.writer.last().expect("an entry was just written");
-                    pending.push(Pending {
-                        entry: packed(e, r, id),
-                        id,
-                        keep: e.keep.map(str::to_owned),
-                        same: false,
-                        gone: false,
-                    });
-                    crash_point("pack-after-entry");
-                }
-            }
-        }
+        let mut adding = Adding {
+            source,
+            left: &mut self.left,
+            pending: Vec::new(),
+        };
+        // Compressed on several threads, all of which have ended when this
+        // returns. From here on the batch is one thread's.
+        files::add(
+            &mut self.writer,
+            batch,
+            self.method,
+            &mut adding,
+            self.stop,
+            &mut *progress.read,
+        )?;
+        let mut pending = adding.pending;
         if pending.is_empty() {
             return Ok(());
         }
