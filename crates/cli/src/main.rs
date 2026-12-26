@@ -648,27 +648,11 @@ fn run(mut command: Command) -> Result<u8> {
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
             // for extraction.
             let encrypt = encrypt || given(&secret);
-            let (folder, items) = if more.is_empty() {
-                (folder, None)
-            } else {
-                if restore || finish {
-                    bail!("--restore and --finish take one archive. Nothing was modified");
-                }
-                if output.is_none() {
-                    bail!(
-                        "packing several items into one archive needs its name: add -o NAME.zip. \
-                         Nothing was written"
-                    );
-                }
-                let (parent, items) = items_of(&folder, &more)?;
-                (parent, Some(items))
-            };
-            let items = items.as_deref();
             if format == "zst" {
                 if !keep_source
                     || yes
                     || keep_free.is_some()
-                    || items.is_some()
+                    || !more.is_empty()
                     || store
                     || level.is_some()
                     || encrypt
@@ -687,6 +671,22 @@ fn run(mut command: Command) -> Result<u8> {
                     secret,
                 );
             }
+            let (folder, items) = if more.is_empty() {
+                (folder, None)
+            } else {
+                if restore || finish {
+                    bail!("--restore and --finish take one archive. Nothing was modified");
+                }
+                if output.is_none() {
+                    bail!(
+                        "packing several items into one archive needs its name: add -o NAME.zip. \
+                         Nothing was written"
+                    );
+                }
+                let (parent, items) = items_of(&folder, &more)?;
+                (parent, Some(items))
+            };
+            let items = items.as_deref();
             if format == "7z" {
                 if !keep_source || yes || keep_free.is_some() {
                     bail!(
@@ -1917,8 +1917,18 @@ fn skip_sha256_note(opts: &Options, storage: Option<&Storage>) {
 }
 
 /// Put the archive next to the folder, keeping any dots in its name.
-fn default_pack_output(folder: &Path, extension: &str) -> PathBuf {
-    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+fn default_pack_output(folder: &Path, extension: &str, follow_last: bool) -> PathBuf {
+    let folder = if follow_last {
+        std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+    } else {
+        std::path::absolute(folder)
+            .ok()
+            .and_then(|p| {
+                let parent = std::fs::canonicalize(p.parent()?).ok()?;
+                Some(parent.join(p.file_name()?))
+            })
+            .unwrap_or_else(|| folder.to_path_buf())
+    };
     let mut name = folder.file_name().unwrap_or_default().to_os_string();
     name.push(".");
     name.push(extension);
@@ -1988,7 +1998,9 @@ fn pack_folder(
     } else {
         "folder"
     };
-    let archive = output.unwrap_or_else(|| default_pack_output(folder, format.extension()));
+    let archive = output.unwrap_or_else(|| {
+        default_pack_output(folder, format.extension(), format != pack::Format::Zstd)
+    });
     let plan = match items {
         Some(items) => pack::plan_items(folder, items, &archive, format, encrypt)?,
         None => pack::plan(folder, &archive, format, encrypt)?,
@@ -2240,7 +2252,7 @@ fn pack_remove(
     yes: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip"));
+    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip", true));
     let plan = match items {
         Some(items) => pack::remove::plan_items(folder, items, &archive, opts)?,
         None => pack::remove::plan(folder, &archive, opts)?,

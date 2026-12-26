@@ -213,6 +213,13 @@ pub fn plan_items(
     planned(folder, Some(items), archive, format.into(), encrypted)
 }
 
+fn ends_with_separator(path: &Path) -> bool {
+    path.as_os_str()
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|&b| std::path::is_separator(b as char))
+}
+
 fn planned(
     source: &Path,
     items: Option<&[String]>,
@@ -226,6 +233,9 @@ fn planned(
     let source = if format == Format::Zstd {
         if encrypted || items.is_some() {
             bail!("Zstandard takes one file without encryption. Nothing was written");
+        }
+        if ends_with_separator(source) {
+            bail!("Zstandard takes one regular file. Nothing was written");
         }
         // Resolve the parent only. The last component must not be a link.
         let path = std::path::absolute(source)
@@ -242,7 +252,11 @@ fn planned(
     };
     let meta = fs::symlink_metadata(&source)
         .with_context(|| format!("reading {}", platform::shown_path(&source)))?;
-    if format != Format::Zstd && !meta.is_dir() {
+    if format == Format::Zstd {
+        if !meta.is_file() {
+            bail!("Zstandard takes one regular file. Nothing was written");
+        }
+    } else if !meta.is_dir() {
         bail!(
             "{} is not a folder. pack takes a folder and packs everything inside it",
             platform::shown_path(&source)

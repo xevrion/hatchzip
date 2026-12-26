@@ -207,6 +207,7 @@ fn zst_refuses_a_link_to_a_regular_file() {
     let src = tmp.path().join("source");
     let link = tmp.path().join("link");
     fs::write(&src, b"original").unwrap();
+    fs::write(tmp.path().join("source.zst"), b"existing").unwrap();
     if common::dangling_link(&src, &link) {
         assert_refused(
             tmp.path(),
@@ -215,6 +216,33 @@ fn zst_refuses_a_link_to_a_regular_file() {
             "regular file",
         );
     }
+
+    let dir = tmp.path().join("folder");
+    fs::create_dir(&dir).unwrap();
+    fs::write(tmp.path().join("folder.zst"), b"existing").unwrap();
+    assert_refused(
+        tmp.path(),
+        &[s(&dir), "--format", "zst"],
+        &[],
+        "regular file",
+    );
+
+    let trailing = format!("{}{}", src.display(), std::path::MAIN_SEPARATOR);
+    assert_refused(
+        tmp.path(),
+        &[&trailing, "--format", "zst"],
+        &[],
+        "regular file",
+    );
+
+    let other = tmp.path().join("other");
+    fs::write(&other, b"other").unwrap();
+    assert_refused(
+        tmp.path(),
+        &[s(&src), s(&other), "--format", "zst"],
+        &[],
+        "--format zst takes one file",
+    );
 }
 
 #[test]
