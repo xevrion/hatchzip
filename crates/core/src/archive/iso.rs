@@ -443,7 +443,8 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             && let Some(j) = &joliet
             && walked.insert(root(j))
         {
-            other_extents.extend(found.drain(..).flat_map(|f| f.extents));
+            let rock_ridge = std::mem::take(&mut found);
+            other_extents.extend(rock_ridge.iter().flat_map(|f| f.extents.iter().copied()));
             walk(
                 reader,
                 j,
@@ -458,6 +459,9 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
                 &mut associated,
                 None,
             )?;
+            if !take_links_and_modes_by_extent(&mut found, &rock_ridge) {
+                unlisted = Some("links that only its Rock Ridge names list");
+            }
         }
     }
     // Restore needs every descriptor, but several can name the same tree.
@@ -598,6 +602,49 @@ fn take_links_and_modes(found: &mut [Found], rock_ridge: &[Found]) -> bool {
             f.size = r.size;
             f.target.clone_from(&r.target);
             f.extents.clear();
+        }
+        if r.kind == f.kind && r.mode.is_some() {
+            f.mode = r.mode;
+        }
+    }
+    placed
+}
+
+fn take_links_and_modes_by_extent(found: &mut [Found], rock_ridge: &[Found]) -> bool {
+    let mut at: HashMap<Vec<(u64, u64)>, Option<usize>> = HashMap::new();
+    for (i, f) in found.iter().enumerate() {
+        if f.extents.is_empty() {
+            continue;
+        }
+        at.entry(f.extents.clone())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(i));
+    }
+    let mut rr_counts: HashMap<&[(u64, u64)], usize> = HashMap::new();
+    for r in rock_ridge {
+        if !r.extents.is_empty() {
+            *rr_counts.entry(r.extents.as_slice()).or_insert(0) += 1;
+        }
+    }
+    let mut placed = true;
+    for r in rock_ridge {
+        if r.extents.is_empty() || rr_counts.get(r.extents.as_slice()).copied().unwrap_or(0) > 1 {
+            placed &= r.kind != Kind::Symlink;
+            continue;
+        }
+        let Some(f) = at
+            .get(r.extents.as_slice())
+            .copied()
+            .flatten()
+            .map(|i| &mut found[i])
+        else {
+            placed &= r.kind != Kind::Symlink;
+            continue;
+        };
+        if r.kind == Kind::Symlink && f.kind == Kind::File {
+            f.kind = Kind::Symlink;
+            f.size = r.size;
+            f.target.clone_from(&r.target);
         }
         if r.kind == f.kind && r.mode.is_some() {
             f.mode = r.mode;
@@ -1735,5 +1782,111 @@ mod tests {
             &found,
             Some(100_000)
         ));
+    }
+
+    #[test]
+    fn rock_ridge_links_and_modes_carry_over_to_joliet_by_extent() {
+        let mut joliet = vec![
+            Found {
+                path: PathBuf::from("game/pak.bin"),
+                kind: Kind::File,
+                extents: vec![(40_960, 128)],
+                size: 128,
+                mode: None,
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+            Found {
+                path: PathBuf::from("game/latest"),
+                kind: Kind::File,
+                extents: vec![(43_008, 7)],
+                size: 7,
+                mode: None,
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+        ];
+        let rock_ridge = vec![
+            Found {
+                path: PathBuf::from("GAME/PAK.BIN"),
+                kind: Kind::File,
+                extents: vec![(40_960, 128)],
+                size: 128,
+                mode: Some(0o755),
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+            Found {
+                path: PathBuf::from("GAME/LATEST"),
+                kind: Kind::Symlink,
+                extents: vec![(43_008, 7)],
+                size: 7,
+                mode: Some(0o777),
+                mtime: None,
+                target: Some(b"pak.bin".to_vec()),
+                fid: None,
+            },
+        ];
+        assert!(take_links_and_modes_by_extent(&mut joliet, &rock_ridge));
+        assert_eq!(joliet[0].mode, Some(0o755));
+        assert_eq!(joliet[1].kind, Kind::Symlink);
+        assert_eq!(joliet[1].target.as_deref(), Some(&b"pak.bin"[..]));
+        assert_eq!(joliet[1].extents, vec![(43_008, 7)]);
+        assert!(!has_unlisted_tree_extent(
+            &[(40_960, 128), (43_008, 7)],
+            &joliet,
+            None
+        ));
+
+        let unplaced = [Found {
+            path: PathBuf::from("GAME/SL_LINK"),
+            kind: Kind::Symlink,
+            extents: Vec::new(),
+            size: 7,
+            mode: Some(0o777),
+            mtime: None,
+            target: Some(b"pak.bin".to_vec()),
+            fid: None,
+        }];
+        assert!(!take_links_and_modes_by_extent(&mut joliet, &unplaced));
+
+        let mut shared = vec![Found {
+            path: PathBuf::from("game/shared"),
+            kind: Kind::File,
+            extents: vec![(45_056, 7)],
+            size: 7,
+            mode: None,
+            mtime: None,
+            target: None,
+            fid: None,
+        }];
+        let dup_rr = [
+            Found {
+                path: PathBuf::from("GAME/FILE"),
+                kind: Kind::File,
+                extents: vec![(45_056, 7)],
+                size: 7,
+                mode: Some(0o644),
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+            Found {
+                path: PathBuf::from("GAME/LINK"),
+                kind: Kind::Symlink,
+                extents: vec![(45_056, 7)],
+                size: 7,
+                mode: Some(0o777),
+                mtime: None,
+                target: Some(b"pak.bin".to_vec()),
+                fid: None,
+            },
+        ];
+        assert!(!take_links_and_modes_by_extent(&mut shared, &dup_rr));
+        assert_eq!(shared[0].kind, Kind::File);
+        assert_eq!(shared[0].mode, None);
     }
 }
