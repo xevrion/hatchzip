@@ -2,7 +2,7 @@ import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } f
 import { Theme, Surface, Line, VLine, PathLine, FolderIcon, FileIcon, ToolButton, Glyphs } from "theme.slint";
 import { DropPanel, RecentList, RecentView } from "start.slint";
 import { Messages } from "messages.slint";
-import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
+import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, SupportLine, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
 
 export enum Screen { empty, loading, opened, error, pack }
@@ -1298,6 +1298,15 @@ export component MainWindow inherits Window {
                         col: Theme.rtl ? (root.task.phase == Phase.done && root.task.can-open-folder ? 2 : 1) : 0;
                         task: root.task;
                         horizontal-stretch: 1;
+                        show-support: false;
+                    }
+                    // Under the buttons with the whole width, so its one
+                    // line never narrows the message beside them.
+                    if root.task.phase == Phase.done && root.task.saved != "": SupportLine {
+                        row: 1;
+                        col: 0;
+                        colspan: root.task.can-open-folder ? 3 : 2;
+                        saved: root.task.saved;
                         support => {
                             root.support();
                         }
