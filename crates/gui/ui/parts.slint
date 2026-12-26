@@ -605,10 +605,69 @@ export component Transfer inherits VerticalLayout {
     }
 }
 
+// One quiet line, never a dialog: it opens the sponsor page only when
+// clicked, and Hide takes it away. It never wraps, so the main window puts
+// it under its footer's buttons, where it has the whole width.
+export component SupportLine inherits FlexboxLayout {
+    in property <string> saved;
+    callback support();
+    callback hide-support();
+    flex-direction: Theme.flow;
+    flex-wrap: no-wrap;
+    spacing: 8px;
+    alignment: start;
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        text: @tr("HatchZip saved you {}.", root.saved);
+        color: Theme.muted;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        // A link that opens the sponsor page in the browser.
+        text: @tr("Support HatchZip");
+        color: Palette.accent-background;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: self.text;
+        accessible-action-default => {
+            root.support();
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.support();
+            }
+        }
+    }
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        // Hides the support line.
+        text: @tr("Hide");
+        color: Theme.muted;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: self.text;
+        accessible-action-default => {
+            root.hide-support();
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.hide-support();
+            }
+        }
+    }
+}
+
 // The message under a finished, paused or failed run, in the reader's
 // language first, and the engine's English reason under it as a detail.
 export component Outcome inherits VerticalLayout {
     in property <TaskView> task;
+    in property <bool> show-support: true;
     callback support();
     callback hide-support();
     alignment: center;
@@ -663,57 +722,14 @@ export component Outcome inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
-    // One quiet line, never a dialog: it opens the sponsor page only when
-    // clicked, and Hide takes it away.
-    if root.task.phase == Phase.done && root.task.saved != "": FlexboxLayout {
-        flex-direction: Theme.flow;
-        flex-wrap: no-wrap;
-        spacing: 8px;
-        alignment: start;
-        Text {
-            horizontal-alignment: Theme.text-lead;
-            text: @tr("HatchZip saved you {}.", root.task.saved);
-            color: Theme.muted;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
+    // The main window shows this line under its buttons instead.
+    if root.task.phase == Phase.done && root.task.saved != "" && root.show-support: SupportLine {
+        saved: root.task.saved;
+        support => {
+            root.support();
         }
-        Text {
-            horizontal-alignment: Theme.text-lead;
-            // A link that opens the sponsor page in the browser.
-            text: @tr("Support HatchZip");
-            color: Palette.accent-background;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
-            accessible-role: button;
-            accessible-label: self.text;
-            accessible-action-default => {
-                root.support();
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.support();
-                }
-            }
-        }
-        Text {
-            horizontal-alignment: Theme.text-lead;
-            // Hides the support line.
-            text: @tr("Hide");
-            color: Theme.muted;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
-            accessible-role: button;
-            accessible-label: self.text;
-            accessible-action-default => {
-                root.hide-support();
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.hide-support();
-                }
-            }
+        hide-support => {
+            root.hide-support();
         }
     }
 }
