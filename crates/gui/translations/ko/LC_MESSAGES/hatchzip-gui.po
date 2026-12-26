@@ -10,6 +10,15 @@ msgstr "이름"
 msgid "Size"
 msgstr "크기"
 
+msgid "Modified"
+msgstr "수정한 날짜"
+
+msgid "Open"
+msgstr "열기"
+
+msgid "View"
+msgstr "보기"
+
 msgid "File"
 msgstr "파일"
 
@@ -49,8 +58,8 @@ msgstr "HatchZip 정보"
 msgid "Version {}"
 msgstr "버전 {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "큰 압축 파일을 그 자리에서 풉니다. 압축을 푸는 동안 압축 파일을 조금씩 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "대용량 압축 파일을 제자리에서 풀면서 공간을 확보합니다."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT 또는 Apache-2.0 라이선스"
@@ -60,9 +69,6 @@ msgstr "압축 파일을 놓으면 열립니다"
 
 msgid "Drop an archive here"
 msgstr "여기에 압축 파일을 끌어다 놓으세요"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip은 압축을 풀면서 압축 파일을 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
 
 msgid "Open archive…"
 msgstr "압축 파일 열기…"
@@ -154,11 +160,11 @@ msgstr "압축 풀기 이어서 하기"
 msgid "Finish"
 msgstr "마무리"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
 
 msgid "Opening {}…"
 msgstr "{} 여는 중…"
@@ -1170,3 +1176,12 @@ msgstr "끄면 목록이 지워집니다. 파일과 저장된 진행 상황은 �
 
 msgid "This run is no longer available."
 msgstr "더 이상 이 작업을 사용할 수 없습니다."
+
+msgid "Choose…"
+msgstr "선택…"
+
+msgid "Options"
+msgstr "옵션"
+
+msgid "You have {}."
+msgstr "현재 버전은 {}입니다."

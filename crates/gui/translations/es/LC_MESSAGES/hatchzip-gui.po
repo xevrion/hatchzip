@@ -10,6 +10,15 @@ msgstr "Nombre"
 msgid "Size"
 msgstr "Tamaño"
 
+msgid "Modified"
+msgstr "Modificado"
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "View"
+msgstr "Ver"
+
 msgid "File"
 msgstr "Fichero"
 
@@ -49,8 +58,8 @@ msgstr "Acerca de HatchZip"
 msgid "Version {}"
 msgstr "Versión {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Extrae archivos grandes en el mismo lugar. El archivo se elimina de forma progresiva durante la extracción, así que solo se necesita espacio para los ficheros extraídos."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Extrae archivos grandes en su sitio y libera espacio al avanzar."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Con licencia MIT o Apache-2.0"
@@ -60,9 +69,6 @@ msgstr "Suelta el archivo para abrirlo"
 
 msgid "Drop an archive here"
 msgstr "Suelta un archivo aquí"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip elimina el archivo a medida que lo extrae, así que solo se necesita espacio para los ficheros."
 
 msgid "Open archive…"
 msgstr "Abrir archivo…"
@@ -154,11 +160,11 @@ msgstr "Reanudar extracción"
 msgid "Finish"
 msgstr "Finalizar"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "O arrastra un archivo a esta ventana. Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst y archivos divididos."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst y archivos divididos."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "O arrastra un archivo a esta ventana. Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR y archivos divididos."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR y archivos divididos."
 
 msgid "Opening {}…"
 msgstr "Abriendo {}…"
@@ -1202,3 +1208,12 @@ msgstr "Al desactivar esta opción se borra la lista. Los ficheros y el progreso
 
 msgid "This run is no longer available."
 msgstr "Esta operación ya no está disponible."
+
+msgid "Choose…"
+msgstr "Elegir…"
+
+msgid "Options"
+msgstr "Opciones"
+
+msgid "You have {}."
+msgstr "Tiene la versión {}."

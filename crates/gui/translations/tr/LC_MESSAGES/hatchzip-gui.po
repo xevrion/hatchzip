@@ -10,6 +10,15 @@ msgstr "İsim"
 msgid "Size"
 msgstr "Boyut"
 
+msgid "Modified"
+msgstr "Değiştirilme"
+
+msgid "Open"
+msgstr "Aç"
+
+msgid "View"
+msgstr "Görüntüle"
+
 msgid "File"
 msgstr "Dosya"
 
@@ -49,8 +58,8 @@ msgstr "HatchZip Hakkında"
 msgid "Version {}"
 msgstr "Sürüm {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Büyük arşivleri yerinde çıkarır. Arşiv çıkarıldıkça silinir, bu yüzden sadece çıkarılan dosyalar kadar boş alan gereklidir."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Büyük arşivleri yerinde açarken alan boşaltır."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT veya Apache-2.0 lisanslı"
@@ -60,9 +69,6 @@ msgstr "Arşivi açmak için bırak"
 
 msgid "Drop an archive here"
 msgstr "Arşivi buraya bırak"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip arşivi çıkardıkça siler, bu yüzden sadece dosyalar kadar boş alan gereklidir."
 
 msgid "Open archive…"
 msgstr "Arşiv aç…"
@@ -154,11 +160,11 @@ msgstr "Çıkarmaya devam et"
 msgid "Finish"
 msgstr "Bitir"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "Ya da bu pencereye bir arşiv sürükle. Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst ve bölünmüş arşivler."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst ve bölünmüş arşivler."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "Ya da bu pencereye bir arşiv sürükle. Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR ve bölünmüş arşivler."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Desteklenen formatlar: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR ve bölünmüş arşivler."
 
 msgid "Opening {}…"
 msgstr "{} açılıyor…"
@@ -1202,3 +1208,12 @@ msgstr "Kapatıldığında liste temizlenir. Dosyalar ve kaydedilen ilerleme dis
 
 msgid "This run is no longer available."
 msgstr "Bu işlem artık mevcut değil."
+
+msgid "Choose…"
+msgstr "Seç…"
+
+msgid "Options"
+msgstr "Seçenekler"
+
+msgid "You have {}."
+msgstr "Yüklü sürüm {}."

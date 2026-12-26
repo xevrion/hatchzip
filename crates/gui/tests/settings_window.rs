@@ -272,7 +272,7 @@ fn every_setting_applies_at_once_and_is_saved() {
         });
         assert_eq!(settings.get_shell_notice(), "Context menu entries added.");
         assert!(!settings.get_shell_notice_bad());
-        assert!(ui.get_shell_menu_on(), "the start screen's switch follows");
+        assert!(ui.get_shell_menu_on(), "the main window keeps the state");
         assert!(
             data.path()
                 .join("kio/servicemenus/hatchzip.desktop")

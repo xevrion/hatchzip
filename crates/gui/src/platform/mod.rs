@@ -4,6 +4,26 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) const LINUX_LOOK: bool = cfg!(target_os = "linux");
+
+/// A variable font can expose different family names to DirectWrite and
+/// the renderer. A missing family falls back to Arial on Windows.
+#[cfg(any(windows, target_os = "linux"))]
+fn installed_family(names: &[&'static str]) -> Option<&'static str> {
+    let mut fonts = slint::fontique_012::shared_collection();
+    names
+        .iter()
+        .copied()
+        .find(|name| fonts.family_id(name).is_some())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn window_attributes(
+    attrs: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    attrs
+}
+
 /// The queue and Show settings can create the config directory before
 /// the first save. Keep it private whichever gets there first.
 pub(crate) fn create_config_dir(dir: &Path) -> std::io::Result<()> {

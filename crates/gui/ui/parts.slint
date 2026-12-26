@@ -1,5 +1,6 @@
 import { Button, CheckBox, LineEdit, ScrollView, Spinner, Palette } from "std-widgets.slint";
-import { Theme, Meter, Surface } from "theme.slint";
+import { Theme, Meter, Surface, Glyphs } from "theme.slint";
+import { AlertBody, Sheet, DialogActions, DialogButton } from "dialogs.slint";
 
 export enum Phase {
     // Nothing running: the main window shows its settings and buttons.
@@ -157,19 +158,54 @@ component Row inherits GridLayout {
 }
 
 // The one-line answer of a plan, shared by the space panel and the small
-// task window.
-export component SpaceVerdict inherits Text {
-    horizontal-alignment: Theme.text-lead;
+// task window: a status glyph and the answer in the text color, as a
+// system alert says it. The glyph carries the color, never the words.
+export component SpaceVerdict inherits HorizontalLayout {
     in property <PlanView> plan;
     in property <bool> stale;
-    text: root.plan.refusal != "" ? root.plan.refusal : root.plan.fits ? @tr("Sufficient disk space") : @tr("Insufficient disk space. {} more is required.", root.plan.short);
-    wrap: word-wrap;
-    height: self.preferred-height;
-    // A size up from the rows, so the answer leads the panel and still
-    // stands out where a script draws every weight alike.
-    font-size: Theme.heading-size;
-    font-weight: 600;
-    color: root.stale ? Theme.muted : root.plan.refusal == "" && root.plan.fits ? Theme.success : Theme.danger;
+    in property <length> font-size: Theme.heading-size;
+    property <bool> ok: root.plan.refusal == "" && root.plan.fits;
+    property <brush> tint: root.stale ? Theme.muted : root.ok ? Theme.success : Theme.danger;
+    spacing: 6px;
+    if !Theme.rtl: VerticalLayout {
+        padding-top: 2px;
+        alignment: start;
+        Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            stroke: root.tint;
+            stroke-width: 1.5px;
+            fill: transparent;
+            commands: root.ok ? Glyphs.done : Glyphs.problem;
+            accessible-role: none;
+        }
+    }
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        horizontal-stretch: 1;
+        text: root.plan.refusal != "" ? root.plan.refusal : root.plan.fits ? @tr("Sufficient disk space") : @tr("Insufficient disk space. {} more is required.", root.plan.short);
+        wrap: word-wrap;
+        font-size: root.font-size;
+        font-weight: 600;
+        color: root.stale ? Theme.muted : Palette.foreground;
+    }
+    if Theme.rtl: VerticalLayout {
+        padding-top: 2px;
+        alignment: start;
+        Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            stroke: root.tint;
+            stroke-width: 1.5px;
+            fill: transparent;
+            commands: root.ok ? Glyphs.done : Glyphs.problem;
+            accessible-role: none;
+        }
+    }
 }
 
 // The reasons under a plan, one whole sentence each, so a translation can
@@ -302,33 +338,22 @@ export component SpacePanel inherits VerticalLayout {
             plan: root.plan;
             stale: root.stale;
         }
-        Meter {
-            value: root.plan.meter;
-            bad: !root.plan.fits;
-            opacity: root.stale ? 0.5 : 1;
-        }
+        // Three rows, as a file manager's info pane: what is free, what
+        // this run needs the way it is set up, and what is left. The other
+        // way's need and the reserve are in the notes and the footer.
         Row {
             label: @tr("Available");
             value: root.plan.free;
             stale: root.stale;
         }
-        // Both ways, the chosen one in bold, so the difference the archive
-        // makes is in plain view.
-        Row {
+        if !root.plan.keep-archive: Row {
             label: @tr("Required, archive removed");
             value: root.plan.in-place;
-            strong: !root.plan.keep-archive;
             stale: root.stale;
         }
-        Row {
+        if root.plan.keep-archive: Row {
             label: @tr("Required, archive kept");
             value: root.plan.normal;
-            strong: root.plan.keep-archive;
-            stale: root.stale;
-        }
-        Row {
-            label: @tr("Reserved");
-            value: root.plan.keep;
             stale: root.stale;
         }
         // A bare dash read as missing data; the row names the problem.
@@ -347,22 +372,29 @@ export component SpacePanel inherits VerticalLayout {
 
 // Archive length follows commits. Output bytes follow writes, so the
 // percentage below the meter can move while the gold segment stands still.
+// One value of the space bar's legend: its color, its name and the amount
+// under it, the dot on the name's line so the three columns line up.
 component Amount inherits VerticalLayout {
     in property <string> label;
     in property <string> value;
-    in property <color> marker;
-    spacing: 3px;
+    in property <brush> marker;
+    // An outline instead of a fill, for the free space the bar draws as
+    // its empty track.
+    in property <bool> hollow;
+    spacing: 2px;
     FlexboxLayout {
         flex-direction: Theme.flow;
         flex-wrap: no-wrap;
         alignment: start;
         cross-axis-alignment: center;
-        spacing: 7px;
+        spacing: 6px;
         Rectangle {
-            width: 10px;
-            height: 10px;
-            border-radius: 3px;
-            background: root.marker;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.hollow ? transparent : root.marker;
+            border-width: root.hollow ? 1px : 0px;
+            border-color: Theme.muted;
         }
         Text {
             text: root.label;
@@ -372,14 +404,20 @@ component Amount inherits VerticalLayout {
             overflow: elide;
         }
     }
-    Text {
-        text: root.value;
-        horizontal-alignment: Theme.text-lead;
-        font-weight: 600;
-        font-size: Theme.heading-size;
+    HorizontalLayout {
+        padding-left: Theme.rtl ? 0 : 14px;
+        padding-right: Theme.rtl ? 14px : 0;
+        Text {
+            text: root.value;
+            horizontal-alignment: Theme.text-lead;
+            font-weight: 600;
+        }
     }
 }
 
+// The space bar: what was extracted, what is left of the archive and, on
+// the same drive, what is free, the way the systems' storage bars split a
+// disk.
 component Allocation inherits Rectangle {
     in property <TaskView> task;
     // Animate the two boundaries together only for a visible jump. Finish
@@ -401,8 +439,9 @@ component Allocation inherits Rectangle {
         duration: root.ease && !Theme.reduce-motion ? 80ms : 0ms;
         easing: ease-out;
     }
-    height: 24px;
-    border-radius: 5px;
+    height: 8px;
+    vertical-stretch: 0;
+    border-radius: self.height / 2;
     clip: true;
     background: Theme.free;
     extracted := Rectangle {
@@ -410,99 +449,13 @@ component Allocation inherits Rectangle {
         width: parent.width * root.output-share;
         background: Theme.output;
     }
+    // A hairline of the track between the two, so they read as two parts.
     Rectangle {
         x: parent.width * (Theme.rtl ? 1 - root.output-share - root.archive-share : root.output-share);
         width: parent.width * root.archive-share;
         background: Theme.archive;
-        clip: true;
-        Image {
-            x: 0;
-            width: 900px;
-            height: 32px;
-            source: @image-url("art/hatch.svg");
-            accessible-role: none;
-        }
-    }
-}
-
-export component Transfer inherits VerticalLayout {
-    in property <TaskView> task;
-    in property <bool> compact;
-    in property <bool> show-breakdown: true;
-    property <bool> failed: task.phase == Phase.failed;
-    property <bool> complete: task.completed-space != "";
-    alignment: center;
-    padding-left: compact ? 0px : 32px;
-    padding-right: compact ? 0px : 32px;
-    spacing: compact ? 6px : 18px;
-    FlexboxLayout {
-        flex-direction: Theme.flow;
-        flex-wrap: no-wrap;
-        alignment: stretch;
-        cross-axis-alignment: center;
-        spacing: 16px;
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            spacing: 8px;
-            Text {
-                text: root.failed ? root.task.heading : root.complete ? @tr("{} of archive space freed", root.task.completed-space)
-                    : @tr("Freed {0} of {1}", root.task.released, root.task.original);
-                font-size: root.compact ? 15px : 26px;
-                font-weight: 700;
-                color: root.failed ? Theme.danger : Palette.foreground;
-                horizontal-alignment: Theme.text-lead;
-                overflow: elide;
-            }
-            if !root.compact && root.task.detail != "": Text {
-                text: root.task.detail;
-                color: Theme.muted;
-                horizontal-alignment: Theme.text-lead;
-                overflow: elide;
-            }
-        }
-        if !root.compact: Image {
-            source: root.failed ? @image-url("art/warning.svg") : root.complete ? @image-url("art/done.svg") : @image-url("art/run.svg");
-            width: root.failed ? 64px : 180px;
-            height: root.failed ? 64px : 165px;
-            colorize: root.failed ? Theme.danger : transparent;
-            accessible-role: none;
-        }
-    }
-    if root.show-breakdown && !root.failed && root.task.original != "": Surface {
-        height: legend.preferred-height;
-        legend := VerticalLayout {
-            padding: root.compact ? 8px : 18px;
-            spacing: root.compact ? 6px : 16px;
-            Allocation {
-                task: root.task;
-                height: root.compact ? 10px : 24px;
-            }
-            GridLayout {
-                spacing: 10px;
-                Amount {
-                    row: 0;
-                    col: Theme.rtl ? 2 : 0;
-                    label: @tr("Extracted files");
-                    value: root.task.written;
-                    marker: Theme.output;
-                }
-                Amount {
-                    row: 0;
-                    col: 1;
-                    label: @tr("Archive remaining");
-                    value: root.task.remaining;
-                    marker: Theme.archive;
-                }
-                if root.task.available != "": Amount {
-                    row: 0;
-                    col: Theme.rtl ? 0 : 2;
-                    label: @tr("Free at destination");
-                    value: root.task.available;
-                    marker: root.task.combined ? Theme.free : transparent;
-                }
-            }
-        }
+        border-width: root.output-share > 0 && root.archive-share > 0 ? 1px : 0px;
+        border-color: Theme.surface;
     }
 }
 
@@ -551,10 +504,171 @@ export component Progress inherits VerticalLayout {
     }
 }
 
+// What a run is doing to the disk, in the place of the file list while it
+// runs and once it is over: one headline, the destination, the progress
+// while it runs, then the space bar and its legend. The footer under it
+// holds only the outcome's detail and the buttons.
+export component Transfer inherits VerticalLayout {
+    in property <TaskView> task;
+    in property <bool> compact;
+    in property <bool> show-breakdown: true;
+    property <bool> failed: task.phase == Phase.failed;
+    property <bool> complete: task.completed-space != "";
+    property <bool> running: task.phase == Phase.verifying || task.phase == Phase.working || task.phase == Phase.pausing || task.phase == Phase.paused || task.phase == Phase.waiting-space;
+    alignment: center;
+    padding-left: compact ? 0px : 40px;
+    padding-right: compact ? 0px : 40px;
+    padding-top: compact ? 0px : 24px;
+    padding-bottom: compact ? 0px : 24px;
+    spacing: compact ? 8px : 14px;
+    if !root.compact: FlexboxLayout {
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
+        alignment: start;
+        cross-axis-alignment: start;
+        spacing: 10px;
+        if root.failed || root.complete: Path {
+            width: 20px;
+            height: 20px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            stroke: root.failed ? Theme.danger : Theme.success;
+            stroke-width: 1.4px;
+            fill: transparent;
+            commands: root.failed ? Glyphs.problem : Glyphs.done;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Text {
+                text: root.task.heading;
+                font-size: Theme.heading-size;
+                font-weight: Theme.heading-weight;
+                horizontal-alignment: Theme.text-lead;
+                overflow: elide;
+            }
+            if !root.failed && root.task.original != "": Text {
+                text: root.complete ? @tr("{} of archive space freed", root.task.completed-space)
+                    : @tr("Freed {0} of {1}", root.task.released, root.task.original);
+                horizontal-alignment: Theme.text-lead;
+                overflow: elide;
+            }
+            if root.task.detail != "": Text {
+                text: root.task.detail;
+                color: Theme.muted;
+                font-size: Theme.small-size;
+                horizontal-alignment: Theme.text-lead;
+                overflow: elide;
+            }
+        }
+    }
+    if root.compact && !root.failed && root.task.original != "": Text {
+        text: root.complete ? @tr("{} of archive space freed", root.task.completed-space)
+            : @tr("Freed {0} of {1}", root.task.released, root.task.original);
+        font-weight: 600;
+        horizontal-alignment: Theme.text-lead;
+        overflow: elide;
+    }
+    if !root.compact && root.running: Progress {
+        task: root.task;
+    }
+    // While it runs, the bar shows the archive giving way to the files.
+    // Once it is over the bar would only be full, so the legend stays alone.
+    if root.show-breakdown && !root.failed && root.task.original != "" && !root.complete: Allocation {
+        task: root.task;
+        height: root.compact ? 6px : 8px;
+    }
+    if root.show-breakdown && !root.failed && root.task.original != "": GridLayout {
+        spacing: 16px;
+        Amount {
+            row: 0;
+            col: Theme.rtl ? 2 : 0;
+            label: @tr("Extracted files");
+            value: root.task.written;
+            marker: Theme.output;
+        }
+        if !root.complete: Amount {
+            row: 0;
+            col: 1;
+            label: @tr("Archive remaining");
+            value: root.task.remaining;
+            marker: Theme.archive;
+        }
+        if root.task.available != "": Amount {
+            row: 0;
+            col: Theme.rtl ? 0 : 2;
+            label: @tr("Free at destination");
+            value: root.task.available;
+            marker: Theme.free;
+            hollow: !root.task.combined || root.complete;
+        }
+    }
+}
+
+// One quiet line, never a dialog: it opens the sponsor page only when
+// clicked, and Hide takes it away. It never wraps, so the main window puts
+// it under its footer's buttons, where it has the whole width.
+export component SupportLine inherits FlexboxLayout {
+    in property <string> saved;
+    callback support();
+    callback hide-support();
+    flex-direction: Theme.flow;
+    flex-wrap: no-wrap;
+    spacing: 8px;
+    alignment: start;
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        text: @tr("HatchZip saved you {}.", root.saved);
+        color: Theme.muted;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        // A link that opens the sponsor page in the browser.
+        text: @tr("Support HatchZip");
+        color: Palette.accent-background;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: self.text;
+        accessible-action-default => {
+            root.support();
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.support();
+            }
+        }
+    }
+    Text {
+        horizontal-alignment: Theme.text-lead;
+        // Hides the support line.
+        text: @tr("Hide");
+        color: Theme.muted;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: self.text;
+        accessible-action-default => {
+            root.hide-support();
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.hide-support();
+            }
+        }
+    }
+}
+
 // The message under a finished, paused or failed run, in the reader's
 // language first, and the engine's English reason under it as a detail.
 export component Outcome inherits VerticalLayout {
     in property <TaskView> task;
+    in property <bool> show-support: true;
     callback support();
     callback hide-support();
     alignment: center;
@@ -609,57 +723,14 @@ export component Outcome inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
-    // One quiet line, never a dialog: it opens the sponsor page only when
-    // clicked, and Hide takes it away.
-    if root.task.phase == Phase.done && root.task.saved != "": FlexboxLayout {
-        flex-direction: Theme.flow;
-        flex-wrap: no-wrap;
-        spacing: 8px;
-        alignment: start;
-        Text {
-            horizontal-alignment: Theme.text-lead;
-            text: @tr("HatchZip saved you {}.", root.task.saved);
-            color: Theme.muted;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
+    // The main window shows this line under its buttons instead.
+    if root.task.phase == Phase.done && root.task.saved != "" && root.show-support: SupportLine {
+        saved: root.task.saved;
+        support => {
+            root.support();
         }
-        Text {
-            horizontal-alignment: Theme.text-lead;
-            // A link that opens the sponsor page in the browser.
-            text: @tr("Support HatchZip");
-            color: Palette.accent-background;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
-            accessible-role: button;
-            accessible-label: self.text;
-            accessible-action-default => {
-                root.support();
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.support();
-                }
-            }
-        }
-        Text {
-            horizontal-alignment: Theme.text-lead;
-            // Hides the support line.
-            text: @tr("Hide");
-            color: Theme.muted;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
-            accessible-role: button;
-            accessible-label: self.text;
-            accessible-action-default => {
-                root.hide-support();
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.hide-support();
-                }
-            }
+        hide-support => {
+            root.hide-support();
         }
     }
 }
@@ -834,60 +905,53 @@ export component PasswordPrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
-            width: min(380px, root.width - 32px);
+        Sheet {
+            width: min(420px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
                 spacing: 10px;
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Password required");
-                    font-size: Theme.heading-size;
-                    font-weight: 600;
-                }
-                Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Enter the password for {}.", root.name);
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
-                input := LineEdit {
-                    input-type: password;
-                    placeholder-text: @tr("Password");
-                    accepted(text) => {
-                        root.ok(text, root.remember);
+                AlertBody {
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Password required");
+                        font-size: Theme.heading-size;
+                        font-weight: Theme.heading-weight;
+                    }
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Enter the password for {}.", root.name);
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    input := LineEdit {
+                        input-type: password;
+                        placeholder-text: @tr("Password");
+                        accessible-label: @tr("Password");
+                        accepted(text) => {
+                            root.ok(text, root.remember);
+                        }
+                    }
+                    if root.wrong: Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("Incorrect password.");
+                        color: Theme.danger;
+                    }
+                    if root.can-remember: CheckBox {
+                        text: @tr("Remember this password");
+                        checked <=> root.remember;
                     }
                 }
-                if root.wrong: Text {
-                    horizontal-alignment: Theme.text-lead;
-                    text: @tr("Incorrect password.");
-                    color: Theme.danger;
-                }
-                if root.can-remember: CheckBox {
-                    text: @tr("Remember this password");
-                    checked <=> root.remember;
-                }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("OK");
                         primary: true;
                         clicked => {
@@ -946,16 +1010,9 @@ export component ReplacePrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
+        Sheet {
             width: min(440px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
@@ -964,7 +1021,7 @@ export component ReplacePrompt inherits Rectangle {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("Replace or skip files");
                     font-size: Theme.heading-size;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
@@ -982,30 +1039,27 @@ export component ReplacePrompt inherits Rectangle {
                     text: root.rest;
                     checked <=> root.for-rest;
                 }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Keep both");
                         clicked => {
                             root.answer(2, root.for-rest);
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Skip");
                         clicked => {
                             root.answer(1, root.for-rest);
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Replace");
                         primary: true;
                         clicked => {
@@ -1058,16 +1112,9 @@ export component SafetyPrompt inherits Rectangle {
             reject
         }
 
-        Rectangle {
+        Sheet {
             width: min(460px, root.width - 32px);
             height: card.preferred-height;
-            background: Palette.background;
-            border-radius: Theme.card-radius;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
 
             card := VerticalLayout {
                 padding: Theme.gutter;
@@ -1076,7 +1123,7 @@ export component SafetyPrompt inherits Rectangle {
                     horizontal-alignment: Theme.text-lead;
                     text: @tr("If something goes wrong");
                     font-size: Theme.heading-size;
-                    font-weight: 600;
+                    font-weight: Theme.heading-weight;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
@@ -1131,18 +1178,15 @@ export component SafetyPrompt inherits Rectangle {
                     text: @tr("Don't show this again");
                     checked <=> root.dont-show;
                 }
-                FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    alignment: end;
-                    spacing: 8px;
-                    Button {
+                DialogActions {
+                    padding-top: Theme.macos ? 4px : 8px;
+                    DialogButton {
                         text: @tr("Cancel");
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
+                    DialogButton {
                         text: @tr("Extract");
                         primary: true;
                         clicked => {

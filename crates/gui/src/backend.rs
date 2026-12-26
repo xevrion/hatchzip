@@ -100,7 +100,9 @@ pub fn select(drops: Rc<Drops>) -> Result<()> {
         // the windows set no icon there and winit gets it here, for every
         // window. Wayland and macOS take the icon from the desktop file or
         // the app bundle instead.
-        .with_winit_window_attributes_hook(move |attrs| attrs.with_window_icon(icon.clone()))
+        .with_winit_window_attributes_hook(move |attrs| {
+            crate::platform::window_attributes(attrs.with_window_icon(icon.clone()))
+        })
         .select()
         .context("starting the window system")?;
     // An archive the system opens with the running app arrives the way a

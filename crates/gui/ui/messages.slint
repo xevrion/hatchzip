@@ -4,9 +4,6 @@ import { Phase } from "parts.slint";
 
 export global Messages {
     public function recent-missing() -> string { return @tr("This run is no longer available."); }
-    public function shell-explorer() -> string { return @tr("Show in the Explorer context menu"); }
-    public function shell-files() -> string { return @tr("Show in the file manager's context menu"); }
-    public function shell-finder() -> string { return @tr("Show in the Finder context menu"); }
     // n is the build's age in whole months, at least two.
     public function old-version(n: int) -> string { return @tr("This version is {} month old. Newer versions may have fixes." | "This version is {} months old. Newer versions may have fixes." % n, n); }
     // The update window's line while the helper downloads, 0 to 100.

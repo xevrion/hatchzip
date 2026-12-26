@@ -10,6 +10,15 @@ msgstr "Имя"
 msgid "Size"
 msgstr "Размер"
 
+msgid "Modified"
+msgstr "Изменён"
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "View"
+msgstr "Просмотр"
+
 msgid "File"
 msgstr "Файл"
 
@@ -49,8 +58,8 @@ msgstr "О программе HatchZip"
 msgid "Version {}"
 msgstr "Версия {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Извлекает крупные архивы на месте. Архив постепенно удаляется в процессе извлечения, поэтому требуется место только для извлечённых файлов."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Распаковывает большие архивы на месте, освобождая место."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Лицензия MIT или Apache-2.0"
@@ -60,9 +69,6 @@ msgstr "Отпустите архив, чтобы открыть его"
 
 msgid "Drop an archive here"
 msgstr "Перетащите архив сюда"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip удаляет архив по мере извлечения, поэтому место требуется только для файлов."
 
 msgid "Open archive…"
 msgstr "Открыть архив…"
@@ -154,11 +160,11 @@ msgstr "Продолжить извлечение"
 msgid "Finish"
 msgstr "Завершить"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "Или перетащите архив в это окно. Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst и многотомные архивы."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst и многотомные архивы."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "Или перетащите архив в это окно. Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR и многотомные архивы."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR и многотомные архивы."
 
 msgid "Opening {}…"
 msgstr "Открытие {}…"
@@ -1229,3 +1235,12 @@ msgstr "При отключении список очищается. Файлы 
 
 msgid "This run is no longer available."
 msgstr "Эта операция больше недоступна."
+
+msgid "Choose…"
+msgstr "Выбрать…"
+
+msgid "Options"
+msgstr "Параметры"
+
+msgid "You have {}."
+msgstr "У вас версия {}."

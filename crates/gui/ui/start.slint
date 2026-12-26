@@ -1,117 +1,41 @@
-import { Button } from "std-widgets.slint";
-import { Theme, Surface } from "theme.slint";
+import { Palette } from "std-widgets.slint";
+import { Theme, Line, ToolButton } from "theme.slint";
 
-// Both file pickers are also reachable through the File menu. Give the
-// primary drop action a generous keyboard and pointer target.
-component Picker inherits Rectangle {
-    in property <string> label;
-    in property <image> icon;
-    in property <bool> primary;
-    callback clicked();
-    height: 40px;
-    min-width: title.preferred-width + 60px;
-    border-radius: 8px;
-    border-width: focus.has-focus ? 2px : 1px;
-    border-color: focus.has-focus ? Theme.icon : primary ? Theme.accent : Theme.field-edge;
-    background: primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(7%) : Theme.accent)
-        : touch.pressed ? Theme.track : touch.has-hover ? Theme.panel : Theme.surface;
-    accessible-role: button;
-    accessible-label: label;
-    accessible-action-default => { root.clicked(); }
-    forward-focus: focus;
-    focus := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Return || event.text == Key.Space {
-                root.clicked();
-                return accept;
-            }
-            reject
-        }
-    }
-    Image {
-        x: Theme.rtl ? parent.width - 34px : 16px;
-        width: 18px;
-        height: 18px;
-        source: root.icon;
-        colorize: title.color;
-    }
-    title := Text {
-        x: Theme.rtl ? 16px : 42px;
-        text: root.label;
-        font-size: 14px + Theme.script-boost;
-        font-weight: 600;
-        color: root.primary ? Theme.on-accent : Theme.icon;
-        accessible-role: none;
-    }
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component DropPanel inherits Surface {
+// What the empty window's list area shows under the recent runs: one line
+// on dropping an archive and the formats, as a file manager words an empty
+// folder. Open and Pack are in the toolbar and the File menu.
+export component DropPanel inherits Rectangle {
     in property <bool> hover;
     in property <string> formats;
-    callback open-archive();
-    callback pack-folder();
-    // Give translations the illustration's space before wrapping controls.
-    property <bool> wide: self.width >= 720px;
-    property <length> inset: self.wide ? 36px : 20px;
-    height: max(self.wide ? 264px : 0px, copy.preferred-height + 2 * inset);
-    border-width: hover ? 2px : 1px;
-    border-color: hover ? Theme.accent : Theme.line;
-    if root.wide: Image {
-        x: Theme.rtl ? 40px : parent.width - self.width - 40px;
-        source: @image-url("art/load.svg");
-        width: 228px;
-        height: 209px;
-        accessible-role: none;
+    background: root.hover ? Theme.drop-tint : transparent;
+    border-width: root.hover ? 2px : 0px;
+    border-color: Theme.accent;
+    animate background {
+        duration: Theme.reduce-motion ? 0ms : 120ms;
+        easing: ease-out;
     }
-    copy := VerticalLayout {
-        x: root.inset + (Theme.rtl && root.wide ? 284px : 0px);
-        width: parent.width - 2 * root.inset - (root.wide ? 284px : 0px);
-        height: self.preferred-height;
-        spacing: 14px;
+    VerticalLayout {
+        alignment: center;
+        padding: Theme.gutter;
+        spacing: 4px;
         Text {
             text: root.hover ? @tr("Drop the archive to open it") : @tr("Drop an archive here");
-            font-size: root.wide ? 30px : 23px;
-            font-weight: 700;
-            horizontal-alignment: Theme.text-lead;
+            color: root.hover ? Palette.foreground : Theme.muted;
+            horizontal-alignment: center;
             wrap: word-wrap;
-            height: self.preferred-height;
         }
-        Text {
-            text: @tr("HatchZip deletes the archive as it extracts, so you only need space for the files.");
-            color: Theme.muted;
-            font-size: 15px + Theme.script-boost;
-            horizontal-alignment: Theme.text-lead;
-            wrap: word-wrap;
-            height: self.preferred-height;
-        }
-        actions := FlexboxLayout {
-            flex-direction: Theme.flow;
-            flex-wrap: wrap;
-            alignment: start;
-            spacing: 10px;
-            Picker {
-                label: @tr("Open archive…");
-                icon: @image-url("art/folder.svg");
-                primary: true;
-                clicked => { root.open-archive(); }
+        // Narrower than the area so the caption breaks into two even
+        // lines instead of leaving one word alone on the second.
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                max-width: 440px;
+                text: root.formats;
+                color: Theme.muted;
+                font-size: Theme.small-size;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
-            Picker {
-                label: @tr("Pack a folder…");
-                icon: @image-url("art/box.svg");
-                clicked => { root.pack-folder(); }
-            }
-        }
-        Text {
-            text: root.formats;
-            color: Theme.muted;
-            font-size: Theme.small-size;
-            horizontal-alignment: Theme.text-lead;
-            wrap: word-wrap;
-            height: self.preferred-height;
         }
     }
 }
@@ -123,12 +47,35 @@ export struct RecentView {
     can-continue: bool,
 }
 
+// A small glyph for how a run ended: a check for one that finished, a
+// pause sign for one that stopped halfway.
+component RunGlyph inherits Path {
+    in property <bool> stopped;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 14;
+    viewbox-height: 14;
+    stroke: root.stopped ? Theme.archive : Theme.success;
+    stroke-width: 1.5px;
+    fill: transparent;
+    commands: root.stopped ? "M 5 3.5 L 5 10.5 M 9 3.5 L 9 10.5" : "M 3 7.5 L 6 10.5 L 11 4";
+    accessible-role: none;
+}
+
+// The last runs, as a table at the top of the list area: a header with
+// Clear history at its end, then a row each with its action.
 export component RecentList inherits VerticalLayout {
     in property <[RecentView]> runs;
     callback clear();
     callback choose(int);
-    spacing: 6px;
+    alignment: start;
     FlexboxLayout {
+        min-height: Theme.header-height;
+        vertical-stretch: 0;
+        padding-left: 12px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
         flex-direction: Theme.flow;
         flex-wrap: no-wrap;
         cross-axis-alignment: center;
@@ -137,45 +84,61 @@ export component RecentList inherits VerticalLayout {
             horizontal-alignment: Theme.text-lead;
             horizontal-stretch: 1;
             text: @tr("Recent runs");
+            color: Theme.muted;
+            font-size: Theme.small-size;
             font-weight: 600;
+            vertical-alignment: center;
         }
-        Button {
+        // A borderless command in the header, as a list's own action.
+        if root.runs.length > 0: ToolButton {
             text: @tr("Clear history");
             clicked => { root.clear(); }
         }
     }
-    for run[i] in root.runs: Surface {
-        height: max(46px, row.preferred-height);
-        row := FlexboxLayout {
-            padding: 8px;
-            padding-left: 14px;
-            padding-right: 14px;
-            spacing: 16px;
-            flex-direction: Theme.flow;
-            flex-wrap: no-wrap;
-            cross-axis-alignment: center;
-            alignment: stretch;
-            Rectangle {
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                background: run.stopped ? Theme.archive : Theme.output;
-            }
-            Text {
-                horizontal-alignment: Theme.text-lead;
-                horizontal-stretch: 1;
-                overflow: elide;
-                text: run.name;
-                font-weight: 600;
-            }
-            Text {
-                color: Theme.muted;
-                text: @tr("{} freed", run.freed);
-            }
-            if !run.stopped || run.can-continue: Button {
-                text: run.stopped ? @tr("Continue") : @tr("Open folder");
-                clicked => { root.choose(i); }
+    Line { }
+    for run[i] in root.runs: VerticalLayout {
+        Rectangle {
+            background: Theme.macos && mod(i, 2) == 1 ? Theme.stripe : transparent;
+            // The row's pointer, so its quiet action can show under it.
+            row-hover := TouchArea {
+                FlexboxLayout {
+                    min-height: Theme.macos ? 32px : 40px;
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    spacing: 10px;
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
+                    cross-axis-alignment: center;
+                    alignment: stretch;
+                    RunGlyph {
+                        stopped: run.stopped;
+                    }
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                        text: run.name;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        color: Theme.muted;
+                        text: @tr("{} freed", run.freed);
+                        vertical-alignment: center;
+                    }
+                    // Continue is how a stopped run goes on, so it always
+                    // shows. Open folder is a convenience: it shows while the
+                    // row is pointed at or the button has the focus, and Tab
+                    // still reaches it.
+                    if !run.stopped || run.can-continue: action := ToolButton {
+                        text: run.stopped ? @tr("Continue") : @tr("Open folder");
+                        opacity: run.stopped || row-hover.has-hover || self.hovered || self.has-focus ? 1 : 0;
+                        clicked => { root.choose(i); }
+                    }
+                }
             }
         }
+        if !Theme.macos: Line { }
     }
 }

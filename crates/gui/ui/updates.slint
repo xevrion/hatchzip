@@ -1,5 +1,6 @@
-import { Button, LineEdit, Palette, ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme, Line, Surface } from "theme.slint";
+import { AlertBody, DialogActions, DialogButton } from "dialogs.slint";
 
 // Shown once, the first time a newer version starts. The lines come from
 // the release notes built into the app, which are written in English.
@@ -9,11 +10,12 @@ export component WhatsNewWindow inherits Window {
     callback release-notes();
     callback dismiss();
 
-    title: @tr("What's new in HatchZip {}", root.version);
-    preferred-width: 480px;
+    title: "HatchZip";
+    preferred-width: Theme.macos ? 420px : 480px;
     min-width: 380px;
-    background: Theme.surface;
+    background: Theme.macos ? Theme.canvas : Theme.surface;
     default-font-family: Theme.font-family;
+    default-font-size: Theme.body-size;
 
     init => {
         keys.focus();
@@ -32,59 +34,51 @@ export component WhatsNewWindow inherits Window {
         }
 
         VerticalLayout {
-            padding: 24px;
+            padding: Theme.gutter;
             spacing: 14px;
 
-            Text {
-                vertical-stretch: 0;
-                horizontal-alignment: Theme.text-lead;
-                text: root.title;
-                font-size: Theme.title-size;
-                color: Theme.accent;
-                font-weight: 600;
-                wrap: word-wrap;
+            AlertBody {
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("What's new in HatchZip {}", root.version);
+                    font-size: Theme.heading-size;
+                    font-weight: Theme.heading-weight;
+                    wrap: word-wrap;
+                }
             }
-            // At most eight short lines, so the window fits them all.
-            VerticalLayout {
-                alignment: start;
-                vertical-stretch: 1;
-                spacing: 10px;
-                for line in root.highlights: HorizontalLayout {
-                    spacing: 8px;
-                    // A dot, not a glyph: some fonts have no bullet.
-                    VerticalLayout {
-                        alignment: start;
-                        padding-top: 6px;
-                        Rectangle {
-                            width: 5px;
-                            height: 5px;
-                            border-radius: 2.5px;
-                            background: Theme.accent;
+            Surface {
+                height: 168px;
+                changes := ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: list.preferred-height;
+                    list := VerticalLayout {
+                        width: changes.visible-width;
+                        padding: 12px;
+                        spacing: 8px;
+                        for line in root.highlights: Text {
+                            // The notes are English whatever the language.
+                            horizontal-alignment: left;
+                            text: line;
+                            wrap: word-wrap;
+                            height: self.preferred-height;
                         }
-                    }
-                    Text {
-                        // The notes are English whatever the language.
-                        horizontal-alignment: left;
-                        text: line;
-                        wrap: word-wrap;
-                        height: self.preferred-height;
                     }
                 }
             }
-            FlexboxLayout {
-                flex-direction: Theme.flow;
-                flex-wrap: wrap;
-                cross-axis-alignment: center;
-                vertical-stretch: 0;
-                alignment: end;
-                spacing: 8px;
-                Button {
+            if !Theme.macos: Line { }
+            DialogActions {
+                DialogButton {
                     text: @tr("Full release notes");
                     clicked => {
                         root.release-notes();
                     }
                 }
-                Button {
+                DialogButton {
                     text: @tr("Close");
                     primary: true;
                     clicked => {
@@ -106,8 +100,9 @@ export component UpdateCommandWindow inherits Window {
     title: @tr("Check for updates");
     preferred-width: 460px;
     min-width: 360px;
-    background: Theme.surface;
+    background: Theme.macos ? Theme.canvas : Theme.surface;
     default-font-family: Theme.font-family;
+    default-font-size: Theme.body-size;
 
     init => {
         keys.focus();
@@ -125,7 +120,7 @@ export component UpdateCommandWindow inherits Window {
         }
 
         VerticalLayout {
-            padding: 24px;
+            padding: Theme.gutter;
             spacing: 12px;
 
             Text {
@@ -141,21 +136,16 @@ export component UpdateCommandWindow inherits Window {
                 horizontal-alignment: left;
                 accessible-label: root.command;
             }
-            FlexboxLayout {
-                flex-direction: Theme.flow;
-                flex-wrap: wrap;
-                cross-axis-alignment: center;
-                vertical-stretch: 0;
-                alignment: end;
-                spacing: 8px;
-                Button {
+            if !Theme.macos: Line { }
+            DialogActions {
+                DialogButton {
                     text: @tr("Copy");
                     clicked => {
                         command-field.select-all();
                         command-field.copy();
                     }
                 }
-                Button {
+                DialogButton {
                     text: @tr("Close");
                     primary: true;
                     clicked => {
@@ -172,11 +162,12 @@ export component UpdateCommandWindow inherits Window {
 export component UpdateAskWindow inherits Window {
     callback answer(bool);
 
-    title: @tr("Check for updates automatically?");
-    preferred-width: 480px;
+    title: "HatchZip";
+    preferred-width: Theme.macos ? 420px : 480px;
     min-width: 380px;
-    background: Theme.surface;
+    background: Theme.macos ? Theme.canvas : Theme.surface;
     default-font-family: Theme.font-family;
+    default-font-size: Theme.body-size;
 
     init => {
         keys.focus();
@@ -195,15 +186,14 @@ export component UpdateAskWindow inherits Window {
         }
 
         VerticalLayout {
-            padding: 24px;
+            padding: Theme.gutter;
             spacing: 12px;
 
             Text {
                 horizontal-alignment: Theme.text-lead;
-                text: root.title;
-                font-size: Theme.title-size;
-                color: Theme.accent;
-                font-weight: 600;
+                text: @tr("Check for updates automatically?");
+                font-size: Theme.heading-size;
+                font-weight: Theme.heading-weight;
                 wrap: word-wrap;
             }
             Text {
@@ -212,20 +202,15 @@ export component UpdateAskWindow inherits Window {
                 wrap: word-wrap;
                 height: self.preferred-height;
             }
-            FlexboxLayout {
-                flex-direction: Theme.flow;
-                flex-wrap: wrap;
-                cross-axis-alignment: center;
-                vertical-stretch: 0;
-                alignment: end;
-                spacing: 8px;
-                Button {
+            if !Theme.macos: Line { }
+            DialogActions {
+                DialogButton {
                     text: @tr("Don't check");
                     clicked => {
                         root.answer(false);
                     }
                 }
-                Button {
+                DialogButton {
                     text: @tr("Check automatically");
                     primary: true;
                     clicked => {
@@ -242,6 +227,7 @@ export component UpdateAskWindow inherits Window {
 export component UpdateWindow inherits Window {
     in property <string> version;
     in property <string> notes;
+    in property <string> installed-version;
     // A line under the notes: download progress, why it can't install now.
     in property <string> status;
     // Downloading: the buttons wait.
@@ -257,11 +243,12 @@ export component UpdateWindow inherits Window {
 
     property <bool> show-notes: !root.message-only && root.notes != "";
 
-    title: root.message-only ? root.message-title : @tr("HatchZip {} is available", root.version);
-    preferred-width: 520px;
+    title: "HatchZip";
+    preferred-width: 460px;
     min-width: 400px;
-    background: Theme.surface;
+    background: Theme.macos ? Theme.canvas : Theme.surface;
     default-font-family: Theme.font-family;
+    default-font-size: Theme.body-size;
 
     init => {
         keys.focus();
@@ -279,32 +266,47 @@ export component UpdateWindow inherits Window {
         }
 
         VerticalLayout {
-            padding: 24px;
+            padding: Theme.gutter;
             spacing: 12px;
 
-            Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.title;
-                font-size: Theme.title-size;
-                color: Theme.accent;
-                font-weight: 600;
-                wrap: word-wrap;
-                height: self.preferred-height;
-            }
-            if root.show-notes: notes-view := ScrollView {
-                min-height: 120px;
-                preferred-height: 220px;
-                content-width: self.visible-width;
-                content-height: notes-text.preferred-height;
-                notes-text := Text {
-                    x: 0;
-                    y: 0;
-                    // The notes are English whatever the language.
-                    horizontal-alignment: left;
-                    vertical-alignment: top;
-                    text: root.notes;
+            AlertBody {
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.message-only ? root.message-title : @tr("HatchZip {} is available", root.version);
+                    font-size: Theme.heading-size;
+                    font-weight: Theme.heading-weight;
                     wrap: word-wrap;
-                    width: notes-view.visible-width - 8px;
+                    height: self.preferred-height;
+                }
+                if !root.message-only: Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("You have {}.", root.installed-version);
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+            if root.show-notes: Surface {
+                // Make room for progress or errors in an already open window.
+                min-height: 32px;
+                preferred-height: 100px;
+                vertical-stretch: 1;
+                notes-view := ScrollView {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    content-height: notes-text.preferred-height + 20px;
+                    notes-text := Text {
+                        x: 10px;
+                        y: 10px;
+                        horizontal-alignment: left;
+                        vertical-alignment: top;
+                        text: root.notes;
+                        wrap: word-wrap;
+                        width: notes-view.visible-width - 20px;
+                    }
                 }
             }
             if root.status != "": Text {
@@ -319,28 +321,26 @@ export component UpdateWindow inherits Window {
             if !root.show-notes: Rectangle {
                 vertical-stretch: 1;
             }
-            FlexboxLayout {
-                flex-direction: Theme.flow;
-                flex-wrap: wrap;
-                cross-axis-alignment: center;
-                vertical-stretch: 0;
-                alignment: end;
-                spacing: 8px;
-                if !root.message-only: Button {
+            if !Theme.macos: Line { }
+            DialogActions {
+                alignment: root.message-only ? end : stretch;
+                if !root.message-only: DialogButton {
                     text: @tr("Skip this version");
                     enabled: !root.working;
                     clicked => {
                         root.skip();
                     }
                 }
-                Button {
+                if !root.message-only: Rectangle { horizontal-stretch: 1; }
+                DialogButton {
+                    primary: root.message-only;
                     text: root.message-only ? @tr("Close") : @tr("Later");
                     enabled: !root.working;
                     clicked => {
                         root.later();
                     }
                 }
-                if !root.message-only: Button {
+                if !root.message-only: DialogButton {
                     text: root.installs ? @tr("Update now") : @tr("Download");
                     primary: true;
                     enabled: !root.working;

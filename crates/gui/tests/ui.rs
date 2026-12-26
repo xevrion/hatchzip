@@ -1615,35 +1615,42 @@ fn give_back_on_screen_flow(scheme: ColorScheme, tag: &str) {
 
 /// Only where the menu entries are plain files under `$XDG_DATA_HOME`, which
 /// the test points at a temporary folder; elsewhere it would touch the real
-/// registry.
+/// registry. The switch lives in Settings, and the main window keeps its
+/// state for the next time Settings opens.
 fn shell_switch_flow(scheme: ColorScheme, tag: &str, data: &Path) {
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     assert!(ui.get_shell_menu_available());
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    assert!(settings.get_shell_menu_available());
+    settings.set_section(2);
 
-    ui.set_shell_menu_on(true);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(true);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be added", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() != ""
     });
-    assert_eq!(ui.get_notice(), "Context menu entries added.");
-    assert!(!ui.get_notice_bad());
+    assert_eq!(settings.get_shell_notice(), "Context menu entries added.");
+    assert!(!settings.get_shell_notice_bad());
     // The startup check, answering late, didn't flip the switch back.
+    assert!(settings.get_shell_menu_on());
     assert!(ui.get_shell_menu_on());
     assert!(data.join("kio/servicemenus/hatchzip.desktop").exists());
-    shot(ui.window(), &format!("{tag}-13-right-click-menu"));
+    shot(settings.window(), &format!("{tag}-13-right-click-menu"));
 
-    ui.set_notice("".into());
-    ui.set_shell_menu_on(false);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(false);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be removed", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() == "Context menu entries removed."
     });
+    assert!(!ui.get_shell_menu_on());
     assert!(!data.join("kio/servicemenus/hatchzip.desktop").exists());
+    settings.hide().unwrap();
     ui.hide().unwrap();
 }
 
@@ -2097,7 +2104,12 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
         PackPhase::Idle,
         "a wrong name starts nothing"
     );
-    click_control(&ui, "Cancel");
+    // The form behind the confirmation also has a Cancel button.
+    let cancel = ElementHandle::find_by_element_id(&ui, "PackConfirm::cancel-button")
+        .next()
+        .expect("the confirmation has a Cancel button");
+    assert_eq!(cancel.accessible_label().unwrap(), "Cancel");
+    click_element(&ui, cancel);
     assert!(!ui.get_pack_confirm_shown());
     assert_eq!(pack_phase(&ui), PackPhase::Idle);
     assert!(manifest(&folder) == before, "cancelling changed the folder");
@@ -2469,7 +2481,10 @@ fn drag_row(ui: &MainWindow, label: &str) {
 }
 
 fn click_control(ui: &MainWindow, label: &str) {
-    let button = inside_window(ui, label);
+    click_element(ui, inside_window(ui, label));
+}
+
+fn click_element(ui: &MainWindow, button: ElementHandle) {
     let p = button.absolute_position();
     let s = button.size();
     click_at(
@@ -3073,6 +3088,13 @@ fn saved_password_flow(data: &Path) {
     assert!(ui.get_password_can_remember());
     ui.show().unwrap();
     shot(ui.window(), "saved-11-password-remember");
+    if std::env::var_os("HATCHZIP_GUI_SHOTS").is_some() {
+        let palette = ui.global::<Palette>();
+        let original = palette.get_color_scheme();
+        palette.set_color_scheme(ColorScheme::Dark);
+        shot(ui.window(), "saved-11-password-dark");
+        palette.set_color_scheme(original);
+    }
     ui.invoke_password_ok("not it".into(), true);
     let w = ui.as_weak();
     wait_until("the prompt to come back", move || {
@@ -3269,10 +3291,11 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Reserved space",
             "Remove the archive during extraction",
             "Verify archive before extracting",
-            "Test",
             "Extract",
-            "Settings",
+            "Open archive…",
+            "Test",
             "Filter by name",
+            "Settings",
         ],
         "every Tab stop has a name, and Extract is one"
     );

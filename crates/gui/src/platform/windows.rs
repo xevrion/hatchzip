@@ -225,6 +225,19 @@ pub const HAS_CONSOLE: bool = cfg!(debug_assertions);
 /// The menu bar is a native Win32 menu, with its own edge.
 pub const IN_WINDOW_MENU: bool = false;
 
+/// The windows follow Windows' Fluent layout, type sizes and colors.
+pub const MAC_LOOK: bool = false;
+
+/// Winit asks DWM for Mica when it creates the HWND. Older Windows
+/// versions ignore the attribute. Keep the software surface opaque so the
+/// content stays readable with or without composition.
+pub(crate) fn window_attributes(
+    attrs: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    use slint::winit_030::winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    attrs.with_system_backdrop(BackdropType::MainWindow)
+}
+
 /// The Slint renderer name to select when SLINT_BACKEND is unset. FemtoVG
 /// (OpenGL) leaves an empty black window on machines where the driver cannot
 /// present the swapchain, so Windows defaults to the software renderer.
@@ -339,7 +352,8 @@ pub fn font_family(language: &str) -> &'static str {
         "zh_CN" => "Microsoft YaHei UI",
         "hi" => "Nirmala UI",
         "ko" => "Malgun Gothic",
-        _ => "Segoe UI",
+        _ => super::installed_family(&["Segoe UI Variable Text", "Segoe UI Variable"])
+            .unwrap_or("Segoe UI"),
     }
 }
 

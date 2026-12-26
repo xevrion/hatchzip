@@ -1,8 +1,8 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Theme, Surface, Line, PathLine, FolderIcon, FileIcon } from "theme.slint";
+import { Theme, Surface, Line, VLine, PathLine, FolderIcon, FileIcon, ToolButton, Glyphs } from "theme.slint";
 import { DropPanel, RecentList, RecentView } from "start.slint";
 import { Messages } from "messages.slint";
-import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
+import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, SupportLine, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
 
 export enum Screen { empty, loading, opened, error, pack }
@@ -22,64 +22,44 @@ export struct EntryRow {
     depth: int,
     // Part of the selection that "Extract selected…" extracts.
     selected: bool,
+    // The entry's date, for the Modified column; empty when it has none.
+    modified: string,
 }
 
-// Opens the Settings window from the top right corner, where people look
+// Opens the Settings window from the end of the toolbar, where people look
 // for it in apps without a visible menu bar.
-component GearButton inherits Rectangle {
-    callback clicked();
-
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
-    background: touch.pressed ? Theme.line : touch.has-hover ? Theme.track : transparent;
-    border-width: focus.has-focus ? 2px : 0px;
-    border-color: Palette.accent-background;
-    accessible-role: button;
-    accessible-label: @tr("Settings");
-    accessible-action-default => {
-        root.clicked();
-    }
-
-    focus := FocusScope {
-        key-pressed(event) => {
-            if event.text == Key.Return || event.text == Key.Space {
-                root.clicked();
-                return accept;
-            }
-            reject
-        }
-    }
-    touch := TouchArea {
-        clicked => {
-            root.clicked();
-        }
-    }
-    // The outline fills its box, so it reads at the size of the title next
-    // to it instead of as a faint speck.
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 20px;
-        height: 20px;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        stroke: Theme.icon;
-        stroke-width: 1.5px;
-        fill: transparent;
-        commands: "M 13.13 6.30 L 15.06 6.57 L 15.06 9.43 L 13.13 9.70 A 5.4 5.4 0 0 1 12.83 10.42 L 14.00 11.98 L 11.98 14.00 L 10.42 12.83 A 5.4 5.4 0 0 1 9.70 13.13 L 9.43 15.06 L 6.57 15.06 L 6.30 13.13 A 5.4 5.4 0 0 1 5.58 12.83 L 4.02 14.00 L 2.00 11.98 L 3.17 10.42 A 5.4 5.4 0 0 1 2.87 9.70 L 0.94 9.43 L 0.94 6.57 L 2.87 6.30 A 5.4 5.4 0 0 1 3.17 5.58 L 2.00 4.02 L 4.02 2.00 L 5.58 3.17 A 5.4 5.4 0 0 1 6.30 2.87 L 6.57 0.94 L 9.43 0.94 L 9.70 2.87 A 5.4 5.4 0 0 1 10.42 3.17 L 11.98 2.00 L 14.00 4.02 L 12.83 5.58 A 5.4 5.4 0 0 1 13.13 6.30 Z M 10.3 8 A 2.3 2.3 0 1 1 5.7 8 A 2.3 2.3 0 1 1 10.3 8 Z";
-    }
+component GearButton inherits ToolButton {
+    text: @tr("Settings");
+    glyph: Glyphs.gear;
+    stacked: true;
 }
 
+// The toolbar's row: the commands at the leading end, Settings at the
+// other, glyphs over labels, as an archive app's main toolbar.
+component Toolbar inherits FlexboxLayout {
+    height: Theme.macos ? 52px : 56px;
+    flex-direction: Theme.flow;
+    flex-wrap: no-wrap;
+    alignment: stretch;
+    cross-axis-alignment: center;
+    padding-left: 8px;
+    padding-right: 8px;
+    spacing: 2px;
+}
+
+// The archive's contents as a file manager's list view: a column header,
+// then one row per entry with its size and date, folders opening in place.
 component EntryList inherits VerticalLayout {
     in property <[EntryRow]> entries;
     in property <string> empty-text;
-    // What the filter box above the rows says; the rows come filtered.
-    in-out property <string> filter-text;
     property <int> selected: 0;
-    property <length> row-height: self.width >= 480px ? 34px : 27px;
+    property <length> row-height: Theme.row-height;
+    // The date column goes first when the window gets narrow; the name
+    // needs the room more.
+    in property <bool> show-dates: true;
+    property <length> size-width: 88px;
+    property <length> date-width: 132px;
+    property <length> pad: Theme.macos ? 10px : 8px;
     // How the click being made changes the selection: 0 only moves the
     // cursor there, 1 adds or removes the row (Ctrl or Cmd), 2 selects the
     // range from the last row clicked (Shift). Read from the press, which
@@ -90,6 +70,7 @@ component EntryList inherits VerticalLayout {
     in property <bool> open-enabled;
     out property <bool> cursor-can-open: root.open-enabled && root.selected >= 0 && root.selected < root.entries.length && root.entries[root.selected].can-open;
     out property <int> cursor-row: root.selected;
+    out property <bool> has-keyboard: scope.has-focus;
     // The row being dragged out, or -1; with `drag-chosen`, every chosen
     // row goes with it. Dimmed until the drop.
     in property <int> drag-row: -1;
@@ -104,16 +85,13 @@ component EntryList inherits VerticalLayout {
     // The press on this row moved far enough to start dragging it out.
     callback drag(int);
     callback open-entry(int);
-    // The filter box changed; Rust filters the tree, not each row here.
-    callback filter(string);
-    public function focus-filter() {
-        filter-box.focus();
-        filter-box.select-all();
-    }
-    function filtered() {
+    // The filter field above changed the rows: start again from the top.
+    public function filtered() {
         root.selected = 0;
         list.content-y = 0;
-        root.filter(root.filter-text);
+    }
+    public function focus-rows() {
+        scope.focus();
     }
     function show-selection() {
         let y = list.content-y + root.selected * root.row-height;
@@ -121,57 +99,49 @@ component EntryList inherits VerticalLayout {
         if y + root.row-height > list.visible-height { list.content-y -= y + root.row-height - list.visible-height; }
     }
 
-    // The filter sits in the column header, between its labels, so it
-    // costs the list almost no height in a small window.
+    // The column header, with a hairline between the columns as both file
+    // managers draw it.
     Rectangle {
-        height: 44px;
+        height: Theme.header-height;
         background: Theme.surface;
         FlexboxLayout {
             flex-direction: Theme.flow;
             flex-wrap: no-wrap;
             alignment: stretch;
-            padding-left: Theme.gutter;
-            padding-right: Theme.gutter;
-            padding-top: 4px;
-            padding-bottom: 4px;
-            spacing: 12px;
+            cross-axis-alignment: center;
+            padding-left: root.pad + 6px;
+            padding-right: root.pad + 6px;
+            spacing: 0px;
             Text {
                 text: @tr("Name");
                 color: Theme.muted;
                 font-size: Theme.small-size;
                 vertical-alignment: center;
                 horizontal-alignment: Theme.text-lead;
-            }
-            filter-box := LineEdit {
-                text <=> root.filter-text;
-                placeholder-text: @tr("Filter by name");
-                // Named for a screen reader and Tab, as the other fields are.
-                accessible-label: @tr("Filter by name");
-                horizontal-alignment: Theme.text-lead;
                 horizontal-stretch: 1;
-                edited => { root.filtered(); }
-                key-pressed(event) => {
-                    // Escape empties the box, then a second one goes back to
-                    // the rows, as Down does.
-                    if event.text == Key.Escape && self.text != "" {
-                        self.text = "";
-                        root.filtered();
-                        return accept;
-                    }
-                    if event.text == Key.Escape || event.text == Key.DownArrow {
-                        scope.focus();
-                        return accept;
-                    }
-                    reject
-                }
             }
+            VLine { height: 14px; }
             Text {
                 text: @tr("Size");
                 color: Theme.muted;
                 font-size: Theme.small-size;
                 vertical-alignment: center;
                 horizontal-alignment: Theme.text-trail;
-                width: 90px;
+                width: root.size-width;
+            }
+            // The hairline sits in the middle of the gap, so the header
+            // starts where the dates under it do and doesn't touch the line.
+            if root.show-dates: Rectangle { width: 6px; }
+            if root.show-dates: VLine { height: 14px; }
+            if root.show-dates: Rectangle { width: 5px; }
+            if root.show-dates: Text {
+                // The column of dates in the file list.
+                text: @tr("Modified");
+                color: Theme.muted;
+                font-size: Theme.small-size;
+                vertical-alignment: center;
+                horizontal-alignment: Theme.text-lead;
+                width: root.date-width;
             }
         }
     }
@@ -187,7 +157,11 @@ component EntryList inherits VerticalLayout {
         }
     list := ListView {
         min-height: root.row-height;
-        for row[index] in root.entries: Rectangle {
+        for row[index] in root.entries: item := Rectangle {
+            property <bool> cursor: root.selected == index;
+            property <bool> chosen: row.selected;
+            property <brush> ink: self.chosen ? Theme.on-chosen : Palette.foreground;
+            property <brush> soft: self.chosen && Theme.macos ? #ffffffcc : Theme.muted;
             height: root.row-height;
             accessible-role: list-item;
             accessible-label: row.path;
@@ -203,27 +177,36 @@ component EntryList inherits VerticalLayout {
             accessible-checked: row.selected;
             accessible-action-default => { root.selected = index; scope.focus(); if row.dir { root.toggle(index, 0); } }
             accessible-action-expand => { root.selected = index; scope.focus(); if row.dir { root.toggle(index, 1); } }
-            // The selection stays visible when the keyboard moves to the
-            // footer, in gray, and shows the accent while the list has it.
-            // Rows chosen for "Extract selected…" keep the selection colour,
-            // and the cursor bar is drawn on them too, in their text colour.
-            background: row.selected ? Palette.selection-background : root.selected != index ? transparent : scope.has-focus ? Theme.selected : Theme.track;
             opacity: root.drag-row >= 0 && (root.drag-chosen ? row.selected : root.drag-row == index) ? 0.5 : 1;
-            if root.selected == index && scope.has-focus: Rectangle {
-                x: Theme.rtl ? parent.width - self.width - 4px : 4px;
-                y: (parent.height - self.height) / 2;
-                width: 3px;
-                height: 16px;
-                border-radius: 1.5px;
-                background: row.selected ? Palette.selection-foreground : Palette.accent-background;
+            // Rows are inset with rounded ends, as both systems' lists draw
+            // their selection now: chosen rows in the selection color, the
+            // cursor's row in a gray, and every other row striped on the Mac.
+            Rectangle {
+                x: root.pad / 2;
+                width: parent.width - root.pad;
+                border-radius: Theme.group-radius;
+                background: parent.chosen ? Theme.chosen : parent.cursor ? Theme.selected : Theme.macos && mod(index, 2) == 1 ? Theme.stripe : transparent;
+                // The keyboard is on this row: a ring inside it, as the
+                // systems draw focus on a list item.
+                border-width: parent.cursor && scope.has-focus ? 1.5px : 0px;
+                border-color: parent.chosen && Theme.macos ? #ffffffb3 : Theme.macos ? Theme.accent : Palette.foreground;
+                // Windows marks a chosen row with a pill at its leading edge.
+                if parent.chosen && !Theme.macos: Rectangle {
+                    x: Theme.rtl ? parent.width - self.width - 1px : 1px;
+                    y: (parent.height - self.height) / 2;
+                    width: 3px;
+                    height: min(16px, parent.height - 8px);
+                    border-radius: 1.5px;
+                    background: Theme.accent;
+                }
             }
             FlexboxLayout {
                 flex-direction: Theme.flow;
                 flex-wrap: no-wrap;
                 alignment: stretch;
-                padding-left: Theme.gutter + (Theme.rtl ? 0 : row.depth * 16px);
-                padding-right: Theme.gutter + (Theme.rtl ? row.depth * 16px : 0);
-                spacing: 8px;
+                padding-left: root.pad + 4px + (Theme.rtl ? 0 : row.depth * 16px);
+                padding-right: root.pad + 6px + (Theme.rtl ? row.depth * 16px : 0);
+                spacing: 4px;
                 // The chevron and the icons centred on the name.
                 cross-axis-alignment: center;
                 Path {
@@ -231,17 +214,21 @@ component EntryList inherits VerticalLayout {
                     height: 14px;
                     viewbox-width: 14;
                     viewbox-height: 14;
-                    stroke: Theme.muted;
-                    stroke-width: 1.25px;
+                    stroke: item.soft;
+                    stroke-width: 1.3px;
                     fill: transparent;
-                    commands: !row.dir ? "" : row.expanded ? "M 3 5 L 7 9 L 11 5" : Theme.rtl ? "M 9 3 L 5 7 L 9 11" : "M 5 3 L 9 7 L 5 11";
+                    commands: !row.dir ? "" : row.expanded ? "M 3.5 5.5 L 7 9 L 10.5 5.5" : Theme.rtl ? "M 8.5 3.5 L 5 7 L 8.5 10.5" : "M 5.5 3.5 L 9 7 L 5.5 10.5";
                 }
-                if row.dir: FolderIcon { stroke: row.selected ? Palette.selection-foreground : Theme.accent; }
-                if !row.dir: FileIcon { stroke: row.selected ? Palette.selection-foreground : Theme.muted; }
+                if row.dir: FolderIcon {
+                    stroke: item.chosen && Theme.macos ? #ffffff : Theme.accent;
+                }
+                if !row.dir: FileIcon {
+                    stroke: item.soft;
+                }
+                Rectangle { width: 2px; }
                 Text {
                     text: row.name;
-                    font-weight: row.dir ? 600 : 400;
-                    color: row.selected ? Palette.selection-foreground : Palette.foreground;
+                    color: item.ink;
                     overflow: elide;
                     vertical-alignment: center;
                     horizontal-alignment: Theme.text-lead;
@@ -249,10 +236,19 @@ component EntryList inherits VerticalLayout {
                 }
                 Text {
                     text: row.link ? @tr("link") : row.size;
-                    color: row.selected ? Palette.selection-foreground : Theme.muted;
+                    color: item.soft;
                     vertical-alignment: center;
                     horizontal-alignment: Theme.text-trail;
-                    width: 90px;
+                    width: root.size-width;
+                }
+                if root.show-dates: Rectangle { width: 16px; }
+                if root.show-dates: Text {
+                    text: row.modified;
+                    color: item.soft;
+                    vertical-alignment: center;
+                    horizontal-alignment: Theme.text-lead;
+                    width: root.date-width - 4px;
+                    overflow: elide;
                 }
             }
             TouchArea {
@@ -384,7 +380,7 @@ export component MainWindow inherits Window {
     in-out property <bool> remove-archive: true;
     // The formats line under the Open button; RAR only in builds with it.
     in property <bool> supports-rar;
-    in property <string> formats: root.supports-rar ? @tr("Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives.") : @tr("Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives.");
+    in property <string> formats: root.supports-rar ? @tr("Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives.") : @tr("Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives.");
     // The half-extracted run being resumed keeps its archive.
     in property <bool> kept-run;
     in property <bool> kept-only;
@@ -417,8 +413,13 @@ export component MainWindow inherits Window {
     callback clear-recent();
     callback choose-recent(int);
     in property <TaskView> task;
+    // A finished run: the list stays, as a file manager's does after a
+    // copy, and a slim bar above it says what happened.
+    private property <bool> finished: root.task.completed-space != "" && root.task.phase != Phase.failed;
     private property <bool> show-transfer: root.task.completed-space != "" || root.task.phase == Phase.failed
         || (root.task.original != "" && (root.task.phase == Phase.working || root.task.phase == Phase.paused || root.task.phase == Phase.pausing));
+    // The file list is on screen, so the filter box and Ctrl+F work.
+    private property <bool> list-shown: !root.show-transfer || root.finished;
     // Set from Rust only when it changes: the menu bar is a native menu on
     // Windows, rebuilt whenever a property it reads is touched, and `task`
     // is replaced on every progress tick.
@@ -434,9 +435,9 @@ export component MainWindow inherits Window {
     // Before the first extraction that removes the archive.
     in property <bool> safety-shown;
     // The right-click menu setting exists where hatchzip-shell supports it.
+    // The switch is in Settings; the app keeps its state here so the window
+    // shows it as it is each time it opens.
     in property <bool> shell-menu-available;
-    // Names the file manager where the platform has one name for it.
-    in property <string> shell-menu-label;
     in-out property <bool> shell-menu-on;
     // A short message at the bottom of the window, such as the outcome of
     // changing the right-click menu.
@@ -477,7 +478,6 @@ export component MainWindow inherits Window {
     callback password-cancel();
     callback replace-answer(int, bool);
     callback replace-cancel();
-    callback shell-menu-toggled();
     callback give-back();
     callback skip-damaged();
     callback verify-first-toggled();
@@ -521,6 +521,7 @@ export component MainWindow inherits Window {
     min-height: 440px;
     background: Theme.canvas;
     default-font-family: Theme.font-family;
+    default-font-size: Theme.body-size;
 
     MenuBar {
         Menu {
@@ -574,147 +575,131 @@ export component MainWindow inherits Window {
         }
     }
 
-    if root.screen == Screen.empty: Rectangle {
-        if Theme.menu-edge: Line {
-            y: 0;
-            width: parent.width;
-        }
-        // Dragging is the main way in, so the window answers it: an outlined
-        // target that fades in rather than a tint nobody sees.
-        Rectangle {
-            x: 12px;
-            y: 12px;
-            width: parent.width - 24px;
-            height: parent.height - 24px;
-            border-radius: 12px;
-            border-width: 2px;
-            border-color: root.drop-hover ? Theme.accent : transparent;
-            background: root.drop-hover ? Theme.drop-tint : transparent;
-            animate background, border-color {
-                duration: Theme.reduce-motion ? 0ms : 120ms;
-                easing: ease-out;
+    if root.screen == Screen.empty: VerticalLayout {
+        if Theme.menu-edge: Line { }
+        Toolbar {
+            ToolButton {
+                text: @tr("Open");
+                label: @tr("Open archive…");
+                glyph: Glyphs.folder;
+                stacked: true;
+                enabled: root.can-open;
+                clicked => {
+                    root.open-archive();
+                }
+            }
+            ToolButton {
+                text: @tr("Pack");
+                label: @tr("Pack a folder…");
+                glyph: Glyphs.pack;
+                stacked: true;
+                enabled: root.can-open;
+                clicked => {
+                    root.pack-folder();
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+            GearButton {
+                clicked => {
+                    root.open-settings();
+                }
             }
         }
-        FlexboxLayout {
-            x: 24px;
-            y: 14px;
-            width: parent.width - 96px;
-            height: 32px;
+        Line { }
+        // The list area, edge to edge in the content color: the last runs
+        // at the top, and the drop target filling the rest. Dragging is
+        // the main way in, so the area answers it wherever the archive is
+        // held over the window.
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface;
+            home := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, stack.preferred-height);
+                stack := VerticalLayout {
+                    width: home.visible-width;
+                    height: home.content-height;
+                    // The table's header shows even before the first run, so
+                    // the window reads as a list from the start.
+                    RecentList {
+                        vertical-stretch: 0;
+                        runs: root.recent;
+                        clear => { root.clear-recent(); }
+                        choose(index) => { root.choose-recent(index); }
+                    }
+                    DropPanel {
+                        vertical-stretch: 1;
+                        min-height: 200px;
+                        hover: root.drop-hover;
+                        formats: root.formats;
+                    }
+                }
+            }
+        }
+        // The status bar, only for the note that a newer version is out.
+        // The right-click menu switch is a setting, in Settings.
+        if root.old-version-text != "": Line { }
+        if root.old-version-text != "": FlexboxLayout {
             flex-direction: Theme.flow;
             flex-wrap: no-wrap;
-            alignment: start;
+            alignment: stretch;
             cross-axis-alignment: center;
-            spacing: 10px;
-            Image {
-                source: @image-url("../../../assets/icon/hatchzip.svg");
-                width: 26px;
-                height: 26px;
-                accessible-role: none;
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
             }
-            Text {
-                text: "HatchZip";
-                font-size: 19px;
-                font-weight: 700;
-            }
-        }
-        Line { y: 60px; }
-        home := ScrollView {
-            y: 61px;
-            height: parent.height - (root.shell-menu-available ? 115px : 61px);
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: max(self.visible-height, stack.preferred-height);
-            stack := VerticalLayout {
-                width: min(884px, home.visible-width - 48px);
-                x: (home.visible-width - self.width) / 2;
-                height: home.content-height;
+            if root.old-version-text != "": FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                spacing: 8px;
                 alignment: center;
-                padding-top: 12px;
-                padding-bottom: 12px;
-                spacing: 16px;
-                DropPanel {
-                    hover: root.drop-hover;
-                    formats: root.formats;
-                    open-archive => { root.open-archive(); }
-                    pack-folder => { root.pack-folder(); }
+                Text {
+                    text: root.old-version-text;
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
                 }
-                if root.recent.length > 0: RecentList {
-                    runs: root.recent;
-                    clear => { root.clear-recent(); }
-                    choose(index) => { root.choose-recent(index); }
-                }
-                // One quiet line, like the support line: Check for updates opens
-                // the download or shows the package manager's command, and Hide
-                // takes it away until the next reminder.
-                if root.old-version-text != "": FlexboxLayout {
-                    flex-direction: Theme.flow;
-                    flex-wrap: no-wrap;
-                    spacing: 8px;
-                    alignment: center;
-                    padding-top: 6px;
-                    Text {
-                        text: root.old-version-text;
-                        color: Theme.muted;
-                        font-size: Theme.small-size;
-                        vertical-alignment: center;
+                Text {
+                    text: @tr("Check for updates");
+                    color: Palette.accent-background;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => {
+                        root.check-for-updates();
                     }
-                    Text {
-                        text: @tr("Check for updates");
-                        color: Palette.accent-background;
-                        font-size: Theme.small-size;
-                        vertical-alignment: center;
-                        accessible-role: button;
-                        accessible-label: self.text;
-                        accessible-action-default => {
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
                             root.check-for-updates();
                         }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.check-for-updates();
-                            }
-                        }
-                    }
-                    Text {
-                        // Hides the reminder that this version is old.
-                        text: @tr("Hide");
-                        color: Theme.muted;
-                        font-size: Theme.small-size;
-                        vertical-alignment: center;
-                        accessible-role: button;
-                        accessible-label: self.text;
-                        accessible-action-default => {
-                            root.hide-old-version();
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.hide-old-version();
-                            }
-                        }
                     }
                 }
-            }
-        }
-        GearButton {
-            // Where the opened header puts it, so it doesn't jump on opening.
-            x: Theme.rtl ? 12px : parent.width - self.width - 12px;
-            y: Theme.menu-edge ? 15px : 14px;
-            clicked => {
-                root.open-settings();
-            }
-        }
-        // The same switch as in Settings, where a first-time user looks:
-        // most will use HatchZip from the right-click menu.
-        if root.shell-menu-available: HorizontalLayout {
-            y: parent.height - self.height - 20px;
-            height: self.preferred-height;
-            alignment: center;
-            CheckBox {
-                text: root.shell-menu-label;
-                checked <=> root.shell-menu-on;
-                toggled => {
-                    root.shell-menu-toggled();
+                Text {
+                    // Hides the reminder that this version is old.
+                    text: @tr("Hide");
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: button;
+                    accessible-label: self.text;
+                    accessible-action-default => {
+                        root.hide-old-version();
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.hide-old-version();
+                        }
+                    }
                 }
             }
         }
@@ -734,6 +719,21 @@ export component MainWindow inherits Window {
         alignment: center;
         spacing: 12px;
         padding: 40px;
+        // A status glyph over the headline, as a system alert leads.
+        HorizontalLayout {
+            alignment: center;
+            Path {
+                width: 32px;
+                height: 32px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.danger;
+                stroke-width: 2px;
+                fill: transparent;
+                commands: Glyphs.problem;
+                accessible-role: none;
+            }
+        }
         Text {
             text: @tr("Unable to open {}", root.archive-name);
             font-size: Theme.heading-size;
@@ -806,8 +806,9 @@ export component MainWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
-            if !root.show-transfer && event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F") {
-                entry-list.focus-filter();
+            if root.list-shown && event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F") {
+                filter-box.focus();
+                filter-box.select-all();
                 return accept;
             }
             reject
@@ -815,80 +816,186 @@ export component MainWindow inherits Window {
 
         VerticalLayout {
             if Theme.menu-edge: Line { }
-            // Header: what this archive is.
-            GridLayout {
-                padding-left: Theme.rtl ? 12px : Theme.gutter;
-                padding-right: Theme.rtl ? Theme.gutter : 12px;
-                padding-top: min(root.vertical-gap, 14px);
-                padding-bottom: min(root.vertical-gap, 12px);
-                spacing: 12px;
-                VerticalLayout {
-                    row: 0;
-                    col: Theme.rtl ? 1 : 0;
-                    horizontal-stretch: 1;
-                    spacing: 4px;
-                    Text {
-                        horizontal-alignment: Theme.text-lead;
-                        text: root.archive-name;
-                        font-size: root.height < 560px ? 18px : Theme.title-size;
-                        font-weight: 600;
-                        overflow: elide;
-                    }
-                    Text {
-                        horizontal-alignment: Theme.text-lead;
-                        text: root.summary;
-                        color: Theme.muted;
-                        overflow: elide;
-                    }
-                    // Only for a ZIP whose names don't say their encoding: what
-                    // they were read as, and another to read them as.
-                    if root.names-index >= 0: FlexboxLayout {
-                        flex-direction: Theme.flow;
-                        flex-wrap: no-wrap;
-                        alignment: stretch;
-                        padding-top: 4px;
-                        spacing: 8px;
-                        // The list carries the same label, read once.
-                        Text {
-                            horizontal-alignment: Theme.text-lead;
-                            text: @tr("File name encoding");
-                            vertical-alignment: center;
-                            accessible-role: none;
-                        }
-                        ComboBox {
-                            min-width: 240px;
-                            accessible-label: @tr("File name encoding");
-                            model: root.name-encodings;
-                            current-index <=> root.names-index;
-                            enabled: !root.names-locked && root.task.phase == Phase.idle && !root.open-entry-preparing;
-                            selected => {
-                                root.names-chosen(self.current-index);
-                            }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1;
-                        }
-                    }
-                    if root.names-index >= 0 && root.names-locked: Text {
-                        horizontal-alignment: Theme.text-lead;
-                        text: @tr("This archive is partially extracted, so its names keep the encoding the extraction began with.");
-                        color: Theme.muted;
-                        font-size: Theme.small-size;
-                        wrap: word-wrap;
+            // The toolbar: the archive's commands at the leading end, the
+            // filter field and Settings at the other, as a file manager's.
+            // The archive's name is the window's title, so it is not
+            // repeated here.
+            Toolbar {
+                ToolButton {
+                    text: @tr("Open");
+                    label: @tr("Open archive…");
+                    glyph: Glyphs.folder;
+                    stacked: true;
+                    enabled: root.can-open;
+                    clicked => {
+                        root.open-archive();
                     }
                 }
-                VerticalLayout {
-                    row: 0;
-                    col: Theme.rtl ? 0 : 1;
-                    alignment: start;
-                    GearButton {
-                        clicked => {
-                            root.open-settings();
+                if root.mode == Mode.fresh: ToolButton {
+                    text: @tr("Test");
+                    glyph: Glyphs.test;
+                    stacked: true;
+                    enabled: !root.open-entry-preparing && root.task.phase == Phase.idle;
+                    clicked => {
+                        root.test();
+                    }
+                }
+                // Only what is chosen, into a folder picked now, and the
+                // archive is kept whatever the Remove setting says.
+                if root.mode == Mode.fresh && root.selection-count > 0 && !root.filtering: ToolButton {
+                    text: @tr("Extract");
+                    label: @tr("Extract selected…");
+                    glyph: Glyphs.extract;
+                    stacked: true;
+                    // Not while the names are read again, which withholds
+                    // the plan until the tree shows the new reading.
+                    enabled: root.keep-free-valid && root.plan.ready && !root.open-entry-preparing && root.task.phase == Phase.idle;
+                    clicked => {
+                        root.extract-selected();
+                    }
+                }
+                if entry-list.cursor-can-open: ToolButton {
+                    text: @tr("View");
+                    label: @tr("Open from archive…");
+                    glyph: Glyphs.open;
+                    stacked: true;
+                    clicked => {
+                        root.open-entry(entry-list.cursor-row);
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                filter-box := LineEdit {
+                    text <=> root.filter-text;
+                    placeholder-text: @tr("Filter by name");
+                    // Named for a screen reader and Tab, as the other fields are.
+                    accessible-label: @tr("Filter by name");
+                    horizontal-alignment: Theme.text-lead;
+                    enabled: root.list-shown;
+                    width: clamp(root.width * 0.25, 140px, 240px);
+                    edited => {
+                        entry-list.filtered();
+                        root.filter-entries(self.text);
+                    }
+                    key-pressed(event) => {
+                        // Escape empties the box, then a second one goes back to
+                        // the rows, as Down does.
+                        if event.text == Key.Escape && self.text != "" {
+                            self.text = "";
+                            entry-list.filtered();
+                            root.filter-entries(self.text);
+                            return accept;
                         }
+                        if event.text == Key.Escape || event.text == Key.DownArrow {
+                            entry-list.focus-rows();
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+                GearButton {
+                    clicked => {
+                        root.open-settings();
                     }
                 }
             }
+            // Only for a ZIP whose names don't say their encoding: what
+            // they were read as, and another to read them as, in a bar of
+            // its own under the toolbar.
+            if root.names-index >= 0: Line { }
+            if root.names-index >= 0: VerticalLayout {
+                padding-left: Theme.gutter;
+                padding-right: Theme.gutter;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 4px;
+                FlexboxLayout {
+                    flex-direction: Theme.flow;
+                    flex-wrap: no-wrap;
+                    alignment: stretch;
+                    cross-axis-alignment: center;
+                    spacing: 8px;
+                    // The list carries the same label, read once.
+                    Text {
+                        horizontal-alignment: Theme.text-lead;
+                        text: @tr("File name encoding");
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                    ComboBox {
+                        min-width: 240px;
+                        accessible-label: @tr("File name encoding");
+                        model: root.name-encodings;
+                        current-index <=> root.names-index;
+                        enabled: !root.names-locked && root.task.phase == Phase.idle && !root.open-entry-preparing;
+                        selected => {
+                            root.names-chosen(self.current-index);
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                }
+                if root.names-locked: Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: @tr("This archive is partially extracted, so its names keep the encoding the extraction began with.");
+                    color: Theme.muted;
+                    font-size: Theme.small-size;
+                    wrap: word-wrap;
+                }
+            }
             Line { }
+            if root.finished: FlexboxLayout {
+                flex-direction: Theme.flow;
+                flex-wrap: no-wrap;
+                alignment: start;
+                cross-axis-alignment: center;
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                Path {
+                    width: 16px;
+                    height: 16px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    stroke: Theme.success;
+                    stroke-width: 1.5px;
+                    fill: transparent;
+                    commands: Glyphs.done;
+                    accessible-role: none;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    FlexboxLayout {
+                        flex-direction: Theme.flow;
+                        flex-wrap: no-wrap;
+                        alignment: start;
+                        spacing: 8px;
+                        Text {
+                            text: root.task.heading;
+                            font-weight: 600;
+                        }
+                        if root.task.original != "": Text {
+                            text: @tr("{} of archive space freed", root.task.completed-space);
+                            color: Theme.muted;
+                            overflow: elide;
+                        }
+                    }
+                    // Where the files went: the list shows what, this says where.
+                    if root.task.detail != "": Text {
+                        text: root.task.detail;
+                        color: Theme.muted;
+                        font-size: Theme.small-size;
+                        horizontal-alignment: Theme.text-lead;
+                        overflow: elide;
+                    }
+                }
+            }
+            if root.finished: Line { }
 
             Rectangle {
                 vertical-stretch: 1;
@@ -901,7 +1008,7 @@ export component MainWindow inherits Window {
                 changed height => {
                     root.footer-top = self.y + self.height;
                 }
-                if root.show-transfer: meter := ScrollView {
+                if root.show-transfer && !root.finished: meter := ScrollView {
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     content-height: max(self.visible-height, transfer.preferred-height);
@@ -911,17 +1018,17 @@ export component MainWindow inherits Window {
                         task: root.task;
                     }
                 }
+                // The list fills the window edge to edge, as a file manager's
+                // does, with the disk space beside it as an inspector pane.
                 GridLayout {
-                    visible: !root.show-transfer;
-                    padding: root.width >= 820px && root.height >= 560px ? 16px : 0px;
+                    visible: root.list-shown;
                     entry-list := EntryList {
                         row: 0;
                         col: Theme.rtl ? 2 : 0;
                         horizontal-stretch: 1;
                         entries: root.entries;
-                        filter-text <=> root.filter-text;
+                        show-dates: root.width >= 760px;
                         empty-text: root.filter-text != "" ? @tr("No entries match the filter.") : root.mode == Mode.orphan ? @tr("All entries have been extracted.") : @tr("This archive is empty.");
-                        filter(text) => { root.filter-entries(text); }
                         toggle(row, action) => { root.toggle-entry(row, action); }
                         navigate(row, right) => { return root.navigate-entry(row, right); }
                         choose(row, mode) => { root.choose-entry(row, mode); }
@@ -934,25 +1041,19 @@ export component MainWindow inherits Window {
                         open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                         open-entry(row) => { root.open-entry(row); }
                     }
-                    Rectangle {
+                    VLine {
                         row: 0;
                         col: 1;
-                        width: root.width >= 820px && root.height >= 560px ? 16px : 1px;
-                        background: self.width > 1px ? transparent : Theme.line;
                     }
                     // The plan can outgrow a small window; its content must not
                     // push the footer's controls below the window.
                     space-scroll := ScrollView {
                         row: 0;
                         col: Theme.rtl ? 0 : 2;
-                        width: clamp(root.width * 0.35, 252px, 356px);
+                        width: clamp(root.width * 0.32, 240px, 320px);
                         horizontal-scrollbar-policy: always-off;
                         content-width: self.visible-width;
                         content-height: max(self.visible-height, plan-panel.preferred-height);
-                        Surface {
-                            width: space-scroll.visible-width;
-                            height: space-scroll.content-height;
-                        }
                         plan-panel := SpacePanel {
                             width: space-scroll.visible-width;
                             plan: root.plan;
@@ -973,7 +1074,7 @@ export component MainWindow inherits Window {
                             height: min(36px, space-scroll.visible-height / 6);
                             // Solid for the last third, so a row the panel cuts is hidden,
                             // not drawn as faint half glyphs.
-                            background: @linear-gradient(180deg, Theme.surface.transparentize(100%) 0%, Theme.surface.transparentize(35%) 40%, Theme.surface 65%);
+                            background: @linear-gradient(180deg, Theme.canvas.transparentize(100%) 0%, Theme.canvas.transparentize(35%) 40%, Theme.canvas 65%);
                         }
                     }
                 }
@@ -1110,15 +1211,17 @@ export component MainWindow inherits Window {
                 }
 
                 GridLayout {
-                    // Room between the selection and the buttons, without a
+                    // Room between the status line and the buttons, without a
                     // wrapper: padding inside the Text's box clipped Devanagari
                     // vowel signs.
                     spacing: 12px;
+                    // The window's status line: what is selected, or what the
+                    // archive holds, as a file manager's status bar says it.
                     Text {
                         row: 0;
                         col: Theme.rtl ? 1 : 0;
                         horizontal-alignment: Theme.text-lead;
-                        text: root.open-entry-preparing ? Messages.open-entry-preparing() : (root.mode == Mode.fresh && root.selection-count > 0 ? root.selection-text : "");
+                        text: root.open-entry-preparing ? Messages.open-entry-preparing() : (root.mode == Mode.fresh && root.selection-count > 0 ? root.selection-text : root.summary);
                         color: Theme.muted;
                         font-size: Theme.small-size;
                         wrap: word-wrap;
@@ -1126,35 +1229,14 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                     }
                     // The buttons as one cell, which the grid moves to the other side
-                    // and the flex turns around for a right-to-left language.
+                    // and the flex turns around for a right-to-left language. The
+                    // default button comes last, at the corner, as on the Mac.
                     FlexboxLayout {
                         row: 0;
                         col: Theme.rtl ? 0 : 1;
                         flex-direction: Theme.flow;
                         flex-wrap: no-wrap;
-                        spacing: 12px;
-                        if entry-list.cursor-can-open: Button {
-                            text: @tr("Open from archive…");
-                            clicked => { root.open-entry(entry-list.cursor-row); }
-                        }
-                        // Only what is chosen, into a folder picked now, and the
-                        // archive is kept whatever the Remove setting says.
-                        if root.mode == Mode.fresh && root.selection-count > 0 && !root.filtering: Button {
-                            text: @tr("Extract selected…");
-                            // Not while the names are read again, which withholds
-                            // the plan until the tree shows the new reading.
-                            enabled: root.keep-free-valid && root.plan.ready && !root.open-entry-preparing;
-                            clicked => {
-                                root.extract-selected();
-                            }
-                        }
-                        if root.mode == Mode.fresh: Button {
-                            text: @tr("Test");
-                            enabled: !root.open-entry-preparing;
-                            clicked => {
-                                root.test();
-                            }
-                        }
+                        spacing: 8px;
                         // A kept archive was never changed; there is nothing to restore.
                         if root.mode == Mode.resume && !root.kept-run: Button {
                             text: @tr("Restore archive");
@@ -1166,9 +1248,8 @@ export component MainWindow inherits Window {
                             // While the filter has text it extracts what is on
                             // screen, never the rows it hides.
                             property <bool> only-shown: root.mode == Mode.fresh && root.filtering;
+                            min-width: 96px;
                             // With rows chosen, say that this one still takes everything.
-                            min-height: root.height >= 560px ? 34px : 22px;
-                            min-width: root.width >= 820px ? 112px : 0px;
                             text: self.only-shown ? @tr("Extract selected…") : root.mode == Mode.fresh ? (root.selection-count > 0 ? @tr("Extract all") : @tr("Extract")) : (root.mode == Mode.resume ? @tr("Resume extraction") : @tr("Finish"));
                             primary: true;
                             enabled: !root.open-entry-preparing && (self.only-shown ? root.selection-count > 0 && root.keep-free-valid && root.plan.ready : (root.mode == Mode.orphan || (root.plan.ready && root.plan.fits && root.keep-free-valid)));
@@ -1188,7 +1269,9 @@ export component MainWindow inherits Window {
                 padding: Theme.gutter;
                 padding-top: 12px;
                 spacing: 10px;
-                if root.task.phase != Phase.failed: Text {
+                // The panel above already leads with the heading and the
+                // bar while it shows, so the footer doesn't say them again.
+                if root.task.phase != Phase.failed && !root.show-transfer: Text {
                     horizontal-alignment: Theme.text-lead;
                     text: root.task.heading;
                     font-weight: 600;
@@ -1197,7 +1280,7 @@ export component MainWindow inherits Window {
                 if root.task.phase == Phase.checking: Busy {
                     text: root.task.busy;
                 }
-                if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space: Progress {
+                if (root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space) && !root.show-transfer: Progress {
                     task: root.task;
                 }
                 if root.task.rest != "": Text {
@@ -1215,6 +1298,15 @@ export component MainWindow inherits Window {
                         col: Theme.rtl ? (root.task.phase == Phase.done && root.task.can-open-folder ? 2 : 1) : 0;
                         task: root.task;
                         horizontal-stretch: 1;
+                        show-support: false;
+                    }
+                    // Under the buttons with the whole width, so its one
+                    // line never narrows the message beside them.
+                    if root.task.phase == Phase.done && root.task.saved != "": SupportLine {
+                        row: 1;
+                        col: 0;
+                        colspan: root.task.can-open-folder ? 3 : 2;
+                        saved: root.task.saved;
                         support => {
                             root.support();
                         }

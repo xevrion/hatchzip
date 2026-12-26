@@ -2096,6 +2096,7 @@ dependencies = [
  "anyhow",
  "async-io",
  "block2 0.6.2",
+ "chrono",
  "clap",
  "crc32fast",
  "encoding_rs",

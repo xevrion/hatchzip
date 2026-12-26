@@ -10,6 +10,15 @@ msgstr "الاسم"
 msgid "Size"
 msgstr "الحجم"
 
+msgid "Modified"
+msgstr "تاريخ التعديل"
+
+msgid "Open"
+msgstr "فتح"
+
+msgid "View"
+msgstr "عرض"
+
 msgid "File"
 msgstr "ملف"
 
@@ -49,8 +58,8 @@ msgstr "حول HatchZip"
 msgid "Version {}"
 msgstr "الإصدار {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "يستخرج الأرشيفات الكبيرة في مكانها. يُحذف الأرشيف تدريجيًا أثناء الاستخراج، لذا لا تلزم إلا مساحة الملفات المستخرجة."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "يفك ضغط الأرشيفات الكبيرة في مكانها ويحرر المساحة تدريجيًا."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "مرخّص بموجب MIT أو Apache-2.0"
@@ -60,9 +69,6 @@ msgstr "أفلت الأرشيف لفتحه"
 
 msgid "Drop an archive here"
 msgstr "أفلت أرشيفًا هنا"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "يحذف HatchZip الأرشيف أثناء الاستخراج، لذا لا تحتاج إلا إلى مساحة للملفات."
 
 msgid "Open archive…"
 msgstr "فتح أرشيف…"
@@ -154,11 +160,11 @@ msgstr "استئناف الاستخراج"
 msgid "Finish"
 msgstr "إتمام"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "أو اسحب أرشيفًا إلى هذه النافذة. التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، والأرشيفات المقسّمة."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، والأرشيفات المقسّمة."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "أو اسحب أرشيفًا إلى هذه النافذة. التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، RAR، والأرشيفات المقسّمة."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "التنسيقات المدعومة: ZIP، 7z، tar، tar.gz، tar.bz2، tar.xz، tar.zst، RAR، والأرشيفات المقسّمة."
 
 msgid "Opening {}…"
 msgstr "جارٍ فتح {}…"
@@ -1310,3 +1316,12 @@ msgstr "يؤدي إيقاف هذا الخيار إلى مسح القائمة. ت
 
 msgid "This run is no longer available."
 msgstr "لم تعد هذه العملية متاحة."
+
+msgid "Choose…"
+msgstr "اختيار…"
+
+msgid "Options"
+msgstr "الخيارات"
+
+msgid "You have {}."
+msgstr "لديك الإصدار {}."

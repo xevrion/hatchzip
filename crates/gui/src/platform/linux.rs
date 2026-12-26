@@ -113,6 +113,9 @@ pub const HAS_CONSOLE: bool = true;
 /// edge under it.
 pub const IN_WINDOW_MENU: bool = true;
 
+/// Adwaita colors and spacing sit on top of the Fluent widgets.
+pub const MAC_LOOK: bool = false;
+
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
 
@@ -196,6 +199,15 @@ fn update_url_for(appimage: bool, x86_64: bool) -> String {
 pub fn font_family(language: &str) -> &'static str {
     match language {
         "hi" => "Noto Sans Devanagari",
+        // Keep fontconfig's preferred sans face on KDE and other desktops.
+        _ if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("gnome"))
+        }) =>
+        {
+            super::installed_family(&["Adwaita Sans", "Cantarell"]).unwrap_or("")
+        }
         _ => "",
     }
 }

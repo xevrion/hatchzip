@@ -14,6 +14,9 @@ publish = false
 hatchzip-core = { workspace = true, features = ["keychain"] }
 hatchzip-shell = { path = "../shell" }
 anyhow.workspace = true
+# The dates in the contents list, in the computer's time zone; already in
+# the tree through Slint, with the same features.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 open = "5.4.5"
 # Decodes the window icon; already in the tree through Slint's build.
@@ -39,6 +42,8 @@ slint = { version = "~1.19.1", default-features = false, features = [
     "software-renderer-path",
     "raw-window-handle-06",
     "unstable-winit-030",
+    # Look up desktop fonts in the collection the renderer actually uses.
+    "unstable-fontique-012",
 ] }
 
 # Receives the files Finder opens with HatchZip, drags entries out of the
