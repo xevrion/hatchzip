@@ -1,0 +1,869 @@
+//! Solid RAR 5 sets extracted in place: from the front, freed behind the
+//! decoder, with its state in a snapshot file (`docs/design/solid-rar.md`).
+//!
+//! `HATCHZIP_STREAM_STEP` has every run take that path with a point every
+//! 40,000 bytes of output, whether the set fits whole or not. The sets RAR
+//! made are smaller than the blocks some systems free, so [`padded`] builds
+//! larger ones from their compressed files.
+
+use super::*;
+
+/// The least output between two points in these tests.
+const STEP: (&str, &str) = ("HATCHZIP_STREAM_STEP", "40000");
+
+/// Every step of a point a run can be killed at, in order.
+const STEPS: [&str; 4] = [
+    "stream-after-state",
+    "stream-after-sync",
+    "stream-after-journal",
+    "stream-after-punch",
+];
+
+fn run(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
+    let mut all = vec![STEP];
+    all.extend(env);
+    extract(archive, out, &all)
+}
+
+/// Kills the run at `point`, once it has passed it `after` times.
+fn crash(archive: &Path, out: &Path, point: &str, after: usize, env: &[(&str, &str)]) -> Output {
+    let after = after.to_string();
+    let mut all = vec![
+        ("HATCHZIP_CRASH_AT", point),
+        ("HATCHZIP_CRASH_AFTER", &after),
+    ];
+    all.extend(env);
+    run(archive, out, &all)
+}
+
+/// How [`padded`] cuts a set into volumes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cut {
+    /// Not at all.
+    One,
+    /// Every [`CAP`] bytes, inside a stored file.
+    Across,
+    /// Between two files, with every volume a whole number of blocks: its
+    /// end header is then freed with its last file, before the next volume
+    /// is read.
+    Between,
+}
+
+/// Volumes large enough for a hole in each on every system.
+const CAP: usize = 300_000;
+
+/// The largest block any of them frees.
+const BLOCK: usize = 65_536;
+
+/// The compressed files of `rar5-solid-one`, headers and data as RAR wrote
+/// them, with a stored file of 150,000 bytes that is not solid behind every
+/// third one, so a compressed file needs the decoder from before it. Another
+/// `seed` gives a set of the same names and lengths.
+fn padded(dir: &Path, seed: u64, cut: Cut) -> (Files, PathBuf) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let one = fs::read(from.join("tests/fixtures/rar/rar5-solid-one/set.rar")).unwrap();
+    let mut files = solid();
+    let mut volumes: Vec<Vec<u8>> = vec![Vec::new()];
+    let mut at = 8;
+    let mut seen = 0;
+    while at < one.len() {
+        let mut p = at + 4;
+        let size = read_vint(&one, &mut p) as usize;
+        let data = p + size;
+        let kind = read_vint(&one, &mut p);
+        let flags = read_vint(&one, &mut p);
+        if flags & 1 != 0 {
+            read_vint(&one, &mut p);
+        }
+        let packed = if flags & 2 != 0 {
+            read_vint(&one, &mut p) as usize
+        } else {
+            0
+        };
+        let block = &one[at..data + packed];
+        at = data + packed;
+        if kind != 2 {
+            continue;
+        }
+        volumes.last_mut().unwrap().extend(block);
+        seen += 1;
+        if seen % 3 != 0 {
+            continue;
+        }
+        let name = format!("game/pad{}.bin", seen / 3);
+        let body = volumes.last_mut().unwrap();
+        let mut pad = entry(&name, noise(150_000, seed + seen));
+        if cut == Cut::Between {
+            // The signature, main and end headers take 8 + 9 + 8 bytes.
+            let header = file_piece(Version::Five, &pad, &[], false, false).len() + 2;
+            let rest = 25 + body.len() + header;
+            let whole = (rest + 150_000).next_multiple_of(BLOCK);
+            pad.data = noise(whole - rest, seed + seen);
+        }
+        let room = match cut {
+            Cut::Across => CAP - body.len(),
+            _ => usize::MAX,
+        };
+        let (head, tail) = pad.data.split_at(room.min(pad.data.len()));
+        let more = !tail.is_empty();
+        body.extend(file_piece(Version::Five, &pad, head, false, more));
+        if more {
+            volumes.push(file_piece(Version::Five, &pad, tail, true, false));
+        } else if cut == Cut::Between {
+            assert_eq!((25 + body.len()) % BLOCK, 0, "a whole number of blocks");
+            volumes.push(Vec::new());
+        }
+        files.insert(name, pad.data);
+    }
+    let count = volumes.len();
+    for (i, body) in volumes.iter().enumerate() {
+        let mut main = Vec::new();
+        vint(1, &mut main);
+        vint(0, &mut main);
+        // Solid, and in a set also a volume with its number.
+        vint(if count > 1 { 0x07 } else { 0x04 }, &mut main);
+        if count > 1 {
+            vint(i as u64, &mut main);
+        }
+        let more = u8::from(i + 1 < count);
+        let volume = [
+            &b"Rar!\x1A\x07\x01\x00"[..],
+            &block5(&main),
+            body,
+            &block5(&[5, 0, more]),
+        ]
+        .concat();
+        fs::write(dir.join(volume_name(i, count)), volume).unwrap();
+    }
+    (files, dir.join(volume_name(0, count)))
+}
+
+fn volume_name(i: usize, count: usize) -> String {
+    match count {
+        1 => "set.rar".into(),
+        _ => format!("set.part{}.rar", i + 1),
+    }
+}
+
+fn journal(archive: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap()
+}
+
+/// The archive byte the journal's point is at, if there is one, and the
+/// volume it is in, of the ones `before` lists.
+fn point(archive: &Path, before: &[(PathBuf, Vec<u8>)]) -> Option<(usize, usize)> {
+    let byte = journal(archive)["resume"]["bit"].as_u64()? as usize / 8;
+    let mut start = 0;
+    for (v, (_, bytes)) in before.iter().enumerate() {
+        if byte < start + bytes.len() {
+            return Some((v, byte));
+        }
+        start += bytes.len();
+    }
+    panic!("a point past the archive's end");
+}
+
+/// What a killed run must leave: every volume at its length, everything from
+/// the journal's point on and each volume's first headers as they were, and
+/// before the point only original bytes or freed ones. With `punched`, all
+/// that the point recorded is freed.
+fn check_killed(archive: &Path, before: &[(PathBuf, Vec<u8>)], punched: bool, what: &str) {
+    let j = journal(archive);
+    let Some((_, byte)) = point(archive, before) else {
+        assert_unchanged(before);
+        assert_ne!(j["version"], 20, "{what}");
+        return;
+    };
+    assert_eq!(j["version"], 20, "{what}");
+    let stream = &j["resume"]["stream"];
+    assert_eq!(stream["kind"], "rar", "{what}");
+    let mut start = 0;
+    for ((path, old), v) in before.iter().zip(stream["rar"].as_array().unwrap()) {
+        let now = fs::read(path).unwrap();
+        assert_eq!(now.len(), old.len(), "{what}: {}", path.display());
+        let kept = v["kept"].as_u64().unwrap() as usize;
+        assert!(now[..kept] == old[..kept], "{what}: the first headers");
+        for (i, (n, o)) in now.iter().zip(old).enumerate() {
+            let same = n == o || (*n == 0 && start + i < byte);
+            assert!(same, "{what}: byte {i} of {}", path.display());
+        }
+        let ends = v["ends"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(end) = ends.last().filter(|_| punched) {
+            let from = v["from"].as_u64().unwrap() as usize;
+            let end = end.as_u64().unwrap() as usize;
+            let gone = now[from..end].iter().all(|&b| b == 0);
+            assert!(gone, "{what}: {} is not freed", path.display());
+        }
+        start += old.len();
+    }
+}
+
+fn finished(archive: &Path, out: &Path, files: &Files, what: &str, run: &Output) {
+    assert!(run.status.success(), "{what}: {}", stderr(run));
+    assert_tree(out, files);
+    let left = volumes(archive.parent().unwrap());
+    assert!(left.is_empty(), "{what}: {left:?} left");
+    assert_no_side_files(archive);
+}
+
+/// Kills a run at every step of a point, after each of `afters` points
+/// before it, and of the last commit, looks at what it left, and has a
+/// second run finish it.
+fn killed_at_every_step(
+    build: impl Fn(&Path) -> (Files, PathBuf),
+    afters: &[usize],
+    env: &[(&str, &str)],
+) {
+    let mut cases: Vec<(&str, usize)> = vec![
+        ("stream-verified", 0),
+        ("after-extract", 0),
+        ("after-journal", 0),
+        ("rar-volumes-out", 0),
+    ];
+    cases.extend(
+        STEPS
+            .iter()
+            .flat_map(|&s| afters.iter().map(move |&a| (s, a))),
+    );
+    for (step, after) in cases {
+        let what = format!("{step}#{after}");
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = build(tmp.path());
+        let before = snapshot_dir(tmp.path());
+        let out = tmp.path().join("out");
+        if step == "rar-volumes-out" && before.len() == 1 {
+            continue;
+        }
+        let killed = crash(&archive, &out, step, after, env);
+        assert!(aborted(&killed), "{what}: {}", stderr(&killed));
+        if step == "rar-volumes-out" {
+            assert_eq!(volumes(tmp.path()), ["set.part1.rar"], "{what}");
+        } else if step == "after-journal" {
+            // Every file is claimed. A set still says which volumes are its
+            // own, until they are deleted.
+            let j = journal(&archive);
+            let own = j["volumes_out"].as_array().map(Vec::len);
+            assert_eq!(own, (before.len() > 1).then_some(before.len()), "{j}");
+            assert_eq!(j["version"] == 20, own.is_some(), "{j}");
+        } else {
+            check_killed(&archive, &before, step == "stream-after-punch", &what);
+        }
+        finished(&archive, &out, &files, &what, &run(&archive, &out, env));
+    }
+}
+
+#[test]
+fn a_solid_rar_file_survives_a_kill_at_every_step_of_a_point() {
+    let build = |d: &Path| (solid(), copy_set("rar5-solid-one", d));
+    killed_at_every_step(build, &[0, 1, 5, 9], &[]);
+}
+
+#[test]
+fn a_solid_rar_set_survives_a_kill_at_every_step_of_a_point() {
+    let build = |d: &Path| (solid(), copy_set("rar5-solid-set", d));
+    killed_at_every_step(build, &[0, 4, 9], &[]);
+}
+
+#[test]
+fn encrypted_solid_rars_survive_a_kill_at_every_step_of_a_point() {
+    for set in ["rar5-solid-pw", "rar5-solid-hp"] {
+        let build = |d: &Path| (solid(), copy_set(set, d));
+        killed_at_every_step(build, &[0, 7], &[("HATCHZIP_PASSWORD", "secret")]);
+    }
+}
+
+/// With stored files that are not solid between the compressed ones, right
+/// behind a point too: the decoder from before them is still needed.
+#[test]
+fn stored_files_between_solid_ones_survive_a_kill_at_every_step_of_a_point() {
+    for cut in [Cut::One, Cut::Across, Cut::Between] {
+        killed_at_every_step(|d| padded(d, 1, cut), &[0, 3, 12], &[]);
+    }
+}
+
+/// A run that is killed after every single point still finishes.
+#[test]
+fn a_run_killed_after_every_point_gets_there() {
+    for cut in [Cut::One, Cut::Across, Cut::Between] {
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, cut);
+        let before = snapshot_dir(tmp.path());
+        let out = tmp.path().join("out");
+        let mut last = 0;
+        let end = loop {
+            let run = crash(&archive, &out, "stream-after-punch", 0, &[]);
+            if !aborted(&run) {
+                break run;
+            }
+            let (_, byte) = point(&archive, &before).unwrap();
+            assert!(byte > last, "{byte} after {last}");
+            last = byte;
+            check_killed(&archive, &before, true, &format!("at {byte}"));
+        };
+        finished(&archive, &out, &files, "the last run", &end);
+        let whole: usize = before.iter().map(|v| v.1.len()).sum();
+        assert!(last > whole * 4 / 5, "{last} of {whole}");
+    }
+}
+
+/// The space of everything before the point is given back, in a single file
+/// and in every volume that is all out.
+#[cfg(unix)]
+#[test]
+fn the_archive_is_freed_behind_the_decoder() {
+    use std::os::unix::fs::MetadataExt;
+    if std::env::var_os("HATCHZIP_EXPECT_PUNCH").is_none() && !cfg!(target_os = "linux") {
+        return;
+    }
+    for cut in [Cut::One, Cut::Across, Cut::Between] {
+        let tmp = TempDir::new().unwrap();
+        let (_, archive) = padded(tmp.path(), 1, cut);
+        let before = snapshot_dir(tmp.path());
+        let used = || -> u64 {
+            let of = |(p, _): &(PathBuf, Vec<u8>)| fs::metadata(p).unwrap().blocks() * 512;
+            before.iter().map(of).sum()
+        };
+        let whole = used();
+        let killed = crash(
+            &archive,
+            &tmp.path().join("out"),
+            "stream-after-punch",
+            20,
+            &[],
+        );
+        assert!(aborted(&killed));
+        let (_, byte) = point(&archive, &before).unwrap();
+        // Two blocks for each hole's ends, by the most any system rounds to.
+        let margin = before.len() as u64 * 2 * 65_536;
+        assert!(byte as u64 > margin, "{byte}");
+        assert!(
+            used() + byte as u64 <= whole + margin,
+            "{} of {whole}, {byte}",
+            used()
+        );
+    }
+}
+
+/// Kills a run on a set of volumes once its point is in volume `v`, and
+/// returns the volumes as they were before it.
+fn killed_in_volume(archive: &Path, out: &Path, v: usize) -> Vec<(PathBuf, Vec<u8>)> {
+    let before = snapshot_dir(archive.parent().unwrap());
+    for _ in 0..50 {
+        assert!(aborted(&crash(archive, out, "stream-after-punch", 0, &[])));
+        if point(archive, &before).unwrap().0 == v {
+            return before;
+        }
+    }
+    panic!("no point in volume {v}");
+}
+
+/// Another set's volume under the name of one the run still needs: the names,
+/// the length and the first headers are all the same. Refused with nothing
+/// changed, and once the right one is back the run finishes.
+#[test]
+fn another_sets_volume_from_the_point_on_is_refused_untouched() {
+    for v in [2, 3] {
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+        let out = tmp.path().join("out");
+        let before = killed_in_volume(&archive, &out, 2);
+        let other = TempDir::new().unwrap();
+        padded(other.path(), 1_000, Cut::Across);
+        let path = &before[v].0;
+        let own = fs::read(path).unwrap();
+        let theirs = fs::read(other.path().join(path.file_name().unwrap())).unwrap();
+        assert!(own.len() == theirs.len() && own != theirs);
+
+        fs::write(path, &theirs).unwrap();
+        let held = (snapshot_dir(tmp.path()), journal(&archive), manifest(&out));
+        let refused = run(&archive, &out, &[]);
+        assert!(!refused.status.success());
+        let said = stderr(&refused);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(said.contains(name), "{said}");
+        assert!(said.contains("Nothing was modified"), "{said}");
+        assert_unchanged(&held.0);
+        assert!(held.1 == journal(&archive) && held.2 == manifest(&out));
+
+        fs::write(path, own).unwrap();
+        finished(&archive, &out, &files, name, &run(&archive, &out, &[]));
+    }
+}
+
+/// Someone else's file under the name of a volume whose files are all out,
+/// in its place or written over it, with the same first headers. The run
+/// needs nothing of it, finishes, and neither frees nor deletes it.
+#[test]
+fn another_file_at_an_extracted_volumes_name_is_left_in_place() {
+    for (v, over) in [(0, false), (0, true), (1, false), (1, true)] {
+        let what = format!("volume {v}, written over: {over}");
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+        let out = tmp.path().join("out");
+        let before = killed_in_volume(&archive, &out, 2);
+        let other = TempDir::new().unwrap();
+        padded(other.path(), 1_000, Cut::Across);
+        let path = &before[v].0;
+        let theirs = fs::read(other.path().join(path.file_name().unwrap())).unwrap();
+        if !over {
+            // A name of its own first, so it can't get the number back.
+            let aside = tmp.path().join("aside");
+            fs::write(&aside, &theirs).unwrap();
+            fs::remove_file(path).unwrap();
+            fs::rename(aside, path).unwrap();
+        } else {
+            fs::write(path, &theirs).unwrap();
+        }
+        // Killed once more, so the point that is found then says so too.
+        assert!(aborted(&crash(
+            &archive,
+            &out,
+            "stream-after-punch",
+            0,
+            &[]
+        )));
+        assert!(fs::read(path).unwrap() == theirs, "{what}");
+
+        let end = run(&archive, &out, &[]);
+        assert!(end.status.success(), "{what}: {}", stderr(&end));
+        assert_tree(&out, &files);
+        assert_no_side_files(&archive);
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(stderr(&end).contains(&name), "{what}: {}", stderr(&end));
+        assert_eq!(volumes(tmp.path()), [name], "{what}");
+        assert!(fs::read(path).unwrap() == theirs, "{what}");
+    }
+}
+
+/// A volume whose files are all out looks almost empty, and someone may
+/// delete it, or cut it short. The run needs nothing of it either way.
+#[test]
+fn an_extracted_volume_that_is_gone_is_not_missed() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    let before = killed_in_volume(&archive, &out, 2);
+    fs::remove_file(&before[1].0).unwrap();
+    // The first one has to be there for the set to be found.
+    let first = fs::OpenOptions::new().write(true).open(&before[0].0);
+    first.unwrap().set_len(100).unwrap();
+    assert!(aborted(&crash(
+        &archive,
+        &out,
+        "stream-after-punch",
+        0,
+        &[]
+    )));
+    let end = run(&archive, &out, &[]);
+    assert_ok(&end);
+    assert_tree(&out, &files);
+    assert_no_side_files(&archive);
+    assert_eq!(volumes(tmp.path()), ["set.part1.rar"]);
+    assert_eq!(fs::metadata(&before[0].0).unwrap().len(), 100);
+
+    // One from the point on is needed.
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    let before = killed_in_volume(&archive, &out, 1);
+    let path = &before[2].0;
+    let bytes = fs::read(path).unwrap();
+    fs::remove_file(path).unwrap();
+    let held = (journal(&archive), manifest(&out));
+    assert!(!run(&archive, &out, &[]).status.success());
+    assert!(held.0 == journal(&archive) && held.1 == manifest(&out));
+    fs::write(path, bytes).unwrap();
+    finished(
+        &archive,
+        &out,
+        &files,
+        "put back",
+        &run(&archive, &out, &[]),
+    );
+}
+
+/// An encrypted set takes the password again, before anything changes.
+#[test]
+fn a_resume_without_the_right_password_changes_nothing() {
+    for set in ["rar5-solid-pw", "rar5-solid-hp"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        let right = ("HATCHZIP_PASSWORD", "secret");
+        let killed = crash(&archive, &out, "stream-after-sync", 5, &[right]);
+        assert!(aborted(&killed), "{set}");
+        let held = (snapshot_dir(tmp.path()), journal(&archive), manifest(&out));
+        for env in [&[][..], &[("HATCHZIP_PASSWORD", "wrong")]] {
+            let refused = run(&archive, &out, env);
+            assert_eq!(refused.status.code(), Some(5), "{}", stderr(&refused));
+            assert_unchanged(&held.0);
+            assert!(held.1 == journal(&archive) && held.2 == manifest(&out));
+        }
+        let end = run(&archive, &out, &[right]);
+        finished(&archive, &out, &solid(), set, &end);
+    }
+}
+
+/// The same, once every file is out and only the volumes are left to delete.
+#[test]
+fn a_volume_written_over_before_the_cleanup_is_left_in_place() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    assert!(aborted(&crash(&archive, &out, "after-journal", 0, &[])));
+    let path = &before[1].0;
+    fs::write(path, vec![7; before[1].1.len()]).unwrap();
+    let end = run(&archive, &out, &[]);
+    assert_ok(&end);
+    assert_tree(&out, &files);
+    assert_no_side_files(&archive);
+    assert_eq!(volumes(tmp.path()), ["set.part2.rar"]);
+    assert!(stderr(&end).contains("set.part2.rar"), "{}", stderr(&end));
+    assert!(fs::read(path).unwrap().iter().all(|&b| b == 7));
+}
+
+/// A volume the run still needs that was copied back has another number and
+/// the same headers. It is the right one, and goes with the rest.
+#[test]
+fn a_needed_volume_that_was_copied_back_is_taken() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    let before = killed_in_volume(&archive, &out, 1);
+    for (path, _) in &before[1..] {
+        let copy = tmp.path().join("copy");
+        fs::copy(path, &copy).unwrap();
+        fs::rename(copy, path).unwrap();
+    }
+    finished(&archive, &out, &files, "copied", &run(&archive, &out, &[]));
+}
+
+/// Without the snapshot the journal names nothing behind the point can be
+/// decoded, so the resume is refused before anything changes, the files of
+/// the last, unfinished stretch included.
+#[test]
+fn a_missing_or_changed_snapshot_refuses_the_resume_untouched() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    // Killed on the way to the next point, with files the journal does not
+    // claim yet.
+    assert!(aborted(&crash(&archive, &out, "stream-after-sync", 4, &[])));
+    let slot = journal(&archive)["resume"]["stream"]["inside"]["slot"].as_u64();
+    let state = state_files(&archive)[slot.unwrap() as usize].clone();
+    let saved = fs::read(&state).unwrap();
+    let refused = |what: &str| {
+        let held = (snapshot_dir(tmp.path()), journal(&archive), manifest(&out));
+        let end = run(&archive, &out, &[]);
+        assert!(!end.status.success(), "{what}");
+        let said = stderr(&end);
+        assert!(said.contains(&*state.to_string_lossy()), "{what}: {said}");
+        assert!(said.contains("nothing was modified"), "{what}: {said}");
+        assert_unchanged(&held.0);
+        assert!(held.1 == journal(&archive), "{what}");
+        assert!(held.2 == manifest(&out), "{what}: the output changed");
+    };
+    let mut changed = saved.clone();
+    changed[saved.len() / 2] ^= 1;
+    fs::write(&state, changed).unwrap();
+    refused("changed");
+    fs::write(&state, &saved[1..]).unwrap();
+    refused("cut short");
+    fs::remove_file(&state).unwrap();
+    refused("missing");
+
+    // A set that is partly freed can't be given back.
+    let run_restore = hatchzip(&["restore", archive.to_str().unwrap()], &[]);
+    assert!(!run_restore.status.success());
+    let said = stderr(&run_restore);
+    assert!(said.contains("cannot be restored"), "{said}");
+
+    fs::write(&state, saved).unwrap();
+    finished(
+        &archive,
+        &out,
+        &files,
+        "put back",
+        &run(&archive, &out, &[]),
+    );
+}
+
+/// Before the first point nothing was freed, and `restore` gives the set
+/// back as it was.
+#[test]
+fn restore_before_the_first_point_leaves_the_set_whole() {
+    let tmp = TempDir::new().unwrap();
+    let (_, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    assert!(aborted(&crash(&archive, &out, "stream-after-sync", 0, &[])));
+    assert_ok(&hatchzip(&["restore", archive.to_str().unwrap()], &[]));
+    assert_unchanged(&before);
+    assert_no_side_files(&archive);
+    let left: Vec<_> = manifest(tmp.path()).into_keys().collect();
+    assert!(left.iter().all(|n| !n.contains(".dat")), "{left:?}");
+}
+
+/// A snapshot that does not read back as it was written is never named by
+/// the journal. No point is taken any more, and the run goes on if the rest
+/// fits.
+#[test]
+fn a_snapshot_that_fails_its_check_is_never_trusted() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    let env = [
+        ("HATCHZIP_SPOIL_STATE", "1"),
+        ("HATCHZIP_CRASH_AT", "stream-after-sync"),
+    ];
+    finished(
+        &archive,
+        &out,
+        &files,
+        "spoiled",
+        &run(&archive, &out, &env),
+    );
+
+    // With no room for the rest it stops instead, with the set still whole.
+    let (_, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("again");
+    let free = tmp.path().join("free");
+    fs::write(&free, "4000000000").unwrap();
+    let env = [
+        ("HATCHZIP_SPOIL_STATE", "1"),
+        ("HATCHZIP_FREE_FILE", free.to_str().unwrap()),
+        ("HATCHZIP_WRITER_SLOW", "none"),
+    ];
+    let args = [
+        "extract",
+        archive.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--yes",
+    ];
+    let keep = [&args[..], &["--keep-free", "3999000000"]].concat();
+    let end = hatchzip(&keep, &[&[STEP], &env[..]].concat());
+    assert_eq!(end.status.code(), Some(3), "{}", stderr(&end));
+    assert_unchanged(&before);
+}
+
+/// A resume point holds two windows in memory for a moment. Where that is
+/// more than half of what there is, a set is refused in place, and a run
+/// that began with more memory goes on without points if the rest fits.
+#[test]
+fn a_resume_with_less_memory_takes_no_more_points() {
+    // Two windows of 256 KiB take half of 1 MiB.
+    let (enough, less) = (
+        ("HATCHZIP_MEMORY_KIB", "1024"),
+        ("HATCHZIP_MEMORY_KIB", "1023"),
+    );
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let refused = run(&archive, &out, &[less]);
+    assert!(!refused.status.success());
+    let said = stderr(&refused);
+    assert!(
+        said.contains("memory") && said.contains("--keep-archive"),
+        "{said}"
+    );
+    assert_unchanged(&before);
+    assert_no_side_files(&archive);
+
+    assert!(aborted(&crash(
+        &archive,
+        &out,
+        "stream-after-punch",
+        3,
+        &[enough]
+    )));
+    let held = (snapshot_dir(tmp.path()), journal(&archive), manifest(&out));
+    // Not even the stretch up to the next point is planned: all of the rest
+    // has to fit.
+    let small = run(&archive, &out, &[less, ("HATCHZIP_FREE", "900000")]);
+    assert_eq!(small.status.code(), Some(3), "{}", stderr(&small));
+    assert_unchanged(&held.0);
+    assert!(held.1 == journal(&archive) && held.2 == manifest(&out));
+
+    // The step of a point that writes a snapshot, which must not be reached.
+    let env = [less, ("HATCHZIP_CRASH_AT", "stream-after-state")];
+    finished(
+        &archive,
+        &out,
+        &files,
+        "less memory",
+        &run(&archive, &out, &env),
+    );
+}
+
+/// A byte in the data of the file `name`: its volume, and where in it.
+fn behind_name(set: &[(PathBuf, Vec<u8>)], name: &[u8]) -> (usize, usize) {
+    let holds = |b: &[u8]| b.windows(name.len()).position(|w| w == name);
+    let mut found = set.iter().enumerate();
+    let found = found.find_map(|(v, (_, b))| Some((v, holds(b)? + 200)));
+    found.expect("a header with the name")
+}
+
+/// The check pass finds damage anywhere in the set before a byte is freed.
+#[test]
+fn a_damaged_solid_set_stays_whole() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    // In the data of one of the last compressed files.
+    let (v, at) = behind_name(&snapshot_dir(tmp.path()), b"game/twin-a.dat");
+    let last = snapshot_dir(tmp.path()).swap_remove(v).0;
+    let mut bytes = fs::read(&last).unwrap();
+    bytes[at] ^= 0x55;
+    fs::write(&last, &bytes).unwrap();
+    let before = snapshot_dir(tmp.path());
+    for env in [&[STEP][..], &[]] {
+        let out = tmp.path().join("out");
+        let end = extract(&archive, &out, env);
+        assert_eq!(end.status.code(), Some(1), "{}", stderr(&end));
+        assert!(stderr(&end).contains("twin-a.dat"), "{}", stderr(&end));
+        assert_unchanged(&before);
+        assert_ok(&hatchzip(&["restore", archive.to_str().unwrap()], &[]));
+        assert_unchanged(&before);
+        // It leaves what it could not compare with the damaged archive.
+        let _ = fs::remove_dir_all(&out);
+    }
+    bytes[at] ^= 0x55;
+    fs::write(&last, &bytes).unwrap();
+    let out = tmp.path().join("out");
+    finished(
+        &archive,
+        &out,
+        &files,
+        "whole again",
+        &run(&archive, &out, &[]),
+    );
+}
+
+/// A volume that changes after the check pass fails its checksum in the
+/// extracting one, which frees nothing that was not extracted.
+#[test]
+fn a_change_after_the_check_pass_stops_before_it_is_freed() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let (v, at) = behind_name(&before, b"game/world/14.dat");
+    assert!(v > 0);
+    let file = before[v].0.file_name().unwrap().to_str().unwrap();
+    let flip = format!("{file}:{at}");
+    let stopped = run(&archive, &out, &[("HATCHZIP_RAR_FLIP", &flip)]);
+    assert!(!stopped.status.success());
+    assert!(stderr(&stopped).contains("14.dat"), "{}", stderr(&stopped));
+    let mut now = fs::read(&before[v].0).unwrap();
+    assert_eq!(now[at], before[v].1[at] ^ 0x55, "the knob did nothing");
+    let start: usize = before[..v].iter().map(|b| b.1.len()).sum();
+    assert!(point(&archive, &before).unwrap().1 <= start + at);
+
+    // Damaged from the point on: refused, with the files behind it kept.
+    let held = (snapshot_dir(tmp.path()), journal(&archive), manifest(&out));
+    let refused = run(&archive, &out, &[]);
+    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+    assert_unchanged(&held.0);
+    assert!(held.1 == journal(&archive) && held.2 == manifest(&out));
+
+    now[at] ^= 0x55;
+    fs::write(&before[v].0, now).unwrap();
+    finished(&archive, &out, &files, "undone", &run(&archive, &out, &[]));
+}
+
+/// What cannot be freed safely is refused in place, before anything is
+/// touched.
+#[test]
+fn solid_rars_that_cannot_be_resumed_are_refused_in_place() {
+    // The header of `game/one.txt` in `rar5-solid-one`, changed by `edit`,
+    // which gets the header's body and where its file flags are.
+    let edited = |dir: &Path, edit: &dyn Fn(&mut Vec<u8>, usize)| {
+        let archive = copy_set("rar5-solid-one", dir);
+        let bytes = fs::read(&archive).unwrap();
+        let name = b"game/one.txt";
+        let at = bytes.windows(name.len()).position(|w| w == name).unwrap();
+        let (h, _, end) = header_around5(&bytes, at);
+        let mut p = h + 4;
+        read_vint(&bytes, &mut p);
+        let mut body = bytes[p..end].to_vec();
+        let mut q = 0;
+        read_vint(&body, &mut q); // type
+        let flags = read_vint(&body, &mut q);
+        assert_eq!(flags & 3, 2, "data and no extra area");
+        read_vint(&body, &mut q);
+        edit(&mut body, q);
+        let changed = [&bytes[..h], &block5(&body), &bytes[end..]].concat();
+        fs::write(&archive, changed).unwrap();
+        archive
+    };
+    // File flags (time and CRC-32), size, attributes, time, CRC-32, then the
+    // compression.
+    let compression = |body: &[u8], at: usize| {
+        let mut p = at;
+        read_vint(body, &mut p);
+        read_vint(body, &mut p);
+        read_vint(body, &mut p);
+        p + if body[at] & 2 != 0 { 4 } else { 0 } + 4
+    };
+    type Edit<'a> = &'a dyn Fn(&mut Vec<u8>, usize);
+    let cases: [(&str, Edit); 3] = [
+        ("RAR 7 algorithm", &|b, at| {
+            let c = compression(b, at);
+            b[c] |= 1;
+        }),
+        ("no checksum", &|b, at| {
+            let crc = compression(b, at) - 4;
+            b[at] &= !4;
+            b.drain(crc..crc + 4);
+        }),
+        ("dictionary grows", &|b, at| {
+            let c = compression(b, at);
+            // The dictionary is in bits 10 to 14: twice the size.
+            b[c + 1] += 1 << 3;
+        }),
+    ];
+    let mut sets: Vec<(&str, TempDir, PathBuf)> = Vec::new();
+    for (why, edit) in cases {
+        let tmp = TempDir::new().unwrap();
+        let archive = edited(tmp.path(), edit);
+        sets.push((why, tmp, archive));
+    }
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar4-solid", tmp.path());
+    sets.push(("RAR 4", tmp, archive));
+    for (why, tmp, archive) in sets {
+        let before = snapshot_dir(tmp.path());
+        for env in [&[STEP][..], &[]] {
+            let end = extract(&archive, &tmp.path().join("out"), env);
+            assert!(!end.status.success(), "{why}");
+            let said = stderr(&end);
+            assert!(
+                said.contains(why) && said.contains("--keep-archive"),
+                "{why}: {said}"
+            );
+            assert_unchanged(&before);
+            refused_untouched(tmp.path(), &end);
+        }
+    }
+}
+
+/// Keeping the archive still decodes it once and writes no snapshot.
+#[test]
+fn a_kept_solid_rar_takes_no_points() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    for step in ["stream-verified", "stream-after-state"] {
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let args = ["extract", a, "-o", o, "--keep-archive", "--yes"];
+        assert_ok(&hatchzip(&args, &[STEP, ("HATCHZIP_CRASH_AT", step)]));
+        assert_tree(&out, &files);
+        assert_unchanged(&before);
+        assert_no_side_files(&archive);
+        fs::remove_dir_all(&out).unwrap();
+    }
+}

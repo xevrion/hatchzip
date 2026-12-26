@@ -113,7 +113,15 @@ pub(crate) const LEAVE_INSIDE_VERSION: u32 = 18;
 /// does. Builds before it would ignore `names_explicit` and leave those names
 /// as UTF-8 on resume, splitting the output across two paths.
 const EXPLICIT_NAMES_VERSION: u32 = 19;
-const READABLE: [u32; 18] = [
+/// A resume point between two files of a solid RAR is written as version 20
+/// for as long as it is in force, and after it, in a set of volumes, until
+/// the volumes are deleted ([`Journal::volumes_out`]). Builds before it know
+/// the format `rar` and would read the archive from its start, which is
+/// already freed, and delete volumes that are not the run's.
+pub(crate) const RAR_POINT_VERSION: u32 = 20;
+/// The same for a run left to its front end ([`LEAVE_ARCHIVE_VERSION`]).
+pub(crate) const LEAVE_RAR_VERSION: u32 = 21;
+const READABLE: [u32; 20] = [
     2,
     3,
     4,
@@ -132,6 +140,8 @@ const READABLE: [u32; 18] = [
     INSIDE_POINT_VERSION,
     LEAVE_INSIDE_VERSION,
     EXPLICIT_NAMES_VERSION,
+    RAR_POINT_VERSION,
+    LEAVE_RAR_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -381,6 +391,12 @@ pub struct Journal {
     /// ([`crate::engine::finish_emptied`]) are left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
+    /// Every file of a solid RAR set that was freed as it was extracted is
+    /// out, and its volumes are left to delete: what tells the run's own
+    /// from others under their names. Written with the last commit, in
+    /// place of the resume point that held it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes_out: Option<crate::archive::rar_volumes::Volumes>,
     /// Entries extracted under another name, because the output refuses
     /// the archive's ([`crate::renames::Renames`]): the archive's path and
     /// the name its last part gets. A resume and a restore use these, never
@@ -1476,6 +1492,7 @@ impl Journal {
             held_run: paths.identity.is_some(),
             leave_archive: plan.leave_archive,
             emptied: false,
+            volumes_out: None,
             renamed: plan.renamed,
             made: plan.made,
         };
@@ -1538,7 +1555,10 @@ impl Journal {
         // the point.
         // Nor does the version of a run left to its front end, which takes
         // over the 7z point's.
-        let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
+        let leaves = matches!(
+            version,
+            LEAVE_ARCHIVE_VERSION | LEAVE_INSIDE_VERSION | LEAVE_RAR_VERSION
+        );
         let sevenz_point = journal.sevenz_point();
         if sevenz_point != (version == SEVENZ_POINT_VERSION || (leaves && sevenz_point))
             || (sevenz_point && journal.format != "7z")
@@ -1556,7 +1576,15 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        if inside_point {
+        // And for one in a solid RAR, whose point names the set's volumes, and
+        // for a finished set that still names them, to delete them.
+        let rar = journal.rar_version();
+        if rar != (version == RAR_POINT_VERSION || version == LEAVE_RAR_VERSION)
+            || (rar && !journal.rar_fits())
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        if journal.inside().is_some() {
             journal.locate_state(paths)?;
         }
         // Only a run left to its front end is emptied, and only once every
@@ -1571,7 +1599,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || leaves {
+        let version = if sevenz_point || inside_point || rar || leaves {
             journal.version_now()
         } else {
             version
@@ -1695,7 +1723,11 @@ impl Journal {
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.leave_archive && self.inside_point() {
+        let version = if self.leave_archive && self.rar_version() {
+            LEAVE_RAR_VERSION
+        } else if self.rar_version() {
+            RAR_POINT_VERSION
+        } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
         } else if self.leave_archive {
             LEAVE_ARCHIVE_VERSION
@@ -1723,7 +1755,51 @@ impl Journal {
     /// Whether the resume point is inside an xz block or a zstd frame: see
     /// [`INSIDE_POINT_VERSION`].
     pub(crate) fn inside_point(&self) -> bool {
-        self.inside().is_some()
+        self.inside().is_some() && self.rar_point().is_none()
+    }
+
+    /// The volumes of the solid RAR the resume point is in, if it is in one.
+    pub(crate) fn rar_point(&self) -> Option<&crate::archive::rar_volumes::Volumes> {
+        self.resume
+            .as_ref()
+            .and_then(|r| r.stream.as_deref())
+            .and_then(|s| s.rar.as_ref())
+    }
+
+    /// How many volumes at the front of a solid RAR set lie wholly before
+    /// the resume point, so that nothing in them is needed any more.
+    pub(crate) fn volumes_spent(&self) -> usize {
+        let at = match &self.resume {
+            Some(r) if self.rar_point().is_some() => r.bit / 8,
+            _ => return 0,
+        };
+        let mut end = 0u64;
+        let spent = self.parts.iter().take_while(|(_, len)| {
+            end = end.saturating_add(*len);
+            end <= at
+        });
+        spent.count()
+    }
+
+    /// Whether this is written as [`RAR_POINT_VERSION`] or
+    /// [`LEAVE_RAR_VERSION`].
+    fn rar_version(&self) -> bool {
+        self.rar_point().is_some() || self.volumes_out.is_some()
+    }
+
+    /// Whether what such a journal says of the volumes can be true: one
+    /// record or the other, and none that is not a RAR's.
+    fn rar_fits(&self) -> bool {
+        let point = self.resume.as_ref().and_then(|r| r.stream.as_deref());
+        let volumes = match (self.rar_point(), &self.volumes_out) {
+            (Some(v), None) if !self.done => v,
+            (None, Some(v)) if self.done && point.is_none() => v,
+            _ => return false,
+        };
+        self.format == crate::archive::RAR
+            && !self.keep
+            && volumes.fits(&self.parts)
+            && point.is_none_or(|s| s.kind == crate::archive::targz::CodecKind::Rar)
     }
 
     fn inside(&self) -> Option<&crate::archive::targz::Inside> {
@@ -2275,6 +2351,74 @@ mod tests {
         }
     }
 
+    /// A point in a solid RAR loads at version 20, or 21 in a run left to its
+    /// front end, and so does a finished set whose volumes are left to
+    /// delete. At no other version, in no other format, and not with a
+    /// record that is not this set's.
+    #[test]
+    fn a_solid_rar_point_loads_only_at_its_own_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let sum = "ab".repeat(32);
+        let volumes = |kept: u32| {
+            format!(r#"[{{"id":7,"kept":{kept},"kept_sha256":"{sum}","headers_sha256":"{sum}"}}]"#)
+        };
+        let resume = |kind: &str, rar: &str| {
+            format!(
+                r#","resume":{{"unit":0,"written":0,"bit":8000,"crc":0,"stream":{{"kind":"{kind}","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":0,"at":"boundary","inside":{{"out":0,"check":0,"dict":262144,"slot":1,"len":3,"sha256":"00","next_len":0,"next_sha256":"00"}}{rar}}}}}"#
+            )
+        };
+        let point = resume("rar", &format!(r#","rar":{}"#, volumes(5)));
+        let out = format!(r#","done":true,"volumes_out":{}"#, volumes(5));
+        let leaving = r#","leave_archive":true"#;
+        let write_rar = |version: u32, extra: &str| {
+            let paths = write_with(dir, version, extra);
+            let text = fs::read_to_string(&paths.journal).unwrap();
+            let text = text.replace(r#""format":"zip""#, r#""format":"rar""#);
+            fs::write(&paths.journal, text).unwrap();
+            paths
+        };
+        for (version, extra) in [
+            (RAR_POINT_VERSION, point.clone()),
+            (LEAVE_RAR_VERSION, format!("{leaving}{point}")),
+            (RAR_POINT_VERSION, out.clone()),
+        ] {
+            let paths = write_rar(version, &extra);
+            let (journal, _) = Journal::load(&paths).unwrap_or_else(|e| panic!("{version}: {e}"));
+            if let Some(inside) = journal.inside() {
+                assert_eq!(inside.state_file.as_ref(), Some(&paths.state[1]));
+            }
+            assert!(!journal.inside_point());
+            journal.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], version);
+        }
+        let wrong = resume("xz", &format!(r#","rar":{}"#, volumes(5)));
+        let huge = resume("rar", &format!(r#","rar":{}"#, volumes(11)));
+        for refused in [
+            write_rar(VERSION, &point),
+            write_rar(INSIDE_POINT_VERSION, &point),
+            write_rar(LEAVE_ARCHIVE_VERSION, &format!("{leaving}{point}")),
+            write_rar(RAR_POINT_VERSION, &format!("{leaving}{point}")),
+            write_rar(LEAVE_RAR_VERSION, &point),
+            write_rar(VERSION, &out),
+            write_rar(RAR_POINT_VERSION, ""),
+            write_rar(RAR_POINT_VERSION, &resume("rar", "")),
+            write_rar(RAR_POINT_VERSION, &format!("{point}{out}")),
+            write_rar(RAR_POINT_VERSION, &format!(r#"{point},"done":true"#)),
+            write_rar(RAR_POINT_VERSION, &wrong),
+            write_rar(RAR_POINT_VERSION, &huge),
+            write_with(dir, RAR_POINT_VERSION, &point),
+        ] {
+            let text = fs::read_to_string(&refused.journal).unwrap();
+            let err = Journal::load(&refused)
+                .err()
+                .unwrap_or_else(|| panic!("{text}"));
+            assert!(format!("{err:#}").contains("is damaged"), "{err:#}: {text}");
+        }
+    }
+
     /// A point inside a zstd frame loads at version 17 for a `.tar.zst` or a
     /// `.zst` holding one file, its XXH64 state saved back as it was, and
     /// for no other format.
@@ -2712,7 +2856,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, EXPLICIT_NAMES_VERSION + 1))
+        let err = Journal::load(&write(&dir, LEAVE_RAR_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
@@ -2723,6 +2867,8 @@ mod tests {
             INSIDE_POINT_VERSION,
             LEAVE_INSIDE_VERSION,
             EXPLICIT_NAMES_VERSION,
+            RAR_POINT_VERSION,
+            LEAVE_RAR_VERSION,
         ] {
             let err = Journal::load(&write(&dir, version)).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");

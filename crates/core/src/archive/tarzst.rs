@@ -477,6 +477,7 @@ impl Solid {
                             CodecKind::Xz => "an xz block of a",
                             CodecKind::Zstd => "a zstd frame of a",
                             CodecKind::SevenZ => "a 7z block of a",
+                            CodecKind::Rar => "a solid RAR, not a",
                         }
                     );
                 }
@@ -1111,6 +1112,7 @@ impl Feed for ZstdFeed {
                 tar_pos,
                 at,
                 inside,
+                rar: None,
             })),
         })
     }
@@ -1158,6 +1160,7 @@ impl Walker {
                             CodecKind::Xz => "an xz block of a",
                             CodecKind::Zstd => "a zstd frame of a",
                             CodecKind::SevenZ => "a 7z block of a",
+                            CodecKind::Rar => "a solid RAR, not a",
                         }
                     );
                 }
@@ -1834,6 +1837,32 @@ mod tests {
         std::sync::Arc::new(super::super::storage::Storage::open(&path, false).unwrap())
     }
 
+    /// A snapshot file at `path`, which reads back wrong with `spoil`.
+    #[cfg(zstd_snapshot)]
+    struct Keeps {
+        path: std::path::PathBuf,
+        spoil: bool,
+    }
+
+    #[cfg(zstd_snapshot)]
+    impl super::super::StateFile for Keeps {
+        fn keep(&mut self, state: &[u8]) -> Result<super::super::Kept> {
+            std::fs::write(&self.path, state)?;
+            let mut read_back = std::fs::read(&self.path)?;
+            if self.spoil {
+                *read_back.last_mut().unwrap() ^= 1;
+            }
+            Ok(super::super::Kept { slot: 0, read_back })
+        }
+
+        fn keep_from(
+            &mut self,
+            _: super::super::StateWriter<'_>,
+        ) -> Result<(u8, std::path::PathBuf)> {
+            unreachable!("a zstd frame's state is held in memory")
+        }
+    }
+
     /// Walks a run that frees the archive, taking every point inside the
     /// frame it can, each with its state in a file of its own. The files,
     /// and the points with where their state is.
@@ -1863,13 +1892,9 @@ mod tests {
                 }
                 Event::Point => {
                     let path = dir.join(format!("state-{}", points.len()));
-                    let mut keep = |state: &[u8]| {
-                        std::fs::write(&path, state)?;
-                        let mut read_back = std::fs::read(&path)?;
-                        if spoil {
-                            *read_back.last_mut().unwrap() ^= 1;
-                        }
-                        Ok(super::super::Kept { slot: 0, read_back })
+                    let mut keep = Keeps {
+                        path: path.clone(),
+                        spoil,
                     };
                     if w.keep_state(Some(&mut keep)).unwrap() {
                         let mut p = w.point().unwrap();

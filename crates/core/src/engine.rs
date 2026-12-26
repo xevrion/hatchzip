@@ -92,6 +92,15 @@ fn stream_step() -> u64 {
     test_knob("HATCHZIP_STREAM_STEP").map_or(STREAM_STEP, u64::from)
 }
 
+/// [`stream_step`] for `solid`, which may ask for a larger one. Not where
+/// the test suite sets it.
+fn step_of(solid: &dyn SolidStream) -> u64 {
+    match always_stream() {
+        true => stream_step(),
+        false => stream_step().max(solid.step()),
+    }
+}
+
 /// Units smaller than this are always extracted whole: streaming one would
 /// save less than a couple of steps.
 pub(crate) fn stream_threshold() -> u64 {
@@ -1296,7 +1305,7 @@ impl Job {
         }
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let current = storage.current_len()?;
+        let current = storage.current_len_from(journal.volumes_spent())?;
         if journal.keep {
             // Never truncated, so `committed_len` only marks progress and
             // the whole archive must still be there.
@@ -1891,6 +1900,12 @@ impl Job {
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
             let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            // And for the volumes a solid RAR's point names.
+            let volumes = (0..self.units.len())
+                .filter_map(|i| self.solid_of(i).map(|s| s.point_bound()))
+                .max()
+                .unwrap_or(0);
+            let growth = growth.saturating_add(volumes);
             if let Some(len) = self.journal_len {
                 // A resumed run's journal holds the lists of files set aside
                 // and folders made already, and the files it extracted are
@@ -2269,7 +2284,23 @@ impl Job {
             })
             .map(|p| p.len % unit)
             .sum();
-        Some(punch.margin.saturating_mul(2).saturating_add(inside))
+        // Where a volume's own first headers stay, so does the block they
+        // end in, and what is freed of the volume is whole blocks.
+        let heads = self.solid_of(i).map_or(0, |s| {
+            let parts = self.storage.parts().iter();
+            s.heads()
+                .iter()
+                .zip(parts)
+                .map(|(head, p)| head.saturating_add(unit.saturating_mul(2)).min(p.len))
+                .fold(0u64, u64::saturating_add)
+        });
+        Some(
+            punch
+                .margin
+                .saturating_mul(2)
+                .saturating_add(inside)
+                .saturating_add(heads),
+        )
     }
 
     /// Where `units[i]`'s bytes end: the top of the archive for the first
@@ -2562,7 +2593,8 @@ impl Job {
         // inside it: see `punch_kept`.
         let rise = match self.punch_kept(i, self.punch_support()) {
             Some(kept) if reclaims => {
-                let ahead = (stream_step() + p.gap + BUF_SIZE as u64).saturating_add(kept);
+                let step = self.solid_of(i).map_or_else(stream_step, step_of);
+                let ahead = (step + p.gap + BUF_SIZE as u64).saturating_add(kept);
                 // The cap bounds the output, not the free space that the
                 // guard will ask for after those bytes have been written.
                 (p.lead.max(0) + ahead.saturating_add(more) as i128).min(out_left)
@@ -4046,6 +4078,12 @@ pub struct Finished {
 }
 
 impl Finished {
+    /// Adds that these volumes were not the run's to delete.
+    fn leave(&mut self, volumes: &[PathBuf]) {
+        let left = archive::rar_volumes::left_in_place(volumes);
+        self.warning = download_mark::join(self.warning.take(), left);
+    }
+
     /// Called once everything else is done and before the journal goes, so
     /// a run stopped in between writes the list again.
     fn of(
@@ -4655,6 +4693,7 @@ impl Run<'_> {
             committed_len: self.journal.committed_len,
             links: self.journal.links.len(),
             damaged: self.journal.damaged.len(),
+            volumes_out: self.journal.volumes_out.clone(),
             resume: self.journal.resume.clone(),
             done: self.journal.done,
             job_resume: self.job.resume.clone(),
@@ -4667,6 +4706,14 @@ impl Run<'_> {
         self.journal.damaged.extend(damaged);
         // A streamed unit's point is spent once the unit itself is claimed;
         // both change in the same atomic write.
+        // What tells a solid RAR's volumes from others under their names
+        // stays until they are deleted. A single file is known by the
+        // handle this run holds.
+        self.journal.volumes_out = self
+            .journal
+            .rar_point()
+            .filter(|_| self.job.storage.parts().len() > 1)
+            .cloned();
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
         self.job.resume = None;
@@ -4698,6 +4745,7 @@ impl Run<'_> {
             self.journal.links.truncate(before.links);
             self.journal.damaged.truncate(before.damaged);
             self.journal.resume = before.resume;
+            self.journal.volumes_out = before.volumes_out;
             self.journal.done = before.done;
             self.job.resume = before.job_resume;
             let what = describe(batch);
@@ -4719,10 +4767,14 @@ impl Run<'_> {
         if self.journal.keep {
             return Ok(true);
         }
-        self.job
-            .storage
-            .set_len(new_len)
-            .context("shrinking the archive")?;
+        let storage = &self.job.storage;
+        if let Some(volumes) = &self.journal.volumes_out {
+            // The first goes last, once the links are made.
+            volumes.remove(&storage.record(), 1)?;
+            crash_point("rar-volumes-out");
+        } else {
+            storage.set_len(new_len).context("shrinking the archive")?;
+        }
         fsutil::log_step("cut", Path::new(&new_len.to_string()));
         (self.progress.on_commit)(new_len);
         Ok(true)
@@ -5209,7 +5261,6 @@ impl Run<'_> {
     ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
         let end = self.job.unit_end(i);
-        let step = stream_step();
         let reads_back = self.reads_back();
         let flush_names = names_need_flush(&self.paths, out);
         // Files finished since the last point, to read back at the next.
@@ -5217,10 +5268,12 @@ impl Run<'_> {
         // With the output on another disk, freeing the archive's space
         // doesn't help it, and the space check didn't count on it.
         let mut punching = self.job.punch_support().filter(|_| reclaims);
-        let (profile, floor) = match self.job.solid_of(i) {
+        let (profile, floor, step, heads) = match self.job.solid_of(i) {
             Some(s) => (
                 s.profile().clone(),
                 s.punch_floor().unwrap_or(unit).max(unit),
+                step_of(s),
+                s.heads().to_vec(),
             ),
             None => bail!("the archive is not a compressed stream"),
         };
@@ -5230,6 +5283,8 @@ impl Run<'_> {
         };
         // A file left out of the selection is read past, not written.
         let mut skipping = false;
+        // The walk said it takes no more points.
+        let mut gave_up = false;
         // This run hasn't punched anything yet. Its first punch starts at the
         // unit's start (0 for a compressed tar, which is the whole archive),
         // in case the last run stopped between journaling a point and
@@ -5515,12 +5570,21 @@ impl Run<'_> {
                     // with volumes picked by hand, whose journal version
                     // records where they are and has no room for the
                     // point's.
-                    let paths = &self.paths;
-                    let mut write = |state: &[u8]| keep_state(paths, in_force, state);
+                    let mut write = StateFile {
+                        paths: &self.paths,
+                        in_force,
+                    };
                     let keep: archive::Keep<'_> = (punching.is_some()
                         && !self.journal.selected_volumes())
                     .then_some(&mut write);
                     if !walk.keep_state(keep)? {
+                        // With no more points, nothing more is freed: the
+                        // run stops here, at the last one, unless the rest
+                        // fits as things are.
+                        if punching.is_some() && walk.frees_no_more() && !gave_up {
+                            gave_up = true;
+                            self.ensure_room(out, "the archive", left, None, 0)?;
+                        }
                         continue;
                     }
                     let mut point = walk.point()?;
@@ -5570,8 +5634,9 @@ impl Run<'_> {
                     // The journal names the new snapshot now; the one it
                     // named before is no longer needed. Left behind, it is
                     // only space, and the commit deletes it anyway.
-                    if let Some(slot) = new_slot {
-                        let _ = fs::remove_file(&self.paths.state[usize::from(1 - slot)]);
+                    let spent = new_slot.map(|slot| 1 - slot).or(in_force);
+                    if let Some(slot) = spent {
+                        let _ = fs::remove_file(&self.paths.state[usize::from(slot)]);
                     }
                     // The point claims all of it, and the archive bytes
                     // behind it are gone.
@@ -5584,7 +5649,12 @@ impl Run<'_> {
                     // The next point inside an xz block writes one more
                     // snapshot file before the one in force goes: half of
                     // the two the space plan counts.
-                    let next_state = new_slot.map_or(0, |_| profile.side / 2);
+                    // A RAR's points may need none for a while, then one.
+                    let next_state = match new_slot.is_some() || !heads.is_empty() {
+                        true => profile.side / 2,
+                        false => 0,
+                    }
+                    .saturating_add(step - stream_step());
                     self.ensure_room(
                         out,
                         "the archive",
@@ -5667,6 +5737,25 @@ impl Run<'_> {
         // Where the unit's punches may start: its start, or further in.
         let start = floor;
         self.job.check_gaps()?;
+        // A solid RAR's point also records what is about to be freed, and
+        // that is all that is: each volume's first headers stay.
+        let mut point = point;
+        let mut pieces = None;
+        if let Some(volumes) = point.stream.as_mut().and_then(|s| s.rar.as_mut())
+            && let Some(punch) = punching
+        {
+            let storage = &self.job.storage;
+            let mut free = Vec::new();
+            if let Some(before) = self.journal.rar_point() {
+                volumes.carry(before);
+                // A run stopped before it freed all of the last point's.
+                if *punched == start {
+                    free = volumes.not_freed(storage)?;
+                }
+            }
+            free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
+            pieces = Some(free);
+        }
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
         self.note_held()?;
@@ -5675,12 +5764,12 @@ impl Run<'_> {
         crash_point("stream-after-journal");
 
         if let Some(punch) = punching {
-            if !self
-                .job
-                .storage
-                .punch(*punched, byte)
-                .context("freeing extracted archive bytes")?
-            {
+            let storage = &self.job.storage;
+            let freed = match (&pieces, self.journal.rar_point()) {
+                (Some(pieces), Some(volumes)) => volumes.free(storage, pieces),
+                _ => storage.punch(*punched, byte),
+            };
+            if !freed.context("freeing extracted archive bytes")? {
                 return Ok(None);
             }
             // A filesystem that rounds a punch inwards keeps the block
@@ -6065,7 +6154,14 @@ impl Run<'_> {
         }
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
-        storage.remove()?;
+        let mut done = done;
+        if let Some(volumes) = &journal.volumes_out {
+            let parts = storage.record();
+            drop(storage);
+            done.leave(&volumes.remove(&parts, 0)?);
+        } else {
+            storage.remove()?;
+        }
         paths.remove()?;
         Ok(done)
     }
@@ -6712,19 +6808,38 @@ impl Written {
     }
 }
 
-/// Writes a decoder state to the snapshot file the journal does not name
-/// (`in_force` is the one it does), flushes it, and reads it back for the
-/// walk to check: see `SolidWalker::keep_state`.
-fn keep_state(paths: &Paths, in_force: Option<u8>, state: &[u8]) -> Result<archive::Kept> {
-    let slot = match in_force {
-        Some(0) => 1,
-        _ => 0,
-    };
-    let path = &paths.state[usize::from(slot)];
+/// The snapshot file the journal does not name (`in_force` is the one it
+/// does), for a walk to write its decoder's state to: see
+/// `SolidWalker::keep_state`.
+struct StateFile<'a> {
+    paths: &'a Paths,
+    in_force: Option<u8>,
+}
+
+impl archive::StateFile for StateFile<'_> {
+    fn keep(&mut self, state: &[u8]) -> Result<archive::Kept> {
+        let (slot, path) = self.keep_from(&mut |to| Ok(to.write_all(state)?))?;
+        let read_back =
+            fs::read(&path).with_context(|| format!("reading back {}", path.display()))?;
+        Ok(archive::Kept { slot, read_back })
+    }
+
+    fn keep_from(&mut self, write: archive::StateWriter<'_>) -> Result<(u8, PathBuf)> {
+        let slot = match self.in_force {
+            Some(0) => 1,
+            _ => 0,
+        };
+        let path = &self.paths.state[usize::from(slot)];
+        write_state(path, write)?;
+        Ok((slot, path.clone()))
+    }
+}
+
+fn write_state(path: &Path, write: archive::StateWriter<'_>) -> Result<()> {
     // Written beside and renamed over, as the journal is: whatever is at the
     // name, a link planted there included, is replaced, never written
     // through, and the file and its name are flushed.
-    fsutil::write_atomic(path, state).map_err(|e| {
+    fsutil::write_atomic_from(path, write).map_err(|e| {
         let e = e.context(format!(
             "saving the decoder state for a resume point to {}",
             path.display()
@@ -6739,17 +6854,16 @@ fn keep_state(paths: &Paths, in_force: Option<u8>, state: &[u8]) -> Result<archi
         }
     })?;
     crash_point("stream-after-state");
-    let mut read_back =
-        fs::read(path).with_context(|| format!("reading back {}", path.display()))?;
     // Tests: a disk that gives back other bytes than it was given, which
     // the check must catch.
-    if cfg!(debug_assertions)
-        && std::env::var_os("HATCHZIP_SPOIL_STATE").is_some()
-        && let Some(b) = read_back.last_mut()
-    {
-        *b ^= 1;
+    if cfg!(debug_assertions) && std::env::var_os("HATCHZIP_SPOIL_STATE").is_some() {
+        let mut spoiled = fs::read(path)?;
+        if let Some(b) = spoiled.last_mut() {
+            *b ^= 1;
+        }
+        fs::write(path, spoiled)?;
     }
-    Ok(archive::Kept { slot, read_back })
+    Ok(())
 }
 
 /// Reads back every file of `written`, on as many threads as wrote them
@@ -6925,7 +7039,7 @@ fn finish_orphaned_with(
     };
     let beside = make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
-    let done = Finished::of(journal, warning, &out, beside);
+    let mut done = Finished::of(journal, warning, &out, beside);
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
@@ -6957,6 +7071,8 @@ fn finish_orphaned_with(
     if journal.done && !journal.keep && !journal.held_run {
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
+        } else if let Some(volumes) = &journal.volumes_out {
+            done.leave(&volumes.remove(&journal.parts, 0)?);
         } else {
             for (part, _) in &journal.parts {
                 match fs::remove_file(part) {
@@ -8588,6 +8704,7 @@ struct Before {
     committed_len: u64,
     links: usize,
     damaged: usize,
+    volumes_out: Option<archive::rar_volumes::Volumes>,
     resume: Option<Resume>,
     done: bool,
     job_resume: Option<Resume>,
@@ -10474,6 +10591,7 @@ mod tests {
                 // Only an xz point is inside a block, and it holds no
                 // window: a gzip point's 32 KiB is the largest a point gets.
                 inside: None,
+                rar: None,
             })),
         };
         let written = serde_json::to_vec(&Some(point)).unwrap().len() as u64;

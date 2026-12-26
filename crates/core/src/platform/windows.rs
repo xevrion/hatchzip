@@ -1007,6 +1007,30 @@ pub const SNAPSHOT_DICT_MAX: u32 = if cfg!(target_pointer_width = "64") {
     16 << 20
 };
 
+/// The largest dictionary a solid RAR may have to be extracted in place. A
+/// resume point writes all of it to disk, and holds two in memory while it
+/// is checked.
+#[cfg(feature = "rar")]
+pub const RAR_DICT_MAX: u64 = if cfg!(target_pointer_width = "64") {
+    1 << 30
+} else {
+    32 << 20
+};
+
+/// How much memory this computer has. `None` if it can't be read.
+#[cfg(feature = "rar")]
+pub fn memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    // SAFETY: all zeros is a valid value, and the call fills the structure,
+    // whose size it is told.
+    unsafe {
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullTotalPhys)
+    }
+}
+
 /// A batch's finished files are flushed together at its commit, on many
 /// threads, instead of one at a time as each is finished. Formats decoded
 /// on one thread (a compressed tar, a solid 7z block, RAR) otherwise wait

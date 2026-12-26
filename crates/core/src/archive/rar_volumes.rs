@@ -1,0 +1,556 @@
+//! What the journal records about the volumes of a solid RAR while it is
+//! extracted in place: enough to tell the run's own volumes from others put
+//! under their names, before one is punched or deleted
+//! (`docs/design/solid-rar.md`, section 6).
+//!
+//! A set made again has the same volume names, lengths and main headers, and
+//! a file written over in place keeps its file number. So a volume whose
+//! files are all out is known by what its freed range holds: every piece of
+//! it reads as zeros, or as the bytes whose SHA-256 was recorded before it
+//! was punched. Anything else means the volume is left alone.
+//!
+//! None of this needs UnRAR, so a build without it still reads the journal.
+
+use std::fs::File;
+use std::io;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::storage::Storage;
+use super::targz::hex;
+use crate::platform;
+
+/// The most of a volume one recorded SHA-256 covers.
+const PIECE: u64 = 16 << 20;
+
+/// How much is read at a time.
+const BUF: usize = 1 << 20;
+
+/// The length of a SHA-256.
+const SUM: usize = 32;
+
+/// One entry for each volume of the set, in order.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Volumes(pub Vec<Volume>);
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    /// The file's number, where the file system keeps one for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    /// How long the volume's own first headers are, its signature to its
+    /// main header. They are never freed: UnRAR opens no volume without.
+    pub kept: u64,
+    #[serde(with = "hex")]
+    pub kept_sha256: Vec<u8>,
+    /// The SHA-256 over the headers behind those, from the resume point on.
+    /// Empty for a volume that lies before the point, which needs none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
+    pub headers_sha256: Vec<u8>,
+    /// Where the first piece freed begins. Every offset here is one in the
+    /// volume.
+    #[serde(default)]
+    pub from: u64,
+    /// Where each piece freed ends, which is where the next one begins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ends: Vec<u64>,
+    /// The SHA-256 of what each piece held, one behind the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
+    pub sums: Vec<u8>,
+    /// The file at this volume's name is not the run's. Nothing in the
+    /// volume is needed any more, so the run goes on and leaves it alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
+}
+
+/// A piece of a volume to free: which volume, and where in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Piece {
+    volume: usize,
+    range: Range<u64>,
+}
+
+/// What a freed piece holds now.
+#[derive(PartialEq)]
+enum Holds {
+    Zeros,
+    Original,
+    Other,
+}
+
+impl Volume {
+    fn pieces(&self) -> impl Iterator<Item = (Range<u64>, &[u8])> {
+        let starts = std::iter::once(self.from).chain(self.ends.iter().copied());
+        starts
+            .zip(&self.ends)
+            .map(|(from, &to)| from..to)
+            .zip(self.sums.chunks(SUM))
+    }
+
+    /// Where the next piece to free begins, aligned to `unit`.
+    fn freed_to(&self, unit: u64) -> Option<u64> {
+        match self.ends.last() {
+            Some(&end) => Some(end),
+            None => self.kept.checked_next_multiple_of(unit),
+        }
+    }
+
+    /// Whether `file`, `len` bytes long when the run began, can only be the
+    /// run's own volume: the file number, the length, the kept headers, and
+    /// every freed piece.
+    pub(crate) fn is(&self, file: &File, len: u64) -> io::Result<bool> {
+        let found = platform::file_identity(file)?;
+        if found.size != len || self.id.is_some_and(|id| id != found.file) {
+            return Ok(false);
+        }
+        if !self.keeps_headers(file)? {
+            return Ok(false);
+        }
+        let mut buf = vec![0; BUF];
+        for (range, sum) in self.pieces() {
+            if holds(file, range, sum, &mut buf)? == Holds::Other {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the headers that are never freed are still what they were.
+    pub(crate) fn keeps_headers(&self, file: &File) -> io::Result<bool> {
+        let mut kept = vec![0; usize::try_from(self.kept).unwrap_or(usize::MAX)];
+        match platform::read_exact_at(file, &mut kept, 0) {
+            Ok(()) => Ok(Sha256::digest(&kept)[..] == self.kept_sha256[..]),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// What `range` of `file` holds, where the SHA-256 of its original bytes is
+/// `sum`. A hole is all zeros and needs no hashing.
+fn holds(file: &File, range: Range<u64>, sum: &[u8], buf: &mut [u8]) -> io::Result<Holds> {
+    let mut sha = Sha256::new();
+    let mut zeros = 0;
+    let mut at = range.start;
+    while at < range.end {
+        let n = (range.end - at).min(buf.len() as u64) as usize;
+        platform::read_exact_at(file, &mut buf[..n], at)?;
+        if zeros == at - range.start && buf[..n].iter().all(|&b| b == 0) {
+            zeros += n as u64;
+        } else {
+            if zeros > 0 && zeros == at - range.start {
+                // The first piece that is not zeros: those before it count.
+                let blank = [0; 4096];
+                let mut left = zeros;
+                while left > 0 {
+                    let k = left.min(blank.len() as u64) as usize;
+                    sha.update(&blank[..k]);
+                    left -= k as u64;
+                }
+            }
+            sha.update(&buf[..n]);
+        }
+        at += n as u64;
+    }
+    Ok(if zeros == range.end - range.start {
+        Holds::Zeros
+    } else if sha.finalize()[..] == *sum {
+        Holds::Original
+    } else {
+        Holds::Other
+    })
+}
+
+/// Volume `v`, open for writing, checked to be the file the run knows it as.
+fn volume(storage: &Storage, v: usize, id: Option<u64>) -> Result<File> {
+    let path = &storage.parts()[v].path;
+    let file = storage
+        .volume_for_punching(v)
+        .with_context(|| format!("opening {}", path.display()))?;
+    if let Some(id) = id
+        && platform::file_identity(&file)
+            .with_context(|| format!("identifying {}", path.display()))?
+            .file
+            != id
+    {
+        bail!(
+            "{} was replaced during the extraction, so nothing more was freed. Put the original \
+             volume back and run the same command again",
+            path.display()
+        );
+    }
+    Ok(file)
+}
+
+impl Volumes {
+    /// Whether this can describe the set `parts` lists. Read from a journal,
+    /// so nothing here is trusted.
+    pub(crate) fn fits(&self, parts: &[(PathBuf, u64)]) -> bool {
+        self.0.len() == parts.len()
+            && self.0.iter().zip(parts).all(|(v, (_, len))| {
+                let ends = std::iter::once(v.from).chain(v.ends.iter().copied());
+                v.kept > 0
+                    && v.kept <= *len
+                    && v.kept_sha256.len() == SUM
+                    && matches!(v.headers_sha256.len(), 0 | SUM)
+                    && (v.ends.is_empty() || v.from >= v.kept)
+                    && ends.clone().zip(ends.skip(1)).all(|(a, b)| a < b)
+                    && v.ends.last().is_none_or(|end| end <= len)
+                    && Some(v.sums.len()) == v.ends.len().checked_mul(SUM)
+            })
+    }
+
+    /// Takes over the pieces the point in force recorded.
+    pub(crate) fn carry(&mut self, before: &Self) {
+        for (now, was) in self.0.iter_mut().zip(&before.0) {
+            now.from = was.from;
+            now.ends.clone_from(&was.ends);
+            now.sums.clone_from(&was.sums);
+        }
+    }
+
+    /// Adds what lies before `to`, an offset in the joined archive, and is
+    /// not freed yet, with the SHA-256 of what it holds, and returns it for
+    /// [`Self::free`] once the journal names it.
+    ///
+    /// A piece is whole units of `unit` bytes, the most a file system frees
+    /// at once, so afterwards it is all zeros or all as it was, on every
+    /// system. What is left over at either end stays until the volume goes.
+    pub(crate) fn add_freed(
+        &mut self,
+        storage: &Storage,
+        to: u64,
+        unit: u64,
+    ) -> Result<Vec<Piece>> {
+        let unit = unit.max(1);
+        let mut added = Vec::new();
+        let mut buf = vec![0; BUF];
+        for (v, part) in storage.parts().iter().enumerate() {
+            let Some(entry) = self.0.get_mut(v).filter(|_| part.start < to) else {
+                break;
+            };
+            let end = (to - part.start).min(part.len) / unit * unit;
+            let Some(mut at) = entry.freed_to(unit).filter(|&at| at < end && !entry.left) else {
+                continue;
+            };
+            let file = volume(storage, v, entry.id)?;
+            if entry.ends.is_empty() {
+                entry.from = at;
+            }
+            while at < end {
+                let piece = at..end.min(at.saturating_add(PIECE));
+                let mut sha = Sha256::new();
+                while at < piece.end {
+                    let n = (piece.end - at).min(buf.len() as u64) as usize;
+                    platform::read_exact_at(&file, &mut buf[..n], at)
+                        .with_context(|| format!("reading {}", part.path.display()))?;
+                    sha.update(&buf[..n]);
+                    at += n as u64;
+                }
+                entry.ends.push(piece.end);
+                entry.sums.extend(sha.finalize());
+                added.push(Piece {
+                    volume: v,
+                    range: piece,
+                });
+            }
+        }
+        Ok(added)
+    }
+
+    /// The recorded pieces that still hold what they did, because a run was
+    /// stopped before it punched them, or a power cut brought them back.
+    pub(crate) fn not_freed(&self, storage: &Storage) -> Result<Vec<Piece>> {
+        let mut found = Vec::new();
+        let mut buf = vec![0; BUF];
+        for (v, entry) in self.0.iter().enumerate() {
+            if entry.left || entry.ends.is_empty() {
+                continue;
+            }
+            let file = volume(storage, v, entry.id)?;
+            for (range, sum) in entry.pieces() {
+                let now = holds(&file, range.clone(), sum, &mut buf)
+                    .with_context(|| format!("reading {}", storage.parts()[v].path.display()))?;
+                if now == Holds::Original {
+                    found.push(Piece { volume: v, range });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Gives back the space of `pieces`. Returns false if the file system
+    /// can't.
+    pub(crate) fn free(&self, storage: &Storage, pieces: &[Piece]) -> Result<bool> {
+        for of_one in pieces.chunk_by(|a, b| a.volume == b.volume) {
+            let v = of_one[0].volume;
+            let file = volume(storage, v, self.0[v].id)?;
+            for Piece { range, .. } in of_one {
+                let done = platform::punch_hole(&file, range.start, range.end - range.start)
+                    .with_context(|| {
+                        format!("freeing space in {}", storage.parts()[v].path.display())
+                    })?;
+                if !done {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Deletes the volumes from the last to `lowest`, once every file of the
+    /// set is out. Each is looked at right before: one that is not the run's
+    /// is left in place and named in what this returns.
+    pub(crate) fn remove(&self, parts: &[(PathBuf, u64)], lowest: usize) -> Result<Vec<PathBuf>> {
+        let mut left = Vec::new();
+        for (entry, (path, len)) in self.0.iter().zip(parts).skip(lowest).rev() {
+            if !entry.left && remove_if_own(entry, path, *len)? {
+                continue;
+            }
+            if std::fs::symlink_metadata(path).is_ok() {
+                left.push(path.clone());
+            }
+        }
+        left.reverse();
+        Ok(left)
+    }
+}
+
+/// Whether nothing is at `path` any more, after deleting the volume there if
+/// it is the run's own. One that cannot be read is not known to be.
+fn remove_if_own(entry: &Volume, path: &Path, len: u64) -> Result<bool> {
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    let file = match platform::open_read_no_follow(path) {
+        Ok(file) => file,
+        Err(e) if gone(&e) => return Ok(true),
+        Err(_) => return Ok(false),
+    };
+    let Ok(checked) = platform::file_identity(&file) else {
+        return Ok(false);
+    };
+    if !entry.is(&file, len).unwrap_or(false) {
+        return Ok(false);
+    }
+    drop(file);
+    // Reading the volume took a while, and the name is what gets deleted.
+    match platform::path_identity(path) {
+        Ok(now) if now == checked => {}
+        Err(e) if gone(&e) => return Ok(true),
+        _ => return Ok(false),
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if !gone(&e) => Err(e).with_context(|| format!("deleting {}", path.display())),
+        _ => Ok(true),
+    }
+}
+
+/// What to tell the person about volumes [`Volumes::remove`] left.
+pub(crate) fn left_in_place(left: &[PathBuf]) -> Option<String> {
+    let names: Vec<_> = left.iter().map(|p| p.display().to_string()).collect();
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "{one} is not the volume this extraction read, so it was left in place. Every file \
+             of the archive is extracted; delete it if you do not need it"
+        )),
+        all => Some(format!(
+            "{} are not the volumes this extraction read, so they were left in place. Every \
+             file of the archive is extracted; delete them if you do not need them",
+            all.join(", ")
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const UNIT: u64 = 4096;
+
+    /// Two volumes of five units each, whose first 100 bytes are kept, and
+    /// the record a run starts with.
+    fn set() -> (TempDir, Storage, Volumes, Vec<Vec<u8>>) {
+        let dir = TempDir::new().unwrap();
+        let bytes: Vec<Vec<u8>> = (1..=2u8)
+            .map(|v| (0..5 * UNIT).map(|i| (i % 251) as u8 ^ v).collect())
+            .collect();
+        let paths: Vec<_> = bytes
+            .iter()
+            .enumerate()
+            .map(|(v, b)| {
+                let path = dir.path().join(format!("set.part{}.rar", v + 1));
+                fs::write(&path, b).unwrap();
+                (path, b.len() as u64)
+            })
+            .collect();
+        let storage = Storage::from_parts(&paths, true).unwrap();
+        let volumes = paths.iter().zip(&bytes).map(|((path, _), b)| Volume {
+            id: Some(platform::path_identity(path).unwrap().file),
+            kept: 100,
+            kept_sha256: Sha256::digest(&b[..100]).to_vec(),
+            headers_sha256: Vec::new(),
+            from: 0,
+            ends: Vec::new(),
+            sums: Vec::new(),
+            left: false,
+        });
+        let volumes = Volumes(volumes.collect());
+        (dir, storage, volumes, bytes)
+    }
+
+    fn write_at(path: &Path, at: u64, bytes: &[u8]) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        platform::write_all_at(&file, bytes, at).unwrap();
+    }
+
+    #[test]
+    fn pieces_are_whole_units_and_go_on_where_the_last_ended() {
+        let (_dir, storage, mut volumes, _) = set();
+        let first = volumes.add_freed(&storage, 2 * UNIT + 7, UNIT).unwrap();
+        // The unit with the kept headers and the one the point is in stay.
+        assert_eq!(
+            first,
+            [Piece {
+                volume: 0,
+                range: UNIT..2 * UNIT
+            }]
+        );
+        let next = volumes
+            .add_freed(&storage, 5 * UNIT + 3 * UNIT, UNIT)
+            .unwrap();
+        assert_eq!(
+            next,
+            [
+                Piece {
+                    volume: 0,
+                    range: 2 * UNIT..5 * UNIT
+                },
+                Piece {
+                    volume: 1,
+                    range: UNIT..3 * UNIT
+                }
+            ]
+        );
+        assert!(volumes.fits(&storage.record()));
+        assert!(
+            volumes
+                .add_freed(&storage, 8 * UNIT, UNIT)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A piece reads as zeros or as it was. Anything else, one byte of
+    /// another file or a piece that is partly zeros, is not the run's.
+    #[test]
+    fn only_zeros_or_the_original_bytes_are_the_runs() {
+        let (dir, storage, mut volumes, bytes) = set();
+        volumes.add_freed(&storage, 5 * UNIT, UNIT).unwrap();
+        // While a run holds the first volume, Windows lets no one write it.
+        drop(storage);
+        let path = dir.path().join("set.part1.rar");
+        let own = || {
+            let file = File::open(&path).unwrap();
+            volumes.0[0].is(&file, 5 * UNIT).unwrap()
+        };
+        assert!(own());
+        write_at(&path, UNIT, &vec![0; 4 * UNIT as usize]);
+        assert!(own());
+        write_at(&path, UNIT, &bytes[0][UNIT as usize..2 * UNIT as usize]);
+        assert!(!own(), "partly zeros");
+        write_at(&path, UNIT, &bytes[0][UNIT as usize..]);
+        assert!(own());
+        write_at(&path, 3 * UNIT, b"another file");
+        assert!(!own(), "written over");
+        write_at(&path, 0, &bytes[0]);
+        write_at(&path, 99, b"?");
+        assert!(!own(), "another main header");
+        write_at(&path, 0, &bytes[0]);
+        assert!(own());
+        // The unit behind the kept headers is neither freed nor compared.
+        write_at(&path, 100, b"?");
+        assert!(own());
+    }
+
+    #[test]
+    fn a_volume_that_is_not_the_runs_is_left_and_named() {
+        let (dir, storage, mut volumes, bytes) = set();
+        volumes.add_freed(&storage, 10 * UNIT, UNIT).unwrap();
+        let parts = storage.record();
+        drop(storage);
+        let [one, two] = ["set.part1.rar", "set.part2.rar"].map(|n| dir.path().join(n));
+        write_at(&two, 2 * UNIT, b"someone else's");
+        assert_eq!(volumes.remove(&parts, 0).unwrap(), [&*two]);
+        assert!(!one.exists() && two.exists());
+
+        // A copy with the same bytes is another file.
+        fs::write(&one, &bytes[0]).unwrap();
+        if platform::path_identity(&one).unwrap().file != volumes.0[0].id.unwrap() {
+            assert_eq!(volumes.remove(&parts[..1], 0).unwrap(), [&*one]);
+        }
+        // One that is gone was deleted already.
+        fs::remove_file(&one).unwrap();
+        write_at(&two, 0, &bytes[1]);
+        assert!(volumes.remove(&parts, 0).unwrap().is_empty());
+        assert!(!two.exists());
+    }
+
+    #[test]
+    fn a_volume_replaced_during_the_run_is_not_punched() {
+        let (dir, storage, mut volumes, bytes) = set();
+        let pieces = volumes.add_freed(&storage, 10 * UNIT, UNIT).unwrap();
+        let two = dir.path().join("set.part2.rar");
+        let copy = dir.path().join("copy");
+        fs::write(&copy, &bytes[1]).unwrap();
+        fs::rename(&copy, &two).unwrap();
+        let err = volumes.free(&storage, &pieces).unwrap_err();
+        assert!(format!("{err:#}").contains("was replaced"), "{err:#}");
+        assert!(fs::read(&two).unwrap() == bytes[1]);
+    }
+
+    #[test]
+    fn what_was_not_punched_is_found_again() {
+        let (_dir, storage, mut volumes, _) = set();
+        volumes.add_freed(&storage, 3 * UNIT, UNIT).unwrap();
+        let more = volumes.add_freed(&storage, 5 * UNIT, UNIT).unwrap();
+        // Through the run's own handle, as a punch goes.
+        let first = storage.volume_for_punching(0).unwrap();
+        platform::write_all_at(&first, &vec![0; 2 * UNIT as usize], UNIT).unwrap();
+        assert_eq!(volumes.not_freed(&storage).unwrap(), more);
+        volumes.0[0].left = true;
+        assert!(volumes.not_freed(&storage).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_this_sets_is_refused() {
+        let (_dir, storage, mut volumes, _) = set();
+        volumes.add_freed(&storage, 8 * UNIT, UNIT).unwrap();
+        let parts = storage.record();
+        assert!(volumes.fits(&parts));
+        let broken: [fn(&mut Volumes); 9] = [
+            |v| v.0.truncate(1),
+            |v| v.0[0].kept = 0,
+            |v| v.0[0].kept = u64::MAX,
+            |v| v.0[0].kept_sha256.truncate(5),
+            |v| v.0[0].headers_sha256 = vec![1],
+            |v| v.0[0].from = 1,
+            |v| v.0[0].ends = vec![5 * UNIT, 5 * UNIT],
+            |v| v.0[1].ends = vec![6 * UNIT],
+            |v| v.0[1].sums.truncate(31),
+        ];
+        for (i, spoil) in broken.iter().enumerate() {
+            let mut bad = volumes.clone();
+            spoil(&mut bad);
+            assert!(!bad.fits(&parts), "{i}");
+        }
+    }
+}

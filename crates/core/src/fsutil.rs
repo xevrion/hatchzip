@@ -216,6 +216,11 @@ pub fn existing_ancestor(path: &Path) -> PathBuf {
 /// Write `bytes` to `path` so that after a crash the file holds either the
 /// old contents or the new ones, never a mix.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_from(path, &mut |to| Ok(to.write_all(bytes)?))
+}
+
+/// [`write_atomic`] for what is not held in memory: `write` writes it.
+pub(crate) fn write_atomic_from(path: &Path, write: crate::archive::StateWriter<'_>) -> Result<()> {
     // `game.zip.hatchzip.tmp`: every file its own temporary name, under its
     // own. Swapping the extension gave the journal and the saved tail the
     // same one, `game.zip.tmp`, a name that may well be someone else's.
@@ -246,9 +251,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
         .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
         .map_err(|e| e.context(NotReplaced(path.to_path_buf())))?;
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
+    let written = write(&mut f)
+        .and_then(|()| Ok(f.sync_all()?))
         .with_context(|| format!("writing {}", platform::shown_path(&tmp)));
     if written.is_ok() {
         log_step("full-flush", &tmp);
