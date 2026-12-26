@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const FRAME: usize = 1_048_576;
+const MARKER: &str = "hatchzip-inplace-lab";
 const FRAME_POINTS: &[&str] = &[
     "before-frame",
     "mid-frame",
@@ -65,6 +66,7 @@ impl Lab {
         let tmp = TempDir::new().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         fs::create_dir(dir.join("state")).unwrap();
+        fs::write(dir.join(MARKER), "").unwrap();
         let source = dir.join("input.bin");
         fs::write(&source, &original).unwrap();
         Self {
@@ -491,6 +493,71 @@ fn hard_link_and_held_lock_are_refused() {
     let lock = fs::File::create(lab.dir.join("state/inplace.lock")).unwrap();
     lock.try_lock().unwrap();
     refused_unchanged(&lab, false, "0");
+}
+
+#[test]
+fn a_folder_without_the_marker_file_is_refused() {
+    let lab = Lab::new(noise(FRAME * 2 + 1, 21));
+    let marker = lab.dir.join(MARKER);
+    let lock = lab.dir.join("state/inplace.lock");
+    let refused = |resume: bool| {
+        let before = snapshot(&lab.dir);
+        let result = lab.run(resume, None, "0");
+        assert!(!result.status.success() && !aborted(&result), "{result:?}");
+        let said = String::from_utf8_lossy(&result.stderr);
+        assert!(said.contains("not marked as a lab"), "{said}");
+        assert_eq!(snapshot(&lab.dir), before);
+        assert!(!lock.exists(), "created a lock without a valid marker");
+    };
+    fs::remove_file(&marker).unwrap();
+    refused(false);
+    fs::create_dir(&marker).unwrap();
+    refused(false);
+    refused(true);
+    fs::remove_dir(&marker).unwrap();
+    if common::dangling_link(&lab.source, &marker) {
+        refused(false);
+        refused(true);
+        fs::remove_file(&marker).unwrap();
+    }
+
+    // A resume is held to it as well, and goes on once it is back.
+    fs::write(&marker, "").unwrap();
+    crash(&lab, false, "HATCHZIP_INPLACE_CRASH", "after-punch:1");
+    fs::remove_file(&lock).unwrap();
+    fs::remove_file(&marker).unwrap();
+    refused(true);
+    fs::write(&marker, "").unwrap();
+    lab.finish();
+}
+
+#[test]
+fn the_marker_cannot_be_packed_even_under_another_name() {
+    let mut lab = Lab::new(noise(FRAME + 1, 22));
+    let marker = lab.dir.join(MARKER);
+    fs::write(&marker, &lab.original).unwrap();
+    let lock = lab.dir.join("state/inplace.lock");
+    // Where there is no short name, give the marker a second name.
+    let alias = lab.dir.join("HATCHZ~1");
+    if !alias.exists() {
+        fs::hard_link(&marker, &alias).unwrap();
+    }
+    for source in [marker, lab.dir.join(MARKER.to_ascii_uppercase()), alias] {
+        lab.source = source;
+        for resume in [false, true] {
+            refused_unchanged(&lab, resume, "0");
+            assert!(!lock.exists(), "created a lock for {:?}", lab.source);
+        }
+    }
+
+    // Once a run has moved its source to the working name, whatever took
+    // the original name is left alone on resume.
+    let lab = Lab::new(noise(FRAME + 1, 23));
+    crash(&lab, false, "HATCHZIP_INPLACE_CRASH", "before-publish:1");
+    fs::hard_link(lab.dir.join(MARKER), &lab.source).unwrap();
+    assert_ok(&lab.run(true, None, "0"));
+    assert!(lab.source.exists() && lab.dir.join(MARKER).exists());
+    assert_eq!(decode(&lab.final_path), lab.original);
 }
 
 #[test]

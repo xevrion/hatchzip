@@ -47,6 +47,10 @@ pub(crate) fn punch_unit(file: &fs::File, offset: u64, len: u64) -> std::io::Res
 #[cfg(debug_assertions)]
 pub(crate) const EXCLUDES_WRITERS: bool = cfg!(windows);
 
+/// Whether the in-place lab runs here. It needs [`data_ranges`].
+#[cfg(debug_assertions)]
+pub(crate) const INPLACE_LAB: bool = cfg!(any(target_os = "linux", windows));
+
 /// Where the hole `file` ends in at `end` begins, on the systems where
 /// [`REPUNCH_AFTER_APPEND`] holds. Only a range the filesystem itself
 /// reports as unallocated, so it reads as zeros. An error means the file's

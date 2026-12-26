@@ -56,6 +56,7 @@ def run_lab(cli, zstd, parent, size, kind, pressure, keep_free, fractions):
         decoder = decoder_version(zstd)
         state = lab / "state"
         state.mkdir()
+        (lab / "hatchzip-inplace-lab").touch()
         source = lab / "input.bin"
         work = lab / "input.bin.hatchzip-inplace-source"
         part = lab / "input.bin.zst.hatchzip-inplace-part"
