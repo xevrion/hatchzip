@@ -620,9 +620,15 @@ fn take_links_and_modes_by_extent(found: &mut [Found], rock_ridge: &[Found]) -> 
             .and_modify(|slot| *slot = None)
             .or_insert(Some(i));
     }
+    let mut rr_counts: HashMap<&[(u64, u64)], usize> = HashMap::new();
+    for r in rock_ridge {
+        if !r.extents.is_empty() {
+            *rr_counts.entry(r.extents.as_slice()).or_insert(0) += 1;
+        }
+    }
     let mut placed = true;
     for r in rock_ridge {
-        if r.extents.is_empty() {
+        if r.extents.is_empty() || rr_counts.get(r.extents.as_slice()).copied().unwrap_or(0) > 1 {
             placed &= r.kind != Kind::Symlink;
             continue;
         }
@@ -1846,5 +1852,41 @@ mod tests {
             fid: None,
         }];
         assert!(!take_links_and_modes_by_extent(&mut joliet, &unplaced));
+
+        let mut shared = vec![Found {
+            path: PathBuf::from("game/shared"),
+            kind: Kind::File,
+            extents: vec![(45_056, 7)],
+            size: 7,
+            mode: None,
+            mtime: None,
+            target: None,
+            fid: None,
+        }];
+        let dup_rr = [
+            Found {
+                path: PathBuf::from("GAME/FILE"),
+                kind: Kind::File,
+                extents: vec![(45_056, 7)],
+                size: 7,
+                mode: Some(0o644),
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+            Found {
+                path: PathBuf::from("GAME/LINK"),
+                kind: Kind::Symlink,
+                extents: vec![(45_056, 7)],
+                size: 7,
+                mode: Some(0o777),
+                mtime: None,
+                target: Some(b"pak.bin".to_vec()),
+                fid: None,
+            },
+        ];
+        assert!(!take_links_and_modes_by_extent(&mut shared, &dup_rr));
+        assert_eq!(shared[0].kind, Kind::File);
+        assert_eq!(shared[0].mode, None);
     }
 }
