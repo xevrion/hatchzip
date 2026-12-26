@@ -1128,6 +1128,7 @@ mod tests {
                 len: 0,
                 encrypted: false,
                 names: None,
+                names_explicit: false,
                 entries: Vec::new(),
             },
         };
