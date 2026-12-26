@@ -749,8 +749,8 @@ fn shared_bytes(file: &File) -> io::Result<Option<(u64, bool)>> {
 /// is left out. Another user's processes are not seen without root. A
 /// program that only watches the file for changes does not count.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
+    not(any(test, debug_assertions)),
+    expect(dead_code, reason = "only the debug build's in-place lab asks")
 )]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;

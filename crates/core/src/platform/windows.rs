@@ -561,6 +561,7 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
         };
     }
     let mut found = None;
+    let mut failed = None;
     loop {
         let len = data
             .cStreamName
@@ -574,12 +575,17 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
         }
         // SAFETY: `find` is open and `data` is a local the call fills.
         if unsafe { FindNextStreamW(find, (&raw mut data).cast()) } == 0 {
+            // Only the end of the list says there is nothing more to see.
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_HANDLE_EOF as i32) {
+                failed = Some(e);
+            }
             break;
         }
     }
     // SAFETY: `find` came from `FindFirstStreamW` and is closed once.
     unsafe { FindClose(find) };
-    Ok(found)
+    failed.map_or(Ok(found), Err)
 }
 
 /// Whether the item at `path` has permissions of its own, besides the ones
@@ -1958,19 +1964,22 @@ pub fn flush_to_ask(_dir: &Path) -> io::Result<bool> {
 ///
 /// Asked by opening it without sharing, which Windows refuses while any
 /// other handle can read, write or delete it. Until that handle closes, at
-/// once, another program's open fails the same way.
+/// once, another program's open fails the same way. A virus scanner holds a
+/// file for a moment, so a refusal is tried again before it is believed.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
+    not(any(test, debug_assertions)),
+    expect(dead_code, reason = "only the debug build's in-place lab asks")
 )]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-    let alone = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path);
+    let alone = super::retry_held(is_held, std::thread::sleep, || {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    });
     match alone {
         Ok(_) => Ok(super::OpenElsewhere::No),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
@@ -2565,6 +2574,75 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(out)
+}
+
+/// The parts of `start..end` that hold data rather than a hole.
+#[cfg(debug_assertions)]
+pub(crate) fn data_ranges(file: &File, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES,
+    };
+    let mut result = Vec::new();
+    let mut at = start;
+    while at < end {
+        let query = FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: at as i64,
+            Length: (end - at) as i64,
+        };
+        let mut ranges = [FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: 0,
+            Length: 0,
+        }; 64];
+        let mut returned = 0u32;
+        // SAFETY: the handle is open, and each buffer is a local of the size
+        // passed for it that outlives this synchronous call.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_QUERY_ALLOCATED_RANGES,
+                (&raw const query).cast(),
+                size_of::<FILE_ALLOCATED_RANGE_BUFFER>() as u32,
+                ranges.as_mut_ptr().cast(),
+                size_of_val(&ranges) as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        // ERROR_MORE_DATA means the buffer is full and the rest is still to
+        // be asked for.
+        let more = if ok != 0 {
+            false
+        } else {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                return Err(e);
+            }
+            true
+        };
+        let count = returned as usize / size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
+        let previous = at;
+        for range in &ranges[..count] {
+            let lo = (range.FileOffset as u64).max(start);
+            let hi = (range.FileOffset as u64)
+                .saturating_add(range.Length as u64)
+                .min(end);
+            if lo < hi {
+                result.push((lo, hi));
+                at = hi;
+            }
+        }
+        if !more {
+            break;
+        }
+        // Stopping here would report the unasked rest as a hole.
+        if at <= previous {
+            return Err(io::Error::other("invalid allocated ranges"));
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
