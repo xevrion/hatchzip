@@ -356,17 +356,17 @@ fn after_lost(
         // The data matched its CRC-32, so its end is right.
         _ => return Ok(next),
     };
-    if let Next::At(n) = next {
-        let mut sig = [0; 4];
-        if n == src.len || (src.read_at(n, &mut sig)? == 4 && is_next_signature(&sig)) {
-            return Ok(next);
-        }
-    }
     if let Some(n) = index.next_after(src, h.at)? {
         if *why == Loss::Cut {
             *why = Loss::Decode;
         }
         return Ok(Next::At(n));
+    }
+    if let Next::At(n) = next {
+        let mut sig = [0; 4];
+        if n == src.len || (src.read_at(n, &mut sig)? == 4 && is_next_signature(&sig)) {
+            return Ok(next);
+        }
     }
     Ok(match next {
         // Most likely a file cut short, with nothing after this entry. A
@@ -441,6 +441,19 @@ fn salvage_one(
             let need = keep_free.saturating_add(if sized { h.usize } else { 0 });
             let free = fsutil::available_space(out)?;
             if free < need {
+                let usize_damaged = sized
+                    && ((h.csize == 0 && h.usize > 0)
+                        || (h.method == 0
+                            && (h.usize != h.csize
+                                || h.csize > src.len.saturating_sub(h.data_start)))
+                        || index.record_for(src, h)?.is_some_and(|r| r.size != h.usize));
+                if usize_damaged {
+                    let mut why = Loss::Decode;
+                    let end = after(src, h.data_end())?;
+                    let next = after_lost(src, h, Next::At(end), &mut why, index)?;
+                    lose(done, why);
+                    return Ok(next);
+                }
                 bail!(
                     "{} has {} free, and writing '{}' would leave less than the {} to keep \
                      free. {} files were salvaged before it; the archive was not modified",
@@ -658,13 +671,16 @@ impl IndexCache {
         Ok(Some(next.unwrap_or(self.at)).filter(|&n| n > at))
     }
 
-    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
+    fn record_for(&mut self, src: &mut Source, h: &Header) -> Result<Option<&Record>> {
         let records = self.load(src)?;
         let key = (h.at, h.name.as_str());
         let i = records.partition_point(|r| r.location() < key);
-        Ok(records
-            .get(i)
-            .filter(|r| r.location() == key)
+        Ok(records.get(i).filter(|r| r.location() == key))
+    }
+
+    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
+        Ok(self
+            .record_for(src, h)?
             .map(|r| r.csize == 0 && r.size == 0 && r.crc == 0))
     }
 }
@@ -2153,6 +2169,48 @@ mod tests {
             assert_eq!(done.lost.len(), 1, "{what}: {:?}", done.lost);
             assert_eq!(done.lost[0].name, "x", "{what}");
         }
+    }
+
+    #[test]
+    fn a_damaged_zip64_uncompressed_size_is_lost_and_later_entries_are_salvaged() {
+        let mut z = LOCAL.to_vec();
+        for v in [45u16, 0, 0, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes());
+        z.extend([0xFF; 8]);
+        z.extend(1u16.to_le_bytes());
+        z.extend(20u16.to_le_bytes());
+        z.push(b'x');
+        z.extend(1u16.to_le_bytes());
+        z.extend(16u16.to_le_bytes());
+        z.extend(u64::MAX.to_le_bytes());
+        z.extend(5u64.to_le_bytes());
+        z.extend(b"12345");
+
+        let mut after = LOCAL.to_vec();
+        for v in [20u16, 0, 0, 0, 0x21] {
+            after.extend(v.to_le_bytes());
+        }
+        let body = b"ok";
+        after.extend(crc32fast::hash(body).to_le_bytes());
+        after.extend((body.len() as u32).to_le_bytes());
+        after.extend((body.len() as u32).to_le_bytes());
+        after.extend(9u16.to_le_bytes());
+        after.extend(0u16.to_le_bytes());
+        after.extend(b"after.txt");
+        after.extend(body);
+        z.extend(after);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, z).unwrap();
+        let done = salvage_zip(&archive, Some(&out), 0).unwrap();
+        assert_eq!(done.files, 1);
+        assert_eq!(done.lost.len(), 1);
+        assert_eq!(done.lost[0].name, "x");
+        assert_eq!(fs::read(out.join("after.txt")).unwrap(), b"ok");
     }
 
     #[test]
