@@ -1003,6 +1003,9 @@ msgstr "HatchZip को {} से इंस्टॉल किया गया �
 msgid "Paste the files before closing HatchZip."
 msgstr "HatchZip बंद करने से पहले फ़ाइलें पेस्ट करें।"
 
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "HatchZip पर क्लिक करें और विंडो बदले बिना फिर से कॉपी करें।"
+
 msgid "Could not copy the selected entries to the clipboard."
 msgstr "चुनी गई प्रविष्टियों को क्लिपबोर्ड पर कॉपी नहीं किया जा सका।"
 

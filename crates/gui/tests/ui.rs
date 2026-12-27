@@ -974,7 +974,10 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     key(Key::UpArrow);
     let copied = Rc::new(RefCell::new(Vec::new()));
     let capture = copied.clone();
-    main_window::watch_clipboard(move |files| capture.borrow_mut().extend_from_slice(files));
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
     key(Key::Control);
     type_text(&ui, "c");
     ui.window().dispatch_event(WindowEvent::KeyReleased {
@@ -999,11 +1002,39 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     );
     assert_eq!(std::fs::read(&archive).unwrap(), before);
     assert_eq!(ui.get_selection_count(), 2);
-    std::fs::remove_dir_all(files[0].parent().unwrap()).unwrap();
+    let first = files[0].parent().unwrap().to_path_buf();
+
+    // A failed write must discard only the new copy. Simulate the physical
+    // C key that winit reports for Cyrillic с on a Russian keyboard.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        anyhow::bail!("clipboard unavailable")
+    });
+    key(Key::Control);
+    drops.on_copy_key.borrow().as_ref().unwrap()(true);
+    type_text(&ui, "с");
+    drops.on_copy_key.borrow().as_ref().unwrap()(false);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the failed clipboard write", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let failed = copied.take();
+    assert_eq!(failed.len(), 2);
+    wait_until("discarding the failed copy", move || {
+        !failed[0].parent().unwrap().exists()
+    });
+    assert!(first.join("README.txt").is_file());
 
     // The menu on a row outside the selection copies only that row.
     let capture = copied.clone();
-    main_window::watch_clipboard(move |files| capture.borrow_mut().extend_from_slice(files));
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
     let row = inside_window(&ui, "Northwind/bin");
     let (p, s) = (row.absolute_position(), row.size());
     let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
@@ -1026,7 +1057,7 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     assert!(files[0].ends_with("Northwind/bin"));
     assert!(files[0].join("northwind").is_file());
     assert_eq!(ui.get_selection_count(), 2);
-    std::fs::remove_dir_all(files[0].parent().unwrap()).unwrap();
+    wait_until("discarding the replaced copy", move || !first.exists());
 
     // Dragging a chosen row out takes the whole selection, and any other
     // row goes alone. Watch the paths in place of the system drag.

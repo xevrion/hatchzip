@@ -606,8 +606,19 @@ pub fn copy_files(window: &slint::Window, files: &[PathBuf]) -> Result<()> {
     // its UI thread. A null owner would prevent SetClipboardData.
     let preferred =
         unsafe { RegisterClipboardFormatW(windows_sys::core::w!("Preferred DropEffect")) };
-    if preferred == 0 || unsafe { OpenClipboard(owner.0) } == 0 {
-        return Err(io::Error::last_os_error()).context("opening the clipboard");
+    if preferred == 0 {
+        return Err(io::Error::last_os_error()).context("registering the clipboard format");
+    }
+    // A clipboard monitor can hold it briefly while reading the last copy.
+    for attempt in 0..=5 {
+        // SAFETY: the window is live on its UI thread.
+        if unsafe { OpenClipboard(owner.0) } != 0 {
+            break;
+        }
+        if attempt == 5 {
+            return Err(io::Error::last_os_error()).context("opening the clipboard");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let publish = || -> Result<()> {
         // SAFETY: the clipboard is open here, until CloseClipboard below.

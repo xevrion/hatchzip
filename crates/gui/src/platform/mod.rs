@@ -4,6 +4,15 @@
 
 use std::path::{Path, PathBuf};
 
+#[derive(Debug)]
+pub(crate) struct ClipboardFocusLost;
+
+impl std::fmt::Display for ClipboardFocusLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("keyboard focus left the window before the copy finished")
+    }
+}
+
 pub(crate) const LINUX_LOOK: bool = cfg!(target_os = "linux");
 
 /// A variable font can expose different family names to DirectWrite and

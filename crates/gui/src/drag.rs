@@ -8,7 +8,7 @@
 //! the archive, so it can't be mistaken for a run to resume, and it never
 //! starts while one is there.
 //!
-//! Copy extracts before publishing the paths, which stay until the app closes.
+//! Copy keeps the published paths until the next copy or the app closes.
 //! For a drag the platform decides when the extraction runs. On Windows it is
 //! when the button is released over a folder that takes the files, into a
 //! folder of this process under the system's temporary folder, which the
@@ -72,13 +72,28 @@ impl Drag {
             .collect()
     }
 
-    pub fn for_clipboard(&self, stop: &AtomicBool) -> Result<Vec<PathBuf>> {
+    pub fn for_clipboard(&self, stop: &AtomicBool) -> Result<ClipboardFiles> {
         let work = new_work()?;
-        if let Err(error) = extract_all_until(self, &work, stop) {
-            let _ = fs::remove_dir_all(&work);
-            return Err(error);
-        }
-        Ok(self.paths(&work))
+        let files = ClipboardFiles {
+            paths: self.paths(&work),
+            work,
+        };
+        extract_all_until(self, &files.work, stop)?;
+        Ok(files)
+    }
+}
+
+/// Only a successful clipboard write transfers this folder to the window.
+/// A failed or cancelled copy leaves the previous clipboard files alone.
+#[derive(Debug)]
+pub struct ClipboardFiles {
+    work: PathBuf,
+    pub paths: Vec<PathBuf>,
+}
+
+impl Drop for ClipboardFiles {
+    fn drop(&mut self) {
+        crate::platform::remove_preview_dir(&self.work);
     }
 }
 
@@ -655,7 +670,8 @@ pub(crate) mod tests {
             ],
         };
         let stop = AtomicBool::new(false);
-        let files = drag.for_clipboard(&stop).unwrap();
+        let copy = drag.for_clipboard(&stop).unwrap();
+        let files = &copy.paths;
         assert_eq!(files.len(), 2);
         assert!(files[0].ends_with("game/readme.txt"));
         assert!(files[1].ends_with("game/data"));
@@ -670,9 +686,14 @@ pub(crate) mod tests {
         assert!(drag.for_clipboard(&stop).unwrap_err().is::<NoSpace>());
         assert_eq!(fs::read(&archive).unwrap(), before);
         assert!(!session::locate(&archive).unwrap().1.any_exist());
-        let work = files[0].ancestors().nth(3).unwrap();
-        assert!(is_ours(work));
-        fs::remove_dir_all(work).unwrap();
+        let work = copy.work.clone();
+        assert!(is_ours(&work));
+        assert!(
+            files[0].exists(),
+            "the failed copy leaves the previous one usable"
+        );
+        drop(copy);
+        assert!(!work.exists());
     }
 
     #[test]

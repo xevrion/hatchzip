@@ -1054,6 +1054,9 @@ msgstr "HatchZip dipasang dengan {}. Untuk memperbaruinya, jalankan perintah ini
 msgid "Paste the files before closing HatchZip."
 msgstr "Tempel berkas sebelum menutup HatchZip."
 
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "Klik HatchZip dan salin lagi tanpa berpindah jendela."
+
 msgid "Could not copy the selected entries to the clipboard."
 msgstr "Entri yang dipilih tidak dapat disalin ke papan klip."
 

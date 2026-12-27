@@ -317,7 +317,7 @@ struct App {
     /// Copies no longer in the cache can still be in use by a viewer.
     retained_copies: RefCell<Vec<open_entry::Opened>>,
     stop_preview: Arc<AtomicBool>,
-    copy_worker: RefCell<Option<std::thread::JoinHandle<()>>>,
+    clipboard: RefCell<Option<drag::ClipboardFiles>>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
     name: RefCell<String>,
@@ -449,7 +449,7 @@ type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
 type PartAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
-type ClipboardWatch = Box<dyn FnOnce(&[PathBuf])>;
+type ClipboardWatch = Box<dyn FnOnce(&[PathBuf]) -> Result<()>>;
 type TestOpener = Box<dyn FnOnce(&Path) -> Result<()> + Send>;
 
 thread_local! {
@@ -483,7 +483,7 @@ pub fn watch_drags(watch: impl Fn(Vec<String>) + 'static) {
 
 /// Captures the next file copy without replacing the system clipboard.
 #[doc(hidden)]
-pub fn watch_clipboard(watch: impl FnOnce(&[PathBuf]) + 'static) {
+pub fn watch_clipboard(watch: impl FnOnce(&[PathBuf]) -> Result<()> + 'static) {
     CLIPBOARD.with(|c| *c.borrow_mut() = Some(Box::new(watch)));
 }
 
@@ -619,7 +619,7 @@ pub fn build(
         open_copies: RefCell::default(),
         retained_copies: RefCell::default(),
         stop_preview: Arc::new(AtomicBool::new(false)),
-        copy_worker: RefCell::new(None),
+        clipboard: RefCell::default(),
         runner,
         archive: RefCell::new(None),
         name: RefCell::new(String::new()),
@@ -737,6 +737,12 @@ pub fn build(
     *drops.on_hover.borrow_mut() = Some(Box::new(move |on| {
         if let Some(ui) = weak.upgrade() {
             ui.set_drop_hover(on);
+        }
+    }));
+    let weak = ui.as_weak();
+    *drops.on_copy_key.borrow_mut() = Some(Box::new(move |on| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_physical_copy_key(on);
         }
     }));
 
@@ -3033,10 +3039,6 @@ impl App {
 
     fn close_previews(&self) {
         self.stop_preview.store(true, Ordering::Release);
-        // Do not remove the drag folder while a copy is writing into it.
-        if let Some(worker) = self.copy_worker.borrow_mut().take() {
-            let _ = worker.join();
-        }
         if self.ui().get_password_shown() {
             self.ui().invoke_password_cancel();
         }
@@ -3102,8 +3104,13 @@ impl App {
         }
         let stop = self.stop_preview.clone();
         self.ui().set_open_entry_preparing(true);
-        let worker = std::thread::spawn(move || {
+        // Opening and planning can take a long time before the engine sees
+        // stop. The worker owns its folder, so closing never waits for it.
+        std::thread::spawn(move || {
             let result = drag.for_clipboard(&stop);
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
             post(move |app| {
                 if stop.load(Ordering::Acquire) {
                     return;
@@ -3111,16 +3118,28 @@ impl App {
                 let ui = app.ui();
                 ui.set_open_entry_preparing(false);
                 let copied = result.and_then(|files| {
-                    if let Some(watch) = CLIPBOARD.take() {
-                        watch(&files);
-                        Ok(())
+                    let published = if let Some(watch) = CLIPBOARD.take() {
+                        watch(&files.paths)
                     } else {
-                        platform::copy_files(ui.window(), &files)
+                        platform::copy_files(ui.window(), &files.paths)
+                    };
+                    // Removing a large tree can also block the event loop.
+                    let obsolete = if published.is_ok() {
+                        app.clipboard.replace(Some(files))
+                    } else {
+                        Some(files)
+                    };
+                    if let Some(old) = obsolete {
+                        std::thread::spawn(move || drop(old));
                     }
+                    published
                 });
                 let messages = ui.global::<Messages>();
                 match copied {
                     Ok(()) => app.notify(&messages.invoke_copy_ready(), false),
+                    Err(error) if error.is::<platform::ClipboardFocusLost>() => {
+                        app.notify(&messages.invoke_copy_focus_lost(), true);
+                    }
                     Err(error) if error.is::<drag::NoSpace>() => drag_failed(error),
                     Err(error) => {
                         eprintln!("could not copy archive entries: {error:#}");
@@ -3129,7 +3148,6 @@ impl App {
                 }
             });
         });
-        self.copy_worker.replace(Some(worker));
     }
 
     /// The press on `row` moved far enough to be a drag: hands the rows it

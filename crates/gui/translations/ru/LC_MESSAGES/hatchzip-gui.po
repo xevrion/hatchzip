@@ -1029,6 +1029,9 @@ msgstr "HatchZip установлен через {}. Чтобы обновить
 msgid "Paste the files before closing HatchZip."
 msgstr "Вставьте файлы до закрытия HatchZip."
 
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "Нажмите на окно HatchZip и повторите копирование, не переключаясь между окнами."
+
 msgid "Could not copy the selected entries to the clipboard."
 msgstr "Не удалось скопировать выбранные элементы в буфер обмена."
 

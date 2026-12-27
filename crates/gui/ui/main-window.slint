@@ -67,6 +67,7 @@ component EntryList inherits VerticalLayout {
     property <int> click-mode: 0;
     // Rows can be dragged out to a folder in the file manager.
     in property <bool> drag-out;
+    in property <bool> physical-copy-key;
     in property <bool> open-enabled;
     out property <bool> cursor-can-open: root.open-enabled && root.selected >= 0 && root.selected < root.entries.length && root.entries[root.selected].can-open;
     out property <int> cursor-row: root.selected;
@@ -320,7 +321,7 @@ component EntryList inherits VerticalLayout {
         key-pressed(event) => {
             // Slint maps Command on macOS to control. Keep the shortcut
             // inside the list so the filter can still copy selected text.
-            if root.open-enabled && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && (event.text == "c" || event.text == "C") {
+            if root.open-enabled && !event.repeat && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && (event.text == "c" || event.text == "C" || root.physical-copy-key) {
                 root.copy(root.selected, true);
                 return accept;
             }
@@ -379,6 +380,7 @@ export component MainWindow inherits Window {
     in property <int> selection-count;
     // This system can take rows dragged out of the tree.
     in property <bool> drag-out-available;
+    in property <bool> physical-copy-key;
     in property <bool> open-entry-preparing;
     // The row being dragged out, or -1, and whether the chosen rows go too.
     in property <int> drag-row: -1;
@@ -1055,6 +1057,7 @@ export component MainWindow inherits Window {
                         drag-row: root.drag-row;
                         drag-chosen: root.drag-chosen;
                         drag(row) => { root.drag-entries(row); }
+                        physical-copy-key: root.physical-copy-key;
                         copy(row, keyboard) => { root.copy-entries(row, keyboard); }
                         open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                         open-entry(row) => { root.open-entry(row); }

@@ -1107,6 +1107,9 @@ msgstr "ثُبّت HatchZip باستخدام {}. لتحديثه، شغّل هذ�
 msgid "Paste the files before closing HatchZip."
 msgstr "الصق الملفات قبل إغلاق HatchZip."
 
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "انقر على HatchZip وأعِد النسخ دون التبديل بين النوافذ."
+
 msgid "Could not copy the selected entries to the clipboard."
 msgstr "تعذّر نسخ العناصر المحددة إلى الحافظة."
 

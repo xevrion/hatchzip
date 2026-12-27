@@ -68,6 +68,7 @@ export global Messages {
     public pure function open-entry-preparing() -> string { return @tr("Preparing a temporary copy…"); }
     public function copy-ready() -> string { return @tr("Paste the files before closing HatchZip."); }
     public function copy-failed() -> string { return @tr("Could not copy the selected entries to the clipboard."); }
+    public function copy-focus-lost() -> string { return @tr("Click HatchZip and copy again without switching windows."); }
 
     public function reading-archive(percent: int) -> string { return @tr("Reading archive… {}%", percent); }
     public function archive-kind(name: string) -> string { return @tr("{} archive", name); }

@@ -13,7 +13,7 @@
 //! it. So the files are extracted from the moment the drag starts, and the
 //! work is given up, and removed, when it ends without a drop.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
 use std::io::Write;
 use std::mem::ManuallyDrop;
@@ -65,23 +65,44 @@ struct Wayland {
 }
 
 /// What the queue's events have told so far.
+#[derive(Default)]
 struct Listener {
     seat: Option<WlSeat>,
     manager: Option<WlDataDeviceManager>,
+    device: OnceCell<WlDataDevice>,
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
-    /// Either a keyboard shortcut or a context menu can request a copy.
+    /// Only valid while the seat has keyboard focus on this client.
     serial: Option<u32>,
-    clipboard: Option<(WlDataSource, WlDataDevice)>,
+    clipboard: Option<WlDataSource>,
     /// The serial of the button press held on the window, if one is: a
     /// drag started with an older one is ignored by the compositor, which
     /// then never ends it either.
     pressed: Option<u32>,
     /// The drag this app started and the compositor has not ended yet.
     dragging: Option<(WlDataSource, Arc<Dropping>)>,
-    /// What the compositor offers the drag device while it exists: the
-    /// drag itself, over this app's window. Nothing here takes it.
+    /// The drag over this app's window. Nothing here takes it.
     offer: Option<WlDataOffer>,
+}
+
+impl Listener {
+    /// A compositor can send a separate drag offer to every device for
+    /// the same seat. Replacing one offer with another can cancel the drag.
+    fn device(&self, qh: &QueueHandle<Self>) -> Option<(&WlDataDeviceManager, &WlDataDevice)> {
+        let manager = self.manager.as_ref()?;
+        let seat = self.seat.as_ref()?;
+        let device = self
+            .device
+            .get_or_init(|| manager.get_data_device(seat, qh, ()));
+        Some((manager, device))
+    }
+
+    fn input(&mut self, serial: u32) {
+        // A pointer button can arrive even after keyboard focus moved away.
+        if self.serial.is_some() {
+            self.serial = Some(serial);
+        }
+    }
 }
 
 /// Sets up the queue on winit's connection, once, for the first window.
@@ -112,17 +133,7 @@ pub(super) fn prepare(display: NonNull<c_void>) {
     let wayland = Wayland {
         conn,
         queue,
-        listener: Listener {
-            seat: None,
-            manager: None,
-            pointer: None,
-            keyboard: None,
-            serial: None,
-            clipboard: None,
-            pressed: None,
-            dragging: None,
-            offer: None,
-        },
+        listener: Listener::default(),
         timer,
     };
     WAYLAND.with(|w| *w.borrow_mut() = Some(ManuallyDrop::new(wayland)));
@@ -168,20 +179,16 @@ pub(super) fn copy(data: super::Clipboard) -> Result<()> {
         let w = w.as_mut().context("no Wayland connection")?;
         let qh = w.queue.handle();
         let l = &mut w.listener;
-        let seat = l.seat.as_ref().context("no Wayland seat")?;
-        let manager = l
-            .manager
-            .as_ref()
-            .context("no Wayland data device manager")?;
-        let serial = l.serial.context("no Wayland input serial")?;
-        let device = manager.get_data_device(seat, &qh, ());
+        // set_selection has no reply. Without focus the compositor can
+        // silently ignore it, for example after switching to the file manager.
+        let serial = l.serial.context(crate::platform::ClipboardFocusLost)?;
+        let (manager, device) = l.device(&qh).context("no Wayland data device")?;
         let source = manager.create_data_source(&qh, Arc::new(data));
         source.offer(URI_LIST.to_owned());
         source.offer(GNOME_FILES.to_owned());
         device.set_selection(Some(&source), serial);
-        if let Some((old, device)) = l.clipboard.replace((source, device)) {
+        if let Some(old) = l.clipboard.replace(source) {
             old.destroy();
-            device.release();
         }
         w.conn.flush()?;
         Ok(())
@@ -198,12 +205,12 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
         let mut w = w.borrow_mut();
         let w = w.as_mut()?;
         let l = &w.listener;
-        let (Some(seat), Some(manager), Some(serial)) = (&l.seat, &l.manager, l.pressed) else {
-            return None;
-        };
+        let serial = l.pressed?;
         if l.dragging.is_some() {
             return None;
         }
+        let qh = w.queue.handle();
+        let (manager, device) = l.device(&qh)?;
         // SAFETY: winit's wl_surface for the window, alive while the window
         // is, which outlasts this call made from one of its events.
         let id =
@@ -217,9 +224,7 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
             }
         };
         let list = super::uri_list(drag.paths(&work));
-        let qh = w.queue.handle();
-        let device = manager.get_data_device(seat, &qh, ());
-        let dropping = Dropping::start(drag, work, list, device.clone());
+        let dropping = Dropping::start(drag, work, list);
         let source = manager.create_data_source(&qh, dropping.clone());
         source.offer(URI_LIST.to_owned());
         source.set_actions(DndAction::Copy);
@@ -243,14 +248,13 @@ struct Dropping {
     extracted: Arc<(Mutex<Option<Result<()>>>, Condvar)>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    device: WlDataDevice,
     /// A target took the drop; the compositor no longer has the pointer.
     performed: AtomicBool,
     ended: AtomicBool,
 }
 
 impl Dropping {
-    fn start(drag: Drag, work: PathBuf, list: Vec<u8>, device: WlDataDevice) -> Arc<Self> {
+    fn start(drag: Drag, work: PathBuf, list: Vec<u8>) -> Arc<Self> {
         let extracted = Arc::new((Mutex::new(None), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
@@ -272,7 +276,6 @@ impl Dropping {
             extracted,
             stop,
             worker: Mutex::new(Some(worker)),
-            device,
             performed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
         })
@@ -308,7 +311,6 @@ impl Dropping {
             return;
         }
         source.destroy();
-        self.device.release();
         // Called from inside `poll`, which holds the queue.
         Timer::single_shot(Duration::ZERO, update_interval);
         let this = self.clone();
@@ -405,10 +407,11 @@ impl Dispatch<WlKeyboard, ()> for Listener {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key { serial, .. } | wl_keyboard::Event::Enter { serial, .. } =
-            event
-        {
-            state.serial = Some(serial);
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => state.serial = Some(serial),
+            wl_keyboard::Event::Leave { .. } => state.serial = None,
+            wl_keyboard::Event::Key { serial, .. } => state.input(serial),
+            _ => {}
         }
     }
 }
@@ -430,7 +433,7 @@ impl Dispatch<WlPointer, ()> for Listener {
         else {
             return;
         };
-        state.serial = Some(serial);
+        state.input(serial);
         if pressed == wl_pointer::ButtonState::Pressed {
             state.pressed = Some(serial);
             return;
@@ -501,9 +504,8 @@ impl Dispatch<WlDataSource, Arc<super::Clipboard>> for Listener {
                 });
             }
             wl_data_source::Event::Cancelled => {
-                if let Some((source, device)) = state.clipboard.take_if(|(s, _)| s == source) {
+                if let Some(source) = state.clipboard.take_if(|s| s == source) {
                     source.destroy();
-                    device.release();
                     Timer::single_shot(Duration::ZERO, update_interval);
                 }
             }
@@ -547,3 +549,46 @@ impl Dispatch<WlDataSource, Arc<Dropping>> for Listener {
 
 delegate_noop!(Listener: WlDataDeviceManager);
 delegate_noop!(Listener: ignore WlDataOffer);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn clipboard_and_drag_share_one_device_and_focus_controls_the_serial() {
+        // Creating proxies sends requests without needing a reply. Keep
+        // the peer open so this can run without a desktop or compositor.
+        let (client, _peer) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let queue = conn.new_event_queue::<Listener>();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut listener = Listener {
+            seat: Some(registry.bind(1, 5, &qh, ())),
+            manager: Some(registry.bind(2, 3, &qh, ())),
+            ..Listener::default()
+        };
+        let clipboard = listener.device(&qh).unwrap().1.clone();
+        let drag = listener.device(&qh).unwrap().1;
+        assert_eq!(&clipboard, drag);
+
+        let keyboard = listener.seat.as_ref().unwrap().get_keyboard(&qh, ());
+        let surface = WlSurface::inert(conn.backend().downgrade());
+        let enter = wl_keyboard::Event::Enter {
+            serial: 10,
+            surface: surface.clone(),
+            keys: Vec::new(),
+        };
+        Listener::event(&mut listener, &keyboard, enter, &(), &conn, &qh);
+        listener.input(11);
+        assert_eq!(listener.serial, Some(11));
+        let leave = wl_keyboard::Event::Leave {
+            serial: 12,
+            surface,
+        };
+        Listener::event(&mut listener, &keyboard, leave, &(), &conn, &qh);
+        listener.input(13);
+        assert_eq!(listener.serial, None);
+    }
+}

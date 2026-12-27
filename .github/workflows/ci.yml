@@ -223,11 +223,11 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9.151
-      # Without the Microsoft package source, as above.
+      # The Wayland clipboard test needs the client library but no compositor.
       - if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
-          sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+          sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libwayland-client0
       # Programs other than HatchZip that read what a RAR restore leaves.
       # The tests skip one that is missing, except here; see
       # HATCHZIP_EXPECT_RAR_READERS below.
