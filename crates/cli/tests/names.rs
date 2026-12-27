@@ -1029,3 +1029,71 @@ fn convert_resume_keeps_auto_detected_names_without_promoting_to_explicit() {
     assert!(text.contains("şarkı.txt"), "{text}");
     assert!(text.contains("café.txt"), "{text}");
 }
+
+#[test]
+fn convert_resume_of_detected_names_accepts_the_same_name_encoding() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_zip(
+        tmp.path(),
+        "mixed.zip",
+        &[
+            Entry {
+                name: b"\x9fark\x8d.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: "café.txt".as_bytes().to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("converted.zip");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &["convert", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "convert-after-journal")],
+    );
+    assert!(!crashed.status.success());
+    // Another encoding than the detected one is refused, naming it.
+    let other = hatchzip(
+        &[
+            "convert",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp437",
+        ],
+        &[],
+    );
+    assert!(!other.status.success());
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(said.contains("reading the archive's names as"), "{said}");
+    // The detected one goes on, reading the UTF-8 name as UTF-8 still.
+    assert_ok(&hatchzip(
+        &[
+            "convert",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp857",
+        ],
+        &[],
+    ));
+    let listed = hatchzip(&["list", o], &[]);
+    assert_ok(&listed);
+    let text = stdout(&listed);
+    assert!(text.contains("şarkı.txt"), "{text}");
+    assert!(text.contains("café.txt"), "{text}");
+}

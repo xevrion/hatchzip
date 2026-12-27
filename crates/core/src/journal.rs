@@ -1779,8 +1779,9 @@ impl Journal {
         self.save(paths)
     }
 
-    /// The version a journal with these fields is written as, for any but
-    /// selected volumes.
+    /// How a resumed run reads unflagged ZIP names: as the run that began
+    /// did, explicit or detected. A journal without a record read them as
+    /// CP437.
     pub(crate) fn name_mode(&self) -> NameMode {
         let recorded = self.names.unwrap_or(NameEncoding::Cp437);
         if self.names_explicit {
@@ -1790,6 +1791,8 @@ impl Journal {
         }
     }
 
+    /// The version a journal with these fields is written as, for any but
+    /// selected volumes.
     fn version_now(&self) -> u32 {
         if self.names_explicit {
             return EXPLICIT_NAMES_VERSION;

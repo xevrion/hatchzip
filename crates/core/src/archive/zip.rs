@@ -38,6 +38,8 @@ struct Zip {
     /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII names
     /// whose bytes were valid UTF-8.
     names_explicit: bool,
+    /// Whether `names` was detected rather than given, so a resume reads
+    /// only names that are not UTF-8 with it.
     names_auto: bool,
 }
 
