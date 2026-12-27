@@ -679,8 +679,8 @@ fn shared_extents(file: &File) -> io::Result<super::Held> {
 /// The names come from `/proc`, which shows only this user's processes.
 /// Where there is no lease, finding one there still answers yes.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
+    not(any(test, debug_assertions)),
+    expect(dead_code, reason = "only the debug build's in-place lab asks")
 )]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;
@@ -1842,6 +1842,45 @@ pub(crate) fn keychain_sandbox() -> Option<&'static str> {
 #[cfg(all(feature = "keychain", target_os = "linux"))]
 pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
     &[]
+}
+
+/// The parts of `start..end` that hold data rather than a hole. Moves the
+/// file's position.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+pub(crate) fn data_ranges(file: &File, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
+    let seek = |at: u64, whence| -> io::Result<u64> {
+        let at = libc::off_t::try_from(at).map_err(|_| io::ErrorKind::InvalidInput)?;
+        loop {
+            // SAFETY: a plain call on a descriptor open for as long as `file` is.
+            let found = unsafe { libc::lseek(file.as_raw_fd(), at, whence) };
+            if found >= 0 {
+                return Ok(found as u64);
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    };
+    let mut result = Vec::new();
+    let mut at = start;
+    while at < end {
+        let data = match seek(at, libc::SEEK_DATA) {
+            Ok(data) if data < end => data,
+            Ok(_) => break,
+            // No data from here to the end of the file.
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break,
+            Err(e) => return Err(e),
+        };
+        let next = seek(data, libc::SEEK_HOLE)?.min(end);
+        if next <= data {
+            return Err(io::Error::other("invalid extent"));
+        }
+        result.push((data, next));
+        at = next;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
