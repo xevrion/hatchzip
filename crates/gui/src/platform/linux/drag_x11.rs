@@ -1,4 +1,4 @@
-//! Dragging files out on X11, as the source side of XDND
+//! Serving files on the X11 clipboard and as the source side of XDND
 //! (https://www.freedesktop.org/wiki/Specifications/XDND/), offering one
 //! type, `text/uri-list`, which Nautilus, Dolphin, Thunar and Nemo all take.
 //!
@@ -35,6 +35,8 @@ x11rb::atom_manager! {
         XdndFinished,
         XdndActionCopy,
         TARGETS,
+        CLIPBOARD,
+        GNOME_FILES: b"x-special/gnome-copied-files",
         _NET_WM_PID,
         URI_LIST: b"text/uri-list",
     }
@@ -87,29 +89,67 @@ struct Target {
     sent: Option<(i16, i16)>,
 }
 
+/// Both XDND and the clipboard need an owner on a dedicated connection.
+fn selection_window() -> Result<(RustConnection, usize, Atoms, Window)> {
+    let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+    let root = conn.setup().roots[screen].root;
+    let atoms = Atoms::new(&conn)?
+        .reply()
+        .context("naming the selection atoms")?;
+    let source = conn.generate_id()?;
+    conn.create_window(
+        COPY_DEPTH_FROM_PARENT,
+        source,
+        root,
+        -1,
+        -1,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new(),
+    )?;
+    Ok((conn, screen, atoms, source))
+}
+
+pub(super) fn copy(data: super::Clipboard) -> Result<()> {
+    let (conn, _, atoms, source) = selection_window()?;
+    if data.uris.len().max(data.gnome.len()) + 64 >= conn.maximum_request_bytes() {
+        bail!("the file list is too large for one X11 property");
+    }
+    conn.set_selection_owner(source, atoms.CLIPBOARD, CURRENT_TIME)?;
+    if conn.get_selection_owner(atoms.CLIPBOARD)?.reply()?.owner != source {
+        bail!("could not own the X11 clipboard");
+    }
+    // Each copy has its own window. When another owner takes over, even
+    // another copy from this process, SelectionClear releases the old one.
+    std::thread::spawn(move || {
+        while let Ok(event) = conn.wait_for_event() {
+            match event {
+                Event::SelectionClear(_) => break,
+                Event::SelectionRequest(e) => {
+                    let formats = [
+                        (atoms.URI_LIST, Some(data.uris.as_slice())),
+                        (atoms.GNOME_FILES, Some(data.gnome.as_slice())),
+                    ];
+                    if answer(&conn, &atoms, atoms.CLIPBOARD, &e, &formats).is_err() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    Ok(())
+}
+
 impl Session {
     /// Connects to `$DISPLAY`, makes the source window and takes the
     /// selection the target reads the files from.
     pub(super) fn new(exclude: Window) -> Result<Self> {
-        let (conn, screen) = x11rb::connect(None).context("connecting to the X server")?;
+        let (conn, screen, atoms, source) = selection_window()?;
         let root = conn.setup().roots[screen].root;
-        let atoms = Atoms::new(&conn)?
-            .reply()
-            .context("naming the XDND atoms")?;
-        let source = conn.generate_id()?;
-        conn.create_window(
-            COPY_DEPTH_FROM_PARENT,
-            source,
-            root,
-            -1,
-            -1,
-            1,
-            1,
-            0,
-            WindowClass::INPUT_ONLY,
-            x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new(),
-        )?;
         // CURRENT_TIME is the server's now, earlier than any event this
         // drag will stamp its messages with, so a target converting the
         // selection at the drop's time finds this owner.
@@ -423,53 +463,62 @@ impl Session {
     /// Answers a request for the selection: the list of types, or the files
     /// once `list` is there. Anything else is refused.
     fn answer(&self, e: &SelectionRequestEvent, list: Option<&[u8]>) -> Result<()> {
-        // A requestor too old to name a property gets the target's name.
-        let property = if e.property == NONE {
-            e.target
-        } else {
-            e.property
-        };
-        let fits = |len: usize| len + 64 < self.conn.maximum_request_bytes();
-        let given = if e.selection != self.atoms.XdndSelection {
-            false
-        } else if e.target == self.atoms.TARGETS {
-            self.conn.change_property32(
-                PropMode::REPLACE,
-                e.requestor,
-                property,
-                AtomEnum::ATOM,
-                &[self.atoms.TARGETS, self.atoms.URI_LIST],
-            )?;
-            true
-        } else if e.target == self.atoms.URI_LIST
-            && let Some(list) = list
-            && fits(list.len())
-        {
-            self.conn.change_property8(
-                PropMode::REPLACE,
-                e.requestor,
-                property,
-                self.atoms.URI_LIST,
-                list,
-            )?;
-            true
-        } else {
-            false
-        };
-        let notify = SelectionNotifyEvent {
-            response_type: SELECTION_NOTIFY_EVENT,
-            sequence: 0,
-            time: e.time,
-            requestor: e.requestor,
-            selection: e.selection,
-            target: e.target,
-            property: if given { property } else { NONE },
-        };
-        self.conn
-            .send_event(false, e.requestor, EventMask::NO_EVENT, notify)?;
-        self.conn.flush()?;
-        Ok(())
+        answer(
+            &self.conn,
+            &self.atoms,
+            self.atoms.XdndSelection,
+            e,
+            &[(self.atoms.URI_LIST, list)],
+        )
     }
+}
+
+fn answer(
+    conn: &RustConnection,
+    atoms: &Atoms,
+    selection: u32,
+    e: &SelectionRequestEvent,
+    formats: &[(u32, Option<&[u8]>)],
+) -> Result<()> {
+    let property = if e.property == NONE {
+        e.target
+    } else {
+        e.property
+    };
+    let given = if e.selection != selection {
+        false
+    } else if e.target == atoms.TARGETS {
+        let targets: Vec<_> = std::iter::once(atoms.TARGETS)
+            .chain(formats.iter().map(|f| f.0))
+            .collect();
+        conn.change_property32(
+            PropMode::REPLACE,
+            e.requestor,
+            property,
+            AtomEnum::ATOM,
+            &targets,
+        )?;
+        true
+    } else if let Some((_, Some(list))) = formats.iter().find(|f| f.0 == e.target)
+        && list.len() + 64 < conn.maximum_request_bytes()
+    {
+        conn.change_property8(PropMode::REPLACE, e.requestor, property, e.target, list)?;
+        true
+    } else {
+        false
+    };
+    let notify = SelectionNotifyEvent {
+        response_type: SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: e.time,
+        requestor: e.requestor,
+        selection: e.selection,
+        target: e.target,
+        property: if given { property } else { NONE },
+    };
+    conn.send_event(false, e.requestor, EventMask::NO_EVENT, notify)?;
+    conn.flush()?;
+    Ok(())
 }
 
 /// The key that sends Escape on this keyboard, if any does.
@@ -686,6 +735,50 @@ mod tests {
             };
             (done, asked.load(Ordering::SeqCst), received)
         }
+    }
+
+    #[test]
+    fn x11_clipboard_serves_both_file_formats_until_replaced() {
+        // Never replace the developer's clipboard on a live desktop.
+        if std::env::var_os("HATCHZIP_EXPECT_X11").is_none() || display().is_none() {
+            return;
+        }
+        let (conn, _, atoms, target) = selection_window().unwrap();
+        let read = |kind| {
+            conn.convert_selection(target, atoms.CLIPBOARD, kind, atoms.CLIPBOARD, CURRENT_TIME)
+                .unwrap();
+            conn.flush().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(Instant::now() < deadline, "clipboard did not answer");
+                if let Some(Event::SelectionNotify(e)) = conn.poll_for_event().unwrap() {
+                    assert_eq!(e.property, atoms.CLIPBOARD);
+                    return conn
+                        .get_property(true, target, e.property, AtomEnum::ANY, 0, 4096)
+                        .unwrap()
+                        .reply()
+                        .unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        copy(super::super::Clipboard::new(&[
+            "/tmp/a b".into(),
+            "/tmp/d".into(),
+        ]))
+        .unwrap();
+        let types = read(atoms.TARGETS).value32().unwrap().collect::<Vec<_>>();
+        assert!(types.contains(&atoms.URI_LIST) && types.contains(&atoms.GNOME_FILES));
+        assert_eq!(
+            read(atoms.URI_LIST).value,
+            b"file:///tmp/a%20b\r\nfile:///tmp/d\r\n"
+        );
+        assert_eq!(
+            read(atoms.GNOME_FILES).value,
+            b"copy\nfile:///tmp/a%20b\nfile:///tmp/d"
+        );
+        copy(super::super::Clipboard::new(&["/tmp/replacement".into()])).unwrap();
+        assert_eq!(read(atoms.URI_LIST).value, b"file:///tmp/replacement\r\n");
     }
 
     #[test]

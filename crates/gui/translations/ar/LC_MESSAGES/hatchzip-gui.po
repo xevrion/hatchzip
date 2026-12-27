@@ -1104,6 +1104,15 @@ msgstr "ملاحظات الإصدار كاملة"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "ثُبّت HatchZip باستخدام {}. لتحديثه، شغّل هذا الأمر:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "الصق الملفات قبل إغلاق HatchZip."
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "انقر على HatchZip وأعِد النسخ دون التبديل بين النوافذ."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "تعذّر نسخ العناصر المحددة إلى الحافظة."
+
 msgid "Copy"
 msgstr "نسخ"
 

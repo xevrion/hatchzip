@@ -1,4 +1,4 @@
-//! Dragging files out on Wayland, through the core protocol's data device,
+//! Copying and dragging files on Wayland, through the core protocol's data device,
 //! offering `text/uri-list`, which Nautilus, Dolphin, Thunar and Nemo take.
 //!
 //! winit has no drag source, and a compositor starts a drag only for the
@@ -13,7 +13,7 @@
 //! it. So the files are extracted from the moment the drag starts, and the
 //! work is given up, and removed, when it ends without a drop.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::c_void;
 use std::io::Write;
 use std::mem::ManuallyDrop;
@@ -24,13 +24,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use slint::{Timer, TimerMode};
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
@@ -42,11 +43,12 @@ use wayland_client::{
 use crate::drag::Drag;
 
 const URI_LIST: &str = "text/uri-list";
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
 
-/// How often the queue is looked at: often enough during a drag that a
-/// request for the files is answered well within Qt's second, and rarely
-/// otherwise, only to keep pointer events from piling up.
+/// Answer requests well within Qt's second. When idle the queue is only
+/// drained to prevent input events from piling up.
 const DRAGGING: Duration = Duration::from_millis(15);
+const COPYING: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_secs(1);
 
 thread_local! {
@@ -63,25 +65,59 @@ struct Wayland {
 }
 
 /// What the queue's events have told so far.
+#[derive(Default)]
 struct Listener {
     seat: Option<WlSeat>,
     manager: Option<WlDataDeviceManager>,
+    device: OnceCell<WlDataDevice>,
     pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
+    /// Only valid while the seat has keyboard focus on this client.
+    serial: Option<u32>,
+    clipboard: Option<WlDataSource>,
     /// The serial of the button press held on the window, if one is: a
     /// drag started with an older one is ignored by the compositor, which
     /// then never ends it either.
     pressed: Option<u32>,
     /// The drag this app started and the compositor has not ended yet.
     dragging: Option<(WlDataSource, Arc<Dropping>)>,
-    /// What the compositor offers the drag device while it exists: the
-    /// drag itself, over this app's window. Nothing here takes it.
+    /// The drag over this app's window. Nothing here takes it.
     offer: Option<WlDataOffer>,
+}
+
+impl Listener {
+    /// A compositor can send a separate drag offer to every device for
+    /// the same seat. Replacing one offer with another can cancel the drag.
+    fn device(&self, qh: &QueueHandle<Self>) -> Option<(&WlDataDeviceManager, &WlDataDevice)> {
+        let manager = self.manager.as_ref()?;
+        let seat = self.seat.as_ref()?;
+        let device = self
+            .device
+            .get_or_init(|| manager.get_data_device(seat, qh, ()));
+        Some((manager, device))
+    }
+
+    fn input(&mut self, serial: u32) {
+        // A pointer button can arrive even after keyboard focus moved away.
+        if self.serial.is_some() {
+            self.serial = Some(serial);
+        }
+    }
 }
 
 /// Sets up the queue on winit's connection, once, for the first window.
 /// Called for every event of every window, so most calls return at once.
 pub(super) fn prepare(display: NonNull<c_void>) {
     if WAYLAND.with(|w| w.borrow().is_some()) {
+        // Bind the seat and its input devices as soon as winit has read
+        // their events, even if Copy comes before the first idle tick.
+        if WAYLAND.with(|w| {
+            w.borrow()
+                .as_ref()
+                .is_some_and(|w| w.listener.serial.is_none())
+        }) {
+            poll();
+        }
         return;
     }
     // SAFETY: winit's wl_display, open until the event loop ends; this
@@ -97,14 +133,7 @@ pub(super) fn prepare(display: NonNull<c_void>) {
     let wayland = Wayland {
         conn,
         queue,
-        listener: Listener {
-            seat: None,
-            manager: None,
-            pointer: None,
-            pressed: None,
-            dragging: None,
-            offer: None,
-        },
+        listener: Listener::default(),
         timer,
     };
     WAYLAND.with(|w| *w.borrow_mut() = Some(ManuallyDrop::new(wayland)));
@@ -126,12 +155,46 @@ fn poll() {
     });
 }
 
-fn set_interval(interval: Duration) {
+fn update_interval() {
     WAYLAND.with(|w| {
         if let Some(w) = w.borrow().as_ref() {
+            let interval = if w.listener.dragging.is_some() {
+                DRAGGING
+            } else if w.listener.clipboard.is_some() {
+                COPYING
+            } else {
+                IDLE
+            };
             w.timer.start(TimerMode::Repeated, interval, poll);
         }
     });
+}
+
+/// Use the focused client's seat. A separate Wayland connection cannot
+/// set the selection on compositors that require a recent input serial.
+pub(super) fn copy(data: super::Clipboard) -> Result<()> {
+    poll();
+    WAYLAND.with(|w| -> Result<()> {
+        let mut w = w.borrow_mut();
+        let w = w.as_mut().context("no Wayland connection")?;
+        let qh = w.queue.handle();
+        let l = &mut w.listener;
+        // set_selection has no reply. Without focus the compositor can
+        // silently ignore it, for example after switching to the file manager.
+        let serial = l.serial.context(crate::platform::ClipboardFocusLost)?;
+        let (manager, device) = l.device(&qh).context("no Wayland data device")?;
+        let source = manager.create_data_source(&qh, Arc::new(data));
+        source.offer(URI_LIST.to_owned());
+        source.offer(GNOME_FILES.to_owned());
+        device.set_selection(Some(&source), serial);
+        if let Some(old) = l.clipboard.replace(source) {
+            old.destroy();
+        }
+        w.conn.flush()?;
+        Ok(())
+    })?;
+    update_interval();
+    Ok(())
 }
 
 /// Starts dragging `drag` from `surface`, winit's surface of the window
@@ -142,12 +205,12 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
         let mut w = w.borrow_mut();
         let w = w.as_mut()?;
         let l = &w.listener;
-        let (Some(seat), Some(manager), Some(serial)) = (&l.seat, &l.manager, l.pressed) else {
-            return None;
-        };
+        let serial = l.pressed?;
         if l.dragging.is_some() {
             return None;
         }
+        let qh = w.queue.handle();
+        let (manager, device) = l.device(&qh)?;
         // SAFETY: winit's wl_surface for the window, alive while the window
         // is, which outlasts this call made from one of its events.
         let id =
@@ -160,14 +223,8 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
                 return None;
             }
         };
-        let list = super::uri_list(
-            drag.entries
-                .iter()
-                .map(|e| crate::drag::extracted(&work, &e.path)),
-        );
-        let qh = w.queue.handle();
-        let device = manager.get_data_device(seat, &qh, ());
-        let dropping = Dropping::start(drag, work, list, device.clone());
+        let list = super::uri_list(drag.paths(&work));
+        let dropping = Dropping::start(drag, work, list);
         let source = manager.create_data_source(&qh, dropping.clone());
         source.offer(URI_LIST.to_owned());
         source.set_actions(DndAction::Copy);
@@ -177,7 +234,7 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
         Some(())
     });
     if started.is_some() {
-        set_interval(DRAGGING);
+        update_interval();
     }
     started.is_some()
 }
@@ -191,14 +248,13 @@ struct Dropping {
     extracted: Arc<(Mutex<Option<Result<()>>>, Condvar)>,
     stop: Arc<AtomicBool>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
-    device: WlDataDevice,
     /// A target took the drop; the compositor no longer has the pointer.
     performed: AtomicBool,
     ended: AtomicBool,
 }
 
 impl Dropping {
-    fn start(drag: Drag, work: PathBuf, list: Vec<u8>, device: WlDataDevice) -> Arc<Self> {
+    fn start(drag: Drag, work: PathBuf, list: Vec<u8>) -> Arc<Self> {
         let extracted = Arc::new((Mutex::new(None), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
@@ -220,7 +276,6 @@ impl Dropping {
             extracted,
             stop,
             worker: Mutex::new(Some(worker)),
-            device,
             performed: AtomicBool::new(false),
             ended: AtomicBool::new(false),
         })
@@ -256,9 +311,8 @@ impl Dropping {
             return;
         }
         source.destroy();
-        self.device.release();
         // Called from inside `poll`, which holds the queue.
-        Timer::single_shot(Duration::ZERO, || set_interval(IDLE));
+        Timer::single_shot(Duration::ZERO, update_interval);
         let this = self.clone();
         std::thread::spawn(move || {
             // Read before any stop, so only a failure of its own counts.
@@ -333,10 +387,31 @@ impl Dispatch<WlSeat, ()> for Listener {
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(caps),
         } = event
-            && caps.contains(wl_seat::Capability::Pointer)
-            && state.pointer.is_none()
         {
-            state.pointer = Some(seat.get_pointer(qh, ()));
+            if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(qh, ()));
+            }
+            if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Listener {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => state.serial = Some(serial),
+            wl_keyboard::Event::Leave { .. } => state.serial = None,
+            wl_keyboard::Event::Key { serial, .. } => state.input(serial),
+            _ => {}
         }
     }
 }
@@ -358,6 +433,7 @@ impl Dispatch<WlPointer, ()> for Listener {
         else {
             return;
         };
+        state.input(serial);
         if pressed == wl_pointer::ButtonState::Pressed {
             state.pressed = Some(serial);
             return;
@@ -405,6 +481,39 @@ impl Dispatch<WlDataDevice, ()> for Listener {
     ]);
 }
 
+impl Dispatch<WlDataSource, Arc<super::Clipboard>> for Listener {
+    fn event(
+        state: &mut Self,
+        source: &WlDataSource,
+        event: wl_data_source::Event,
+        data: &Arc<super::Clipboard>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                // A slow reader must never stall the window's event loop.
+                let data = data.clone();
+                std::thread::spawn(move || {
+                    let bytes = match mime_type.as_str() {
+                        URI_LIST => &data.uris,
+                        GNOME_FILES => &data.gnome,
+                        _ => return,
+                    };
+                    let _ = std::fs::File::from(fd).write_all(bytes);
+                });
+            }
+            wl_data_source::Event::Cancelled => {
+                if let Some(source) = state.clipboard.take_if(|s| s == source) {
+                    source.destroy();
+                    Timer::single_shot(Duration::ZERO, update_interval);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<WlDataSource, Arc<Dropping>> for Listener {
     fn event(
         state: &mut Self,
@@ -440,3 +549,46 @@ impl Dispatch<WlDataSource, Arc<Dropping>> for Listener {
 
 delegate_noop!(Listener: WlDataDeviceManager);
 delegate_noop!(Listener: ignore WlDataOffer);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn clipboard_and_drag_share_one_device_and_focus_controls_the_serial() {
+        // Creating proxies sends requests without needing a reply. Keep
+        // the peer open so this can run without a desktop or compositor.
+        let (client, _peer) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let queue = conn.new_event_queue::<Listener>();
+        let qh = queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut listener = Listener {
+            seat: Some(registry.bind(1, 5, &qh, ())),
+            manager: Some(registry.bind(2, 3, &qh, ())),
+            ..Listener::default()
+        };
+        let clipboard = listener.device(&qh).unwrap().1.clone();
+        let drag = listener.device(&qh).unwrap().1;
+        assert_eq!(&clipboard, drag);
+
+        let keyboard = listener.seat.as_ref().unwrap().get_keyboard(&qh, ());
+        let surface = WlSurface::inert(conn.backend().downgrade());
+        let enter = wl_keyboard::Event::Enter {
+            serial: 10,
+            surface: surface.clone(),
+            keys: Vec::new(),
+        };
+        Listener::event(&mut listener, &keyboard, enter, &(), &conn, &qh);
+        listener.input(11);
+        assert_eq!(listener.serial, Some(11));
+        let leave = wl_keyboard::Event::Leave {
+            serial: 12,
+            surface,
+        };
+        Listener::event(&mut listener, &keyboard, leave, &(), &conn, &qh);
+        listener.input(13);
+        assert_eq!(listener.serial, None);
+    }
+}

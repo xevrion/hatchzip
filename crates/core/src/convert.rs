@@ -173,6 +173,9 @@ pub struct Planned {
     /// What its names were read as, if they needed reading as anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<NameEncoding>,
+    /// Whether `names` was detected rather than given with
+    /// `--name-encoding`. A resume then detects again, and leaves names that
+    /// are valid UTF-8 as they are.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_auto: bool,
     entries: Vec<Listed>,

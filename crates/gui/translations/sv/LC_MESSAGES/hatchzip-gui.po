@@ -1000,6 +1000,15 @@ msgstr "Fullständiga versionsanteckningar"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip installerades med {}. Kör det här kommandot för att uppdatera:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Klistra in filerna innan du stänger HatchZip."
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "Klicka på HatchZip och kopiera igen utan att byta fönster."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "Det gick inte att kopiera de markerade posterna till urklipp."
+
 msgid "Copy"
 msgstr "Kopiera"
 

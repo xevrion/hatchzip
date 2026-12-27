@@ -969,9 +969,98 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     inside_window(&ui, "Extract all");
     shot(ui.window(), &format!("{tag}-21-selection"));
 
+    // Moving the cursor to bin does not change the selection. Exercise the
+    // shortcut and the real extraction, replacing only the native clipboard.
+    key(Key::UpArrow);
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
+    key(Key::Control);
+    type_text(&ui, "c");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the clipboard copy", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let mut files = copied.take();
+    files.sort();
+    assert_eq!(files.len(), 2);
+    assert!(files[0].ends_with("Northwind/README.txt"));
+    assert_eq!(
+        std::fs::read(&files[0]).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    assert!(files[1].ends_with("Northwind/data"));
+    assert_eq!(
+        std::fs::read(files[1].join("level00.pak")).unwrap(),
+        vec![0; 40_000]
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    assert_eq!(ui.get_selection_count(), 2);
+    let first = files[0].parent().unwrap().to_path_buf();
+
+    // A failed write must discard only the new copy. Simulate the physical
+    // C key that winit reports for Cyrillic с on a Russian keyboard.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        anyhow::bail!("clipboard unavailable")
+    });
+    key(Key::Control);
+    drops.on_copy_key.borrow().as_ref().unwrap()(true);
+    type_text(&ui, "с");
+    drops.on_copy_key.borrow().as_ref().unwrap()(false);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the failed clipboard write", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let failed = copied.take();
+    assert_eq!(failed.len(), 2);
+    wait_until("discarding the failed copy", move || {
+        !failed[0].parent().unwrap().exists()
+    });
+    assert!(first.join("README.txt").is_file());
+
+    // The menu on a row outside the selection copies only that row.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
+    let row = inside_window(&ui, "Northwind/bin");
+    let (p, s) = (row.absolute_position(), row.size());
+    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Right,
+    });
+    key(Key::DownArrow);
+    key(Key::Return);
+    let w = ui.as_weak();
+    wait_until("the context menu copy", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let files = copied.take();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("Northwind/bin"));
+    assert!(files[0].join("northwind").is_file());
+    assert_eq!(ui.get_selection_count(), 2);
+    wait_until("discarding the replaced copy", move || !first.exists());
+
     // Dragging a chosen row out takes the whole selection, and any other
-    // row goes alone. The system's drag can't run here, and Linux has none,
-    // so the window is told it has one and the paths are watched instead.
+    // row goes alone. Watch the paths in place of the system drag.
     let dragged = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
     let d = dragged.clone();
     main_window::watch_drags(move |mut paths| {
