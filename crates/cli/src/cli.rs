@@ -805,6 +805,10 @@ pub enum Command {
         /// Remove each file from the folder once it is safely in the archive
         #[arg(long)]
         remove_sources: bool,
+        /// Debug builds only: continue an interrupted in-place zst pack
+        #[cfg(debug_assertions)]
+        #[arg(long)]
+        resume: bool,
         /// With --remove-sources: do not ask. Without it the folder's name,
         /// or the archive's for several items, has to be typed to confirm,
         /// which needs a terminal

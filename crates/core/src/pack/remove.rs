@@ -536,7 +536,10 @@ fn being_restored(archive: &Path) -> anyhow::Error {
 /// run killed after its last folder went has only its journal and record
 /// left to remove.
 fn finishing(source: &Path, archive: &Path, opts: &Options) -> Result<Option<Plan>> {
-    let (Some(source), Some(archive)) = (in_real_folder(source), in_real_folder(archive)) else {
+    let Some(source) = in_real_folder(source) else {
+        return Ok(None);
+    };
+    let Ok(archive) = super::archive_place(archive, &source, None, "zip") else {
         return Ok(None);
     };
     let places = Places::of(&source, &archive);

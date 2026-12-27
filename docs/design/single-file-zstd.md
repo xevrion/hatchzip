@@ -1,6 +1,6 @@
 # Packing one file in place with Zstandard
 
-Status: proposal for [#858](https://github.com/xevrion/hatchzip/issues/858). The [CLI writer](../../crates/core/src/pack/zst.rs) in [#860](https://github.com/xevrion/hatchzip/pull/860) keeps its source. This proposal changes no defaults.
+Status: proposal for [#858](https://github.com/xevrion/hatchzip/issues/858). The [CLI writer](../../crates/core/src/pack/zst.rs) in [#860](https://github.com/xevrion/hatchzip/pull/860) keeps its source. This proposal changes no defaults. A debug-only [lab](single-file-zstd-lab.md) implements it, with measurements and what still blocks release.
 
 A folder pack can remove a file once the archive holds it. A single disk image may be larger than all the free space on the volume. Write it as independent Zstandard frames with content sizes and checksums. The [existing reader](../../crates/core/src/archive/tarzst.rs) can decode these in order. A completed file needs no sidecar to open.
 
