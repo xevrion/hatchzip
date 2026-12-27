@@ -1024,6 +1024,52 @@ fn a_resume_after_the_folder_is_removed_says_it_is_gone() {
     assert_packed(&t, "resumed after the folder was removed");
 }
 
+#[test]
+fn a_resume_after_the_folder_is_removed_finds_the_archive_in_an_output_folder() {
+    let t = tree();
+    let out_dir = t.tmp.path().join("out_dir");
+    fs::create_dir_all(&out_dir).unwrap();
+    let archive = out_dir.join(format!(
+        "{}.zip",
+        t.src.file_name().unwrap().to_str().unwrap()
+    ));
+    let after = folders(&t).to_string();
+    let crashed = hatchzip(
+        &[
+            "pack",
+            s(&t.src),
+            "-o",
+            s(&out_dir),
+            "--remove-sources",
+            "--yes",
+            "--keep-free",
+            "0",
+        ],
+        &[
+            ("HATCHZIP_CRASH_AT", "pack-after-rmdir"),
+            ("HATCHZIP_CRASH_AFTER", &after),
+        ],
+    );
+    assert!(!crashed.status.success(), "{}", text(&crashed.stderr));
+    assert!(!t.src.exists());
+    let resumed = hatchzip(
+        &[
+            "pack",
+            s(&t.src),
+            "-o",
+            s(&out_dir),
+            "--remove-sources",
+            "--yes",
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    );
+    assert_ok(&resumed);
+    assert!(archive.exists());
+    assert!(!PathBuf::from(format!("{}.hatchzip-pack", archive.display())).exists());
+}
+
 /// Killed again and again, at the removal of every second file, until a
 /// run gets through.
 #[test]
