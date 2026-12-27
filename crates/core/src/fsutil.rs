@@ -358,6 +358,25 @@ pub(crate) fn log_step(step: &str, path: &Path) {
         let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(log, "{step} {}", path.display());
     }
+    crash_for_test(step, path);
+}
+
+/// `HATCHZIP_STEP_CRASH=<step>@<file name>@<nth>` aborts right after the nth
+/// matching step, so a test can stop a run inside [`write_atomic`].
+fn crash_for_test(step: &str, path: &Path) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    let Ok(wanted) = std::env::var("HATCHZIP_STEP_CRASH") else {
+        return;
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if let Some((at, nth)) = wanted.rsplit_once('@')
+        && at == format!("{step}@{name}")
+        && nth.parse() == Ok(SEEN.fetch_add(1, Ordering::Relaxed) + 1)
+    {
+        eprintln!("STEP_CRASH {wanted}");
+        std::process::abort();
+    }
 }
 
 /// Whether punching holes in files in `dir` really gives space back. The

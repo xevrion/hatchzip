@@ -24,6 +24,8 @@
 
 mod aes;
 mod files;
+#[cfg(debug_assertions)]
+pub mod inplace;
 mod journal;
 pub mod remove;
 mod sevenz;
@@ -986,6 +988,10 @@ impl Walk {
 /// Why a name can't go into an archive HatchZip has to extract in place:
 /// extraction refuses names it gives its own files.
 fn reserved(lower: &str) -> Option<String> {
+    #[cfg(debug_assertions)]
+    if lower.ends_with(inplace::WORK_SUFFIX) || lower.ends_with(inplace::PART_SUFFIX) {
+        return Some("HatchZip's in-place lab gives this name to a file it is writing".into());
+    }
     if lower.ends_with(crate::engine::PART_SUFFIX)
         || lower.ends_with(TEMP_SUFFIX)
         || lower.ends_with(remove::WORK_SUFFIX)
