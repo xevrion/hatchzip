@@ -1000,6 +1000,12 @@ msgstr "Tüm sürüm notları"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip {} ile kuruldu. Güncellemek için bu komutu çalıştırın:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "HatchZip’i kapatmadan önce dosyaları yapıştırın."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "Seçilen girdiler panoya kopyalanamadı."
+
 msgid "Copy"
 msgstr "Kopyala"
 

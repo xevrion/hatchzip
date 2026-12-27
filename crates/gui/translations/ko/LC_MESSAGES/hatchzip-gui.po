@@ -969,6 +969,12 @@ msgstr "전체 릴리스 노트"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip은 {}(으)로 설치되었습니다. 업데이트하려면 이 명령을 실행하세요:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "HatchZip을 닫기 전에 파일을 붙여넣으세요."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "선택한 항목을 클립보드에 복사할 수 없습니다."
+
 msgid "Copy"
 msgstr "복사"
 

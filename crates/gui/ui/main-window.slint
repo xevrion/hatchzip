@@ -84,6 +84,7 @@ component EntryList inherits VerticalLayout {
     callback choose(int, int);
     // The press on this row moved far enough to start dragging it out.
     callback drag(int);
+    callback copy(int, bool);
     callback open-entry(int);
     // The filter field above changed the rows: start again from the top.
     public function filtered() {
@@ -251,35 +252,44 @@ component EntryList inherits VerticalLayout {
                     overflow: elide;
                 }
             }
-            TouchArea {
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down {
-                        root.dragged = false;
-                        root.click-mode = event.modifiers.shift ? 2 : (event.modifiers.control || event.modifiers.meta) ? 1 : 0;
+            ContextMenuArea {
+                Menu {
+                    MenuItem {
+                        title: @tr("Copy");
+                        enabled: root.open-enabled;
+                        activated => { root.copy(index, false); }
                     }
                 }
-                // A few pixels, as the systems' own drag thresholds.
-                moved => {
-                    if root.drag-out && self.pressed && !root.dragged && root.drag-row < 0 && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
-                        root.dragged = true;
-                        root.drag(index);
+                TouchArea {
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down {
+                            root.dragged = false;
+                            root.click-mode = event.modifiers.shift ? 2 : (event.modifiers.control || event.modifiers.meta) ? 1 : 0;
+                        }
                     }
-                }
-                clicked => {
-                    if root.dragged {
-                        root.dragged = false;
-                    } else {
-                        root.selected = index;
-                        scope.focus();
-                        root.choose(index, root.click-mode);
-                        // A plain click opens or closes a folder and chooses
-                        // nothing; adding one to the selection leaves it as it is.
-                        if row.dir && root.click-mode == 0 { root.toggle(index, 0); }
+                    // A few pixels, as the systems' own drag thresholds.
+                    moved => {
+                        if root.drag-out && self.pressed && !root.dragged && root.drag-row < 0 && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                            root.dragged = true;
+                            root.drag(index);
+                        }
                     }
-                }
-                double-clicked => {
-                    if root.open-enabled && row.can-open && root.click-mode == 0 && !root.dragged {
-                        root.open-entry(index);
+                    clicked => {
+                        if root.dragged {
+                            root.dragged = false;
+                        } else {
+                            root.selected = index;
+                            scope.focus();
+                            root.choose(index, root.click-mode);
+                            // A plain click opens or closes a folder and chooses
+                            // nothing; adding one to the selection leaves it as it is.
+                            if row.dir && root.click-mode == 0 { root.toggle(index, 0); }
+                        }
+                    }
+                    double-clicked => {
+                        if root.open-enabled && row.can-open && root.click-mode == 0 && !root.dragged {
+                            root.open-entry(index);
+                        }
                     }
                 }
             }
@@ -308,6 +318,12 @@ component EntryList inherits VerticalLayout {
     scope := FocusScope {
         height: 0px;
         key-pressed(event) => {
+            // Slint maps Command on macOS to control. Keep the shortcut
+            // inside the list so the filter can still copy selected text.
+            if root.open-enabled && event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && (event.text == "c" || event.text == "C") {
+                root.copy(root.selected, true);
+                return accept;
+            }
             if event.text == Key.UpArrow { root.selected = max(0, root.selected - 1); root.show-selection(); return accept; }
             if event.text == Key.DownArrow {
                 if root.entries.length > 0 {
@@ -471,6 +487,7 @@ export component MainWindow inherits Window {
     callback filter-entries(string);
     // The press on this row became a drag out of the window.
     callback drag-entries(int);
+    callback copy-entries(int, bool);
     callback extract-selected();
     callback open-entry(int);
     callback names-chosen(int);
@@ -1038,6 +1055,7 @@ export component MainWindow inherits Window {
                         drag-row: root.drag-row;
                         drag-chosen: root.drag-chosen;
                         drag(row) => { root.drag-entries(row); }
+                        copy(row, keyboard) => { root.copy-entries(row, keyboard); }
                         open-enabled: root.mode == Mode.fresh && root.plan.ready && !root.relocated-parts && root.task.phase == Phase.idle && !root.open-entry-preparing;
                         open-entry(row) => { root.open-entry(row); }
                     }

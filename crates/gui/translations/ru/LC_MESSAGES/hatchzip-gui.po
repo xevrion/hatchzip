@@ -1026,6 +1026,12 @@ msgstr "Полные примечания к выпуску"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip установлен через {}. Чтобы обновить его, выполните эту команду:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Вставьте файлы до закрытия HatchZip."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "Не удалось скопировать выбранные элементы в буфер обмена."
+
 msgid "Copy"
 msgstr "Копировать"
 

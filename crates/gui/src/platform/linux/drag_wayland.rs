@@ -1,4 +1,4 @@
-//! Dragging files out on Wayland, through the core protocol's data device,
+//! Copying and dragging files on Wayland, through the core protocol's data device,
 //! offering `text/uri-list`, which Nautilus, Dolphin, Thunar and Nemo take.
 //!
 //! winit has no drag source, and a compositor starts a drag only for the
@@ -24,13 +24,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use slint::{Timer, TimerMode};
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
+use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
@@ -42,11 +43,12 @@ use wayland_client::{
 use crate::drag::Drag;
 
 const URI_LIST: &str = "text/uri-list";
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
 
-/// How often the queue is looked at: often enough during a drag that a
-/// request for the files is answered well within Qt's second, and rarely
-/// otherwise, only to keep pointer events from piling up.
+/// Answer requests well within Qt's second. When idle the queue is only
+/// drained to prevent input events from piling up.
 const DRAGGING: Duration = Duration::from_millis(15);
+const COPYING: Duration = Duration::from_millis(50);
 const IDLE: Duration = Duration::from_secs(1);
 
 thread_local! {
@@ -67,6 +69,10 @@ struct Listener {
     seat: Option<WlSeat>,
     manager: Option<WlDataDeviceManager>,
     pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
+    /// Either a keyboard shortcut or a context menu can request a copy.
+    serial: Option<u32>,
+    clipboard: Option<(WlDataSource, WlDataDevice)>,
     /// The serial of the button press held on the window, if one is: a
     /// drag started with an older one is ignored by the compositor, which
     /// then never ends it either.
@@ -82,6 +88,15 @@ struct Listener {
 /// Called for every event of every window, so most calls return at once.
 pub(super) fn prepare(display: NonNull<c_void>) {
     if WAYLAND.with(|w| w.borrow().is_some()) {
+        // Bind the seat and its input devices as soon as winit has read
+        // their events, even if Copy comes before the first idle tick.
+        if WAYLAND.with(|w| {
+            w.borrow()
+                .as_ref()
+                .is_some_and(|w| w.listener.serial.is_none())
+        }) {
+            poll();
+        }
         return;
     }
     // SAFETY: winit's wl_display, open until the event loop ends; this
@@ -101,6 +116,9 @@ pub(super) fn prepare(display: NonNull<c_void>) {
             seat: None,
             manager: None,
             pointer: None,
+            keyboard: None,
+            serial: None,
+            clipboard: None,
             pressed: None,
             dragging: None,
             offer: None,
@@ -126,12 +144,50 @@ fn poll() {
     });
 }
 
-fn set_interval(interval: Duration) {
+fn update_interval() {
     WAYLAND.with(|w| {
         if let Some(w) = w.borrow().as_ref() {
+            let interval = if w.listener.dragging.is_some() {
+                DRAGGING
+            } else if w.listener.clipboard.is_some() {
+                COPYING
+            } else {
+                IDLE
+            };
             w.timer.start(TimerMode::Repeated, interval, poll);
         }
     });
+}
+
+/// Use the focused client's seat. A separate Wayland connection cannot
+/// set the selection on compositors that require a recent input serial.
+pub(super) fn copy(data: super::Clipboard) -> Result<()> {
+    poll();
+    WAYLAND.with(|w| -> Result<()> {
+        let mut w = w.borrow_mut();
+        let w = w.as_mut().context("no Wayland connection")?;
+        let qh = w.queue.handle();
+        let l = &mut w.listener;
+        let seat = l.seat.as_ref().context("no Wayland seat")?;
+        let manager = l
+            .manager
+            .as_ref()
+            .context("no Wayland data device manager")?;
+        let serial = l.serial.context("no Wayland input serial")?;
+        let device = manager.get_data_device(seat, &qh, ());
+        let source = manager.create_data_source(&qh, Arc::new(data));
+        source.offer(URI_LIST.to_owned());
+        source.offer(GNOME_FILES.to_owned());
+        device.set_selection(Some(&source), serial);
+        if let Some((old, device)) = l.clipboard.replace((source, device)) {
+            old.destroy();
+            device.release();
+        }
+        w.conn.flush()?;
+        Ok(())
+    })?;
+    update_interval();
+    Ok(())
 }
 
 /// Starts dragging `drag` from `surface`, winit's surface of the window
@@ -160,11 +216,7 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
                 return None;
             }
         };
-        let list = super::uri_list(
-            drag.entries
-                .iter()
-                .map(|e| crate::drag::extracted(&work, &e.path)),
-        );
+        let list = super::uri_list(drag.paths(&work));
         let qh = w.queue.handle();
         let device = manager.get_data_device(seat, &qh, ());
         let dropping = Dropping::start(drag, work, list, device.clone());
@@ -177,7 +229,7 @@ pub(super) fn start(surface: NonNull<c_void>, drag: Drag) -> bool {
         Some(())
     });
     if started.is_some() {
-        set_interval(DRAGGING);
+        update_interval();
     }
     started.is_some()
 }
@@ -258,7 +310,7 @@ impl Dropping {
         source.destroy();
         self.device.release();
         // Called from inside `poll`, which holds the queue.
-        Timer::single_shot(Duration::ZERO, || set_interval(IDLE));
+        Timer::single_shot(Duration::ZERO, update_interval);
         let this = self.clone();
         std::thread::spawn(move || {
             // Read before any stop, so only a failure of its own counts.
@@ -333,10 +385,30 @@ impl Dispatch<WlSeat, ()> for Listener {
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(caps),
         } = event
-            && caps.contains(wl_seat::Capability::Pointer)
-            && state.pointer.is_none()
         {
-            state.pointer = Some(seat.get_pointer(qh, ()));
+            if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(qh, ()));
+            }
+            if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Listener {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key { serial, .. } | wl_keyboard::Event::Enter { serial, .. } =
+            event
+        {
+            state.serial = Some(serial);
         }
     }
 }
@@ -358,6 +430,7 @@ impl Dispatch<WlPointer, ()> for Listener {
         else {
             return;
         };
+        state.serial = Some(serial);
         if pressed == wl_pointer::ButtonState::Pressed {
             state.pressed = Some(serial);
             return;
@@ -403,6 +476,40 @@ impl Dispatch<WlDataDevice, ()> for Listener {
     event_created_child!(Listener, WlDataDevice, [
         wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
     ]);
+}
+
+impl Dispatch<WlDataSource, Arc<super::Clipboard>> for Listener {
+    fn event(
+        state: &mut Self,
+        source: &WlDataSource,
+        event: wl_data_source::Event,
+        data: &Arc<super::Clipboard>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                // A slow reader must never stall the window's event loop.
+                let data = data.clone();
+                std::thread::spawn(move || {
+                    let bytes = match mime_type.as_str() {
+                        URI_LIST => &data.uris,
+                        GNOME_FILES => &data.gnome,
+                        _ => return,
+                    };
+                    let _ = std::fs::File::from(fd).write_all(bytes);
+                });
+            }
+            wl_data_source::Event::Cancelled => {
+                if let Some((source, device)) = state.clipboard.take_if(|(s, _)| s == source) {
+                    source.destroy();
+                    device.release();
+                    Timer::single_shot(Duration::ZERO, update_interval);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Dispatch<WlDataSource, Arc<Dropping>> for Listener {

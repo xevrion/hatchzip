@@ -1051,6 +1051,12 @@ msgstr "Catatan rilis lengkap"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip dipasang dengan {}. Untuk memperbaruinya, jalankan perintah ini:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Tempel berkas sebelum menutup HatchZip."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "Entri yang dipilih tidak dapat disalin ke papan klip."
+
 msgid "Copy"
 msgstr "Salin"
 

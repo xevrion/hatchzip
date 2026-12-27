@@ -2123,6 +2123,7 @@ dependencies = [
  "wayland-client",
  "windows 0.101.0",
  "windows-core 0.101.0",
+ "windows-sys 0.61.2",
  "winresource",
  "x11-dl",
  "x11rb",

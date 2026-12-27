@@ -419,6 +419,10 @@ impl Entries {
         } else {
             self.cover(|i| i == node)
         };
+        Some(self.drag_rows(picked, chosen))
+    }
+
+    fn drag_rows(&self, picked: Vec<usize>, chosen: bool) -> DragRows {
         let size = picked
             .iter()
             .fold(0u64, |sum, &i| sum.saturating_add(self.nodes[i].size));
@@ -426,7 +430,7 @@ impl Entries {
             .iter()
             .map(|&i| (self.path(i), self.nodes[i].dir))
             .collect();
-        Some((paths, size, chosen))
+        (paths, size, chosen)
     }
 
     fn inside_chosen(&self, mut node: usize) -> bool {
@@ -609,6 +613,18 @@ impl EntriesModel {
     /// See [`Entries::dragged`].
     pub fn dragged(&self, row: usize) -> Option<DragRows> {
         self.tree.borrow().dragged(row)
+    }
+
+    /// The shortcut takes the selection even if the cursor moved away.
+    /// With no selection it copies just the cursor, even under a filter.
+    pub fn copied(&self, cursor: usize) -> Option<DragRows> {
+        let tree = self.tree.borrow();
+        let picked = tree.picked();
+        if picked.is_empty() {
+            tree.dragged(cursor)
+        } else {
+            Some(tree.drag_rows(picked, true))
+        }
     }
 
     pub(crate) fn open_plan(&self, row: usize) -> Option<Plan> {
@@ -929,6 +945,7 @@ mod tests {
             file("d/e.txt", 4),
         ]));
         // d, a.txt, b.txt; nothing chosen drags the row under the pointer.
+        assert_eq!(model.copied(0), model.dragged(0));
         assert_eq!(
             model.dragged(1),
             Some((vec![("a.txt".to_string(), false)], 1, false))
@@ -939,6 +956,7 @@ mod tests {
         );
         model.choose(0, 1);
         model.choose(2, 1);
+        assert_eq!(model.copied(1), model.dragged(2));
         let (mut paths, size, chosen) = model.dragged(2).unwrap();
         paths.sort();
         assert_eq!(
@@ -1025,6 +1043,7 @@ mod tests {
         model.choose(3, 1);
         assert_eq!(model.filter("docs"), 2, "top.txt is hidden now");
         assert_eq!(model.chosen(), ["Docs", "docs2"], "so all shown are taken");
+        assert_eq!(model.copied(0).unwrap().0, [("Docs".to_string(), true)]);
         // Docs, docs2: choose docs2 among the shown rows.
         assert_eq!(model.choose(1, 1), 1);
         assert_eq!(model.chosen(), ["docs2"]);

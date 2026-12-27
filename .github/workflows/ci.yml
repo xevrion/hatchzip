@@ -266,13 +266,13 @@ jobs:
           HATCHZIP_EXPECT_RAR_READERS: ${{ runner.os == 'Linux' && matrix.features == 'rar' && '1' || '' }}
           FEATURES: ${{ matrix.features }}
           SHARD: ${{ matrix.shard }}
-      # The X11 drag out of the app's window, against a scripted XDND
+      # The X11 clipboard and drag out of the app's window, against a scripted
       # target under Xvfb, with the pointer moved through XTEST. Without a
       # display the step above skipped it; here skipping fails.
       - if: runner.os == 'Linux' && matrix.shard != '2/2'
         run: |
           sudo apt-get install -y xvfb
-          xvfb-run -a cargo nextest run -p hatchzip-gui --locked --features "$FEATURES" -E 'test(x11_drag)'
+          xvfb-run -a cargo nextest run -p hatchzip-gui --locked --features "$FEATURES" -E 'test(x11_drag) | test(x11_clipboard)'
         shell: bash
         env:
           HATCHZIP_EXPECT_X11: '1'

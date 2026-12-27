@@ -1,5 +1,5 @@
-//! Dragging entries out of the contents tree into Explorer, the Finder or a
-//! Linux file manager.
+//! Copying or dragging entries out of the contents tree into Explorer,
+//! the Finder or a Linux file manager.
 //!
 //! The entries are extracted the way "Extract selected…" extracts them: by
 //! the engine, with the archive kept, so nothing here can change the archive
@@ -8,7 +8,8 @@
 //! the archive, so it can't be mistaken for a run to resume, and it never
 //! starts while one is there.
 //!
-//! The platform code decides when the extraction runs. On Windows it is
+//! Copy extracts before publishing the paths, which stay until the app closes.
+//! For a drag the platform decides when the extraction runs. On Windows it is
 //! when the button is released over a folder that takes the files, into a
 //! folder of this process under the system's temporary folder, which the
 //! file manager then copies from; those folders go when the app closes. On
@@ -59,6 +60,26 @@ pub struct Dragged {
 pub struct Drag {
     pub source: Source,
     pub entries: Vec<Dragged>,
+}
+
+impl Drag {
+    /// Only the roots the file manager should copy, without their ancestors
+    /// or the files already included in a selected folder.
+    pub fn paths(&self, work: &Path) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .map(|e| extracted(work, &e.path))
+            .collect()
+    }
+
+    pub fn for_clipboard(&self, stop: &AtomicBool) -> Result<Vec<PathBuf>> {
+        let work = new_work()?;
+        if let Err(error) = extract_all_until(self, &work, stop) {
+            let _ = fs::remove_dir_all(&work);
+            return Err(error);
+        }
+        Ok(self.paths(&work))
+    }
 }
 
 /// The disk the entries would go to has no room for them.
@@ -177,7 +198,6 @@ pub fn is_ours(path: &Path) -> bool {
 }
 
 /// A new, empty folder for one drag, in this process's folder.
-#[allow(dead_code)] // Only the platforms that extract before the drop use it.
 pub fn new_work() -> Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let work = root().join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
@@ -357,7 +377,6 @@ pub fn extract_all(drag: &Drag, work: &Path) -> Result<()> {
 
 /// [`extract_all`], given up once `stop` is set: a drag that ends with no
 /// drop needs nothing it was extracting.
-#[allow(dead_code)] // Only the platforms that extract before the drop use it.
 pub fn extract_all_until(drag: &Drag, work: &Path, stop: &AtomicBool) -> Result<()> {
     let entries: Vec<PathBuf> = drag.entries.iter().map(|e| e.path.clone()).collect();
     extract_temporary(&drag.source, &entries, work, false, stop)?;
@@ -614,6 +633,46 @@ pub(crate) mod tests {
             keep_free: 0,
             names: None,
         }
+    }
+
+    #[test]
+    fn clipboard_paths_are_the_selected_roots_and_the_archive_is_kept() {
+        state_dir();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = make_zip(dir.path());
+        let before = fs::read(&archive).unwrap();
+        let mut drag = Drag {
+            source: source(&archive),
+            entries: vec![
+                Dragged {
+                    path: "game/readme.txt".into(),
+                    dir: false,
+                },
+                Dragged {
+                    path: "game/data".into(),
+                    dir: true,
+                },
+            ],
+        };
+        let stop = AtomicBool::new(false);
+        let files = drag.for_clipboard(&stop).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].ends_with("game/readme.txt"));
+        assert!(files[1].ends_with("game/data"));
+        assert_eq!(fs::read(&files[0]).unwrap(), b"hello\n");
+        for i in 0..3u8 {
+            assert_eq!(
+                fs::read(files[1].join(format!("{i}.bin"))).unwrap(),
+                vec![i; 10_000]
+            );
+        }
+        drag.source.keep_free = u64::MAX / 2;
+        assert!(drag.for_clipboard(&stop).unwrap_err().is::<NoSpace>());
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!session::locate(&archive).unwrap().1.any_exist());
+        let work = files[0].ancestors().nth(3).unwrap();
+        assert!(is_ours(work));
+        fs::remove_dir_all(work).unwrap();
     }
 
     #[test]

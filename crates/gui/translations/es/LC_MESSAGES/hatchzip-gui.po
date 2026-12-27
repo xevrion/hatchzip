@@ -1000,6 +1000,12 @@ msgstr "Notas de la versión completas"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip se instaló con {}. Para actualizarlo, ejecuta este comando:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Pega los ficheros antes de cerrar HatchZip."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "No se pudieron copiar las entradas seleccionadas al portapapeles."
+
 msgid "Copy"
 msgstr "Copiar"
 

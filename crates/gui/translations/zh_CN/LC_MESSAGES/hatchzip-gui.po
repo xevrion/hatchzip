@@ -974,6 +974,12 @@ msgstr "完整发行说明"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip 是通过 {} 安装的。要更新，请运行此命令："
 
+msgid "Paste the files before closing HatchZip."
+msgstr "请在关闭 HatchZip 前粘贴文件。"
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "无法将所选条目复制到剪贴板。"
+
 msgid "Copy"
 msgstr "复制"
 
