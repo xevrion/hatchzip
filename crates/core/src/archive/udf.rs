@@ -164,7 +164,10 @@ fn block_at(map: &Stretches, blocks: &[u32], offset: usize, cursor: &mut usize) 
             if o < l {
                 break;
             }
-            return Ok(blocks[*cursor] + ((o - l) / SECTOR) as u32);
+            let Some(&first) = blocks.get(*cursor) else {
+                break;
+            };
+            return Ok(first + ((o - l) / SECTOR) as u32);
         }
         *cursor += 1;
     }
@@ -1009,6 +1012,12 @@ mod tests {
         assert_eq!(cursor, 1);
         assert_eq!(at(3 * s + 99, &mut cursor), 70);
         assert!(block_at(&map, &blocks, (3 * s + 100) as usize, &mut cursor).is_err());
+    }
+
+    #[test]
+    fn a_stretch_without_a_block_is_damage_not_a_panic() {
+        let map = vec![(0, 0, SECTOR)];
+        assert!(block_at(&map, &[], 0, &mut 0).is_err());
     }
 
     #[test]
