@@ -51,6 +51,8 @@ HatchZip is free. If it saves you space, you can [support it](https://hatchzip.d
 
 HatchZip shows whether the files will fit before it changes anything. The archive is used up as the files come out, so when it finishes, only the extracted files are left.
 
+The app's start screen lists the three most recent extractions with the space each gave back. **Open folder** shows the output; for a run that stopped, **Continue** opens the archive again, once it is checked to be the same file, so the extraction can be resumed.
+
 **Extract here** puts an archive with one folder or one file at its top next to the archive. An archive with several files or folders at its top goes into a new folder named after it, so its files never mix with what is already there. The progress window closes when the extraction completes; to keep it open, clear **Close the progress window when extraction completes** in the app's [settings](#settings).
 
 With several archives selected, one progress window extracts them one after another, checking the space for each just before it starts, so they never compete for the disk. An archive that fails or does not fit makes way for the next, and the window names the archives that did not complete once the others are done.
@@ -79,7 +81,9 @@ The app is in English, Arabic, Spanish, Hindi, Indonesian, Korean, Russian, Simp
 |---|---|---|
 | General | **Language**: the system's, or English, Arabic, Spanish, Hindi, Indonesian, Korean, Russian, Simplified Chinese, Swedish or Turkish | The system language |
 | General | **Appearance**: System, Light or Dark | System |
+| General | **Reduce motion**: no animated transitions. The system's own setting on macOS, Windows and GNOME does the same | Off |
 | General | **After extracting**: do nothing, or open the destination folder | Do nothing |
+| General | **Remember recent extractions on this device**, listed on the start screen. Turning it off or **Clear history** forgets the list; extracted files and progress files stay | On |
 | General | **Close the progress window when extraction completes**, for the window the right-click menu opens | On |
 | General | **Show what's new after an update** | On |
 | General | **Check for updates automatically**, only in the setup, the MSI, the portable zip, the dmg and the AppImage; see [Updating](#updating) | Asked once; off unless you say yes |
