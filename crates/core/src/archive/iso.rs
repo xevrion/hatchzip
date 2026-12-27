@@ -119,6 +119,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         mut metadata_end,
         unlisted,
         unread,
+        mixed_names,
         other_extents,
         udf,
         ..
@@ -155,6 +156,13 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         in_place = Some(
             "part of the image's Rock Ridge data, which holds its links and permissions, can't be \
              read, so extracting it in place could leave empty files where links belong"
+                .to_string(),
+        );
+    }
+    if mixed_names && in_place.is_none() {
+        in_place = Some(
+            "only some of the image's Rock Ridge records hold their names, so the names it lists \
+             could change as files are cut from it"
                 .to_string(),
         );
     }
@@ -293,6 +301,9 @@ struct Scan {
     /// Part of the Rock Ridge tree beside a UDF one can't be read, so links
     /// may be among the UDF tree's empty files.
     unread: bool,
+    /// The names come from Joliet because some Rock Ridge records have no
+    /// `NM`, but others have one.
+    mixed_names: bool,
     /// File extents found only in directory trees not used for naming.
     other_extents: Vec<(u64, u64)>,
     udf: bool,
@@ -408,6 +419,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut walked = HashSet::new();
     let mut associated = false;
     let mut other_extents = Vec::new();
+    let mut mixed_names = false;
     // UDF gives the names where the image has it: on a Windows image the
     // ISO 9660 side holds only a note saying so.
     if udf {
@@ -422,7 +434,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             (Some(_), _) | (None, None) => primary,
             (None, Some(j)) => j,
         };
-        let unnamed = walk(
+        let names = walk(
             reader,
             from,
             skip.is_some(),
@@ -439,10 +451,14 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         walked.insert(root(from));
         // hdiutil writes Rock Ridge without NM entries, so its plain names
         // are cut to 8.3 and upper case; Joliet has the real ones then.
-        if unnamed
+        if names.without
             && let Some(j) = &joliet
             && walked.insert(root(j))
         {
+            // Restore takes out the records of the files it cuts. Were those
+            // all that lack a name, the image would read its Rock Ridge
+            // names again, which list what the Joliet tree may not.
+            mixed_names = names.with;
             other_extents.extend(found.drain(..).flat_map(|f| f.extents));
             walk(
                 reader,
@@ -500,6 +516,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         descriptors,
         unlisted,
         unread,
+        mixed_names,
         other_extents,
         udf,
         udf_folders,
@@ -652,6 +669,13 @@ fn has_unlisted_tree_extent(
     false
 }
 
+/// Whether the records a Rock Ridge walk named have an `NM` entry.
+#[derive(Default)]
+struct Names {
+    with: bool,
+    without: bool,
+}
+
 /// `unread` is for a tree that only adds to the names of another: it is set
 /// where Rock Ridge fields can't be read, and the walk goes on. Without it
 /// such a field fails the walk.
@@ -669,8 +693,8 @@ fn walk(
     metadata_end: &mut u64,
     associated: &mut bool,
     mut unread: Option<&mut bool>,
-) -> Result<bool> {
-    let mut unnamed = false;
+) -> Result<Names> {
+    let mut names = Names::default();
     let mut seen = HashSet::new();
     let mut stack = vec![(volume.root.clone(), PathBuf::new(), 0usize)];
     let mut records = 0usize;
@@ -713,7 +737,10 @@ fn walk(
             if rr.relocated {
                 continue;
             }
-            unnamed |= rock_ridge && rr.name.is_none();
+            if rock_ridge {
+                names.with |= rr.name.is_some();
+                names.without |= rr.name.is_none();
+            }
             let name = match &rr.name {
                 Some(n) => n.clone(),
                 None if volume.joliet => joliet_name(&r.name),
@@ -796,7 +823,7 @@ fn walk(
             });
         }
     }
-    Ok(unnamed)
+    Ok(names)
 }
 
 fn checked(path: &Path) -> Result<PathBuf> {
@@ -1559,6 +1586,56 @@ mod tests {
         // What a cut leaves is no target.
         let e = open_iso(&image(b"a\0txt")).err().expect("zeros");
         assert!(format!("{e:#}").contains("'link' is a link"), "{e:#}");
+        Ok(())
+    }
+
+    /// Found by the iso fuzz target. One record without `NM` makes the image
+    /// take its Joliet names, which have no link. Once restore took that
+    /// record out with its file, the image took its Rock Ridge names again
+    /// and listed the link.
+    #[test]
+    fn rock_ridge_names_on_only_some_records_are_refused_in_place() -> Result<()> {
+        let link = [rr_nm("link"), b"SL\x0c\x01\x00\x00\x05a.txt".to_vec()].concat();
+        let image = |b_named: bool| {
+            let b = if b_named { rr_nm("b.txt") } else { Vec::new() };
+            two_tree_iso(
+                &[
+                    ("A.TXT;1", 23, b"first", rr_nm("a.txt")),
+                    ("B.TXT;1", 24, b"second", b),
+                    ("LINK.;1", 0, b"", link.clone()),
+                ],
+                &[("a.txt", 23, b"first"), ("b.txt", 24, b"second")],
+                true,
+            )
+        };
+
+        let (opened, path, _dir) = open_iso(&image(false))?;
+        let why = opened.format.refuses_in_place().expect("mixed names");
+        assert!(why.contains("only some"), "{why}");
+        let names = |o: &Opened| -> Vec<PathBuf> {
+            let mut n: Vec<_> = o
+                .units
+                .iter()
+                .flat_map(|u| &u.items)
+                .map(|i| i.path.clone())
+                .collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(&opened), [Path::new("a.txt"), Path::new("b.txt")]);
+        // What a restore at B's data would have left lists the link.
+        let keep = 24 * SECTOR;
+        let (append, patches) = rebuild(&Storage::open(&path, false)?, keep)?;
+        let mut cut = std::fs::read(&path)?[..keep as usize].to_vec();
+        for (at, patch) in patches {
+            cut[at as usize..at as usize + patch.len()].copy_from_slice(&patch);
+        }
+        cut.extend_from_slice(&append);
+        let (restored, _path, _dir) = open_iso(&cut)?;
+        assert_eq!(names(&restored), [Path::new("a.txt"), Path::new("link")]);
+
+        let (opened, _path, _dir) = open_iso(&image(true))?;
+        assert_eq!(opened.format.refuses_in_place(), None);
         Ok(())
     }
 
