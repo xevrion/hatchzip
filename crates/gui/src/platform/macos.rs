@@ -131,6 +131,10 @@ pub const HAS_CONSOLE: bool = true;
 /// The menu bar is the system's, at the top of the screen.
 pub const IN_WINDOW_MENU: bool = false;
 
+/// The windows follow the Mac's layout, type sizes and colors, as the
+/// Cupertino style they are built with does.
+pub const MAC_LOOK: bool = true;
+
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
 

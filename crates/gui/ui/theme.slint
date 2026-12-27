@@ -13,45 +13,89 @@ export global Theme {
     // the palette resolves against the system without saying which it got,
     // so its background tells.
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme == ColorScheme.unknown && Palette.background.to-hsv().value < 0.5);
-    out property <color> archive: #f7be38;
-    out property <color> output: dark ? #54d6b6 : #13ac8c;
-    out property <color> free: dark ? #56616d : #c9d0d6;
-    out property <color> canvas: dark ? #181c20 : #f5f7f8;
-    out property <color> surface: dark ? #21262b : #ffffff;
-    out property <color> accent: dark ? #68dfbf : #006e5b;
-    out property <color> on-accent: dark ? #102e29 : #ffffff;
-    out property <brush> line: dark ? #ffffff1f : #0000001a;
-    out property <brush> muted: dark ? #b6c0ca : #52606e;
+    // Set from Rust (`locale::style`): the window follows the Mac's
+    // conventions, as the Cupertino style it is built with does, rather than
+    // Windows' Fluent ones or Linux's Adwaita ones. The sizes and colors below
+    // are each system's own, measured from AppKit and taken from WinUI; see
+    // docs/design/desktop-native.md.
+    in property <bool> macos;
+    in property <bool> linux;
+    // The window's own background, behind the toolbar, the footer and the
+    // Settings sidebar: the Cupertino style's window color on macOS, Mica's
+    // base color on Windows.
+    out property <color> canvas: linux ? (dark ? #242424 : #fafafa) : macos ? (dark ? #262626 : #f0f0f0) : (dark ? #202020 : #f3f3f3);
+    // Content: the file list, read-only fields, the drop area and grouped
+    // settings. AppKit's controlBackgroundColor; WinUI's layer color.
+    out property <color> surface: (linux || macos) ? (dark ? #1e1e1e : #ffffff) : (dark ? #1c1c1c : #fbfbfb);
+    // The system's accent, which both styles take from the system setting.
+    out property <brush> accent: Palette.accent-background;
+    out property <brush> on-accent: macos ? #ffffff : Palette.accent-foreground;
+    // The space story keeps HatchZip's two colors in its bar: what was
+    // extracted in the accent, what is left of the archive in the icon's
+    // gold, and free space as the empty track.
+    out property <brush> output: accent;
+    out property <color> archive: #f2b705;
+    out property <brush> free: dark ? #ffffff24 : #0000001a;
+    out property <brush> line: dark ? #ffffff1a : #0000001a;
+    // Secondary text: AppKit's secondaryLabelColor and WinUI's
+    // TextFillColorSecondary, raised a little on the Mac so small text keeps
+    // 4.5:1 on the window color.
+    out property <brush> muted: macos ? (dark ? #ffffff99 : #0000009e) : (dark ? #ffffffc9 : #0000009e);
     out property <brush> faint: dark ? #ffffff66 : #00000066;
-    out property <brush> danger: dark ? #ff99a4 : #c42b1c;
+    // Text that reports a problem: systemRed's accessible variant on the Mac,
+    // WinUI's critical color elsewhere.
+    out property <brush> danger: macos ? (dark ? #ff6961 : #d70015) : (dark ? #ff99a4 : #c42b1c);
+    // Only for status glyphs, never for text: systemGreen and WinUI's
+    // success color.
+    out property <brush> success: macos ? (dark ? #30d158 : #28b84c) : (dark ? #6ccb5f : #0f7b0f);
     out property <brush> panel: dark ? #ffffff08 : #00000005;
-    // Read-only path fields: a text field's white fill, so they don't read
-    // as disabled the way a gray one did in light, and an even edge without
-    // the editable field's darker bottom stroke or focus ring, so they don't
-    // invite typing. Not the palette's control background: on macOS that
-    // is gray in light and a bright gray in dark.
-    out property <brush> field: dark ? #ffffff0f : #ffffff;
-    out property <brush> field-edge: dark ? #ffffff1f : #00000024;
-    out property <brush> track: dark ? #ffffff1f : #00000014;
-    // Line icons that are controls, such as the gear: stronger than muted
-    // text, so a thin outline still reads at 1x.
-    out property <brush> icon: dark ? #ffffffcc : #000000b8;
-    out property <brush> success: accent;
-    // The selected tree row: a tint of the accent while the list has the
-    // keyboard, the track's gray once it doesn't.
-    out property <brush> selected: dark ? #54d6b62e : #13ac8c24;
-    // The empty window while an archive is dragged over it, lighter than a
-    // selected row so the drop target's outline carries the signal.
-    out property <brush> drop-tint: accent.with-alpha(dark ? 0.08 : 0.06);
+    // Under the pointer on a borderless button, and while it is pressed.
+    out property <brush> hover: dark ? #ffffff14 : #0000000f;
+    // Read-only path fields: the content color with an even edge, without
+    // the editable field's focus ring, so they don't invite typing.
+    out property <brush> field: surface;
+    out property <brush> field-edge: dark ? #ffffff1f : #00000026;
+    out property <brush> track: dark ? #ffffff1f : #0000001a;
+    // Line icons that are controls, such as the gear: the label color.
+    out property <brush> icon: dark ? #ffffffd9 : #000000d9;
+    // The row under the keyboard cursor in the file list, while it is not
+    // part of the selection: AppKit's unemphasized selection gray, WinUI's
+    // subtle fill.
+    out property <brush> selected: macos ? (dark ? #ffffff1f : #0000001a) : (dark ? #ffffff0f : #00000009);
+    // Rows chosen in the file list. The Mac fills them with the accent and
+    // draws their text white; Windows tints them and marks them with an
+    // accent pill at the leading edge. Linux uses a tint of the accent.
+    out property <brush> chosen: linux ? accent.with-alpha(0.2) : macos ? accent : (dark ? #ffffff15 : #0000000f);
+    out property <brush> on-chosen: macos ? #ffffff : Palette.foreground;
+    // Every other row of the list, as Finder's list view draws them.
+    out property <brush> stripe: macos ? (dark ? #ffffff0d : #f4f5f5) : transparent;
+    // The empty window while an archive is dragged over it.
+    out property <brush> drop-tint: dark ? #ffffff0a : #00000008;
     // Under the cards of prompts, so they lift off the dimmed window.
     out property <color> shadow: dark ? #00000080 : #00000040;
-    out property <length> card-radius: 12px;
+    // Sheets and dialogs: 10 on the Mac, WinUI's overlay radius of 8.
+    out property <length> card-radius: linux ? 12px : macos ? 10px : 8px;
+    // Grouped content and fields: 6 on the Mac, WinUI's control radius of 4.
+    out property <length> group-radius: (linux || macos) ? 6px : 4px;
     // Behind a prompt, so the window reads as paused.
-    out property <brush> scrim: dark ? #000000a0 : #00000059;
+    out property <brush> scrim: dark ? #00000080 : #00000033;
+    // The window margin.
     out property <length> gutter: 20px;
-    out property <length> title-size: 21px;
+    out property <length> tool-height: macos ? 28px : linux ? 34px : 32px;
+    // The list's rows and column header: NSTableView's 24 and 28 points;
+    // a dense list on Windows, between Explorer's compact and normal rows.
+    out property <length> row-height: linux ? 32px : macos ? 24px : 30px;
+    out property <length> header-height: macos ? 28px : 32px;
+    // Body text: the system font at 13 points on the Mac, Segoe UI at 14
+    // pixels on Windows.
+    out property <length> body-size: (macos ? 13px : 14px) + script-boost;
+    // Page titles, such as a Settings section: Title 3 on the Mac, WinUI's
+    // Subtitle elsewhere.
+    out property <length> title-size: macos ? 17px : 20px;
     // Headings inside a window: prompts, the plan's answer, a failed open.
-    out property <length> heading-size: 16px;
+    // The Mac sets them in bold at body size, as its alerts do.
+    out property <length> heading-size: (macos ? 13px : 16px) + script-boost;
+    out property <int> heading-weight: macos ? 700 : 600;
     // Set from Rust for the language on screen (`locale::style`). A family
     // the system has for the script, since the fallback some systems pick
     // lacks glyphs (Simplified Chinese on Windows) or a bold weight. Empty
@@ -63,7 +107,8 @@ export global Theme {
     // The menu bar is drawn inside the window, not by the system, so it
     // needs an edge between it and the content.
     in property <bool> menu-edge;
-    out property <length> small-size: 12px + script-boost;
+    // Captions and footnotes: 11 points on the Mac, 12 pixels on Windows.
+    out property <length> small-size: (macos ? 11px : 12px) + script-boost;
     // Set from Rust for a right-to-left language (`locale::style`). Slint has
     // no layout direction, so the rows whose order means something are
     // FlexboxLayouts that run in `flow`, and the rest align to `lead` or
@@ -78,11 +123,12 @@ export global Theme {
     out property <TextHorizontalAlignment> text-trail: rtl ? TextHorizontalAlignment.left : TextHorizontalAlignment.right;
 }
 
+// Grouped content on the window color, as a grouped form or box draws it.
 export component Surface inherits Rectangle {
     background: Theme.surface;
     border-color: Theme.line;
     border-width: 1px;
-    border-radius: Theme.card-radius;
+    border-radius: Theme.group-radius;
 }
 
 export component Line inherits Rectangle {
@@ -101,15 +147,16 @@ export component Meter inherits Rectangle {
     in property <bool> bad;
     // A Rectangle stretches by default; a layout holding the bar would then
     // take spare height from the window and spread it under the bar.
-    height: 8px;
+    // NSProgressIndicator's bar is 6 points; WinUI's ProgressBar is 4.
+    height: Theme.macos ? 6px : 4px;
     vertical-stretch: 0;
-    border-radius: 3px;
+    border-radius: self.height / 2;
     background: Theme.track;
     Rectangle {
         x: Theme.rtl ? parent.width - self.width : 0px;
         // A sliver stays visible for runs too small to show at scale.
         width: root.value > 0 ? max(root.height, parent.width * clamp(root.value, 0, 1)) : 0;
-        border-radius: 3px;
+        border-radius: self.height / 2;
         background: root.bad ? Theme.danger : Theme.accent;
     }
 }
@@ -123,7 +170,7 @@ export component PathLine inherits Rectangle {
     property <bool> long: line.preferred-width > self.width - 16px;
     min-width: 120px;
     min-height: line.preferred-height + 8px;
-    border-radius: 7px;
+    border-radius: Theme.group-radius;
     border-width: 1px;
     border-color: Theme.field-edge;
     background: Theme.field;
@@ -163,7 +210,7 @@ export component PathBlock inherits Rectangle {
     in property <string> label;
     min-width: 120px;
     min-height: max(28px, body.preferred-height + 12px);
-    border-radius: 7px;
+    border-radius: Theme.group-radius;
     border-width: 1px;
     border-color: Theme.field-edge;
     background: Theme.field;
@@ -184,14 +231,16 @@ export component PathBlock inherits Rectangle {
 
 // Outline icons drawn as paths, so they stay sharp at any scale and render
 // the same in the software renderer.
+// A folder filled in the accent, as both file managers draw them, a shade
+// lighter than its edge.
 export component FolderIcon inherits Path {
     width: 16px;
     height: 16px;
     viewbox-width: 16;
     viewbox-height: 16;
     stroke: Theme.accent;
-    stroke-width: 1.1px;
-    fill: transparent;
+    stroke-width: 1px;
+    fill: Theme.accent.transparentize(Theme.dark ? 0.45 : 0.6);
     commands: "M 1.5 3.5 L 6 3.5 L 7.5 5 L 14.5 5 L 14.5 13 L 1.5 13 Z";
 }
 
@@ -200,8 +249,141 @@ export component FileIcon inherits Path {
     height: 16px;
     viewbox-width: 16;
     viewbox-height: 16;
-    stroke: Theme.faint;
-    stroke-width: 1.1px;
-    fill: transparent;
+    stroke: Theme.muted;
+    stroke-width: 1px;
+    fill: Theme.surface;
     commands: "M 3.5 1.5 L 9.5 1.5 L 12.5 4.5 L 12.5 14.5 L 3.5 14.5 Z M 9.5 1.5 L 9.5 4.5 L 12.5 4.5";
+}
+
+// The glyphs of toolbar buttons and status lines, as path commands on a
+// 16 by 16 grid, drawn as outlines like the systems' own symbols.
+export global Glyphs {
+    out property <string> gear: "M 13.13 6.30 L 15.06 6.57 L 15.06 9.43 L 13.13 9.70 A 5.4 5.4 0 0 1 12.83 10.42 L 14.00 11.98 L 11.98 14.00 L 10.42 12.83 A 5.4 5.4 0 0 1 9.70 13.13 L 9.43 15.06 L 6.57 15.06 L 6.30 13.13 A 5.4 5.4 0 0 1 5.58 12.83 L 4.02 14.00 L 2.00 11.98 L 3.17 10.42 A 5.4 5.4 0 0 1 2.87 9.70 L 0.94 9.43 L 0.94 6.57 L 2.87 6.30 A 5.4 5.4 0 0 1 3.17 5.58 L 2.00 4.02 L 4.02 2.00 L 5.58 3.17 A 5.4 5.4 0 0 1 6.30 2.87 L 6.57 0.94 L 9.43 0.94 L 9.70 2.87 A 5.4 5.4 0 0 1 10.42 3.17 L 11.98 2.00 L 14.00 4.02 L 12.83 5.58 A 5.4 5.4 0 0 1 13.13 6.30 Z M 10.3 8 A 2.3 2.3 0 1 1 5.7 8 A 2.3 2.3 0 1 1 10.3 8 Z";
+    // A check in a circle: test the archive.
+    out property <string> test: "M 14.5 8 A 6.5 6.5 0 1 1 1.5 8 A 6.5 6.5 0 1 1 14.5 8 Z M 5 8.2 L 7.1 10.3 L 11 5.9";
+    // An arrow into a tray: extract.
+    out property <string> extract: "M 8 1.5 L 8 10 M 4.5 6.5 L 8 10 L 11.5 6.5 M 2 10.5 L 2 14 L 14 14 L 14 10.5";
+    // A document with an arrow out of it: open an entry.
+    out property <string> open: "M 9 1.5 L 3.5 1.5 L 3.5 14.5 L 12.5 14.5 L 12.5 9 M 8 8 L 14 2 M 10 2 L 14 2 L 14 6";
+    // An open folder: open an archive.
+    out property <string> folder: "M 1.5 13.5 L 1.5 3 L 6 3 L 7.5 4.5 L 13 4.5 L 13 6.5 M 1.5 13.5 L 3.8 6.5 L 15 6.5 L 12.7 13.5 Z";
+    // A box: pack a folder.
+    out property <string> pack: "M 1.5 4.5 L 8 1.5 L 14.5 4.5 L 14.5 11.5 L 8 14.5 L 1.5 11.5 Z M 1.5 4.5 L 8 7.5 L 14.5 4.5 M 8 7.5 L 8 14.5";
+    // A magnifier, for the filter field.
+    out property <string> search: "M 10.5 6.5 A 4.5 4.5 0 1 1 1.5 6.5 A 4.5 4.5 0 1 1 10.5 6.5 Z M 9.8 9.8 L 14.5 14.5";
+    out property <string> check: "M 3 8.5 L 6.5 12 L 13 4.5";
+    // A circle with a check, a pause or an exclamation mark: how a run ended.
+    out property <string> done: "M 15 8 A 7 7 0 1 1 1 8 A 7 7 0 1 1 15 8 Z M 4.8 8.3 L 7 10.5 L 11.2 5.8";
+    out property <string> paused: "M 15 8 A 7 7 0 1 1 1 8 A 7 7 0 1 1 15 8 Z M 6.3 5 L 6.3 11 M 9.7 5 L 9.7 11";
+    out property <string> problem: "M 15 8 A 7 7 0 1 1 1 8 A 7 7 0 1 1 15 8 Z M 8 4.2 L 8 9 M 8 11 L 8 11.8";
+}
+
+// A borderless toolbar button: a glyph, and a label unless the glyph
+// stands alone, with the hover and press fills both systems' toolbars use
+// and the keyboard focus ring of their controls.
+export component ToolButton inherits Rectangle {
+    // Shown next to the glyph; empty for a glyph alone.
+    in property <string> text;
+    // What a screen reader says, and what tests find it by.
+    in property <string> label: root.text;
+    in property <string> glyph;
+    in property <bool> enabled: true;
+    // The glyph over a small label, as an archive app's main toolbar
+    // shows its commands; off, the glyph sits beside the label.
+    in property <bool> stacked;
+    // For a row action that shows only while the row is pointed at or the
+    // button has the focus.
+    out property <bool> hovered: touch.has-hover;
+    out property <bool> has-focus: focus.has-focus;
+    callback clicked();
+
+    min-width: root.stacked ? max(56px, column.min-width) : row.min-width;
+    preferred-width: root.stacked ? max(56px, column.preferred-width) : row.preferred-width;
+    min-height: root.stacked ? column.min-height : Theme.tool-height;
+    horizontal-stretch: 0;
+    border-radius: Theme.group-radius;
+    background: !root.enabled ? transparent : touch.pressed ? Theme.track : touch.has-hover ? Theme.hover : transparent;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+    column := VerticalLayout {
+        visible: root.stacked;
+        alignment: center;
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 3px;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: center;
+            Path {
+                width: 22px;
+                height: 22px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                stroke: Theme.icon;
+                stroke-width: 1.4px;
+                fill: transparent;
+                commands: root.glyph;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: Theme.small-size;
+            horizontal-alignment: center;
+            accessible-role: none;
+        }
+    }
+    row := FlexboxLayout {
+        visible: !root.stacked;
+        flex-direction: Theme.flow;
+        flex-wrap: no-wrap;
+        alignment: center;
+        cross-axis-alignment: center;
+        padding-left: root.text == "" ? (Theme.tool-height - 16px) / 2 : root.glyph == "" ? 6px : 8px;
+        padding-right: root.text == "" ? (Theme.tool-height - 16px) / 2 : root.glyph == "" ? 6px : 10px;
+        spacing: 6px;
+        if root.glyph != "": Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            stroke: Theme.icon;
+            stroke-width: 1.3px;
+            fill: transparent;
+            commands: root.glyph;
+            accessible-role: none;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
 }

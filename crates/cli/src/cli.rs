@@ -201,6 +201,8 @@ Examples:
 const PACK_EXAMPLES: &str = "\
 Examples:
   hatchzip pack old-site --keep-source Pack a folder into old-site.zip; the folder is kept
+  hatchzip pack dump.sql --keep-source --format zst
+                                       Write dump.sql.zst and keep dump.sql
   hatchzip pack old-site --keep-source --format 7z
                                        Pack old-site.7z with one block per non-empty file
   hatchzip pack old-site --keep-source --format 7z --encrypt
@@ -361,9 +363,9 @@ pub enum Command {
             anything is extracted, as without it.\n\n\
             With --salvage, a ZIP whose index (central directory) is missing or damaged, such \
             as a download that stopped early, is read from the front, entry by entry, instead \
-            of being refused. Stored, Deflate and Bzip2 entries are written only when complete \
-            and their CRC-32 and sizes match. If the header omits the sizes, they are checked \
-            against the data descriptor after the entry. \
+            of being refused. Stored, Deflate, Bzip2 and Zstandard entries are written only \
+            when complete and their CRC-32 and sizes match. If the header omits the sizes, \
+            they are checked against the data descriptor after the entry. \
             Entries that are cut off, damaged, encrypted or in another method are skipped and \
             listed, on screen and in hatchzip-damaged-entries.txt in the output folder, and \
             the run exits with status 6; so does a run on an archive that ends before its \
@@ -388,9 +390,10 @@ pub enum Command {
             status 3 at the first file that does not fit, or when the disk fills while one is \
             written, keeping the files before it. A stream that ends before the tar's end \
             marker, or whose compression does not decode to its end, exits with status 4. It \
-            takes no other archive and none of --keep-archive, --replace, --only, --exclude, \
-            --nested, --verify-first, --sha256, --skip-damaged, --salvage, --wait-for-space, \
-            --progress-json, a password or --name-encoding."
+            takes no other archive and none of --parts, --keep-archive, --replace, --keep-both, \
+            --only, --exclude, --nested, --verify-first, --sha256, --skip-damaged, --salvage, \
+            --wait-for-space, --writers, --progress-json, a password, --saved-passwords or \
+            --name-encoding."
     )]
     Extract {
         #[command(flatten)]
@@ -457,6 +460,7 @@ pub enum Command {
                 "password",
                 "password_file",
                 "password_stdin",
+                "saved_passwords",
                 "name_encoding",
             ]
         )]
@@ -657,12 +661,12 @@ pub enum Command {
         #[arg(long)]
         saved_passwords: bool,
     },
-    /// Pack a folder into a ZIP or 7z archive (--keep-source or --remove-sources)
+    /// Pack a folder into ZIP or 7z, or compress one file with Zstandard
     #[command(
         after_long_help = PACK_EXAMPLES,
         group(clap::ArgGroup::new("restore_or_finish").args(["restore", "finish"])),
-        long_about = "Pack a folder into a new archive (ZIP by default). One of --keep-source and \
-            --remove-sources is required.\n\n\
+        long_about = "Pack a folder into a new archive (ZIP by default) or compress one file with \
+            Zstandard. One of --keep-source and --remove-sources is required.\n\n\
             Several files or folders of one folder go into one archive, each at its top level, \
             when they are named together with -o; the folder they are in stays. A symbolic link \
             named alone is followed and the folder it leads to is packed; one named among \
@@ -673,6 +677,9 @@ pub enum Command {
             free space is required for the largest file, the archive's index and the journal. \
             Neither is a backup: one archive on the same disk as its files is one copy of \
             them, and with --remove-sources it is the only copy.\n\n\
+            With --format zst, give one regular file and --keep-source. The output is a \
+            .zst stream of independent checksummed frames. It holds the bytes of the file, \
+            without its name or metadata. Encryption is not supported.\n\n\
             With --format 7z, use --keep-source. Each non-empty file gets its own LZMA2 \
             block so extraction can free its space as it goes. Empty files and folders are \
             kept. Links, --store, --level and --remove-sources require ZIP. A password \
@@ -768,19 +775,19 @@ pub enum Command {
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
-        /// The folder to pack. With --restore or --finish, the archive of
+        /// The folder to pack, or a single file for zst. With --restore or --finish, the archive of
         /// the pack to stop
-        #[arg(value_name = "FOLDER", value_hint = ValueHint::AnyPath)]
+        #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
         folder: PathBuf,
-        /// More files or folders in the same folder as FOLDER, packed with it
+        /// More files or folders in the same folder as PATH, packed with it
         /// into one archive, each at its top level. A symbolic link among
-        /// several is packed as a link; FOLDER alone is followed. Requires -o
+        /// several is packed as a link; PATH alone is followed. Requires -o
         #[arg(value_name = "ITEM", value_hint = ValueHint::AnyPath)]
         more: Vec<PathBuf>,
-        /// Archive format. 7z requires --keep-source and uses LZMA2
-        #[arg(long, default_value = "zip", value_parser = ["zip", "7z"])]
+        /// Archive format. 7z and zst require --keep-source. zst takes one regular file
+        #[arg(long, default_value = "zip", value_parser = ["zip", "7z", "zst"])]
         format: String,
-        /// The archive to create [default: the folder's name plus .zip or .7z, next to it]
+        /// The archive to create [default: the source name plus .zip, .7z or .zst, next to it]
         #[arg(short, long, value_name = "ARCHIVE", value_hint = ValueHint::FilePath)]
         output: Option<PathBuf>,
         /// Deflate level, from 1 (fastest) to 9 (smallest) [default: 6]
@@ -792,7 +799,7 @@ pub enum Command {
         /// Show what would be packed and the space required, without writing anything
         #[arg(long)]
         check: bool,
-        /// Keep the folder's files: write a normal archive next to them
+        /// Keep the source and write a new archive next to it
         #[arg(long, conflicts_with = "remove_sources")]
         keep_source: bool,
         /// Remove each file from the folder once it is safely in the archive
@@ -1084,7 +1091,7 @@ pub struct Secret {
     #[arg(skip)]
     pub for_zip: bool,
     /// How to read ZIP entry names that are not marked as UTF-8: cp437,
-    /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251 or utf-8.
+    /// cp932 (Shift-JIS), gbk, big5, euc-kr, cp866, cp1251, cp857 or utf-8.
     /// Detected from the names when omitted. An interrupted extraction
     /// resumes with the encoding it started with
     #[arg(long, value_name = "ENCODING", value_parser = parse_name_encoding)]

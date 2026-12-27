@@ -43,6 +43,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Extract a tar in place](./tar-extract.md) covers a plain tar, which has no index and is cut at its truncation point.
 - [Resume after a crash](./resume-after-crash.md) covers a killed extraction continued by running the same command.
 - [Pack and remove sources](./pack-remove-sources.md) covers `pack --remove-sources`, which destroys a folder instead of an archive.
+- [Compress one file with Zstandard](./pack-zst.md) checks that the source stays intact and extraction reproduces its bytes.
 - [Pack an encrypted 7z](./pack-7z-password.md) covers `pack --format 7z --keep-source --encrypt`: hidden names, 7-Zip and HatchZip opening it with the password only, and missing or wrong passwords refused untouched.
 - [Split archive across drives](./split-across-dirs.md) covers `--parts`: a `.7z.001` set and a split ZIP with half their parts on a second drive, a crash and resume, and a missing part that leaves everything untouched.
 - [Extract a tar from standard input](./tar-stdin.md) covers `extract -` for every tar format, a run killed mid-file and its rerun, and a ZIP refused.

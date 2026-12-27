@@ -1424,6 +1424,58 @@ fn both_trees_of_a_bridge_image_are_restored() {
     }
 }
 
+/// `hdiutil makehybrid` writes a link's Rock Ridge `PX` but no `SL`, and
+/// its target as the file's data. Beside UDF it is made from the UDF tree,
+/// in place; in an image of ISO 9660 alone, from that data. Runs where
+/// hdiutil is.
+#[cfg(unix)]
+#[test]
+fn hdiutil_links_are_made() {
+    for (how, keep) in [(&["-iso", "-udf"][..], false), (&["-iso"][..], true)] {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("game")).unwrap();
+        fs::write(src.join("game/pak.bin"), b"pak").unwrap();
+        std::os::unix::fs::symlink("pak.bin", src.join("game/latest")).unwrap();
+        let archive = tmp.path().join("game.iso");
+        let made = Command::new("hdiutil")
+            .arg("makehybrid")
+            .args(how)
+            .args(["-quiet", "-o"])
+            .arg(&archive)
+            .arg(&src)
+            .status();
+        let Ok(made) = made else {
+            return;
+        };
+        assert!(made.success(), "hdiutil makehybrid failed");
+        let out = tmp.path().join("out");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+        if keep {
+            args.push("--keep-archive");
+        }
+        assert_ok(&hatchzip(&args, &[]));
+        assert_eq!(archive.exists(), keep, "{how:?}");
+        let game = fs::read_dir(&out)
+            .unwrap()
+            .next()
+            .expect("a folder")
+            .unwrap()
+            .path();
+        let link = fs::read_dir(&game)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_symlink())
+            .unwrap_or_else(|| panic!("{how:?}: no link"));
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            Path::new("pak.bin"),
+            "{how:?}"
+        );
+    }
+}
+
 #[test]
 fn rock_ridge_without_names_takes_the_joliet_names() {
     let tmp = TempDir::new().unwrap();
@@ -1601,7 +1653,22 @@ fn udf_links_keep_their_targets_through_a_kill() {
 /// name in `modes` with its permissions, and each of `links` with its
 /// target, which UDF has as an empty file.
 #[cfg(unix)]
-fn with_rock_ridge(mut image: Vec<u8>, modes: &[(&str, u32)], links: &[(&str, &str)]) -> Vec<u8> {
+fn with_rock_ridge(image: Vec<u8>, modes: &[(&str, u32)], links: &[(&str, &str)]) -> Vec<u8> {
+    with_rock_ridge_behind(&[], image, modes, links)
+}
+
+/// [`with_rock_ridge`] with `before` in front of every record's fields, as
+/// `mkisofs -XA` puts a CD-ROM XA disc's attributes there.
+#[cfg(unix)]
+fn with_rock_ridge_behind(
+    before: &[u8],
+    mut image: Vec<u8>,
+    modes: &[(&str, u32)],
+    links: &[(&str, &str)],
+) -> Vec<u8> {
+    let entry = |extent, size, flags, name: &[u8], su: &[u8]| {
+        record(extent, size, flags, name, &[before, su].concat())
+    };
     let px = |mode: u32| -> Vec<u8> {
         let mut e = [b"PX".to_vec(), vec![36, 1], both32(mode), both32(1)].concat();
         e.resize(36, 0);
@@ -1613,11 +1680,11 @@ fn with_rock_ridge(mut image: Vec<u8>, modes: &[(&str, u32)], links: &[(&str, &s
         [b"SL", &[7 + n, 1, 0, 0, n][..], target.as_bytes()].concat()
     };
     let (root, game) = (21, 22);
-    let sp = b"SP\x07\x01\xBE\xEF\x00".to_vec();
+    let sp = [b"SP\x07\x01\xBE\xEF", &[before.len() as u8][..]].concat();
     let root_records = [
-        record(root, SECTOR, 2, &[0], &[sp, px(0o040755)].concat()),
-        record(root, SECTOR, 2, &[1], &px(0o040755)),
-        record(
+        entry(root, SECTOR, 2, &[0], &[sp, px(0o040755)].concat()),
+        entry(root, SECTOR, 2, &[1], &px(0o040755)),
+        entry(
             game,
             SECTOR,
             2,
@@ -1626,16 +1693,16 @@ fn with_rock_ridge(mut image: Vec<u8>, modes: &[(&str, u32)], links: &[(&str, &s
         ),
     ];
     let mut records = vec![
-        record(game, SECTOR, 2, &[0], &px(0o040750)),
-        record(root, SECTOR, 2, &[1], &px(0o040755)),
+        entry(game, SECTOR, 2, &[0], &px(0o040750)),
+        entry(root, SECTOR, 2, &[1], &px(0o040755)),
     ];
     for (n, (name, mode)) in modes.iter().enumerate() {
         let su = [px(0o100000 | mode), nm(name)].concat();
-        records.push(record(0, 0, 0, format!("F{n};1").as_bytes(), &su));
+        records.push(entry(0, 0, 0, format!("F{n};1").as_bytes(), &su));
     }
     for (n, (name, target)) in links.iter().enumerate() {
         let su = [px(0o120777), nm(name), sl(target)].concat();
-        records.push(record(0, 0, 0, format!("L{n};1").as_bytes(), &su));
+        records.push(entry(0, 0, 0, format!("L{n};1").as_bytes(), &su));
     }
     // The recognition sequence moves behind the ISO 9660 descriptors.
     let sequence = image[16 * SECTOR..19 * SECTOR].to_vec();
@@ -1710,6 +1777,147 @@ fn a_link_the_udf_tree_does_not_list_is_refused_in_place() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("Rock Ridge"), "{stderr}");
     assert!(fs::read(&archive).unwrap() == image, "the image changed");
+}
+
+/// The offset of `field`, which the image holds once.
+#[cfg(unix)]
+fn once(image: &[u8], field: &[u8]) -> usize {
+    let mut at = image.windows(field.len()).enumerate();
+    let found = at.find(|(_, w)| *w == field).expect("not in the image").0;
+    assert!(!at.any(|(_, w)| w == field), "in the image twice");
+    found
+}
+
+/// A Rock Ridge `CE`, 28 bytes, that points at a continuation longer than
+/// any image may have.
+#[cfg(unix)]
+fn malformed_continuation() -> Vec<u8> {
+    [b"CE\x1C\x01".to_vec(), both32(23), both32(0), both32(5000)].concat()
+}
+
+/// `mkisofs -udf -R` leaves the target of a link to the Rock Ridge fields
+/// alone. Once they can't be read the link is not an empty file, which is
+/// what UDF has: the run says which link it is, and touches nothing.
+#[cfg(unix)]
+#[test]
+fn a_link_whose_rock_ridge_target_is_lost_is_refused() {
+    // Its `SL` is as long as a `CE`, which one of the cases puts there.
+    let target = "../bin/a-tool-of-mine";
+    let files = Files::from([
+        ("game/pak.bin".to_string(), noise(50_000, 6)),
+        ("game/latest".into(), Vec::new()),
+        ("game/fine".into(), Vec::new()),
+    ]);
+    let links = [("latest", target), ("fine", "pak.bin")];
+    let good = with_rock_ridge(udf_of(&files), &[], &links);
+    let field = [&b"SL\x1C\x01\0\0\x15"[..], target.as_bytes()].concat();
+    let sl = once(&good, &field);
+    let cases: [(&str, usize, &[u8]); 5] = [
+        ("runs past its record", sl + 2, &[200]),
+        ("is gone", sl, b"ZZ"),
+        ("holds a name longer than itself", sl + 6, &[200]),
+        ("goes on in a field that is not there", sl + 4, &[1]),
+        (
+            "lies in a malformed continuation",
+            sl,
+            &malformed_continuation(),
+        ),
+    ];
+    for (what, at, bytes) in cases {
+        let mut image = good.clone();
+        put(&mut image, at, bytes);
+        for keep in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let archive = write(tmp.path(), "game.iso", &image);
+            let out = tmp.path().join("out");
+            let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+            let mut args = vec!["extract", a, "-o", o, "--keep-free", "0", "--yes"];
+            args.extend(keep.then_some("--keep-archive"));
+            let refused = hatchzip(&args, &[]);
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(!refused.status.success(), "{what}, keep {keep}: extracted");
+            assert!(
+                stderr.contains("'game/latest' is a link"),
+                "{what}: {stderr}"
+            );
+            assert!(!out.exists(), "{what}, keep {keep}: wrote something");
+            assert!(fs::read(&archive).unwrap() == image, "{what}: it changed");
+        }
+    }
+}
+
+/// Where the fields lost don't say whether they were a link's, extracting in
+/// place is refused, and a run that keeps the image still makes the links
+/// that can be read.
+#[cfg(unix)]
+#[test]
+fn rock_ridge_that_cannot_all_be_read_is_refused_in_place() {
+    // Its `NM` is as long as a `CE`.
+    let long = "a-file-with-a-long-name";
+    let tool = noise(20_000, 5);
+    let files = Files::from([
+        (format!("game/{long}"), tool.clone()),
+        ("game/pak.bin".into(), noise(50_000, 6)),
+        ("game/empty".into(), Vec::new()),
+        ("game/latest".into(), Vec::new()),
+    ]);
+    let modes = [(long, 0o755), ("empty", 0o644)];
+    let good = with_rock_ridge(udf_of(&files), &modes, &[("latest", "pak.bin")]);
+    let nm = once(&good, &[&b"NM\x1C\x01\0"[..], long.as_bytes()].concat());
+    // In front of its name, the 36 bytes of the empty file's `PX`.
+    let px = once(&good, b"NM\x0A\x01\0empty") - 36;
+    let cases: [(&str, usize, &[u8]); 2] = [
+        ("a continuation is malformed", nm, &malformed_continuation()),
+        ("an empty file's fields run past it", px + 2, &[200]),
+    ];
+    for (what, at, bytes) in cases {
+        let mut image = good.clone();
+        put(&mut image, at, bytes);
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), "game.iso", &image);
+        let out = tmp.path().join("out");
+        let refused = extract(&archive, &out, &[]);
+        assert!(!refused.status.success(), "{what}: extracted");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("Rock Ridge"), "{what}: {stderr}");
+        assert!(stderr.contains("--keep-archive"), "{what}: {stderr}");
+        assert!(!out.exists(), "{what}: wrote something");
+        let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+        assert_ok(&hatchzip(
+            &["extract", a, "-o", o, "--keep-archive", "--yes"],
+            &[],
+        ));
+        assert_eq!(link_in(&out, "game/latest"), Path::new("pak.bin"), "{what}");
+        assert_eq!(fs::read(out.join("game").join(long)).unwrap(), tool);
+        assert_eq!(fs::read(out.join("game/empty")).unwrap(), b"");
+        assert!(fs::read(&archive).unwrap() == image, "{what}: it changed");
+    }
+}
+
+/// On a CD-ROM XA disc 14 bytes of attributes come before the Rock Ridge
+/// fields, and hid them: every link came out as an empty file.
+#[cfg(unix)]
+#[test]
+fn links_of_an_xa_disc_are_made() {
+    let files = Files::from([
+        ("game/pak.bin".to_string(), noise(50_000, 6)),
+        ("game/latest".into(), Vec::new()),
+    ]);
+    let xa = b"\0\0\0\0\x0D\x55XA\0\0\0\0\0\0";
+    let modes = [("pak.bin", 0o640)];
+    let image = with_rock_ridge_behind(xa, udf_of(&files), &modes, &[("latest", "pak.bin")]);
+    let tmp = TempDir::new().unwrap();
+    let archive = write(tmp.path(), "game.iso", &image);
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(link_in(&out, "game/latest"), Path::new("pak.bin"));
+    let pak = out.join("game/pak.bin");
+    assert_eq!(fs::read(&pak).unwrap(), files["game/pak.bin"]);
+    assert_eq!(
+        mode(&fs::metadata(&pak).unwrap()).map(|m| m & 0o777),
+        Some(0o640)
+    );
+    assert_consumed(&archive);
 }
 
 #[test]

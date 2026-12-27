@@ -213,13 +213,19 @@ fn the_keyboard_packs_a_folder() {
     ui.show().unwrap();
     open_plan(&ui, &drops, &folder);
 
+    let sheet = ElementHandle::find_by_element_id(&ui, "PackScreen::pack-sheet")
+        .next()
+        .expect("Pack opens as a sheet");
+    let plan_height = sheet.size().height;
+    assert!(sheet.size().width < 640. && plan_height < 660.);
+
     let plan_stops = [
         "ZIP",
         "7z",
-        "Browse…",
+        "Choose…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
-        "Back",
+        "Cancel",
         "Pack",
     ];
     assert_eq!(
@@ -253,6 +259,22 @@ fn the_keyboard_packs_a_folder() {
     assert!(ui.get_pack_protect());
     // Protecting the ZIP does not lock out 7z, which encrypts too.
     drawn(&ui);
+    // The password fields grow the sheet. At minimum window size they
+    // scroll, with the action row still in view.
+    let expanded = ElementHandle::find_by_element_id(&ui, "PackScreen::pack-sheet")
+        .next()
+        .unwrap();
+    assert!(expanded.size().height > plan_height);
+    ui.window().set_size(LogicalSize::new(640., 440.));
+    drawn(&ui);
+    let action = ElementHandle::find_by_accessible_label(&ui, "Pack")
+        .next()
+        .unwrap();
+    let bottom = action.absolute_position().y + action.size().height;
+    assert!(bottom <= expanded.absolute_position().y + expanded.size().height);
+    assert!(bottom <= 440.);
+    ui.window().set_size(LogicalSize::new(980., 660.));
+    drawn(&ui);
     let seven = ElementHandle::find_by_accessible_label(&ui, "7z")
         .next()
         .unwrap();
@@ -261,22 +283,22 @@ fn the_keyboard_packs_a_folder() {
     let protected = [
         "ZIP",
         "7z",
-        "Browse…",
+        "Choose…",
         "Remove files from the folder as they are packed",
         "Protect with a password",
         "Password",
         "Confirm password",
         "Show password",
-        "Back",
+        "Cancel",
     ];
     // Each cycle starts after the focused stop, so from the last one.
-    tab_to(&ui, "Back");
+    tab_to(&ui, "Cancel");
     assert_eq!(tab_cycle(&ui, false), protected, "no password yet");
     tab_to(&ui, "Password");
     type_text(&ui, "secret");
     tab_to(&ui, "Confirm password");
     type_text(&ui, "secreT");
-    tab_to(&ui, "Back");
+    tab_to(&ui, "Cancel");
     assert_eq!(tab_cycle(&ui, false), protected, "the two differ");
     tab_to(&ui, "Confirm password");
     type_text(&ui, "secret");
@@ -310,7 +332,7 @@ fn the_keyboard_packs_a_folder() {
         &plan_stops[..plan_stops.len() - 1],
         "a pack that can't start is not a stop"
     );
-    tab_to(&ui, "Browse…");
+    tab_to(&ui, "Choose…");
     press(&ui, Key::Tab);
     press(&ui, Key::Return);
     assert_eq!(ui.get_pack().phase, PackPhase::Idle);
@@ -340,9 +362,9 @@ fn the_keyboard_packs_a_folder() {
     assert_eq!(
         tab_cycle(&ui, false),
         [
-            "Browse…",
+            "Choose…",
             "Protect with a password",
-            "Back",
+            "Cancel",
             "Pack",
             "ZIP",
             "7z"

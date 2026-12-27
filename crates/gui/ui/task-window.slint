@@ -42,6 +42,10 @@ export component TaskWindow inherits Window {
     min-height: content.min-height;
     background: Palette.background;
     default-font-family: Theme.font-family;
+    // A progress window uses the caption size, as Windows' copy dialog
+    // does at 9 pt. At 14 px the Linux fonts push the nested archive offer
+    // out of a 420 by 270 window in Spanish.
+    default-font-size: Theme.macos ? Theme.body-size : Theme.small-size;
 
     // Observe resizes separately: the meter contributes to the window's
     // own layout constraints, so binding it to the height creates a cycle.
@@ -53,44 +57,68 @@ export component TaskWindow inherits Window {
         padding: Theme.gutter;
         spacing: 12px;
 
-        VerticalLayout {
-            spacing: 4px;
-            Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.task.heading;
-                font-size: Theme.heading-size;
-                font-weight: 600;
-                overflow: elide;
+        // The app's icon at the leading edge and the run's words beside
+        // it, as a system progress window lays out one task.
+        HorizontalLayout {
+            spacing: 12px;
+            if !Theme.rtl: VerticalLayout {
+                alignment: start;
+                Image {
+                    source: @image-url("../../../assets/icon/hatchzip.svg");
+                    width: 40px;
+                    height: 40px;
+                    accessible-role: none;
+                }
             }
-            Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.task.detail;
-                color: Theme.muted;
-                overflow: elide;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.task.heading;
+                    font-size: Theme.heading-size;
+                    font-weight: Theme.heading-weight;
+                    overflow: elide;
+                }
+                Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.task.detail;
+                    color: Theme.muted;
+                    overflow: elide;
+                }
+                if root.task.step != "": Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.task.step;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    color: Theme.muted;
+                    overflow: elide;
+                }
+                if root.task.rest != "": Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.task.rest;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                if root.task.space != "": Text {
+                    horizontal-alignment: Theme.text-lead;
+                    text: root.task.space;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                    color: Theme.muted;
+                    overflow: elide;
+                }
             }
-            if root.task.step != "": Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.task.step;
-                accessible-role: text;
-                accessible-label: self.text;
-                color: Theme.muted;
-                overflow: elide;
-            }
-            if root.task.rest != "": Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.task.rest;
-                accessible-role: text;
-                accessible-label: self.text;
-                color: Theme.muted;
-                wrap: word-wrap;
-            }
-            if root.task.space != "": Text {
-                horizontal-alignment: Theme.text-lead;
-                text: root.task.space;
-                accessible-role: text;
-                accessible-label: self.text;
-                color: Theme.muted;
-                overflow: elide;
+            if Theme.rtl: VerticalLayout {
+                alignment: start;
+                Image {
+                    source: @image-url("../../../assets/icon/hatchzip.svg");
+                    width: 40px;
+                    height: 40px;
+                    accessible-role: none;
+                }
             }
         }
 

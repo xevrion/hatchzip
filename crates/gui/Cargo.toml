@@ -14,6 +14,9 @@ publish = false
 hatchzip-core = { workspace = true, features = ["keychain"] }
 hatchzip-shell = { path = "../shell" }
 anyhow.workspace = true
+# The dates in the contents list, in the computer's time zone; already in
+# the tree through Slint, with the same features.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 open = "5.4.5"
 # Decodes the window icon; already in the tree through Slint's build.
@@ -26,10 +29,10 @@ tempfile.workspace = true
 # (src/locale.rs). Already in the tree through Slint.
 sys-locale = "0.3.2"
 # No Qt backend: winit with FemtoVG (OpenGL) first and the software renderer
-# as the fallback for machines without a working GPU driver. `~1.18` because
+# as the fallback for machines without a working GPU driver. `~1.19` because
 # `unstable-winit-030`, needed for files dropped on the window, may change in
 # any minor release.
-slint = { version = "~1.18.1", default-features = false, features = [
+slint = { version = "~1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "accessibility",
@@ -39,6 +42,8 @@ slint = { version = "~1.18.1", default-features = false, features = [
     "software-renderer-path",
     "raw-window-handle-06",
     "unstable-winit-030",
+    # Look up desktop fonts in the collection the renderer actually uses.
+    "unstable-fontique-012",
 ] }
 
 # Receives the files Finder opens with HatchZip, drags entries out of the
@@ -121,17 +126,17 @@ x11rb = { version = "0.13.2", features = ["cursor", "resource_manager"] }
 rar = ["hatchzip-core/rar", "hatchzip-shell/rar"]
 
 [build-dependencies]
-slint-build = "~1.18.1"
+slint-build = "~1.19.1"
 # Only used when the target is Windows; see build.rs.
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
 # Drives the real windows headlessly, drawn by the software renderer. Must
 # match the version `slint` pins its internals to.
-i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
 # Which item has the keyboard, for tests/settings_keys.rs and the Tab stops in
 # tests/ui.rs; the testing backend can't say. Same pin as above.
-i-slint-core = "=1.18.1"
+i-slint-core = "=1.19.1"
 # Writes the 7z sets of tests/parts.rs; already in the tree through core.
 sevenz-rust2.workspace = true
 # A ZIP whose names are written in a code page, without the UTF-8 flag.

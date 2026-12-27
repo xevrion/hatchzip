@@ -10,8 +10,8 @@ exclude = ["fuzz", "android/probe/native", "vendor/lzma-rust2", "vendor/ruzstd",
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-# sevenz-rust2 needs 1.93.
-rust-version = "1.93"
+# Match the toolchain used in CI.
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/xevrion/hatchzip"
 homepage = "https://hatchzip.dev"

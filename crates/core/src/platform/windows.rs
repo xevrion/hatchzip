@@ -702,19 +702,23 @@ pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::
             detail: format!("the {} attribute", named.join(", ")),
         });
     }
-    if let Some(stream) = alternate_stream(path)? {
-        // What a browser leaves on a file it downloaded.
-        let kind = match stream.as_str() {
-            ":Zone.Identifier:$DATA" => "the mark of a downloaded file (an alternate data stream)",
-            _ => "an alternate data stream",
-        };
-        lost.push(super::Lost {
-            kind,
-            detail: format!("an alternate data stream ({stream})"),
-        });
-    }
-    if own_permissions(path)? {
-        lost.push(super::Lost::of("permissions of its own"));
+    if !meta.file_type().is_symlink() {
+        if let Some(stream) = alternate_stream(path)? {
+            // What a browser leaves on a file it downloaded.
+            let kind = match stream.as_str() {
+                ":Zone.Identifier:$DATA" => {
+                    "the mark of a downloaded file (an alternate data stream)"
+                }
+                _ => "an alternate data stream",
+            };
+            lost.push(super::Lost {
+                kind,
+                detail: format!("an alternate data stream ({stream})"),
+            });
+        }
+        if own_permissions(path)? {
+            lost.push(super::Lost::of("permissions of its own"));
+        }
     }
     Ok(lost)
 }
@@ -3235,5 +3239,28 @@ mod tests {
             .unwrap();
         super::flush_renamed(&path).unwrap();
         drop(held);
+    }
+
+    #[test]
+    fn lost_metadata_does_not_follow_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dangling = tmp.path().join("dangling.link");
+        match std::os::windows::fs::symlink_file(tmp.path().join("missing.txt"), &dangling) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(e) if e.raw_os_error() == Some(1314) => return,
+            Err(e) => panic!("creating symlink failed: {e}"),
+        }
+        let meta = fs::symlink_metadata(&dangling).unwrap();
+        assert!(super::lost_metadata(&dangling, &meta).unwrap().is_empty());
+
+        let target = tmp.path().join("target.txt");
+        fs::write(&target, b"data").unwrap();
+        let ads = format!("{}:Zone.Identifier:$DATA", target.display());
+        let _ = fs::write(&ads, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        let live = tmp.path().join("live.link");
+        std::os::windows::fs::symlink_file(&target, &live).unwrap();
+        let live_meta = fs::symlink_metadata(&live).unwrap();
+        assert!(super::lost_metadata(&live, &live_meta).unwrap().is_empty());
     }
 }

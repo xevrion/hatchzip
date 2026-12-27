@@ -648,6 +648,29 @@ fn run(mut command: Command) -> Result<u8> {
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
             // for extraction.
             let encrypt = encrypt || given(&secret);
+            if format == "zst" {
+                if !keep_source
+                    || yes
+                    || keep_free.is_some()
+                    || !more.is_empty()
+                    || store
+                    || level.is_some()
+                    || encrypt
+                {
+                    bail!(
+                        "--format zst takes one file with --keep-source, without removal options, --store, --level or encryption. Nothing was written"
+                    );
+                }
+                return pack_folder(
+                    &folder,
+                    None,
+                    output,
+                    pack::Format::Zstd,
+                    check,
+                    false,
+                    secret,
+                );
+            }
             let (folder, items) = if more.is_empty() {
                 (folder, None)
             } else {
@@ -1894,8 +1917,18 @@ fn skip_sha256_note(opts: &Options, storage: Option<&Storage>) {
 }
 
 /// Put the archive next to the folder, keeping any dots in its name.
-fn default_pack_output(folder: &Path, extension: &str) -> PathBuf {
-    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+fn default_pack_output(folder: &Path, extension: &str, follow_last: bool) -> PathBuf {
+    let folder = if follow_last {
+        std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+    } else {
+        std::path::absolute(folder)
+            .ok()
+            .and_then(|p| {
+                let parent = std::fs::canonicalize(p.parent()?).ok()?;
+                Some(parent.join(p.file_name()?))
+            })
+            .unwrap_or_else(|| folder.to_path_buf())
+    };
     let mut name = folder.file_name().unwrap_or_default().to_os_string();
     name.push(".");
     name.push(extension);
@@ -1960,7 +1993,14 @@ fn pack_folder(
     encrypt: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder, format.extension()));
+    let source_kind = if format == pack::Format::Zstd {
+        "file"
+    } else {
+        "folder"
+    };
+    let archive = output.unwrap_or_else(|| {
+        default_pack_output(folder, format.extension(), format != pack::Format::Zstd)
+    });
     let plan = match items {
         Some(items) => pack::plan_items(folder, items, &archive, format, encrypt)?,
         None => pack::plan(folder, &archive, format, encrypt)?,
@@ -1981,6 +2021,7 @@ fn pack_folder(
         pack::Format::SevenZ => {
             say!("  method                       LZMA2, one block per non-empty file")
         }
+        pack::Format::Zstd => say!("  method                       Zstandard, independent frames"),
         pack::Format::Zip(pack::Method::Store) => say!("  method                       stored"),
         pack::Format::Zip(pack::Method::Deflate(level)) => {
             say!("  method                       deflate, level {level}")
@@ -1991,6 +2032,7 @@ fn pack_folder(
             pack::Format::SevenZ => {
                 say!("  encryption                   AES-256, every file and the index")
             }
+            pack::Format::Zstd => unreachable!("Zstandard cannot be encrypted"),
             pack::Format::Zip(_) => say!("  encryption                   AES-256, every file"),
         }
     }
@@ -1999,9 +2041,11 @@ fn pack_folder(
         "  required at most             {BOLD}{}{BOLD:#}",
         human(plan.needed)
     );
-    say!("  {DIM}note: the folder is kept, so space is required for the whole archive{DIM:#}");
+    say!(
+        "  {DIM}note: the {source_kind} is kept, so space is required for the whole archive{DIM:#}"
+    );
     if !plan.same_disk {
-        say!("  {DIM}note: the archive goes on another drive than the folder{DIM:#}");
+        say!("  {DIM}note: the archive goes on another drive than the {source_kind}{DIM:#}");
     }
     if plan.leftover {
         say!(
@@ -2027,7 +2071,7 @@ fn pack_folder(
     if !plan.fits() {
         eprintln!(
             "{ERROR}warning:{ERROR:#} the archive may not fit. If the disk fills, the partial \
-             archive is removed and the folder is unchanged."
+             archive is removed and the {source_kind} is unchanged."
         );
     }
     let password = if plan.encrypted {
@@ -2036,11 +2080,11 @@ fn pack_folder(
         None
     };
 
-    ctrlc::set_handler(|| {
+    ctrlc::set_handler(move || {
         if STOP.swap(true, Ordering::Relaxed) {
             std::process::exit(EXIT_PAUSED.into());
         }
-        eprintln!("\nStopping. The partial archive is removed; the folder is unchanged.");
+        eprintln!("\nStopping. The partial archive is removed; the {source_kind} is unchanged.");
     })
     .context("installing Ctrl+C handler")?;
     let bar = progress_bar(plan.bytes, "Packing");
@@ -2050,7 +2094,9 @@ fn pack_folder(
     let report = match result {
         Ok(report) => report,
         Err(e) if e.is::<pack::Stopped>() => {
-            eprintln!("Stopped. The partial archive was removed and the folder is unchanged.");
+            eprintln!(
+                "Stopped. The partial archive was removed and the {source_kind} is unchanged."
+            );
             return Ok(EXIT_PAUSED);
         }
         Err(e) if e.is::<pack::NoSpace>() => {
@@ -2069,7 +2115,7 @@ fn pack_folder(
         )
     };
     say!(
-        "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The folder was not changed.",
+        "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The {source_kind} was not changed.",
         packed_counts(
             plan.files - report.left.len() as u64,
             plan.folders,
@@ -2206,7 +2252,7 @@ fn pack_remove(
     yes: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip"));
+    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip", true));
     let plan = match items {
         Some(items) => pack::remove::plan_items(folder, items, &archive, opts)?,
         None => pack::remove::plan(folder, &archive, opts)?,
@@ -2810,7 +2856,9 @@ fn extract_stdin(command: Command) -> Result<u8> {
             secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin,
             "a password",
         ),
+        (secret.saved_passwords, "--saved-passwords"),
         (secret.name_encoding.is_some(), "--name-encoding"),
+        (target.parts, "--parts"),
     ];
     if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
         Cli::command()

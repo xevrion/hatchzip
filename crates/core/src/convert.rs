@@ -173,6 +173,8 @@ pub struct Planned {
     /// What its names were read as, if they needed reading as anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<NameEncoding>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_auto: bool,
     entries: Vec<Listed>,
 }
 
@@ -182,6 +184,7 @@ impl Planned {
             len: job.storage.original_len(),
             encrypted: job.units.iter().any(|u| u.encrypted),
             names: job.name_encoding(),
+            names_auto: job.names_auto(),
             entries: job
                 .units
                 .iter()
@@ -857,9 +860,11 @@ pub fn plan(job: &Job, space: &SpacePlan, method: Method, encrypt: bool) -> Plan
         encrypt,
     );
     let pack_needs = largest + index + 2 * journal;
-    let grows = space
-        .normal_needs
-        .saturating_sub(job.storage.original_len());
+    let freed = job
+        .storage
+        .original_len()
+        .saturating_sub(space.shared.saturating_sub(space.snapshot));
+    let grows = space.normal_needs.saturating_sub(freed);
     Plan {
         extract_needs: space.in_place_needs,
         grows,
@@ -1125,6 +1130,7 @@ mod tests {
                 len: 0,
                 encrypted: false,
                 names: None,
+                names_auto: false,
                 entries: Vec::new(),
             },
         };
@@ -1170,5 +1176,52 @@ mod tests {
         ] {
             assert_eq!(default_out(Path::new(archive)), Path::new(zip), "{archive}");
         }
+    }
+
+    #[test]
+    fn plan_counts_lasting_shared_archive_bytes_in_post_extraction_growth() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zip");
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        w.start_file("a.bin", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut w, &vec![7u8; 4096]).unwrap();
+        w.finish().unwrap();
+
+        let job = Job::open(&path, false, None, Default::default()).unwrap();
+        let len = job.storage.original_len();
+        let base = session::SpacePlan {
+            free: len + 1024,
+            needed: len,
+            keep_free: 0,
+            fits: true,
+            free_after: 1024,
+            keep_archive: false,
+            normal_needs: len,
+            in_place_needs: len,
+            either: true,
+            reclaims: true,
+            solid_block_bound: false,
+            archive_kept_whole: false,
+            file_bound: None,
+            in_place_estimated: false,
+            shared: len,
+            snapshot: 0,
+            shared_bound: false,
+        };
+        let cloned = plan(&job, &base, Method::Store, false);
+        assert_eq!(cloned.grows, len);
+        assert_eq!(cloned.needed, len + cloned.pack_needs);
+
+        let purgeable = plan(
+            &job,
+            &session::SpacePlan {
+                snapshot: len,
+                ..base
+            },
+            Method::Store,
+            false,
+        );
+        assert_eq!(purgeable.grows, 0);
     }
 }

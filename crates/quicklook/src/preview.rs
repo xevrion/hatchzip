@@ -99,7 +99,7 @@ pub struct Entry {
 
 impl Folder {
     fn add(&mut self, parts: &[String], size: u64, kind: &Kind) {
-        self.size += size;
+        self.size = self.size.saturating_add(size);
         match parts {
             [] => {}
             [name] if matches!(kind, Kind::Dir) => {
@@ -595,5 +595,15 @@ mod tests {
             preview(&File::open(&path).unwrap(), &path),
             Preview::Unreadable
         ));
+    }
+
+    #[test]
+    fn folder_size_saturates_on_overflowing_entries() {
+        let mut root = Folder::default();
+        let half = (u64::MAX / 2) + 1;
+        root.add(&["dir".into(), "a".into()], half, &Kind::File);
+        root.add(&["dir".into(), "b".into()], half, &Kind::File);
+        assert_eq!(root.size, u64::MAX);
+        assert_eq!(root.folders["dir"].size, u64::MAX);
     }
 }

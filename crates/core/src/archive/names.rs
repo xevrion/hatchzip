@@ -44,6 +44,10 @@ pub enum NameEncoding {
     /// Russian Windows' ANSI code page.
     #[serde(rename = "cp1251")]
     Cp1251,
+    /// Turkish DOS and the console code page of Turkish Windows, which
+    /// Windows Explorer writes names in.
+    #[serde(rename = "cp857")]
+    Cp857,
     /// UTF-8 without the flag; bytes that are not UTF-8 become U+FFFD.
     #[serde(rename = "utf-8")]
     Utf8,
@@ -53,7 +57,7 @@ use NameEncoding::*;
 
 impl NameEncoding {
     /// Every encoding, in the order help text lists them.
-    pub const ALL: [Self; 8] = [Cp437, Cp932, Gbk, Big5, EucKr, Cp866, Cp1251, Utf8];
+    pub const ALL: [Self; 9] = [Cp437, Cp932, Gbk, Big5, EucKr, Cp866, Cp1251, Cp857, Utf8];
 
     /// The name `--name-encoding` takes and the journal records.
     pub fn name(self) -> &'static str {
@@ -65,6 +69,7 @@ impl NameEncoding {
             EucKr => "euc-kr",
             Cp866 => "cp866",
             Cp1251 => "cp1251",
+            Cp857 => "cp857",
             Utf8 => "utf-8",
         }
     }
@@ -79,14 +84,16 @@ impl NameEncoding {
             EucKr => "EUC-KR",
             Cp866 => "CP866",
             Cp1251 => "CP1251",
+            Cp857 => "CP857",
             Utf8 => "UTF-8",
         }
     }
 
-    /// The decoder, or `None` for CP437, which the zip crate decodes.
+    /// The decoder, or `None` for CP437 and CP857, which `encoding_rs` does
+    /// not have; [`Self::decode`] reads those from a table.
     pub(crate) fn decoder(self) -> Option<&'static Encoding> {
         match self {
-            Cp437 => None,
+            Cp437 | Cp857 => None,
             Cp932 => Some(encoding_rs::SHIFT_JIS),
             Gbk => Some(encoding_rs::GBK),
             Big5 => Some(encoding_rs::BIG5),
@@ -98,16 +105,20 @@ impl NameEncoding {
     }
 
     pub(crate) fn decode(self, raw: &[u8]) -> String {
-        match self.decoder() {
-            Some(d) => d.decode_without_bom_handling(raw).0.into_owned(),
-            None => raw
-                .iter()
-                .map(|&b| match b {
-                    0..0x80 => char::from(b),
-                    _ => CP437_HIGH[usize::from(b - 0x80)],
-                })
-                .collect(),
+        if let Some(d) = self.decoder() {
+            return d.decode_without_bom_handling(raw).0.into_owned();
         }
+        let high = if self == Cp857 {
+            &CP857_HIGH
+        } else {
+            &CP437_HIGH
+        };
+        raw.iter()
+            .map(|&b| match b {
+                0..0x80 => char::from(b),
+                _ => high[usize::from(b - 0x80)],
+            })
+            .collect()
     }
 }
 
@@ -144,6 +155,19 @@ const CP437_HIGH: [char; 128] = [
     '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
 ];
 
+/// As Windows maps it. 0xD5, 0xE7 and 0xF2 are no characters there.
+const CP857_HIGH: [char; 128] = [
+    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ı', 'Ä', 'Å', //
+    'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'İ', 'Ö', 'Ü', 'ø', '£', 'Ø', 'Ş', 'ş', //
+    'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'Ğ', 'ğ', '¿', '®', '¬', '½', '¼', '¡', '«', '»', //
+    '░', '▒', '▓', '│', '┤', 'Á', 'Â', 'À', '©', '╣', '║', '╗', '╝', '¢', '¥', '┐', //
+    '└', '┴', '┬', '├', '─', '┼', 'ã', 'Ã', '╚', '╔', '╩', '╦', '╠', '═', '╬', '¤', //
+    'º', 'ª', 'Ê', 'Ë', 'È', '\u{fffd}', 'Í', 'Î', 'Ï', '┘', '┌', '█', '▄', '¦', 'Ì', '▀', //
+    'Ó', 'ß', 'Ô', 'Ò', 'õ', 'Õ', 'µ', '\u{fffd}', '×', 'Ú', 'Û', 'Ù', 'ì', 'ÿ', '¯', '´', //
+    '\u{ad}', '±', '\u{fffd}', '¾', '¶', '§', '÷', '¸', '°', '¨', '·', '¹', '³', '²', '■',
+    '\u{a0}',
+];
+
 impl fmt::Display for NameEncoding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.label())
@@ -169,6 +193,7 @@ impl FromStr for NameEncoding {
             "euckr" | "cp949" | "949" | "uhc" => EucKr,
             "cp866" | "ibm866" | "866" => Cp866,
             "cp1251" | "windows1251" | "1251" => Cp1251,
+            "cp857" | "ibm857" | "857" => Cp857,
             "utf8" => Utf8,
             _ => {
                 let names: Vec<&str> = Self::ALL.iter().map(|e| e.name()).collect();
@@ -195,6 +220,7 @@ enum Fit {
 /// a character in it, as in CP866, and Cyrillic in either reads as letters
 /// in the other, so names made on Russian systems are taken for the code
 /// page Windows Explorer writes them in. `--name-encoding` reaches it.
+/// CP857 is not scored: [`turkish`] tells it.
 const CANDIDATES: [NameEncoding; 5] = [Cp932, Gbk, Big5, EucKr, Cp866];
 
 /// How far ahead of CP437, and of every other candidate, the best one has
@@ -203,6 +229,8 @@ const LEAD_OVER_CP437: f64 = 0.25;
 const LEAD_OVER_OTHERS: f64 = 0.15;
 /// The lowest score an encoding is chosen with.
 const LEAST: f64 = 0.75;
+/// The same for Turkish, which is chosen without comparing it to the others.
+const LEAST_TURKISH: f64 = 0.9;
 /// The fewest characters outside ASCII it takes: one is never enough to
 /// tell anything.
 const FEWEST: u32 = 2;
@@ -210,6 +238,9 @@ const FEWEST: u32 = 2;
 /// Picks the encoding of `names`, the names of one archive that are neither
 /// flagged as UTF-8 nor valid UTF-8, falling back to CP437 when unsure.
 pub(crate) fn detect(names: &[&[u8]]) -> NameEncoding {
+    if turkish(names) {
+        return Cp857;
+    }
     let cp437 = score(Cp437, names).map_or(0.0, |t| t.score());
     let mut scored: Vec<(NameEncoding, Tally)> = CANDIDATES
         .iter()
@@ -289,7 +320,7 @@ fn score(encoding: NameEncoding, names: &[&[u8]]) -> Option<Tally> {
             Gbk => double(name, &mut tally, gbk),
             Big5 => double(name, &mut tally, big5),
             EucKr => double(name, &mut tally, euc_kr),
-            Cp1251 | Utf8 => return None,
+            Cp1251 | Cp857 | Utf8 => return None,
         }
     }
     Some(tally)
@@ -334,6 +365,57 @@ fn cp866(name: &[u8], tally: &mut Tally) {
             && !(upper(b) && prev.is_some_and(|&p| lower(p)));
         tally.add(if fits { Fit::Common } else { Fit::Unlikely });
     }
+}
+
+/// Whether `names`, read as CP857, are Turkish. It is asked before the
+/// scores are, because they can't tell: CP857 puts most of its letters where
+/// CP437 has them, and Shift-JIS reads `ı` or `ş` and the letter after it as
+/// one kanji, so `şarkılar` scores as Japanese.
+///
+/// The letters that differ settle it. `ş` and `ğ` are `ƒ` and `º` in CP437,
+/// which no word holds. Other systems do write words with those bytes, such
+/// as `č` and `ž` in CP852, but not next to `ı`, `ö` or `ü` as well, so
+/// Turkish takes one of each. All letters also have to stand where Turkish
+/// has them: within a word, in its case, and `ğ` only after a vowel.
+fn turkish(names: &[&[u8]]) -> bool {
+    // ü â ç î ı ö û ş ğ, then Ç İ Ö Ü Ş Ğ.
+    let lower = |b: u8| {
+        b.is_ascii_lowercase()
+            || matches!(
+                b,
+                0x81 | 0x83 | 0x87 | 0x8C | 0x8D | 0x94 | 0x96 | 0x9F | 0xA7
+            )
+    };
+    let upper =
+        |b: u8| b.is_ascii_uppercase() || matches!(b, 0x80 | 0x98 | 0x99 | 0x9A | 0x9E | 0xA6);
+    let vowel = |b: u8| {
+        b"aeiouAEIOU".contains(&b)
+            || matches!(
+                b,
+                0x81 | 0x83 | 0x8C | 0x8D | 0x94 | 0x96 | 0x98 | 0x99 | 0x9A
+            )
+    };
+    let mut tally = Tally::default();
+    let (mut consonant, mut own_vowel) = (false, false);
+    for name in names {
+        for (i, &b) in name.iter().enumerate().filter(|(_, b)| !b.is_ascii()) {
+            let prev = i.checked_sub(1).map_or(0, |j| name[j]);
+            let next = name.get(i + 1).copied().unwrap_or(0);
+            let in_word = lower(prev) || upper(prev) || lower(next) || upper(next);
+            let in_case = if lower(b) {
+                !upper(next)
+            } else {
+                upper(b) && !lower(prev)
+            };
+            let fits = in_word && in_case && (!matches!(b, 0xA6 | 0xA7) || vowel(prev));
+            if fits {
+                consonant |= matches!(b, 0x9E | 0x9F | 0xA6 | 0xA7);
+                own_vowel |= matches!(b, 0x81 | 0x8D | 0x94 | 0x98 | 0x99 | 0x9A);
+            }
+            tally.add(if fits { Fit::Common } else { Fit::Unlikely });
+        }
+    }
+    consonant && own_vowel && tally.score() >= LEAST_TURKISH
 }
 
 /// Shift-JIS, already known to be valid: a lead byte and a trail byte, or
@@ -478,14 +560,13 @@ pub fn fuzz(data: &[u8]) {
         "detection depends on the order of names"
     );
     assert!(
-        chosen == Cp437 || CANDIDATES.contains(&chosen),
+        matches!(chosen, Cp437 | Cp857) || CANDIDATES.contains(&chosen),
         "detection chose {chosen}, which it never picks"
     );
     let count = |bytes: &[u8], b: u8| bytes.iter().filter(|&&x| x == b).count();
     for name in &names {
-        for decoder in NameEncoding::ALL.iter().filter_map(|e| e.decoder()) {
-            let text = decoder.decode_without_bom_handling(name).0;
-            let text = text.as_bytes();
+        for encoding in NameEncoding::ALL {
+            let text = encoding.decode(name);
             // `zip::units` tells a folder by a trailing 0x2F in the raw
             // bytes, and `safe_path` splits the reading at `/` and refuses
             // `..` and NUL: none of these bytes may be part of a character,
@@ -494,21 +575,20 @@ pub fn fuzz(data: &[u8]) {
             // than the name has 0x5C bytes, never more.
             for b in [b'/', b'.', b':', 0] {
                 assert_eq!(
-                    count(text, b),
+                    count(text.as_bytes(), b),
                     count(name, b),
                     "{} reads {:?} with another number of {:?}",
-                    decoder.name(),
+                    encoding.name(),
                     name,
                     char::from(b)
                 );
             }
             assert!(
-                count(text, b'\\') <= count(name, b'\\'),
+                count(text.as_bytes(), b'\\') <= count(name, b'\\'),
                 "{} reads {name:?} with a backslash it does not have",
-                decoder.name()
+                encoding.name()
             );
-            let text = std::str::from_utf8(text).expect("a decoder wrote UTF-8");
-            if let Some(path) = super::safe_path(text) {
+            if let Some(path) = super::safe_path(&text) {
                 assert!(
                     path.components()
                         .all(|c| matches!(c, std::path::Component::Normal(_))),
@@ -543,6 +623,7 @@ mod tests {
         assert_eq!("CP936".parse(), Ok(Gbk));
         assert_eq!("cp949".parse(), Ok(EucKr));
         assert_eq!("windows-1251".parse(), Ok(Cp1251));
+        assert_eq!("IBM857".parse(), Ok(Cp857));
         assert_eq!("UTF8".parse(), Ok(Utf8));
         assert!("latin1".parse::<NameEncoding>().is_err());
     }
@@ -602,6 +683,55 @@ mod tests {
             // there is the input's doing, never the target's.
             fuzz(&raw.join(&0));
         }
+    }
+
+    /// `s` in CP857, which `encoding_rs` can't write.
+    fn cp857(s: &str) -> Vec<u8> {
+        s.chars()
+            .map(|c| match c {
+                '\0'..='\x7f' => c as u8,
+                _ => 0x80 + CP857_HIGH.iter().position(|&h| h == c).unwrap() as u8,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn turkish_is_found() {
+        for names in [
+            &["çalışma kağıdı.txt", "günlük ödev.txt"][..],
+            // Shift-JIS reads this one as `歛rk考ar.txt`.
+            &["şarkılar.txt"],
+            &["fotoğraflar/düğün.jpg"],
+            &["İş planı.docx", "Yeni klasör/bütçe.xlsx"],
+            &["DAĞ YÜRÜYÜŞÜ.TXT"],
+        ] {
+            let raw: Vec<Vec<u8>> = names.iter().map(|n| cp857(n)).collect();
+            assert_eq!(detect_all(&raw), Cp857, "{names:?}");
+            let decoded: Vec<String> = raw.iter().map(|r| Cp857.decode(r)).collect();
+            assert_eq!(decoded, names);
+            fuzz(&raw.join(&0));
+        }
+    }
+
+    /// The bytes of the letters Turkish is told by are something else in
+    /// other code pages.
+    #[test]
+    fn the_bytes_of_turkish_letters_elsewhere_are_not_turkish() {
+        for name in [
+            // `1º Müller` in CP437.
+            &b"1\xa7 M\x81ller.txt"[..],
+            // `10×15 Flügel` in CP850.
+            b"10\x9e15 Fl\x81gel.txt",
+            // Slovenian `račun možnost` in CP852.
+            b"ra\x9fun mo\xa7nost.txt",
+            // Italian `lunedì venerdì` in CP437.
+            b"luned\x8d venerd\x8d.txt",
+        ] {
+            assert!(!turkish(&[name]), "{}", Cp857.decode(name));
+        }
+        // Most of its bytes are Turkish letters.
+        let hong_kong = encode(encoding_rs::SHIFT_JIS, "香港ドル.txt");
+        assert_eq!(detect(&[&hong_kong]), Cp932);
     }
 
     #[test]

@@ -82,8 +82,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         let data_start = start
             .checked_add(e.raw_file_position())
             .context("reading the tar headers: an entry offset is invalid")?;
-        end = e
-            .size()
+        end = data_size(&mut e)?
             .checked_next_multiple_of(512)
             .filter(|&span| i64::try_from(span).is_ok())
             .and_then(|n| n.checked_add(data_start))
@@ -300,6 +299,21 @@ fn read_headers(reader: &mut impl Read, headers: &mut Vec<u8>, resuming: bool) -
             }
         }
     }
+}
+
+/// How many bytes of data follow an entry's header. A link or a folder has
+/// none, but some writers still give it a size, a hard link its file's.
+/// Skipping that many bytes would pass over the entries after it, and where
+/// that ends in the zeros after the last one, the archive would be deleted
+/// with those entries never seen. Only a pax archive may store a hard
+/// link's data, so there the size counts.
+pub(crate) fn data_size<R: Read>(e: &mut ::tar::Entry<'_, R>) -> Result<u64> {
+    let none = match e.header().entry_type() {
+        EntryType::Directory | EntryType::Symlink => true,
+        EntryType::Link => e.pax_extensions()?.is_none(),
+        _ => false,
+    };
+    Ok(if none { 0 } else { e.size() })
 }
 
 /// What a tar entry extracts to, and a symlink's target, which tar keeps in

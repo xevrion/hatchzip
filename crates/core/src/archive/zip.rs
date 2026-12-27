@@ -38,6 +38,7 @@ struct Zip {
     /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII names
     /// whose bytes were valid UTF-8.
     names_explicit: bool,
+    names_auto: bool,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -187,6 +188,7 @@ fn listing<R: Read + Seek>(
     refusals: Refusals,
     names: NameMode,
 ) -> Result<Opened> {
+    let auto = matches!(names, NameMode::Auto | NameMode::Detected(_));
     let (units, names, names_explicit) = units(&mut zip, names)?;
     Ok(Opened {
         name,
@@ -199,6 +201,7 @@ fn listing<R: Read + Seek>(
             duplicate: refusals.duplicate,
             names,
             names_explicit,
+            names_auto: auto && names.is_some(),
         }),
         units,
         tail_start,
@@ -584,6 +587,10 @@ impl Format for Zip {
 
     fn names_explicit(&self) -> bool {
         self.names_explicit
+    }
+
+    fn names_auto(&self) -> bool {
+        self.names_auto
     }
 
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
@@ -2073,6 +2080,7 @@ mod tests {
             duplicate: None,
             names: None,
             names_explicit: false,
+            names_auto: false,
         };
         (tmp, format, unit)
     }

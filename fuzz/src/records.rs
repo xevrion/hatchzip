@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -93,8 +93,22 @@ fn write(path: &Path, bytes: &[u8]) {
 
 /// Everything below `dir`: each file's bytes, each link's target and each
 /// folder, by path.
+///
+/// A restore gives a file or folder the mode its journal names, which can be
+/// one its owner can't read, such as 0000. The owner gets read access back
+/// first, so what was restored is still compared by its bytes.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn allow(path: &Path, bits: u32) {
+        let mode = fs::symlink_metadata(path)
+            .expect("reading a fuzz file")
+            .mode();
+        if mode & bits != bits {
+            fs::set_permissions(path, fs::Permissions::from_mode((mode | bits) & 0o7777))
+                .expect("giving the owner access to a fuzz file");
+        }
+    }
     fn add(dir: &Path, found: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        allow(dir, 0o500);
         for entry in fs::read_dir(dir).expect("listing a fuzz folder") {
             let path = entry.expect("listing a fuzz folder").path();
             let kind = fs::symlink_metadata(&path).expect("reading a fuzz file");
@@ -105,6 +119,7 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
                 let to = fs::read_link(&path).expect("reading a fuzz link");
                 to.into_os_string().into_encoded_bytes()
             } else {
+                allow(&path, 0o400);
                 fs::read(&path).expect("reading a fuzz file")
             };
             found.insert(path, held);

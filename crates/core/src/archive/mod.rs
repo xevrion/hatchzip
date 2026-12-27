@@ -827,6 +827,10 @@ pub trait Format: Send + Sync {
         false
     }
 
+    fn names_auto(&self) -> bool {
+        false
+    }
+
     /// For a unit that is a solid block: whether its compressed data has
     /// places decoding could restart at, for `check` to report. Read only,
     /// and nothing the extraction depends on: a block is still freed only

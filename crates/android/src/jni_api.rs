@@ -124,7 +124,6 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_openSet<'caller>(
 ) -> JString<'caller> {
     reply(env, |env| {
         let parts = parts.try_to_string(env)?;
-        let tree = tree.try_to_string(env)?;
         let parsed: Vec<PartArg> = match serde_json::from_str(&parts) {
             Ok(p) => p,
             Err(e) => {
@@ -147,13 +146,21 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_openSet<'caller>(
             }
         };
         // Owned from here, so every return closes them.
-        let mut parts = parsed.into_iter().map(|p| Part {
-            file: (p.fd >= 0).then(|| unsafe { File::from_raw_fd(p.fd) }),
-            uri: p.uri,
-            name: p.name,
-        });
-        Ok(answer(match parts.next() {
-            Some(first) => with_bridge(|b| b.open_set(first, parts.collect(), &tree, primary)),
+        let parts: Vec<Part> = parsed
+            .into_iter()
+            .map(|p| Part {
+                file: (p.fd >= 0).then(|| unsafe { File::from_raw_fd(p.fd) }),
+                uri: p.uri,
+                name: p.name,
+            })
+            .collect();
+        let tree = tree.try_to_string(env)?;
+        let mut iter = parts.into_iter();
+        Ok(answer(match iter.next() {
+            Some(first) => {
+                let rest: Vec<Part> = iter.collect();
+                with_bridge(|b| b.open_set(first, rest, &tree, primary))
+            }
             None => Err(BridgeError::new(
                 ErrorKind::Internal,
                 "no descriptor was handed over",
