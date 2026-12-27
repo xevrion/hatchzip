@@ -481,11 +481,16 @@ impl Entries {
 /// Year first, as the systems' short forms are in most languages, so it
 /// needs no translation and sorts as it reads.
 fn modified(mtime: Option<SystemTime>) -> String {
-    mtime.map_or_else(String::new, |t| {
-        chrono::DateTime::<chrono::Local>::from(t)
-            .format("%Y-%m-%d %H:%M")
-            .to_string()
-    })
+    let secs = mtime.and_then(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).ok(),
+        Err(e) => {
+            let d = e.duration();
+            let s = d.as_secs().checked_add(u64::from(d.subsec_nanos() != 0))?;
+            i64::try_from(s).ok()?.checked_neg()
+        }
+    });
+    secs.and_then(|s| chrono::TimeZone::timestamp_opt(&chrono::Local, s, 0).single())
+        .map_or_else(String::new, |dt| dt.format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// Natural order: `part2` before `part10`. Digit runs compare by value, any
@@ -1093,5 +1098,32 @@ mod tests {
         assert_eq!(tree.visible.len(), 100_001);
         assert_eq!(tree.nodes[1].size, 100_000);
         assert!(tree.rows().iter().all(|r| r.name != "file"));
+    }
+
+    #[test]
+    fn modified_returns_empty_for_out_of_range_timestamps() {
+        assert_eq!(modified(None), "");
+        if let Some(far) =
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(10_000_000_000_000))
+        {
+            assert_eq!(modified(Some(far)), "");
+        }
+        let sample = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        assert_eq!(
+            modified(Some(sample)),
+            chrono::DateTime::<chrono::Local>::from(sample)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        );
+        if let Some(before) =
+            std::time::UNIX_EPOCH.checked_sub(std::time::Duration::from_millis(1_500))
+        {
+            assert_eq!(
+                modified(Some(before)),
+                chrono::DateTime::<chrono::Local>::from(before)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            );
+        }
     }
 }
