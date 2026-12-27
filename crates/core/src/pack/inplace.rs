@@ -439,8 +439,17 @@ struct Paths {
     record: PathBuf,
 }
 
-/// Holds the run to a disposable lab folder.
-fn gate(path: &Path) -> Result<(Paths, File)> {
+/// The file that marks a folder as a lab. Without it any folder holding a
+/// `state` folder would do.
+const MARKER: &str = "hatchzip-inplace-lab";
+
+/// Holds the run to a disposable lab folder. A resume comes through here too,
+/// so what must never run has to be refused here and not in [`preflight`].
+fn gate(path: &Path, resume_run: bool) -> Result<(Paths, File)> {
+    ensure!(
+        platform::INPLACE_LAB,
+        "the in-place lab is not supported on this system"
+    );
     let env = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -453,6 +462,12 @@ fn gate(path: &Path) -> Result<(Paths, File)> {
         "lab, state and source paths must be absolute"
     );
     let lab = fs::canonicalize(&lab_arg).context("opening the lab folder")?;
+    let marker = lab.join(MARKER);
+    ensure!(
+        fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()),
+        "this folder is not marked as a lab; create an empty file named {MARKER} in it, only if \
+         everything there can be lost"
+    );
     let state_dir = fs::canonicalize(&state_arg).context("opening the lab state folder")?;
     ensure!(
         state_dir == lab.join("state")
@@ -476,11 +491,29 @@ fn gate(path: &Path) -> Result<(Paths, File)> {
         .context("the source name is not UTF-8")?;
     ensure!(
         !name.contains(':')
+            && !name.eq_ignore_ascii_case(MARKER)
             && platform::name_problem(name).is_none()
             && super::reserved(&name.to_lowercase()).is_none(),
         "this source name is not allowed"
     );
     let source = lab.join(name);
+    let names = names_of(&source);
+    // A Windows short name can refer to the marker too. Once a run has
+    // moved the source to its working name, whatever took the original
+    // name is left alone.
+    let check = if resume_run && present(&names.work)? {
+        &names.work
+    } else {
+        &source
+    };
+    if present(check)? {
+        let id = platform::path_identity(check).context("identifying the source")?;
+        let marker_id = platform::path_identity(&marker).context("identifying the lab marker")?;
+        ensure!(
+            !same_object(id, marker_id),
+            "the lab marker cannot be packed"
+        );
+    }
     let record = state_dir.join("inplace.json");
     let lock_path = state_dir.join("inplace.lock");
     let lock = OpenOptions::new()
@@ -502,7 +535,7 @@ fn gate(path: &Path) -> Result<(Paths, File)> {
     );
     lock.try_lock().context("another lab run holds the lock")?;
     let paths = Paths {
-        names: names_of(&source),
+        names,
         lab,
         state_dir,
         source,
@@ -1099,7 +1132,7 @@ pub fn run(
     resume_run: bool,
     started: &mut dyn FnMut(&Names),
 ) -> Result<Done> {
-    let (paths, _lock) = gate(path)?;
+    let (paths, _lock) = gate(path, resume_run)?;
     hook("after-lock", 1)?;
     let record = paths.record.clone();
     let inner = || {
@@ -1143,6 +1176,22 @@ mod tests {
             );
             assert!((len + pad).is_multiple_of(ALIGN), "{len} {pad}");
             assert_eq!(pad == 0, len.is_multiple_of(ALIGN));
+        }
+    }
+
+    /// Runs on every system, unlike the end to end tests: where the lab is
+    /// unsupported, a resume must stop at that and look at nothing else.
+    #[test]
+    fn inplace_unsupported_systems_are_refused_before_anything_else() {
+        for resume in [false, true] {
+            let e = run(Path::new("missing"), 0, resume, &mut |_| {})
+                .err()
+                .unwrap();
+            assert_eq!(
+                e.to_string().contains("not supported on this system"),
+                !platform::INPLACE_LAB,
+                "{e:#}"
+            );
         }
     }
 
