@@ -220,6 +220,45 @@ fn turkish_names_from_explorer_are_detected() {
     assert_consumed(&archive);
 }
 
+/// A name needs only one of the two groups of Turkish letters to be read as
+/// CP857: `ş` or `ğ` with ASCII vowels, or `ı` or `İ` without them.
+#[test]
+fn turkish_names_with_one_letter_group_are_detected() {
+    let tmp = TempDir::new().unwrap();
+    let raw: [(&[u8], &str); 5] = [
+        (b"\x9eehir.txt", "Şehir.txt"),
+        (b"da\xa7.txt", "dağ.txt"),
+        (b"s\x8dcak.txt", "sıcak.txt"),
+        (b"\x98stanbul.txt", "İstanbul.txt"),
+        (b"kad\x8dn.txt", "kadın.txt"),
+    ];
+    for (i, (name, text)) in raw.iter().enumerate() {
+        let archive = write_zip(
+            tmp.path(),
+            &format!("one-{i}.zip"),
+            &[Entry {
+                name: name.to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: text.as_bytes().to_vec(),
+            }],
+        );
+        let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+        assert_ok(&check);
+        assert!(
+            stdout(&check).contains("CP857"),
+            "{text}: {}",
+            stdout(&check)
+        );
+
+        let out = tmp.path().join(format!("out-{i}"));
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(names_under(&out), BTreeSet::from([text.to_string()]));
+        assert_eq!(fs::read(out.join(text)).unwrap(), text.as_bytes());
+        assert_consumed(&archive);
+    }
+}
+
 /// One short name says too little: it stays CP437, as before, and nothing
 /// about the encoding is printed. `--name-encoding` reads it as asked.
 #[test]
