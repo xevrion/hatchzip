@@ -803,7 +803,11 @@ fn remove_record(paths: &Paths) -> Result<()> {
 
 /// Everything that can be refused, before anything is created. Returns the
 /// source's identity and release unit.
-fn preflight(paths: &Paths, keep_free: u64, frame: u64) -> Result<(platform::Identity, u64)> {
+fn preflight(
+    paths: &Paths,
+    keep_free: u64,
+    frame: u64,
+) -> Result<(platform::Identity, u64, Option<platform::Identity>)> {
     let source = &paths.source;
     let shown = platform::shown_path(source);
     // Taken before anything is looked at, so that all of it is about the
@@ -856,9 +860,9 @@ fn preflight(paths: &Paths, keep_free: u64, frame: u64) -> Result<(platform::Ide
     require_alone(source)?;
 
     let names = &paths.names;
-    if present(&names.part)? {
+    let stale_part = if present(&names.part)? {
         // An empty one is ours, from a setup stopped before its checkpoint.
-        // Its identity is taken first: what is checked is what gets removed.
+        // Its identity is taken here and removed only once all checks pass.
         let id = platform::path_identity(&names.part)?;
         let meta = fs::symlink_metadata(&names.part)?;
         ensure!(
@@ -866,19 +870,13 @@ fn preflight(paths: &Paths, keep_free: u64, frame: u64) -> Result<(platform::Ide
             "{} already exists; move it away",
             platform::shown_path(&names.part)
         );
-        let name = names
-            .part
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("the partial name is not UTF-8")?;
-        // An empty file can still carry streams or attributes.
+        // An empty file can still carry streams or attributes, or be open.
         require_nothing_extra(&names.part)?;
-        ensure!(
-            !present(&names.work)? && platform::remove_same(&paths.lab, name, &id)?,
-            "{} could not be removed; move it away",
-            platform::shown_path(&names.part)
-        );
-    }
+        require_alone(&names.part)?;
+        Some(id)
+    } else {
+        None
+    };
     for taken in [&names.work, &names.output] {
         ensure!(
             !present(taken)?,
@@ -902,7 +900,7 @@ fn preflight(paths: &Paths, keep_free: u64, frame: u64) -> Result<(platform::Ide
         fsutil::can_punch(&paths.lab),
         "this file system cannot release parts of a file"
     );
-    Ok((id, unit))
+    Ok((id, unit, stale_part))
 }
 
 fn start(paths: Paths, keep_free: u64) -> Result<Run> {
@@ -921,7 +919,7 @@ fn start(paths: Paths, keep_free: u64) -> Result<Run> {
         frame != 0 && frame <= MAX_FRAME,
         "the frame size must be from 1 to {MAX_FRAME} bytes"
     );
-    let (expected, unit) = preflight(&paths, keep_free, frame)?;
+    let (expected, unit, stale_part) = preflight(&paths, keep_free, frame)?;
 
     let source = hold(&paths.source)?;
     check_named(&paths.source, &source, expected)?;
@@ -943,6 +941,17 @@ fn start(paths: Paths, keep_free: u64) -> Result<Run> {
     hook("after-hash", 1)?;
 
     let part = paths.names.part.clone();
+    if let Some(stale_id) = stale_part {
+        let name = part
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("the partial name is not UTF-8")?;
+        ensure!(
+            platform::remove_same(&paths.lab, name, &stale_id)?,
+            "{} could not be removed; move it away",
+            platform::shown_path(&part)
+        );
+    }
     let archive_id = {
         let file = platform::create_new_no_follow(&part).context("creating the archive")?;
         let meta = fs::symlink_metadata(&paths.source)?;
