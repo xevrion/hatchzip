@@ -167,7 +167,13 @@ fn block_at(map: &Stretches, blocks: &[u32], offset: usize, cursor: &mut usize) 
             let Some(&first) = blocks.get(*cursor) else {
                 break;
             };
-            return Ok(first + ((o - l) / SECTOR) as u32);
+            let Some(block) = u32::try_from((o - l) / SECTOR)
+                .ok()
+                .and_then(|d| first.checked_add(d))
+            else {
+                break;
+            };
+            return Ok(block);
         }
         *cursor += 1;
     }
@@ -550,6 +556,9 @@ pub(crate) fn scan(
             continue;
         }
         let dir = Entry::read(reader, &volume, part, block, len, metadata_end)?;
+        if dir.file_type != 4 {
+            bail!(damaged("a UDF folder is not a directory"));
+        }
         // Kept for restore, so they count with the files' extents.
         all_extents += dir.extents.len();
         if all_extents > MOST_ALL_EXTENTS {
@@ -1018,6 +1027,13 @@ mod tests {
     fn a_stretch_without_a_block_is_damage_not_a_panic() {
         let map = vec![(0, 0, SECTOR)];
         assert!(block_at(&map, &[], 0, &mut 0).is_err());
+    }
+
+    #[test]
+    fn a_folder_block_overflow_is_damage_not_a_panic() {
+        let map = vec![(0, 0, 2 * SECTOR)];
+        assert_eq!(block_at(&map, &[u32::MAX], 0, &mut 0).unwrap(), u32::MAX);
+        assert!(block_at(&map, &[u32::MAX], SECTOR as usize, &mut 0).is_err());
     }
 
     #[test]
