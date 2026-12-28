@@ -234,6 +234,9 @@ fn saved_tail(job: &Job, bytes: &[u8]) -> Arc<Tail> {
 
 /// Opens the archive at `path`, restored after a run on `job`'s archive was
 /// cut short at `keep`, and checks it lists exactly the entries below that.
+/// A ZIP's names that are not UTF-8 are read as `job` read them, as restore
+/// reads them from the journal: detected again over only the names below the
+/// cut, they can be taken for another encoding.
 ///
 /// A link in a UDF image counts as the empty file its UDF names say it is:
 /// only its Rock Ridge names know better, which are passed over when one of
@@ -254,7 +257,7 @@ fn assert_restored(path: &Path, job: &Job, keep: u64) {
         items
     };
     let storage = Arc::new(Storage::open(path, false).expect("opening the restored archive"));
-    let again = archive::open(&storage, None, None, None)
+    let again = archive::open_as_detected(&storage, None, job.name_encoding())
         .unwrap_or_else(|e| panic!("restored at {keep}, the archive does not open: {e:#}"));
     assert_eq!(
         list(&again.units),

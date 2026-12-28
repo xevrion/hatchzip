@@ -1010,6 +1010,19 @@ pub fn open(
     )
 }
 
+/// [`open`] for what is left of an archive a run already read, with a ZIP's
+/// names that are not UTF-8 read as `names`, what that run found them to be,
+/// the way a resumed run or `restore` reads them. Detecting the encoding
+/// again over fewer names can choose another one.
+pub fn open_as_detected(
+    storage: &Arc<Storage>,
+    password: Option<&str>,
+    names: Option<names::NameEncoding>,
+) -> Result<Opened> {
+    let names = names.unwrap_or(names::NameEncoding::Cp437);
+    open_with_names(storage, None, password, names::NameMode::Detected(names))
+}
+
 pub(crate) fn open_with_names(
     storage: &Arc<Storage>,
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
