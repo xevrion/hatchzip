@@ -120,6 +120,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         unlisted,
         unread,
         mixed_names,
+        declared_data,
         other_extents,
         udf,
         ..
@@ -163,6 +164,13 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         in_place = Some(
             "only some of the image's Rock Ridge records hold their names, so the names it lists \
              could change as files are cut from it"
+                .to_string(),
+        );
+    }
+    if declared_data && in_place.is_none() {
+        in_place = Some(
+            "a link or folder in the image also points at file data, so cutting that file \
+             from the image would take the link or folder with it"
                 .to_string(),
         );
     }
@@ -304,6 +312,8 @@ struct Scan {
     /// The names come from Joliet because some Rock Ridge records have no
     /// `NM`, but others have one.
     mixed_names: bool,
+    /// A Rock Ridge link or moved folder declares data; see [`Names`].
+    declared_data: bool,
     /// File extents found only in directory trees not used for naming.
     other_extents: Vec<(u64, u64)>,
     udf: bool,
@@ -420,6 +430,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut associated = false;
     let mut other_extents = Vec::new();
     let mut mixed_names = false;
+    let mut declared_data = false;
     // UDF gives the names where the image has it: on a Windows image the
     // ISO 9660 side holds only a note saying so.
     if udf {
@@ -449,6 +460,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             None,
         )?;
         walked.insert(root(from));
+        declared_data = names.declared_data;
         // hdiutil writes Rock Ridge without NM entries, so its plain names
         // are cut to 8.3 and upper case; Joliet has the real ones then.
         if names.without
@@ -517,6 +529,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         unlisted,
         unread,
         mixed_names,
+        declared_data,
         other_extents,
         udf,
         udf_folders,
@@ -669,11 +682,16 @@ fn has_unlisted_tree_extent(
     false
 }
 
-/// Whether the records a Rock Ridge walk named have an `NM` entry.
+/// Whether the records a Rock Ridge walk named have an `NM` entry, and
+/// whether one it made a link or a moved folder declares data.
 #[derive(Default)]
 struct Names {
     with: bool,
     without: bool,
+    /// Restore keeps or drops a record by the data it declares, so it would
+    /// drop such a link or folder with whichever file's data lies there,
+    /// while extraction puts it in the lowest unit.
+    declared_data: bool,
 }
 
 /// `unread` is for a tree that only adds to the names of another: it is set
@@ -754,6 +772,7 @@ fn walk(
             if is_dir {
                 let mut sub = r.clone();
                 if let Some(child) = rr.child {
+                    names.declared_data |= r.flags & DIR == 0 && r.size > 0;
                     sub.extent = child;
                     sub.size = SECTOR;
                     let dot = read_dir(reader, &sub, len, budget)?;
@@ -801,6 +820,9 @@ fn walk(
                 other_extents.extend(extents.into_iter().filter(|&(at, n)| n > 0 && at != ZEROS));
                 continue;
             };
+            if rr.link.is_some() && !rr.link_in_data {
+                names.declared_data |= extents.iter().any(|e| e.1 > 0);
+            }
             let (kind, size, target) = match rr.link {
                 Some(target) => (Kind::Symlink, target.len() as u64, Some(target)),
                 None => (Kind::File, extents.iter().map(|e| e.1).sum(), None),
@@ -1635,6 +1657,55 @@ mod tests {
         assert_eq!(names(&restored), [Path::new("a.txt"), Path::new("link")]);
 
         let (opened, _path, _dir) = open_iso(&image(true))?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        Ok(())
+    }
+
+    /// A Rock Ridge link whose record also gives it B's data goes with the
+    /// lowest unit, but restore drops records by the data they give, so a
+    /// cut at B's data took the link out of the image too.
+    #[test]
+    fn a_rock_ridge_link_that_points_at_file_data_is_refused_in_place() -> Result<()> {
+        let link = [rr_nm("link"), b"SL\x0c\x01\x00\x00\x05a.txt".to_vec()].concat();
+        let image = |link_data: &'static [u8]| {
+            two_tree_iso(
+                &[
+                    ("A.TXT;1", 23, b"first", rr_nm("a.txt")),
+                    ("B.TXT;1", 24, b"second", rr_nm("b.txt")),
+                    ("LINK.;1", 24, link_data, link.clone()),
+                ],
+                &[],
+                true,
+            )
+        };
+
+        let (opened, path, _dir) = open_iso(&image(b"second"))?;
+        let why = opened.format.refuses_in_place().expect("link with data");
+        assert!(why.contains("points at file data"), "{why}");
+        let first = opened.units.iter().map(|u| u.start).min();
+        let lowest = opened.units.iter().find(|u| Some(u.start) == first);
+        assert!(
+            lowest.is_some_and(|u| u.items.iter().any(|i| i.path == Path::new("link"))),
+            "the link goes with the lowest unit"
+        );
+        // What a restore at B's data would have left has no link.
+        let keep = 24 * SECTOR;
+        let (append, patches) = rebuild(&Storage::open(&path, false)?, keep)?;
+        let mut cut = std::fs::read(&path)?[..keep as usize].to_vec();
+        for (at, patch) in patches {
+            cut[at as usize..at as usize + patch.len()].copy_from_slice(&patch);
+        }
+        cut.extend_from_slice(&append);
+        let (restored, _path, _dir) = open_iso(&cut)?;
+        let names: Vec<_> = restored
+            .units
+            .iter()
+            .flat_map(|u| &u.items)
+            .map(|i| i.path.clone())
+            .collect();
+        assert_eq!(names, [Path::new("a.txt")]);
+
+        let (opened, _path, _dir) = open_iso(&image(b""))?;
         assert_eq!(opened.format.refuses_in_place(), None);
         Ok(())
     }
