@@ -561,7 +561,7 @@ fn move_into_place(from: &Path, dest: &Path) -> Result<()> {
 /// Removes this process's folder of dragged entries. Called when the app
 /// closes: the file manager may still be copying from it until then.
 pub fn cleanup() {
-    let _ = fs::remove_dir_all(root());
+    crate::platform::remove_preview_dir(&root());
 }
 
 /// Removes old temporary drag and preview folders left by an interrupted run.
