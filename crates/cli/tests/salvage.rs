@@ -787,6 +787,19 @@ fn a_zip_stored_in_a_damaged_entry_is_not_taken_for_the_archive() {
         text(&o)
     );
 
+    // csize zeroed so h.data_start points straight at the inner ZIP's PK header.
+    let mut zeroed = full.clone();
+    let (spans, _) = layout(&zeroed);
+    let at = spans.iter().find(|s| s.0 == "nested.zip").unwrap().1 as usize;
+    zeroed[at + 18..at + 22].copy_from_slice(&0u32.to_le_bytes());
+    let (o, out) = run(tmp.path(), "zero-csize.zip", &zeroed);
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &["before.txt", "after.txt"]),
+        "{}",
+        text(&o)
+    );
+
     // Cut in the inner archive's second entry.
     let cut = data_start(&full, "nested.zip") as usize + 30_000;
     let (o, out) = run(tmp.path(), "cut.zip", &full[..cut]);
