@@ -286,6 +286,7 @@ fn zip_secret(args: &Args, chosen: Option<String>) -> Secret {
         saved: Default::default(),
         for_zip: true,
         name_encoding: None,
+        name_policy: hatchzip_core::renames::NamePolicy::Exact,
     }
 }
 

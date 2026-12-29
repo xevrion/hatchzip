@@ -62,7 +62,7 @@ use crate::download_mark::{self, Mark};
 use crate::fsutil::Alloc;
 use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
 use crate::one_line;
-use crate::renames::Renames;
+use crate::renames::{NamePolicy, RenameMode, Renames};
 use crate::session::FileBound;
 use crate::writers::{self, Pool, Writers};
 use crate::{folders, fsutil, platform, replace};
@@ -1043,12 +1043,26 @@ impl Job {
         names: Option<NameEncoding>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
+        Self::open_with_policy(path, writable, password, names, NamePolicy::Exact, reads)
+    }
+
+    /// [`Job::open_names`], applying `policy` to entry names before checking
+    /// platform rules and collisions.
+    pub fn open_with_policy(
+        path: &Path,
+        writable: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        policy: NamePolicy,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
         let mut job = Self::open_storage(
             storage,
             password,
             NameMode::from_explicit(names),
             reads,
+            policy,
             None,
         )?;
         job.case_clashes = Box::new(job.check_layout()?);
@@ -1071,6 +1085,7 @@ impl Job {
             password,
             NameMode::from_explicit(names),
             reads,
+            NamePolicy::Exact,
             None,
         )?;
         job.case_clashes = Box::new(job.check_layout()?);
@@ -1092,7 +1107,14 @@ impl Job {
         renamed: &Renames,
     ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
-        Self::open_storage(storage, password, names, reads, Some(renamed.clone()))
+        Self::open_storage(
+            storage,
+            password,
+            names,
+            reads,
+            NamePolicy::Exact,
+            Some(renamed.clone()),
+        )
     }
 
     /// [`Job::open_held`] for a split set handed over open: see
@@ -1112,23 +1134,28 @@ impl Job {
         // A set that ends early reads as a damaged archive; the likely
         // cause is a part that is not there.
         let after = storage.volume_after_last();
-        let mut job =
-            Self::open_storage(storage, password, NameMode::Auto, reads, None).map_err(|e| {
-                match after.as_deref().and_then(Path::file_name) {
-                    Some(next)
-                        if !e.is::<archive::PasswordNeeded>()
-                            && !e.is::<archive::WrongPassword>()
-                            && !e.is::<archive::StrayVolume>() =>
-                    {
-                        e.context(format!(
-                            "{} was not found next to the first part. If the archive has more \
+        let mut job = Self::open_storage(
+            storage,
+            password,
+            NameMode::Auto,
+            reads,
+            NamePolicy::Exact,
+            None,
+        )
+        .map_err(|e| match after.as_deref().and_then(Path::file_name) {
+            Some(next)
+                if !e.is::<archive::PasswordNeeded>()
+                    && !e.is::<archive::WrongPassword>()
+                    && !e.is::<archive::StrayVolume>() =>
+            {
+                e.context(format!(
+                    "{} was not found next to the first part. If the archive has more \
                          parts, put them in one folder. Nothing was modified",
-                            next.to_string_lossy()
-                        ))
-                    }
-                    _ => e,
-                }
-            })?;
+                    next.to_string_lossy()
+                ))
+            }
+            _ => e,
+        })?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1147,6 +1174,7 @@ impl Job {
             password,
             names,
             Arc::default(),
+            NamePolicy::Exact,
             Some(renamed.clone()),
         )
     }
@@ -1158,6 +1186,29 @@ impl Job {
         keep: bool,
         password: Option<&str>,
         names: Option<NameEncoding>,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        Self::open_selected_volumes_with_policy(
+            primary,
+            selected,
+            writable,
+            keep,
+            password,
+            names,
+            NamePolicy::Exact,
+            reads,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_selected_volumes_with_policy(
+        primary: &Path,
+        selected: &[PathBuf],
+        writable: bool,
+        keep: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        policy: NamePolicy,
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let mut storage = Storage::open_selected_volumes(primary, selected, writable)?;
@@ -1179,6 +1230,7 @@ impl Job {
             password,
             NameMode::from_explicit(names),
             reads,
+            policy,
             None,
         );
         let mut job = opened.map_err(|e| match after {
@@ -1211,7 +1263,14 @@ impl Job {
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_volume_selection();
         let renamed = Some(self.renamed.clone());
-        Self::open_storage(storage, password, names, Default::default(), renamed)
+        Self::open_storage(
+            storage,
+            password,
+            names,
+            Default::default(),
+            NamePolicy::Exact,
+            renamed,
+        )
     }
 
     fn open_storage(
@@ -1219,18 +1278,24 @@ impl Job {
         password: Option<&str>,
         names: NameMode,
         reads: Arc<Reads>,
+        policy: NamePolicy,
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let opened = archive::open_with_names(&storage, None, password, names)?;
+        let rename_mode = match (&renamed, policy) {
+            (Some(r), _) if !r.is_empty() => RenameMode::Recorded(r),
+            (_, NamePolicy::TrimTrailingDotsSpaces) => RenameMode::TrimTrailingDotsSpaces,
+            _ => RenameMode::Exact,
+        };
+        let opened = archive::open_with_options(&storage, None, password, names, rename_mode)?;
         let top = storage.original_len();
         // The tail is read into memory when the extraction begins and stays
         // there until it ends. An index is nowhere near this big. A run
         // that already began is refused at its journal, which checks the
         // saved tail against the same bound before reading it.
         check_tail(top, opened.tail_start)?;
-        Self::build_named(storage, opened, top, renamed)
+        Self::build_named(storage, opened, top, policy, renamed)
     }
 
     /// Reopens an archive a previous run already started on. A read-only
@@ -1344,24 +1409,30 @@ impl Job {
         // without a record read them as CP437, which every build before
         // detection did.
         let names = journal.name_mode();
+        let renamed = Renames::recorded(&journal.renamed)?;
+        let rename_mode = if renamed.is_empty() {
+            RenameMode::Exact
+        } else {
+            RenameMode::Recorded(&renamed)
+        };
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open_with_names(&storage, None, password, names)?
+            archive::open_with_options(&storage, None, password, names, rename_mode)?
         } else {
-            archive::open_with_names(
+            archive::open_with_options(
                 &storage,
                 Some((&journal.format, tail, point)),
                 password,
                 names,
+                rename_mode,
             )?
         };
-        let renamed = Renames::recorded(&journal.renamed)?;
         let top = if whole {
             u64::MAX
         } else {
             journal.committed_len
         };
-        let mut job = Self::build_named(storage, opened, top, Some(renamed))?;
+        let mut job = Self::build_named(storage, opened, top, NamePolicy::Exact, Some(renamed))?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -1420,7 +1491,7 @@ impl Job {
 
     #[cfg(test)]
     fn build(storage: Arc<Storage>, opened: archive::Opened, top: u64) -> Result<Self> {
-        Self::build_named(storage, opened, top, None)
+        Self::build_named(storage, opened, top, NamePolicy::Exact, None)
     }
 
     /// [`Self::build`] with the names a journal recorded, if any, instead
@@ -1430,11 +1501,16 @@ impl Job {
         storage: Arc<Storage>,
         opened: archive::Opened,
         top: u64,
+        policy: NamePolicy,
         recorded: Option<Renames>,
     ) -> Result<Self> {
         let mark = Arc::new(Mark::of(&storage));
         let mut units = opened.units;
-        let renamed = recorded.unwrap_or_else(|| Renames::plan(&units));
+        let renamed = match recorded {
+            Some(r) => r,
+            None => Renames::plan_with_policy(&units, policy)
+                .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?,
+        };
         renamed.apply(&mut units);
         check_units(&mut units, storage.original_len(), opened.tail_start, top)
             .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;

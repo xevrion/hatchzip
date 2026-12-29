@@ -15,6 +15,7 @@ use crate::engine::Job;
 use crate::fsutil;
 use crate::journal::{HeldIdentity, Journal, Paths, Plan};
 use crate::one_line;
+use crate::renames::NamePolicy;
 
 /// Names the folder where extraction and pack records are kept, for a
 /// system with no such folder of its own: Android has none until the app
@@ -394,6 +395,30 @@ pub fn open(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    open_with_policy(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        NamePolicy::Exact,
+        reads,
+    )
+}
+
+/// [`open`], applying `policy` to entry names on a fresh open.
+#[allow(clippy::too_many_arguments)]
+pub fn open_with_policy(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    policy: NamePolicy,
+    reads: &Arc<Reads>,
+) -> Result<State> {
     open_any(
         primary,
         paths,
@@ -402,6 +427,7 @@ pub fn open(
         writable,
         password,
         None,
+        policy,
         Volumes::default(),
         reads,
         false,
@@ -838,6 +864,7 @@ pub(crate) fn open_shared(
         true,
         password,
         None,
+        NamePolicy::Exact,
         Volumes::default(),
         reads,
         true,
@@ -856,6 +883,7 @@ fn open_any(
     writable: bool,
     password: Option<&str>,
     names: Option<NameEncoding>,
+    policy: NamePolicy,
     volumes: Volumes,
     reads: &Arc<Reads>,
     shared: bool,
@@ -956,11 +984,21 @@ fn open_any(
         if let Some(given) = names {
             check_same_names(&job, given)?;
         }
+        if policy == NamePolicy::TrimTrailingDotsSpaces
+            && journal.renamed.is_empty()
+            && crate::renames::has_trailing_dots_or_spaces(&job.units)
+        {
+            bail!(
+                "the extraction of {} began without --normalize-windows-names. Resume it without \
+                 --normalize-windows-names, or run restore first. Nothing was modified",
+                job.storage.primary().display()
+            );
+        }
         check_no_links_on_the_way(&job, &journal.output)?;
         return Ok(State::Resume(job, journal));
     }
     if volumes.given.is_empty() {
-        let job = Job::open_names(primary, writable, password, names, reads.clone())?;
+        let job = Job::open_with_policy(primary, writable, password, names, policy, reads.clone())?;
         return open_fresh(job, paths, output, only, writable);
     }
     // Only a run whose journal is next to the first volume is recorded,
@@ -971,13 +1009,14 @@ fn open_any(
              to its first part. Nothing was modified"
         );
     }
-    let job = Job::open_selected_volumes(
+    let job = Job::open_selected_volumes_with_policy(
         primary,
         volumes.given,
         writable,
         volumes.keep,
         password,
         names,
+        policy,
         reads.clone(),
     )?;
     open_fresh(job, paths, output, only, writable)
@@ -1541,8 +1580,41 @@ pub fn open_encrypted_noting(
     output: Output,
     only: Option<&[PathBuf]>,
     writable: bool,
+    password: Option<String>,
+    names: Option<NameEncoding>,
+    volumes: Volumes,
+    reads: &Arc<Reads>,
+    ask: impl FnMut(bool) -> Option<String>,
+    slow: impl FnMut(&Path, u64),
+) -> Result<(State, Option<String>)> {
+    open_encrypted_with_policy(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        names,
+        NamePolicy::Exact,
+        volumes,
+        reads,
+        ask,
+        slow,
+    )
+}
+
+/// [`open_encrypted_noting`], applying `policy` to entry names on a fresh
+/// open.
+#[allow(clippy::too_many_arguments)]
+pub fn open_encrypted_with_policy(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
     mut password: Option<String>,
     names: Option<NameEncoding>,
+    policy: NamePolicy,
     volumes: Volumes,
     reads: &Arc<Reads>,
     mut ask: impl FnMut(bool) -> Option<String>,
@@ -1558,6 +1630,7 @@ pub fn open_encrypted_noting(
             writable,
             password.as_deref(),
             names,
+            policy,
             volumes,
             reads,
             false,

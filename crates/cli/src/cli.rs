@@ -8,6 +8,7 @@ use std::rc::Rc;
 use clap::{Args, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
 use hatchzip_core::archive::names::NameEncoding;
+use hatchzip_core::renames::NamePolicy;
 use hatchzip_core::sha256::Sha256Sum;
 use hatchzip_core::writers::Writers;
 
@@ -372,6 +373,12 @@ pub enum Command {
             index, since entries stored after the end cannot be named. The archive is only \
             read, never modified, and nothing in the output folder is replaced. Names that \
             would leave the output folder are refused as in any extraction.\n\n\
+            With --normalize-windows-names, trailing spaces and dots are removed from every \
+            file and folder name so archives from Unix or cloud exports (such as Google Takeout) \
+            can be extracted on Windows, including in place. Every resulting path is checked for \
+            collisions before anything is modified (including distinct folders that normalize to \
+            the same name), and any empty name or collision aborts with the archive untouched. \
+            An interrupted extraction resumes with the same normalized names.\n\n\
             With - as the archive, a tar, .tar.gz, .tar.bz2, .tar.xz or .tar.zst is read from \
             standard input and each entry is written as it arrives, as in `curl -L URL | \
             hatchzip extract -`, so the archive is never stored on disk. HatchZip itself does \
@@ -392,12 +399,14 @@ pub enum Command {
             marker, or whose compression does not decode to its end, exits with status 4. It \
             takes no other archive and none of --parts, --keep-archive, --replace, --keep-both, \
             --only, --exclude, --nested, --verify-first, --sha256, --skip-damaged, --salvage, \
-            --wait-for-space, --writers, --progress-json, a password, --saved-passwords or \
-            --name-encoding."
+            --wait-for-space, --writers, --progress-json, a password, --saved-passwords, \
+            --name-encoding or --normalize-windows-names."
     )]
     Extract {
         #[command(flatten)]
         target: Target,
+        #[command(flatten)]
+        normalize: NameNormalize,
         #[command(flatten)]
         keep: Keep,
         #[command(flatten)]
@@ -462,6 +471,7 @@ pub enum Command {
                 "password_stdin",
                 "saved_passwords",
                 "name_encoding",
+                "normalize_windows_names",
             ]
         )]
         salvage: bool,
@@ -519,6 +529,8 @@ pub enum Command {
         #[command(flatten)]
         target: Target,
         #[command(flatten)]
+        normalize: NameNormalize,
+        #[command(flatten)]
         keep: Keep,
         #[command(flatten)]
         replace: Replace,
@@ -536,6 +548,8 @@ pub enum Command {
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
+        #[command(flatten)]
+        normalize: NameNormalize,
         /// Emit the archive inventory as JSON
         #[arg(long)]
         json: bool,
@@ -548,6 +562,8 @@ pub enum Command {
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
+        #[command(flatten)]
+        normalize: NameNormalize,
     },
     /// Find archives that are already extracted, by comparing every byte
     #[command(
@@ -1100,6 +1116,28 @@ pub struct Secret {
     /// resumes with the encoding it started with
     #[arg(long, value_name = "ENCODING", value_parser = parse_name_encoding)]
     pub name_encoding: Option<NameEncoding>,
+    /// Carried through `open()` once resolved from [`NameNormalize`].
+    #[arg(skip)]
+    pub name_policy: NamePolicy,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+pub struct NameNormalize {
+    /// Remove trailing spaces and dots from file and folder names so they can
+    /// be created on Windows. Collisions (including distinct folders that
+    /// normalize to the same name) are refused before anything is modified
+    #[arg(long)]
+    pub normalize_windows_names: bool,
+}
+
+impl NameNormalize {
+    pub fn policy(self) -> NamePolicy {
+        if self.normalize_windows_names {
+            NamePolicy::TrimTrailingDotsSpaces
+        } else {
+            NamePolicy::Exact
+        }
+    }
 }
 
 fn parse_name_encoding(s: &str) -> Result<NameEncoding, String> {
