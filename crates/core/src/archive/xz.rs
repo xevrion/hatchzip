@@ -298,6 +298,9 @@ fn parse_stream_end<R: Read + Seek>(
     if crc32(&foot[4..10]) != le_u32(&foot[0..4]) {
         return Err(invalid("the stream footer CRC32 does not match"));
     }
+    if foot[8] != 0 || foot[9] & 0xF0 != 0 {
+        return Err(invalid("bad stream flags"));
+    }
     let index_len = u64::from(le_u32(&foot[4..8])) * 4 + 4;
     if index_len > MAX_INDEX {
         return Err(unsupported(
@@ -330,6 +333,9 @@ fn parse_stream_end<R: Read + Seek>(
         let unpadded = cur.varint()?;
         let uncomp = cur.varint()?;
         records.push((unpadded, uncomp));
+    }
+    if cur.rest().len() >= 4 {
+        return Err(invalid("the index padding is too long"));
     }
     if cur.rest().iter().any(|b| *b != 0) {
         return Err(invalid("the index padding is not null"));
@@ -805,6 +811,22 @@ mod tests {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 
+    fn stream_with_index(index_body: &[u8]) -> Vec<u8> {
+        let mut index = index_body.to_vec();
+        let index_crc = crc32(&index);
+        index.extend_from_slice(&index_crc.to_le_bytes());
+        let backward_size = ((index.len() / 4) - 1) as u32;
+        let mut stream = vec![0xFD, b'7', b'z', b'X', b'Z', 0x00, 0x00, 0x00];
+        stream.extend_from_slice(&crc32(&stream[6..8]).to_le_bytes());
+        stream.extend_from_slice(&index);
+        let mut foot_body = backward_size.to_le_bytes().to_vec();
+        foot_body.extend_from_slice(&[0x00, 0x00]);
+        stream.extend_from_slice(&crc32(&foot_body).to_le_bytes());
+        stream.extend_from_slice(&foot_body);
+        stream.extend_from_slice(b"YZ");
+        stream
+    }
+
     #[test]
     fn ten_byte_varint_and_overflowing_index_are_refused() {
         for bad in [[0x80; 9], [0xFF; 9]] {
@@ -822,24 +844,22 @@ mod tests {
         while index.len() % 4 != 0 {
             index.push(0);
         }
-        let index_crc = crc32(&index);
-        index.extend_from_slice(&index_crc.to_le_bytes());
+        let stream = stream_with_index(&index);
+        let err = Xz::parse(&mut Cursor::new(&stream), stream.len() as u64).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 
-        let backward_size = ((index.len() / 4) - 1) as u32;
-        let mut stream = Vec::new();
-        stream.extend_from_slice(&[0xFD, b'7', b'z', b'X', b'Z', 0x00, 0x00, 0x00]);
-        let head_crc = crc32(&stream[6..8]);
-        stream.extend_from_slice(&head_crc.to_le_bytes());
-        stream.extend_from_slice(&index);
+    #[test]
+    fn resumed_bad_flags_and_overpadded_index_are_refused() {
+        let mut bytes = fixture("multi").to_vec();
+        let n = bytes.len();
+        bytes[n - 3] = 0x10;
+        let crc = crc32(&bytes[n - 8..n - 2]);
+        bytes[n - 12..n - 8].copy_from_slice(&crc.to_le_bytes());
+        let err = Xz::parse_resumed(&mut Cursor::new(&bytes), n as u64, 12).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
-        let mut foot_body = Vec::new();
-        foot_body.extend_from_slice(&backward_size.to_le_bytes());
-        foot_body.extend_from_slice(&[0x00, 0x00]);
-        let foot_crc = crc32(&foot_body);
-        stream.extend_from_slice(&foot_crc.to_le_bytes());
-        stream.extend_from_slice(&foot_body);
-        stream.extend_from_slice(b"YZ");
-
+        let stream = stream_with_index(&[0; 8]);
         let err = Xz::parse(&mut Cursor::new(&stream), stream.len() as u64).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }

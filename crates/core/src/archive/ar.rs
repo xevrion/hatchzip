@@ -28,6 +28,7 @@ pub const MAGIC: &[u8] = b"!<arch>\n";
 const HEADER: u64 = 60;
 /// More than any toolchain writes; a damaged size can't take all memory.
 const MOST_LONG_NAMES: u64 = 64 << 20;
+const MOST_BSD_NAME: u64 = 64 << 10;
 
 struct Member {
     data_start: u64,
@@ -108,7 +109,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             }
             _ if raw.starts_with(b"#1/") => {
                 let n: u64 = number(&raw[3..], 10)
-                    .filter(|&n| n <= size)
+                    .filter(|&n| n <= size && n <= MOST_BSD_NAME)
                     .ok_or_else(|| anyhow!(damaged("a BSD long name is invalid")))?;
                 let mut name = vec![0u8; n as usize];
                 reader
@@ -128,12 +129,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                     .filter(|&n| n < long_names.len())
                     .ok_or_else(|| anyhow!(damaged("a long name points outside its table")))?;
                 let rest = &long_names[at..];
-                let stop = rest
-                    .windows(2)
-                    .position(|w| w == b"/\n")
-                    .or_else(|| rest.iter().position(|&b| b == b'\n'))
-                    .unwrap_or(rest.len());
-                Some(rest[..stop].to_vec())
+                let line = rest.split(|&b| b == b'\n').next().unwrap_or(rest);
+                Some(line.strip_suffix(b"/").unwrap_or(line).to_vec())
             }
             _ => Some(raw.strip_suffix(b"/").unwrap_or(raw).to_vec()),
         };
@@ -443,6 +440,34 @@ mod tests {
     fn a_name_outside_the_folder_is_refused() {
         let mut b = MAGIC.to_vec();
         member(&mut b, "../evil/", b"x");
+        assert!(opened(&b).is_err());
+    }
+
+    #[test]
+    fn a_newline_terminated_long_name_does_not_merge_with_a_later_slash_name() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(
+            &mut b,
+            "//",
+            b"first-long-name.txt\nsecond-long-name.txt/\n",
+        );
+        member(&mut b, "/0", b"one");
+        member(&mut b, "/20", b"two");
+        let (_dir, o) = opened(&b)?;
+        let names: Vec<_> = o.units.iter().map(|u| u.items[0].path.clone()).collect();
+        assert_eq!(
+            names,
+            ["first-long-name.txt", "second-long-name.txt"].map(std::path::PathBuf::from)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_bsd_long_name_is_refused() {
+        let mut b = MAGIC.to_vec();
+        let over = (MOST_BSD_NAME + 1) as usize;
+        b.extend(header(&format!("#1/{over}"), over));
+        b.resize(b.len() + over, b'a');
         assert!(opened(&b).is_err());
     }
 }
