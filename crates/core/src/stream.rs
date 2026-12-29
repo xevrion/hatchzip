@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -145,8 +145,16 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
         Packing::Tar => Box::new(joined),
-        Packing::Gzip => Box::new(flate2::read::MultiGzDecoder::new(joined)),
-        Packing::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(joined)),
+        Packing::Gzip => Box::new(Members::new(
+            BufReader::new(joined),
+            flate2::bufread::GzDecoder::new,
+            flate2::bufread::GzDecoder::into_inner,
+        )),
+        Packing::Bzip2 => Box::new(Members::new(
+            BufReader::new(joined),
+            bzip2::bufread::BzDecoder::new,
+            bzip2::bufread::BzDecoder::into_inner,
+        )),
         Packing::Xz => Box::new(lzma_rust2::XzReader::new(joined, true)),
         Packing::Zstd => {
             Box::new(zstd::stream::read::Decoder::new(joined).context("starting the zstd decoder")?)
@@ -286,6 +294,70 @@ impl<R: Read> Read for Ended<R> {
             self.eof = true;
         }
         Ok(n)
+    }
+}
+
+/// The members of a gzip or bzip2 stream, decoded one after another. Zero
+/// bytes from the end of a member to the end of the input are padding, as
+/// `gzip -d` and `bzip2 -d` take them: a tape, or a tool that writes whole
+/// blocks, leaves them.
+struct Members<D, R> {
+    member: Option<D>,
+    start: fn(R) -> D,
+    finish: fn(D) -> R,
+}
+
+impl<D: Read, R: BufRead> Members<D, R> {
+    fn new(input: R, start: fn(R) -> D, finish: fn(D) -> R) -> Self {
+        Members {
+            member: Some(start(input)),
+            start,
+            finish,
+        }
+    }
+}
+
+impl<D: Read, R: BufRead> Read for Members<D, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(member) = self.member.as_mut() {
+            let n = member.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            let mut input = (self.finish)(self.member.take().expect("just read"));
+            let first = loop {
+                match input.fill_buf() {
+                    Ok(b) => break b.first().copied(),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            };
+            match first {
+                None => {}
+                Some(0) => skip_padding(input)?,
+                Some(_) => self.member = Some((self.start)(input)),
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// Reads `input` to its end, which must hold nothing but zeros.
+fn skip_padding(mut input: impl BufRead) -> io::Result<()> {
+    loop {
+        let n = match input.fill_buf() {
+            Ok([]) => return Ok(()),
+            Ok(b) if b.iter().all(|&c| c == 0) => b.len(),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "data after the zero padding",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => 0,
+            Err(e) => return Err(e),
+        };
+        input.consume(n);
     }
 }
 
