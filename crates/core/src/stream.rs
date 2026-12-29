@@ -120,6 +120,9 @@ struct Unnamed {
     written: HashMap<PathBuf, Written>,
 }
 
+/// Each folder this run made and its last header, if one arrived.
+type Made = HashMap<PathBuf, Option<folders::Folder>>;
+
 /// Reads one tar, compressed or not, from `input` and writes its entries
 /// into `out`, leaving everything already there as it is. `keep_free` is the
 /// space left free on the output's disk. An error after the first file names
@@ -191,7 +194,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     };
     let links = engine::as_made(&links);
     if let Some(unnamed) = &mut unnamed {
-        finish_unnamed(unnamed, &links, &made, out, &mut done).map_err(|e| stopped(e, &done))?;
+        finish_unnamed(unnamed, &links, made, out, &mut done).map_err(|e| stopped(e, &done))?;
         return Ok(done);
     }
     let mut allowed = Vec::with_capacity(links.len());
@@ -204,7 +207,8 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     }
     engine::make_links(&allowed, out).map_err(|e| stopped(e, &done))?;
     done.links = allowed.len() as u64;
-    folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
+    let archived: Vec<_> = made.into_values().flatten().collect();
+    folders::apply(&archived, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
 }
 
@@ -299,7 +303,7 @@ fn read_entries(
     keep_free: u64,
     done: &mut Streamed,
     unnamed: &mut Option<Unnamed>,
-) -> Result<(Vec<Link>, Vec<folders::Folder>, HashSet<PathBuf>)> {
+) -> Result<(Vec<Link>, Made, HashSet<PathBuf>)> {
     let mut links = Vec::new();
     let mut made = HashMap::new();
     let mut written = HashSet::new();
@@ -357,7 +361,7 @@ fn read_entries(
         let read = counted.read;
         skip_rest(input, size, read)?;
     }
-    Ok((links, made.into_values().flatten().collect(), written))
+    Ok((links, made, written))
 }
 
 fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
@@ -503,7 +507,7 @@ struct Run<'a> {
     keep_free: u64,
     done: &'a mut Streamed,
     links: &'a mut Vec<Link>,
-    made: &'a mut HashMap<PathBuf, Option<folders::Folder>>,
+    made: &'a mut Made,
     written: &'a mut HashSet<PathBuf>,
     seen: &'a mut Seen,
     unnamed: Option<&'a mut Unnamed>,
@@ -742,11 +746,7 @@ fn pipe_part(dest: &Path) -> PathBuf {
 }
 
 /// Records each folder created here so a later header can supply its metadata.
-fn create_folders(
-    out: &Path,
-    path: &Path,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<()> {
+fn create_folders(out: &Path, path: &Path, made: &mut Made) -> Result<()> {
     let mut missing = Vec::new();
     for rel in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
         let dest = out.join(rel);
@@ -774,12 +774,7 @@ fn create_folders(
 
 /// Writes one file under its part name, flushes it, and gives it its name
 /// without replacing anything. Whatever fails leaves no part file behind.
-fn write_file(
-    data: &mut impl Read,
-    item: &Item,
-    out: &Path,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<()> {
+fn write_file(data: &mut impl Read, item: &Item, out: &Path, made: &mut Made) -> Result<()> {
     if let Some(parent) = item.path.parent() {
         create_folders(out, parent, made)?;
     }
@@ -825,7 +820,7 @@ fn write_unnamed(
     item: &Item,
     out: &Path,
     unnamed: &mut Unnamed,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+    made: &mut Made,
     done: &mut Streamed,
 ) -> Result<()> {
     let parent = item.path.parent().unwrap_or(Path::new(""));
@@ -863,12 +858,7 @@ fn write_unnamed(
 
 /// Makes the folders of `rel` that are missing through the tree, noting
 /// each one made, as [`create_folders`] does.
-fn make_folders(
-    unnamed: &mut Unnamed,
-    out: &Path,
-    rel: &Path,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<()> {
+fn make_folders(unnamed: &mut Unnamed, out: &Path, rel: &Path, made: &mut Made) -> Result<()> {
     if rel.as_os_str().is_empty() {
         return Ok(());
     }
@@ -955,11 +945,10 @@ fn working_name(path: &Path) -> bool {
 fn finish_unnamed(
     unnamed: &mut Unnamed,
     links: &[Link],
-    made: &[folders::Folder],
+    mut made: Made,
     out: &Path,
     done: &mut Streamed,
 ) -> Result<()> {
-    let mut no_made = HashMap::new();
     let mut by_source: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
     for link in links {
         if link.hard {
@@ -967,7 +956,7 @@ fn finish_unnamed(
             continue;
         }
         let parent = link.path.parent().unwrap_or(Path::new(""));
-        make_folders(unnamed, out, parent, &mut no_made)?;
+        make_folders(unnamed, out, parent, &mut made)?;
         match unnamed.tree.symlink(&link.target, &link.path) {
             Ok(()) => done.links += 1,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -995,7 +984,7 @@ fn finish_unnamed(
         };
         for alias in aliases {
             let parent = alias.parent().unwrap_or(Path::new(""));
-            make_folders(unnamed, out, parent, &mut no_made)?;
+            make_folders(unnamed, out, parent, &mut made)?;
             match unnamed.tree.hard_link(&checked, alias) {
                 Ok(true) => done.links += 1,
                 Ok(false) => copy_source(unnamed, &checked, source, alias, out, done)?,
@@ -1009,26 +998,36 @@ fn finish_unnamed(
             }
         }
     }
-    // Deepest first, so setting one never touches its parent's time again.
-    let mut order: Vec<&folders::Folder> = made.iter().collect();
-    order.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
-    for f in order {
-        match unnamed
+    // Set archived folders first, then implicit ones, deepest first in
+    // each pass. A mode that takes away search permission must wait too:
+    // an evicted child may still need to be opened through that parent.
+    let default = unnamed.tree.default_mode();
+    let mut order: Vec<_> = made
+        .into_iter()
+        .filter(|(_, header)| header.is_some() || default.is_some())
+        .collect();
+    order.sort_by_key(|(path, header)| {
+        let mode = header.as_ref().and_then(|f| f.mode);
+        let late = default.is_some() && mode.is_none_or(|m| m & 0o100 == 0);
+        (late, std::cmp::Reverse(path.components().count()))
+    });
+    for (path, header) in order {
+        let mode = header.as_ref().and_then(|f| f.mode);
+        let mtime = header.as_ref().and_then(|f| f.mtime);
+        let result = unnamed
             .tree
-            .set_folder(&f.path, f.mode, f.mtime)
+            .set_folder(&path, mode, mtime)
             .with_context(|| {
-                format!(
-                    "setting the mode and time of {}",
-                    out.join(&f.path).display()
-                )
-            })? {
-            platform::FolderMeta::Set => {}
-            platform::FolderMeta::NotOwned | platform::FolderMeta::Changed => {
-                done.folders_unset.push(f.path.clone());
-            }
+                format!("setting the mode and time of {}", out.join(&path).display())
+            })?;
+        if header.is_some() && result != platform::FolderMeta::Set {
+            done.folders_unset.push(path);
         }
     }
-    Ok(())
+    unnamed
+        .tree
+        .restore_root()
+        .with_context(|| format!("restoring the permissions of {}", out.display()))
 }
 
 /// Copies the checked file `source` to `alias`, where the volume could not

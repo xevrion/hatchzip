@@ -46,9 +46,13 @@ Concurrent runs into one folder are allowed on mounts where a run can publish wi
 - **Budget.** The output's descriptor is held for the whole run and is never evicted. It counts toward a total of 64 descriptors, along with up to two transient descriptors used while walking a path and the one P1 file being written. The remaining 60 hold pinned folders, evicted least recently used.
 - **Reopening an evicted folder.** It is walked again from the output's descriptor and must match its recorded identity, birth time included, or the run stops with an error. Where there is no birth time, every folder this run created is never evicted, so the pin is kept rather than failing. That includes implicit parents, whose own header can arrive later in the stream. If that exceeds the budget, the run raises its soft `RLIMIT_NOFILE` toward the hard limit, and stops with an error only if that is not enough.
 
-**Folders the run creates.** The Linux probe creates missing folders on the way to the output with mode 0755 before the process umask. In a P1 run, `mkdirat` below the output uses the same mode. This keeps newly created folders from granting group or other write access while the run is in progress. A folder without an archive header keeps those permissions. An archived folder gets its mode and time at the end, deepest first. The run checks the folder's identity on its pin, then sets the mode and time through the pinned handle (see "Metadata goes through the pinned handle" below).
+**Folders the run creates.** Missing parents above the output get the usual `mkdir -p` permissions. The Linux probe creates the output itself with mode `0755` before the process umask. A P1 run uses the same mode below it so that other users cannot rename entries while the run sets folder metadata. An existing output keeps its permissions.
 
-Two conditions gate this:
+After making links, the run applies archived modes and times deepest first. It then restores the usual `0777 & !umask` permissions on folders without a header, also deepest first, and finally on the output if it created it. An archived mode that removes the owner's search permission waits for the second pass so the run can still reopen an evicted child.
+
+The run reads the octal `Umask` field in `/proc/self/status` without changing the process umask. If the probe chooses the part-file path, it restores a new output's permissions before handing it over. Restoring the default preserves the setgid bit inherited from the parent. If the mask is unavailable or the mount refuses the default mode, the folder keeps its creation permissions.
+
+Two conditions govern metadata changes below the output:
 - **Only folders this run created.** A folder that already existed never gets the archive's mode or time, even when nothing is created inside it.
 - **Only where the parent stops substitution.** Between `mkdirat` and the first `openat`, anyone who can rename entries in the parent could put their own folder in that place, and `O_NOFOLLOW` would accept it. So a created folder counts as the run's own only when its parent, checked on the parent's descriptor, allows no one else to rename entries in it. That means all of these:
   - the parent is owned by the current user or by root;
@@ -56,10 +60,10 @@ Two conditions gate this:
   - it has no POSIX ACL (`system.posix_acl_access`) granting more;
   - the mount type enforces permissions (ext4, xfs, btrfs, f2fs, tmpfs, overlayfs, zfs, bcachefs).
 
-  Where any of these fails, the run still writes into the folder, but does not apply archive metadata to it and lists it as "mode and time not set: the parent folder lets others rename entries". A folder whose identity no longer matches at the end is treated the same way.
+  Where any of these fails, the run still writes into the folder but leaves its permissions and time alone. The warning lists only folders with an archive header. In particular, an existing group-writable output without the sticky bit leaves its immediate children unprotected (#920). A folder whose identity no longer matches at the end is treated the same way.
 - **Trust boundary.** These checks keep other users out. A process running as the extracting user can still put its own folder in place before the first open. Such processes are trusted not to change the output tree while a run is in progress. P3's staging folders will use the same boundary.
 - **Metadata goes through the pinned handle.** The pinned `O_PATH` descriptor is used with `chmod` and `utimensat` on `/proc/self/fd/N`, which act on the pinned inode. So a folder that is searchable but not readable by its owner (umask `0477`, for example) still gets its mode and time. There is no `O_RDONLY` reopen.
-- **Modes are masked with `0o777`.** For files, copies and folders alike, exactly as main does. Setuid, setgid and sticky bits from a tar header are never applied.
+- **Archived modes are masked with `0o777`.** Setuid, setgid and sticky bits from a tar header are never applied to files, copies or folders.
 
 This replaces the path-based `folders::apply` in P1 runs.
 
@@ -244,7 +248,7 @@ An optional Linux CI job replays the stream on ext4 over `dm-log-writes` and che
     - an output symlink retargeted mid-run;
     - a created folder swapped between `mkdirat` and the first `openat` (knob): its metadata is not applied, and it is listed;
     - a created folder under a parent others can write to, without the sticky bit: metadata not applied, listed;
-    - an implicit parent folder: default mode under the umask, not `0700`;
+    - with umask `0002`, a new output, its new parents and implicit folders end up at `0775`, and an existing `0755` output stays `0755`;
     - an archive folder entry for a folder that already exists, with nothing created inside it: mode and time unchanged.
 11. **Descriptor budget:** an archive with more than 60 folders evicts and reopens folders by identity, and one replaced while evicted stops the run. On a file system without birth time (knob), created folders awaiting metadata stay pinned and the run completes.
 
@@ -262,7 +266,7 @@ Not provable here: a real power cut. The ordering checker, the `dm-log-writes` c
   - the output resolved once, with pinned traversal, `statx` identity with the birth-time mask checked, and the 64-descriptor budget with the output held outside eviction;
   - the early kept check through the pinned folder;
   - P1 with one `fsync` per file, and no switching after the probe;
-  - created folders made with the default mode, with archive metadata only on folders the run created under a parent that stops substitution;
+  - new folders protected until their children are set, with archive metadata only on folders the run created under a parent that stops substitution;
   - hard links grouped by source, only to files this run published, with the hash-checked copy fallback;
   - R1 to R6.
 - **Every other mount,** including all of macOS, Windows and Android, keeps main's path unchanged.

@@ -31,7 +31,10 @@ fn pipe(bytes: &[u8], out: &Path, more: &[&str], env: &[(&str, &str)]) -> Output
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().unwrap();
+    feed(cmd.spawn().unwrap(), bytes)
+}
+
+fn feed(mut child: std::process::Child, bytes: &[u8]) -> Output {
     let mut stdin = child.stdin.take().unwrap();
     let bytes = bytes.to_vec();
     // A run that stops early closes the pipe; that is its answer.
@@ -1244,7 +1247,8 @@ mod unnamed {
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("out");
         fs::create_dir_all(&out).unwrap();
-        let run = pipe_with_umask(&tar, &out, "0477");
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+        let run = pipe_with_umask(&tar, &out, "0477", &[]);
         assert_ok(&run);
         assert_eq!(mode_of(&out.join("d")), 0o750);
         assert_eq!(fs::read(out.join("d/f.txt")).unwrap(), b"f");
@@ -1266,10 +1270,16 @@ mod unnamed {
                 b"",
             ),
             ("parent/", tar::EntryType::Directory, 0o770, b""),
+            (
+                "links/alias",
+                tar::EntryType::Link,
+                0o644,
+                b"parent/implicit/child/data",
+            ),
         ]);
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("new/out");
-        let run = pipe_with_umask(&tar, &out, "0002");
+        let run = pipe_with_umask(&tar, &out.join("./"), "0002", &[]);
         assert_ok(&run);
         assert!(
             !stdout(&run).contains("Did not set the mode and time"),
@@ -1285,13 +1295,105 @@ mod unnamed {
         assert_folder_mode(&child, 0o710);
         assert_folder_time(&child, 1_000_000_000);
         assert_eq!(fs::read(child.join("data")).unwrap(), b"data");
-        for path in [tmp.path().join("new"), out, implicit] {
-            assert_folder_mode(&path, 0o755);
+        for path in [tmp.path().join("new"), out.join("links"), out, implicit] {
+            assert_folder_mode(&path, 0o775);
+        }
+
+        let existing = tmp.path().join("existing");
+        fs::create_dir(&existing).unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ok(&pipe_with_umask(&tar, &existing, "0002", &[]));
+        assert_folder_mode(&existing, 0o755);
+        assert_folder_mode(&existing.join("parent"), 0o770);
+    }
+
+    #[test]
+    fn implicit_folders_under_a_shared_output_have_no_metadata_to_warn_about() {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o775)).unwrap();
+        let tar = tar_of_entries(&[("implicit/f", tar::EntryType::Regular, 0o644, b"f")]);
+        let run = pipe_with_umask(&tar, &out, "0002", &[]);
+        assert_ok(&run);
+        assert!(
+            !stdout(&run).contains("Did not set the mode and time"),
+            "{}",
+            stdout(&run)
+        );
+        assert_folder_mode(&out, 0o775);
+        assert_folder_mode(&out.join("implicit"), 0o755);
+        assert_eq!(fs::read(out.join("implicit/f")).unwrap(), b"f");
+    }
+
+    #[test]
+    fn default_folder_modes_keep_inherited_setgid() {
+        let tmp = TempDir::new().unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o2775)).unwrap();
+        let tar = tar_of_entries(&[
+            ("implicit/f", tar::EntryType::Regular, 0o644, b"f"),
+            ("archived/", tar::EntryType::Directory, 0o7775, b""),
+        ]);
+        let fallback = [("HATCHZIP_PIPE_UNSUPPORTED", "1")];
+        for (name, env) in [("unnamed", &[][..]), ("fallback", &fallback[..])] {
+            let out = tmp.path().join(name);
+            assert_ok(&pipe_with_umask(&tar, &out, "0002", env));
+            assert_folder_mode(&out, 0o2775);
+            assert_folder_mode(&out.join("implicit"), 0o2775);
+            assert_folder_mode(&out.join("archived"), 0o775);
+            assert_eq!(fs::read(out.join("implicit/f")).unwrap(), b"f");
         }
     }
 
-    fn pipe_with_umask(tar: &[u8], out: &Path, umask: &str) -> Output {
-        let mut child = Command::new("sh")
+    #[test]
+    fn a_missing_output_ending_in_dot_dot_creates_no_folders() {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("a/b/..");
+        let tar = tar_of_entries(&[("f", tar::EntryType::Regular, 0o644, &[0; 128 * 1024])]);
+        let run = pipe_with_umask(&tar, &out, "0002", &[]);
+        assert!(!run.status.success());
+        assert!(stderr(&run).contains("trailing .."), "{}", stderr(&run));
+        assert!(!tmp.path().join("a").exists());
+    }
+
+    #[test]
+    fn the_probe_restores_a_new_output_before_falling_back() {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let tar = tar::Builder::new(Vec::new()).into_inner().unwrap();
+        let env = [("HATCHZIP_PIPE_UNSUPPORTED", "1")];
+        assert_ok(&pipe_with_umask(&tar, &out, "0012", &env));
+        assert_folder_mode(&out, 0o765);
+        assert_ok(&pipe_with_umask(&tar, &out, "0002", &env));
+        assert_folder_mode(&out, 0o765);
+    }
+
+    #[test]
+    fn implicit_folders_are_set_before_their_parent_loses_search_permission() {
+        use tar::EntryType::{Directory, Regular};
+
+        let mut tar = tar::Builder::new(Vec::new());
+        // More children than the run keeps open, so some must be reopened.
+        for i in 0..100 {
+            append_entry(&mut tar, &format!("parent/{i}/f"), Regular, 0o644, 0, b"f");
+        }
+        append_entry(&mut tar, "parent/", Directory, 0o400, 0, b"");
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let run = pipe_with_umask(&tar.into_inner().unwrap(), &out, "0002", &[]);
+        let parent = out.join("parent");
+        let mode = parent.exists().then(|| {
+            let mode = mode_of(&parent);
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+            mode
+        });
+        assert_ok(&run);
+        assert_eq!(mode, Some(0o400));
+        assert_folder_mode(&parent.join("0"), 0o775);
+    }
+
+    fn pipe_with_umask(tar: &[u8], out: &Path, umask: &str, env: &[(&str, &str)]) -> Output {
+        let child = Command::new("sh")
             .args([
                 "-c",
                 r#"umask "$1" && exec "$2" extract - -o "$3" --keep-free 0 --yes"#,
@@ -1301,13 +1403,13 @@ mod unnamed {
                 out.to_str().unwrap(),
             ])
             .env("HATCHZIP_STATE_DIR", out.with_extension("state"))
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(tar).unwrap();
-        child.wait_with_output().unwrap()
+        feed(child, tar)
     }
 
     /// More folders than the run keeps open at once, with and without the
