@@ -198,9 +198,11 @@ fn zip_crash_resume_and_restore_preserve_normalized_and_archive_names() {
         .as_array()
         .expect("journal records normalized renames");
     assert!(
-        renamed
-            .iter()
-            .any(|p| p[0] == "Takeout/Google Fotos/videos grandes " && p[1] == "videos grandes"),
+        renamed.iter().any(|p| {
+            p[0].as_str().map(|s| s.replace('\\', "/")).as_deref()
+                == Some("Takeout/Google Fotos/videos grandes ")
+                && p[1] == "videos grandes"
+        }),
         "{journal}"
     );
 
