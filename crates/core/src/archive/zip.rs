@@ -467,11 +467,10 @@ fn zip_name_refusal_with(
     problem: impl Fn(&str) -> Option<&'static str>,
 ) -> anyhow::Error {
     match candidate.and_then(|p| crate::renames::path_problem_with(p, rule, problem)) {
-        Some((why, true)) => anyhow!(
-            "'{name}' cannot be created at this location: {why}. Run with \
-             --rename-trailing to replace trailing spaces and dots with _. The \
-             archive was not modified"
-        ),
+        Some((why, true)) => super::TrailingName(anyhow!(
+            "'{name}' cannot be created at this location: {why}. The archive was not modified"
+        ))
+        .into(),
         Some((why, false)) => anyhow!(
             "'{name}' cannot be created at this location: {why}. The archive was not modified"
         ),
@@ -2129,60 +2128,65 @@ mod tests {
             );
         }
 
-        // Error messages under Windows rules report the actual unfixable
-        // component on multi-problem paths and only suggest `--rename-trailing`
-        // when Default is active and trailing rename fixes every component.
+        // Error messages under Windows rules stay UI-neutral (no CLI flag
+        // text in core errors), report the actual unfixable component on
+        // multi-problem paths, and set `TrailingName` only when Default is
+        // active and trailing rename fixes every component.
         let win = crate::platform::windows_name_problem;
         let refusal = |name: &str, rule: RenameRule<'_>| {
             let candidate = zip_safe_path(name, true);
-            zip_name_refusal_with(name, candidate.as_deref(), rule, win).to_string()
+            let err = zip_name_refusal_with(name, candidate.as_deref(), rule, win);
+            let refused = crate::archive::NameRefused(err, None);
+            let hint = refused.trailing_hint();
+            let msg = refused.to_string();
+            assert!(!msg.contains("--rename-trailing"), "{msg}");
+            (msg, hint)
         };
 
-        let msg = refusal(takeout, RenameRule::Default);
+        let (msg, hint) = refusal(takeout, RenameRule::Default);
         assert!(
-            msg.contains("Windows removes a trailing dot or space from names")
-                && msg.contains("--rename-trailing"),
-            "{msg}"
+            msg.contains("Windows removes a trailing dot or space from names") && hint,
+            "{msg} (hint={hint})"
         );
 
-        let msg = refusal(leading, RenameRule::Default);
+        let (msg, hint) = refusal(leading, RenameRule::Default);
         assert!(
-            msg.contains("Windows removes a trailing dot or space from names")
-                && msg.contains("--rename-trailing"),
-            "{msg}"
+            msg.contains("Windows removes a trailing dot or space from names") && hint,
+            "{msg} (hint={hint})"
         );
 
-        let multi = "videos grandes /a:b";
-        let msg_default = refusal(multi, RenameRule::Default);
+        // Use `a|b` rather than `a:b`: on Windows `PathBuf::push("a:b")`
+        // parses `a:` as a drive prefix, so `safe_path` refuses it as unsafe
+        // before `windows_name_problem` runs.
+        let multi = "videos grandes /a|b";
+        let (msg_default, hint_default) = refusal(multi, RenameRule::Default);
         assert!(
             msg_default.contains("Windows removes a trailing dot or space from names")
-                && !msg_default.contains("--rename-trailing"),
-            "{msg_default}"
+                && !hint_default,
+            "{msg_default} (hint={hint_default})"
         );
-        let msg_trailing = refusal(multi, RenameRule::Trailing);
+        let (msg_trailing, hint_trailing) = refusal(multi, RenameRule::Trailing);
         assert!(
-            msg_trailing.contains("character that Windows does not allow")
-                && !msg_trailing.contains("--rename-trailing"),
-            "{msg_trailing}"
+            msg_trailing.contains("character that Windows does not allow") && !hint_trailing,
+            "{msg_trailing} (hint={hint_trailing})"
         );
         let recorded_multi = Renames::recorded(&[(
             PathBuf::from("videos grandes "),
             "videos grandes_".to_string(),
         )])
         .unwrap();
-        let msg_recorded = refusal(multi, RenameRule::Recorded(&recorded_multi));
+        let (msg_recorded, hint_recorded) = refusal(multi, RenameRule::Recorded(&recorded_multi));
         assert!(
-            msg_recorded.contains("character that Windows does not allow")
-                && !msg_recorded.contains("--rename-trailing"),
-            "{msg_recorded}"
+            msg_recorded.contains("character that Windows does not allow") && !hint_recorded,
+            "{msg_recorded} (hint={hint_recorded})"
         );
 
-        // UNC paths never get a misleading `--rename-trailing` hint.
-        let msg_unc = refusal("//server/share/videos grandes /a.txt", RenameRule::Default);
+        // UNC paths never get a misleading trailing-rename hint.
+        let (msg_unc, hint_unc) =
+            refusal("//server/share/videos grandes /a.txt", RenameRule::Default);
         assert!(
-            msg_unc.contains("outside the destination folder")
-                && !msg_unc.contains("--rename-trailing"),
-            "{msg_unc}"
+            msg_unc.contains("outside the destination folder") && !hint_unc,
+            "{msg_unc} (hint={hint_unc})"
         );
     }
 

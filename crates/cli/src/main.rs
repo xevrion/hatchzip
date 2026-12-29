@@ -24,8 +24,8 @@ use cli::{
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
-    BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, PasswordNeeded,
-    Restarts, WrongPassword,
+    BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, NameRefused,
+    PasswordNeeded, Restarts, WrongPassword,
 };
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
@@ -141,6 +141,12 @@ fn fail(e: &anyhow::Error) -> u8 {
     } else if e.is::<Damaged>() {
         EXIT_DAMAGED
     } else {
+        if e.chain()
+            .filter_map(|c| c.downcast_ref::<NameRefused>())
+            .any(NameRefused::trailing_hint)
+        {
+            eprintln!("Run with --rename-trailing to replace trailing spaces and dots with _.");
+        }
         EXIT_FAILURE
     }
 }
@@ -2735,6 +2741,29 @@ fn report_beside(beside: &[hatchzip_core::replace::Beside], output: &Path) {
     }
 }
 
+/// Symbolic links whose verbatim target still refers to a path that was
+/// renamed during extraction.
+fn report_renamed_symlinks(links: &[engine::RenamedSymlink], output: &Path) {
+    if links.is_empty() {
+        return;
+    }
+    say!(
+        "Note: {} still {} to a path that was renamed (symbolic link targets are left unchanged):",
+        count(links.len() as u64, "symbolic link", "symbolic links"),
+        if links.len() == 1 { "points" } else { "point" },
+    );
+    for l in links.iter().take(10) {
+        say!(
+            "  {} -> {}",
+            shown_path(&output.join(&l.path)),
+            one_line(&l.target),
+        );
+    }
+    if links.len() > 10 {
+        say!("  and {} more", links.len() - 10);
+    }
+}
+
 fn already_exist(n: usize) -> String {
     if n == 1 {
         "1 file already exists".into()
@@ -3818,6 +3847,9 @@ fn extract(
             } else if journal.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
+            if journal.rename_trailing && !opts.rename_trailing {
+                say!("This extraction was started with --rename-trailing; renamed paths are kept.");
+            }
             if done.damaged.is_empty() {
                 say!(
                     "{GOOD}Extraction complete.{GOOD:#} Files are in {}.",
@@ -3831,6 +3863,7 @@ fn extract(
                 );
             }
             report_beside(&done.beside, &journal.output);
+            report_renamed_symlinks(&done.renamed_symlinks, &journal.output);
             events::done(&journal.output, journal.keep, done.damaged.len());
             return Ok(Ended::Extracted {
                 output: journal.output,
@@ -3854,6 +3887,9 @@ fn extract(
                 );
             } else if keep && !opts.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
+            }
+            if journal.rename_trailing && !opts.rename_trailing {
+                say!("This extraction was started with --rename-trailing; renamed paths are kept.");
             }
             // Planned with room in the journal for damaged entries.
             if opts.skip_damaged {
@@ -4169,6 +4205,7 @@ fn extract(
                 );
             }
             report_beside(&done.beside, &output);
+            report_renamed_symlinks(&done.renamed_symlinks, &output);
             events::done(&output, keep, done.damaged.len());
             // The archive's copies renamed beside the person's files were
             // written by this run under names the archive doesn't list.

@@ -436,6 +436,22 @@ impl Damaged {
 #[derive(Debug)]
 pub struct NameRefused(pub anyhow::Error, pub Option<names::NameEncoding>);
 
+/// Marker inside [`NameRefused`] meaning every invalid component in the
+/// refused path ends in a trailing space or dot that replacing with `_` would
+/// clear. Front ends that offer an option for that (such as the CLI's
+/// `--rename-trailing`) check [`NameRefused::trailing_hint`] and add their own
+/// guidance, keeping core error text free of CLI flags.
+#[derive(Debug)]
+pub struct TrailingName(pub anyhow::Error);
+
+impl std::fmt::Display for TrailingName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for TrailingName {}
+
 impl NameRefused {
     /// `error` with `names` noted as the reading, if it is a refusal that
     /// doesn't say one yet.
@@ -447,6 +463,12 @@ impl NameRefused {
             Ok(Self(error, read)) => Self(error, read.or(names)).into(),
             Err(error) => error,
         }
+    }
+
+    /// Whether replacing trailing spaces and dots with `_` would clear every
+    /// invalid component of the refused entry.
+    pub fn trailing_hint(&self) -> bool {
+        self.0.is::<TrailingName>()
     }
 }
 

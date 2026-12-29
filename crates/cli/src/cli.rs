@@ -397,9 +397,10 @@ pub enum Command {
             With --rename-trailing, trailing spaces and dots at the end of any entry or folder \
             name are replaced with _ (one _ per trailing character), so archives such as Google \
             Takeout can be extracted on Windows. Entry paths and hard link targets are renamed; \
-            symbolic link targets are left unchanged. Every resulting name is checked for clashes \
-            before anything is modified, and the journal remembers the renamed paths so resuming \
-            uses the same names with or without the flag."
+            symbolic link targets are left unchanged. --only and --exclude match the renamed \
+            names. Every resulting name is checked for clashes before anything is modified, and \
+            the journal remembers the renamed paths so resuming uses the same names with or \
+            without the flag."
     )]
     Extract {
         #[command(flatten)]
@@ -473,9 +474,9 @@ pub enum Command {
         )]
         salvage: bool,
         /// Replace trailing spaces and dots in entry and folder names with _
-        /// (needed on Windows for archives such as Google Takeout). Clashes
-        /// are refused before the archive is modified, and a resumed run
-        /// remembers the renamed paths
+        /// (needed on Windows for archives such as Google Takeout). --only and
+        /// --exclude match the renamed names. Clashes are refused before the
+        /// archive is modified, and a resumed run remembers the renamed paths
         #[arg(long)]
         rename_trailing: bool,
         /// When the disk fills during a run, wait for free space and resume

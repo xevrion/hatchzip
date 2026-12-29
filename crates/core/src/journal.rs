@@ -397,6 +397,15 @@ pub struct Journal {
     /// keeps its own version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed: Vec<(PathBuf, String)>,
+    /// Whether the extraction was started with trailing space/dot renaming
+    /// enabled (`--rename-trailing`). Recorded even when no entry needed
+    /// renaming so resuming with the flag on a run that began without it is
+    /// always refused, while re-running the same command on an archive with no
+    /// trailing spaces or dots succeeds. No version of its own: when `renamed`
+    /// is empty an older build extracts the same names, and when `renamed` is
+    /// non-empty [`RENAMED_VERSION`] already applies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rename_trailing: bool,
     /// The folders this run creates, recorded before it creates any (see
     /// [`crate::folders::made`]): the empty path for the output folder
     /// itself, or the highest new folder of each branch inside it. A
@@ -1156,6 +1165,8 @@ pub struct Plan {
     pub leave_archive: bool,
     /// See [`Journal::renamed`].
     pub renamed: Vec<(PathBuf, String)>,
+    /// See [`Journal::rename_trailing`].
+    pub rename_trailing: bool,
     /// See [`Journal::made`].
     pub made: Vec<PathBuf>,
 }
@@ -1495,6 +1506,7 @@ impl Journal {
             leave_archive: plan.leave_archive,
             emptied: false,
             renamed: plan.renamed,
+            rename_trailing: plan.rename_trailing,
             made: plan.made,
         };
         journal.save(paths)?;

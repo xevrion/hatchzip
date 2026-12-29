@@ -953,6 +953,17 @@ fn open_any(
             }
             crate::restore::recover(&mut journal, paths)?;
         }
+        // Refused before any orphan finish or pending truncation, so passing
+        // `--rename-trailing` against a run that began without it never
+        // succeeds silently even when remaining entries need no rename.
+        if options.rename_trailing && !journal.rename_trailing {
+            bail!(
+                "the extraction of {} began without renaming trailing spaces or dots. Run it \
+                 again without --rename-trailing to continue it, or run restore first. Nothing \
+                 was modified",
+                primary.display()
+            );
+        }
         if !journal.active_parts()[0].0.exists() {
             check_first_part_gone(&journal)?;
             if journal.keep {
@@ -990,14 +1001,7 @@ fn open_any(
         if let Some(given) = only {
             check_same_selection(&journal, given)?;
         }
-        let job = Job::resume_with(
-            &journal,
-            tail,
-            writable,
-            password,
-            options.rename_trailing,
-            reads.clone(),
-        )?;
+        let job = Job::resume(&journal, tail, writable, password, reads.clone())?;
         if let Some(given) = options.names {
             check_same_names(&job, given)?;
         }
@@ -2615,6 +2619,7 @@ fn begin_with(
         names_explicit: job.names_explicit(),
         leave_archive,
         renamed: job.renamed.pairs(),
+        rename_trailing: job.rename_trailing,
         made,
     };
     // Before the journal, while the archive is whole: a resume is handed

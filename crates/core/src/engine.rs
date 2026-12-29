@@ -358,9 +358,16 @@ pub struct Job {
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
+    /// Whether this extraction was opened with trailing space/dot renaming
+    /// (`--rename-trailing`).
+    pub(crate) rename_trailing: bool,
     /// Case-only pairs introduced by trailing space/dot renaming, folded into
     /// [`Self::case_clashes`] by [`Self::check_layout`].
     rename_case_pairs: Vec<(PathBuf, PathBuf)>,
+    /// Hard-link refusal computed against the archive's original names before
+    /// [`Renames::apply`] rewrote entry paths and hard-link targets, surfaced
+    /// by [`Self::check_layout`] on fresh opens.
+    dangling_hard_link: Option<String>,
     /// The archive's download mark; see [`crate::download_mark`].
     mark: Arc<Mark>,
     /// [`Reads::gaps`] when the current batch or stream unit began.
@@ -771,6 +778,7 @@ pub(crate) fn check_units(
     len: u64,
     tail_start: u64,
     top: u64,
+    rename_trailing: bool,
 ) -> Result<()> {
     // Units from `top` up were extracted by an earlier run. Ones that
     // start at or past the end of the file never existed, and dropping
@@ -821,22 +829,27 @@ pub(crate) fn check_units(
 
     let mut seen = HashSet::new();
     for item in units.iter().flat_map(|u| &u.items) {
-        if let Some((why, suggest)) =
-            crate::renames::path_problem(&item.path, crate::renames::RenameRule::Default)
-        {
-            let hint = if suggest {
-                " Run with --rename-trailing to replace trailing spaces and dots with _."
+        let rule = if rename_trailing && platform::path_len(&item.path) > platform::MAX_PATH_LEN {
+            // `Renames::plan_for` leaves entries longer than the system allows
+            // out of its map (just as `check_layout` does), so a trailing space
+            // or dot on such a path is not renamed here; `session::check_path_lengths`
+            // refuses it unless `--only` or `--exclude` leaves it out, while
+            // any other invalid component is still refused right here.
+            crate::renames::RenameRule::Trailing
+        } else {
+            crate::renames::RenameRule::Default
+        };
+        if let Some((why, suggest)) = crate::renames::path_problem(&item.path, rule) {
+            let err = anyhow!(
+                "'{}' cannot be created at this location: {why}. The archive was not modified",
+                one_line(&item.path)
+            );
+            let err = if suggest {
+                archive::TrailingName(err).into()
             } else {
-                ""
+                err
             };
-            return Err(archive::NameRefused(
-                anyhow!(
-                    "'{}' cannot be created at this location: {why}.{hint} The archive was not modified",
-                    one_line(&item.path)
-                ),
-                None,
-            )
-            .into());
+            return Err(archive::NameRefused(err, None).into());
         }
         if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
             return Err(archive::NameRefused(
@@ -872,6 +885,31 @@ pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
         .into_iter()
         .find(|s| name.ends_with(*s))
     })
+}
+
+/// Refuses any hard link in `units` whose target is not a file or symbolic
+/// link in `units`. Called against the archive's original names before
+/// [`Renames::apply`] so a hard link targeting a renamed name that never
+/// existed in the archive is refused instead of matching the renamed entry.
+pub(crate) fn check_hard_links(units: &[Unit]) -> Result<()> {
+    let items = || units.iter().flat_map(|u| &u.items);
+    let linkable: HashSet<&Path> = items()
+        .filter(|i| matches!(i.kind, Kind::File | Kind::Symlink))
+        .map(|i| i.path.as_path())
+        .collect();
+    for item in items() {
+        if let Kind::HardLink(target) = &item.kind
+            && !linkable.contains(target.as_path())
+        {
+            bail!(
+                "hard link '{}' points to '{}', which is not a file or symbolic link in the archive; \
+                 extraction refused",
+                one_line(&item.path),
+                one_line(target)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The body of [`Job::check_layout`], over any list of units, so a listing
@@ -1284,29 +1322,7 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        Self::reopen_journaled(journal, tail, writable, password, reads, false, false)
-    }
-
-    /// [`Job::resume`], refusing `rename_trailing` before any pending
-    /// truncation when the extraction began without renaming trailing spaces
-    /// or dots and remaining entries still hold them.
-    pub(crate) fn resume_with(
-        journal: &Journal,
-        tail: Arc<Tail>,
-        writable: bool,
-        password: Option<&str>,
-        rename_trailing: bool,
-        reads: Arc<Reads>,
-    ) -> Result<Self> {
-        Self::reopen_journaled(
-            journal,
-            tail,
-            writable,
-            password,
-            reads,
-            false,
-            rename_trailing,
-        )
+        Self::reopen_journaled(journal, tail, writable, password, reads, false)
     }
 
     /// A kept archive was never cut, so it still holds the units its
@@ -1321,15 +1337,7 @@ impl Job {
         if !journal.keep {
             bail!("only a kept archive still holds the entries its extraction committed");
         }
-        Self::reopen_journaled(
-            journal,
-            tail,
-            false,
-            password,
-            Default::default(),
-            true,
-            false,
-        )
+        Self::reopen_journaled(journal, tail, false, password, Default::default(), true)
     }
 
     fn reopen_journaled(
@@ -1339,7 +1347,6 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
         whole: bool,
-        rename_trailing: bool,
     ) -> Result<Self> {
         if journal.selected_volumes() && journal.keep {
             let samples = journal.kept_volume_samples()?;
@@ -1435,7 +1442,8 @@ impl Job {
         } else {
             journal.committed_len
         };
-        let mut job = Self::build_named(storage, opened, top, false, Some(renamed))?;
+        let mut job =
+            Self::build_named(storage, opened, top, journal.rename_trailing, Some(renamed))?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -1480,24 +1488,6 @@ impl Job {
                 );
             }
         }
-        // Refused before any pending truncation below, so a conflicting
-        // `--rename-trailing` leaves the archive untouched. `build_named` has
-        // already applied `journal.renamed`, so a run that began with
-        // `--rename-trailing` leaves no trailing spaces or dots in `job.units`.
-        if rename_trailing
-            && job
-                .units
-                .iter()
-                .flat_map(|u| &u.items)
-                .any(|i| crate::renames::has_trailing(&i.path))
-        {
-            bail!(
-                "the extraction of {} began without renaming trailing spaces or dots. Run it \
-                 again without --rename-trailing to continue it, or run restore first. Nothing \
-                 was modified",
-                job.storage.primary().display()
-            );
-        }
         // The last run committed a batch but stopped before truncating. Cut
         // only once everything above agrees with the journal: one that does
         // not belong to this archive must leave it as it was.
@@ -1527,6 +1517,14 @@ impl Job {
     ) -> Result<Self> {
         let mark = Arc::new(Mark::of(&storage));
         let mut units = opened.units;
+        // Check hard links against original archive names before renames are
+        // applied so a link targeting a renamed name that the archive never
+        // held is refused rather than silently matching the renamed entry.
+        let dangling_hard_link = if recorded.is_none() {
+            check_hard_links(&units).err().map(|e| format!("{e:#}"))
+        } else {
+            None
+        };
         let (renamed, rename_case_pairs) = match recorded {
             Some(recorded) => (recorded, Vec::new()),
             None => {
@@ -1536,8 +1534,14 @@ impl Job {
             }
         };
         renamed.apply(&mut units);
-        check_units(&mut units, storage.original_len(), opened.tail_start, top)
-            .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
+        check_units(
+            &mut units,
+            storage.original_len(),
+            opened.tail_start,
+            top,
+            rename_trailing,
+        )
+        .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
         let batch_gaps = storage.reads().gaps.load(Ordering::Relaxed);
         Ok(Self {
             storage,
@@ -1563,7 +1567,9 @@ impl Job {
             unflushed: Unflushed::default(),
             writers: Writers::Auto,
             renamed,
+            rename_trailing,
             rename_case_pairs,
+            dangling_hard_link,
             mark,
             batch_gaps,
         })
@@ -1935,6 +1941,9 @@ impl Job {
     fn check_layout(&self) -> Result<CaseClashes> {
         let mut clashes = check_layout(&self.units)
             .map_err(|e| archive::NameRefused(e, self.format.name_encoding()))?;
+        if let Some(msg) = &self.dangling_hard_link {
+            return Err(archive::NameRefused(anyhow!("{msg}"), self.format.name_encoding()).into());
+        }
         for (a, b) in &self.rename_case_pairs {
             clashes.add_pair(a, b);
         }
@@ -4152,6 +4161,16 @@ pub enum Outcome {
     Paused,
 }
 
+/// A symbolic link whose verbatim target refers to a path that was renamed
+/// during extraction, so the link may no longer resolve to its intended entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenamedSymlink {
+    /// Path of the extracted symbolic link, relative to the output folder.
+    pub path: PathBuf,
+    /// The verbatim target written into the symbolic link.
+    pub target: PathBuf,
+}
+
 /// How a completed extraction ended.
 pub struct Finished {
     /// For the person, if the folders could not be set.
@@ -4168,6 +4187,80 @@ pub struct Finished {
     /// The archive's copies that were renamed to sit beside a file of the
     /// person's at their path ("Keep both").
     pub beside: Vec<replace::Beside>,
+    /// Symbolic links whose verbatim target still refers to a path that was
+    /// renamed during extraction.
+    pub renamed_symlinks: Vec<RenamedSymlink>,
+}
+
+/// Resolves a relative symlink `target` from `dir` (both relative to the
+/// archive root) lexically, returning `None` for absolute targets, targets
+/// that escape above the archive root, or targets resolving to the root.
+fn resolve_rel_target(dir: &Path, target: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts: Vec<std::ffi::OsString> = dir
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    for c in target.components() {
+        match c {
+            Component::CurDir => {}
+            Component::Normal(s) => parts.push(s.to_os_string()),
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.into_iter().collect())
+}
+
+/// Symbolic links in `journal` whose verbatim target refers to a path that was
+/// renamed (including through a renamed ancestor folder), so the link on disk
+/// no longer resolves to where that entry was extracted.
+fn renamed_symlinks(journal: &Journal) -> Vec<RenamedSymlink> {
+    if journal.renamed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(renames) = Renames::recorded(&journal.renamed) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for l in as_made(&journal.links) {
+        if l.hard {
+            continue;
+        }
+        if journal
+            .replace
+            .as_ref()
+            .is_some_and(|r| r.keep.iter().any(|p| p == &l.path))
+        {
+            continue;
+        }
+        let orig_link = renames.original(&l.path);
+        let orig_dir = orig_link.parent().unwrap_or(Path::new(""));
+        let new_dir = l.path.parent().unwrap_or(Path::new(""));
+        let Some(orig_resolved) = resolve_rel_target(orig_dir, &l.target) else {
+            continue;
+        };
+        let expected = renames.path(&orig_resolved);
+        let Some(actual) = resolve_rel_target(new_dir, &l.target) else {
+            continue;
+        };
+        if actual.as_path() != expected.as_ref() {
+            found.push(RenamedSymlink {
+                path: l.path,
+                target: l.target,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.target.cmp(&b.target)));
+    found
 }
 
 impl Finished {
@@ -4198,6 +4291,7 @@ impl Finished {
             damaged: journal.damaged.clone(),
             list,
             beside,
+            renamed_symlinks: renamed_symlinks(journal),
         }
     }
 
@@ -9158,6 +9252,7 @@ mod tests {
             damaged,
             list: None,
             beside: Vec::new(),
+            renamed_symlinks: Vec::new(),
         };
         assert_eq!(done(Vec::new(), None).notice(), None);
         assert_eq!(done(Vec::new(), Some("w")).notice().as_deref(), Some("w"));
@@ -11030,5 +11125,72 @@ mod working_path_tests {
                 name(&p)
             );
         }
+    }
+
+    #[test]
+    fn renamed_symlinks_lists_only_links_whose_resolution_changed() {
+        let mut journal: Journal = serde_json::from_str(
+            r#"{
+                "version": 20,
+                "format": "tar",
+                "parts": [["a.tar", 512]],
+                "tail_start": 512,
+                "tail_crc": 0,
+                "output": "out",
+                "total_size": 0,
+                "committed_len": 0,
+                "links": [],
+                "renamed": [
+                    ["s ", "s_"],
+                    ["d ", "d_"],
+                    ["d /f ", "f_"],
+                    ["a/d ", "d_"]
+                ],
+                "rename_trailing": true
+            }"#,
+        )
+        .unwrap();
+        let sym = |path: &str, target: &str| Link {
+            path: PathBuf::from(path),
+            target: PathBuf::from(target),
+            hard: false,
+        };
+        journal.links = vec![
+            // Renamed folder in target -> reported.
+            sym("s_", "d /plain"),
+            // Relative `..` crossing into renamed folder -> reported.
+            sym("a/b/rel", "../d /x"),
+            // Sibling inside renamed folder pointing to unrenamed file -> NOT reported.
+            sym("d_/keep", "plain"),
+            // Sibling inside renamed folder pointing to renamed file -> reported.
+            sym("d_/broken", "f "),
+            // Absolute or escaping targets -> NOT reported.
+            sym("abs", "/d /plain"),
+            sym("escape", "../../d /plain"),
+            // Hard link -> never reported here.
+            Link {
+                path: PathBuf::from("hard"),
+                target: PathBuf::from("d_/plain"),
+                hard: true,
+            },
+        ];
+        let got = renamed_symlinks(&journal);
+        assert_eq!(
+            got,
+            vec![
+                RenamedSymlink {
+                    path: PathBuf::from("a/b/rel"),
+                    target: PathBuf::from("../d /x"),
+                },
+                RenamedSymlink {
+                    path: PathBuf::from("d_/broken"),
+                    target: PathBuf::from("f "),
+                },
+                RenamedSymlink {
+                    path: PathBuf::from("s_"),
+                    target: PathBuf::from("d /plain"),
+                },
+            ]
+        );
     }
 }

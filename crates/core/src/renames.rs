@@ -13,8 +13,8 @@
 //! and a restore must find each file where it was put.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -69,14 +69,6 @@ pub(crate) fn rename_trailing(name: &str) -> Option<String> {
         out.push('_');
     }
     Some(out)
-}
-
-/// Whether any component of `path` ends in a space or a dot.
-pub(crate) fn has_trailing(path: &Path) -> bool {
-    path.iter().any(|part| {
-        let s = part.to_string_lossy();
-        s.ends_with(' ') || s.ends_with('.')
-    })
 }
 
 /// Whether an entry may have `name` as one part of its path: the output
@@ -139,18 +131,80 @@ pub(crate) struct Planned {
     pub(crate) case_pairs: Vec<(PathBuf, PathBuf)>,
 }
 
-/// Maps `path` through `names` without cloning the map.
-fn map_with(names: &BTreeMap<PathBuf, String>, path: &Path) -> PathBuf {
-    let mut from = PathBuf::new();
-    let mut to = PathBuf::new();
-    for part in path.iter() {
-        from.push(part);
-        match names.get(&from) {
-            Some(name) => to.push(name),
-            None => to.push(part),
+/// One path component in the indexed trie built by [`build_trie`]. Storing
+/// only each node's own component and parent index keeps memory linear in
+/// total path bytes even for very deep entries (such as a 64 KiB ZIP name of
+/// 32,000 parts).
+struct Node {
+    parent: usize,
+    orig: OsString,
+    children: BTreeMap<OsString, usize>,
+    mapped: Option<String>,
+    /// Whether this node or any of its ancestors had its component renamed.
+    any_changed: bool,
+}
+
+fn build_trie(units: &[Unit], max_path_len: usize) -> Vec<Node> {
+    let mut nodes = vec![Node {
+        parent: 0,
+        orig: OsString::new(),
+        children: BTreeMap::new(),
+        mapped: None,
+        any_changed: false,
+    }];
+    for item in units.iter().flat_map(|u| &u.items) {
+        if platform::path_len(&item.path) > max_path_len {
+            continue;
+        }
+        let mut cur = 0;
+        for part in item.path.iter() {
+            if let Some(&child) = nodes[cur].children.get(part) {
+                cur = child;
+            } else {
+                let next_id = nodes.len();
+                let owned = part.to_os_string();
+                nodes.push(Node {
+                    parent: cur,
+                    orig: owned.clone(),
+                    children: BTreeMap::new(),
+                    mapped: None,
+                    any_changed: false,
+                });
+                nodes[cur].children.insert(owned, next_id);
+                cur = next_id;
+            }
         }
     }
-    to
+    nodes
+}
+
+fn orig_path(nodes: &[Node], mut id: usize) -> PathBuf {
+    let mut parts: Vec<&OsStr> = Vec::new();
+    while id != 0 {
+        parts.push(nodes[id].orig.as_os_str());
+        id = nodes[id].parent;
+    }
+    parts.into_iter().rev().collect()
+}
+
+fn mapped_path(nodes: &[Node], mut id: usize) -> PathBuf {
+    let mut parts: Vec<&OsStr> = Vec::new();
+    while id != 0 {
+        let part = match &nodes[id].mapped {
+            Some(m) => OsStr::new(m.as_str()),
+            None => nodes[id].orig.as_os_str(),
+        };
+        parts.push(part);
+        id = nodes[id].parent;
+    }
+    parts.into_iter().rev().collect()
+}
+
+fn mapped_part(node: &Node) -> Cow<'_, str> {
+    match &node.mapped {
+        Some(m) => Cow::Borrowed(m.as_str()),
+        None => node.orig.to_string_lossy(),
+    }
 }
 
 /// For each path in the archive whose last name the output can't hold, the
@@ -174,6 +228,7 @@ impl Renames {
             units,
             |n| platform::name_problem(n).is_some(),
             platform::safe_name,
+            platform::MAX_PATH_LEN,
         )
     }
 
@@ -192,6 +247,7 @@ impl Renames {
             units,
             |n| platform::name_problem(n).is_some(),
             platform::safe_name,
+            platform::MAX_PATH_LEN,
         )
     }
 
@@ -199,43 +255,36 @@ impl Renames {
         units: &[Unit],
         refused: impl Fn(&str) -> bool,
         safe_name: impl Fn(&str, u32) -> Option<String>,
+        max_path_len: usize,
     ) -> Result<Planned> {
-        let mut children: BTreeMap<PathBuf, BTreeSet<OsString>> = BTreeMap::new();
-        let items = units.iter().flat_map(|u| &u.items);
-        for path in items.map(|i| i.path.as_path()) {
-            let mut parent = PathBuf::new();
-            for part in path.iter() {
-                children
-                    .entry(parent.clone())
-                    .or_default()
-                    .insert(part.to_os_string());
-                parent.push(part);
-            }
-        }
+        let mut nodes = build_trie(units, max_path_len);
         let mut names = BTreeMap::new();
         let platform_renames = safe_name("x.", 1).is_some();
 
-        // BTreeMap compares PathBuf component-wise, so every ancestor folder
-        // is visited before its descendants.
-        for (parent, inside) in &children {
-            let mapped_parent = map_with(&names, parent);
-            let mut exact: HashMap<String, (OsString, bool)> = HashMap::new();
-            let mut after_trailing: Vec<(OsString, String, bool)> =
-                Vec::with_capacity(inside.len());
+        // Nodes are pushed parent-before-child, so `0..nodes.len()` visits
+        // every ancestor folder before its descendants iteratively.
+        for parent_id in 0..nodes.len() {
+            if nodes[parent_id].children.is_empty() {
+                continue;
+            }
+            let parent_changed = nodes[parent_id].any_changed;
+            let mut exact: HashMap<String, (usize, bool)> = HashMap::new();
+            let mut after_trailing: Vec<(usize, String, bool)> =
+                Vec::with_capacity(nodes[parent_id].children.len());
 
-            for orig in inside {
+            for (orig, &child_id) in &nodes[parent_id].children {
                 let lossy = orig.to_string_lossy();
                 let (next, changed) = match rename_trailing(&lossy) {
                     Some(r) => (r, true),
                     None => (lossy.into_owned(), false),
                 };
-                if let Some((other, other_changed)) = exact.get(&next)
-                    && (*other_changed || changed)
+                if let Some(&(other_id, other_changed)) = exact.get(&next)
+                    && (other_changed || changed)
                 {
-                    let a = parent.join(other);
-                    let b = parent.join(orig);
-                    let dest = mapped_parent.join(&next);
-                    let msg = match (*other_changed, changed) {
+                    let a = orig_path(&nodes, other_id);
+                    let b = orig_path(&nodes, child_id);
+                    let dest = mapped_path(&nodes, parent_id).join(&next);
+                    let msg = match (other_changed, changed) {
                         (true, true) => format!(
                             "'{}' and '{}' would both be renamed to '{}'; extraction refused. \
                              The archive was not modified",
@@ -259,8 +308,8 @@ impl Renames {
                     };
                     return Err(NameRefused(anyhow!(msg), None).into());
                 }
-                exact.insert(next.clone(), (orig.clone(), changed));
-                after_trailing.push((orig.clone(), next, changed));
+                exact.insert(next.clone(), (child_id, changed));
+                after_trailing.push((child_id, next, changed));
             }
 
             let mut taken: HashSet<String> = if platform_renames {
@@ -273,8 +322,8 @@ impl Renames {
                 HashSet::new()
             };
 
-            for (orig, next, changed) in after_trailing {
-                if platform_renames && refused(&next) {
+            for (child_id, next, changed) in after_trailing {
+                let final_name = if platform_renames && refused(&next) {
                     let mut n = 1;
                     let safe = loop {
                         let Some(safe) = safe_name(&next, n) else {
@@ -285,13 +334,16 @@ impl Renames {
                         }
                         n += 1;
                     };
-                    if let Some(safe) = safe {
-                        names.insert(parent.join(&orig), safe);
-                        continue;
-                    }
-                }
-                if changed {
-                    names.insert(parent.join(&orig), next);
+                    safe.or_else(|| changed.then_some(next))
+                } else {
+                    changed.then_some(next)
+                };
+                if let Some(mapped) = final_name {
+                    nodes[child_id].mapped = Some(mapped.clone());
+                    nodes[child_id].any_changed = true;
+                    names.insert(orig_path(&nodes, child_id), mapped);
+                } else {
+                    nodes[child_id].any_changed = parent_changed;
                 }
             }
         }
@@ -300,27 +352,52 @@ impl Renames {
 
         // Any two distinct original paths (folders included) that end up
         // differing only in case when at least one was renamed would merge on
-        // a case-insensitive filesystem. Feed those pairs to CaseClashes so
-        // case-insensitive destinations refuse them before touching the
-        // archive, while case-sensitive ones record them in the journal.
-        let mut by_folded: BTreeMap<String, Vec<(PathBuf, bool)>> = BTreeMap::new();
-        for (parent, inside) in &children {
-            for orig in inside {
-                let full = parent.join(orig);
-                let mapped = renames.path(&full);
-                let changed = matches!(mapped, Cow::Owned(_));
-                let dest = mapped.into_owned();
-                let key = fold_name(&dest.to_string_lossy());
-                by_folded.entry(key).or_default().push((dest, changed));
-            }
-        }
+        // a case-insensitive filesystem. Walk equivalence classes of folded
+        // components iteratively over the trie so deep single-child chains
+        // allocate nothing and paths are reconstructed only on an actual clash.
         let mut case_pairs = Vec::new();
-        for group in by_folded.values() {
-            if group.len() > 1 && group.iter().any(|(_, changed)| *changed) {
-                let first = &group[0].0;
-                for (other, _) in &group[1..] {
-                    if other != first {
-                        case_pairs.push((first.clone(), other.clone()));
+        let mut work: Vec<Vec<usize>> = vec![vec![0]];
+        while let Some(mut group) = work.pop() {
+            // Fast path down linear chains: a single node with one child
+            // cannot clash with any sibling.
+            while group.len() == 1 && nodes[group[0]].children.len() == 1 {
+                let only = *nodes[group[0]].children.values().next().unwrap();
+                group[0] = only;
+            }
+            if group.len() == 1 && nodes[group[0]].children.is_empty() {
+                continue;
+            }
+            let mut by_folded: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+            for &parent_id in &group {
+                for &child_id in nodes[parent_id].children.values() {
+                    let key = fold_name(&mapped_part(&nodes[child_id]));
+                    by_folded.entry(key).or_default().push(child_id);
+                }
+            }
+            for sub in by_folded.into_values() {
+                if sub.len() > 1 && sub.iter().any(|&id| nodes[id].any_changed) {
+                    let first = mapped_path(&nodes, sub[0]);
+                    for &other_id in &sub[1..] {
+                        let other = mapped_path(&nodes, other_id);
+                        if other != first {
+                            case_pairs.push((first.clone(), other));
+                        }
+                    }
+                    // The meeting folder for cross-branch pairs under `sub` is
+                    // already recorded above; still walk each branch on its
+                    // own to catch clashes inside nested folders.
+                    for id in sub {
+                        if !nodes[id].children.is_empty() {
+                            work.push(vec![id]);
+                        }
+                    }
+                } else {
+                    let with_children: Vec<usize> = sub
+                        .into_iter()
+                        .filter(|&id| !nodes[id].children.is_empty())
+                        .collect();
+                    if !with_children.is_empty() {
+                        work.push(with_children);
                     }
                 }
             }
@@ -336,32 +413,26 @@ impl Renames {
         units: &[Unit],
         refused: impl Fn(&str) -> bool,
         safe_name: impl Fn(&str, u32) -> Option<String>,
+        max_path_len: usize,
     ) -> Self {
-        let mut children: BTreeMap<PathBuf, BTreeSet<OsString>> = BTreeMap::new();
-        let items = units.iter().flat_map(|u| &u.items);
-        for path in items.map(|i| i.path.as_path()) {
-            let mut parent = PathBuf::new();
-            for part in path.iter() {
-                children
-                    .entry(parent.clone())
-                    .or_default()
-                    .insert(part.to_os_string());
-                parent.push(part);
-            }
-        }
+        let nodes = build_trie(units, max_path_len);
         let mut names = BTreeMap::new();
-        for (parent, inside) in children {
+        for node in &nodes {
+            if node.children.is_empty() {
+                continue;
+            }
             let lossy = |n: &OsString| n.to_string_lossy().into_owned();
-            let refused = |n: &OsString| refused(&lossy(n));
-            let mut taken: HashSet<String> = inside
-                .iter()
-                .filter(|n| !refused(n))
+            let is_refused = |n: &OsString| refused(&lossy(n));
+            let mut taken: HashSet<String> = node
+                .children
+                .keys()
+                .filter(|n| !is_refused(n))
                 .map(|n| fold_name(&lossy(n)))
                 .collect();
-            for name in inside.iter().filter(|n| refused(n)) {
+            for (orig, &child_id) in node.children.iter().filter(|(n, _)| is_refused(n)) {
                 let mut n = 1;
                 let safe = loop {
-                    let Some(safe) = safe_name(&lossy(name), n) else {
+                    let Some(safe) = safe_name(&lossy(orig), n) else {
                         break None;
                     };
                     if taken.insert(fold_name(&safe)) {
@@ -371,7 +442,7 @@ impl Renames {
                 };
                 // Refused when the units are checked.
                 let Some(safe) = safe else { continue };
-                names.insert(parent.join(name), safe);
+                names.insert(orig_path(&nodes, child_id), safe);
             }
         }
         Self(names)
@@ -513,7 +584,7 @@ mod tests {
         assert_eq!(plan.path(Path::new("a.txt")), Path::new("a.txt"));
         // Where the platform renames nothing, a refused name stays as it is,
         // for the check of the units to refuse.
-        let none = Renames::plan_with(&units(&["a:b"]), |_| true, |_, _| None);
+        let none = Renames::plan_with(&units(&["a:b"]), |_| true, |_, _| None, usize::MAX);
         assert!(none.is_empty());
     }
 
@@ -541,7 +612,7 @@ mod tests {
             "dir./y.txt",
             "dir/z.txt",
         ]);
-        let plan = Renames::plan_with(&all, refused, safe);
+        let plan = Renames::plan_with(&all, refused, safe, usize::MAX);
         plan.apply(&mut all);
         let got: Vec<_> = all[0].items.iter().map(|i| i.path.clone()).collect();
         let want: Vec<PathBuf> = [
@@ -647,7 +718,8 @@ mod tests {
             "Takeout/Google Fotos/notes. /item..",
             "Takeout/Google Fotos/plain/keep.txt",
         ]);
-        let planned = Renames::plan_trailing_with(&all, |_| false, |_, _| None).unwrap();
+        let planned =
+            Renames::plan_trailing_with(&all, |_| false, |_, _| None, usize::MAX).unwrap();
         assert!(planned.case_pairs.is_empty());
         planned.renames.apply(&mut all);
         let got: Vec<_> = all[0].items.iter().map(|i| i.path.clone()).collect();
@@ -682,27 +754,32 @@ mod tests {
             ("dirs space vs dot", &["dir /a.txt", "dir./b.txt"][..]),
             ("file vs dir", &["foo ", "foo_/a.txt"][..]),
             ("nested ancestor", &["a /b /x.txt", "a /b_/y.txt"][..]),
+            ("double dot vs underscore dot", &["a..", "a_."][..]),
         ] {
-            let err = Renames::plan_trailing_with(&units(names), |_| false, |_, _| None)
-                .err()
-                .unwrap_or_else(|| panic!("{label}: expected clash error"));
+            let err =
+                Renames::plan_trailing_with(&units(names), |_| false, |_, _| None, usize::MAX)
+                    .err()
+                    .unwrap_or_else(|| panic!("{label}: expected clash error"));
             assert!(
                 err.is::<NameRefused>(),
                 "{label}: expected NameRefused, got {err:?}"
             );
         }
 
-        // Case-only sibling clashes introduced by renaming are recorded for
-        // CaseClashes rather than silently merged.
+        // Case-only sibling clashes and Unicode normalization forms introduced
+        // by renaming are recorded for CaseClashes rather than silently merged.
         let planned = Renames::plan_trailing_with(
             &units(&[
                 "Foo /a.txt",
                 "foo_/b.txt",
                 "DIR/sub /x.txt",
                 "dir/sub_/y.txt",
+                "caf\u{e9} ",
+                "cafe\u{301}_",
             ]),
             |_| false,
             |_, _| None,
+            usize::MAX,
         )
         .unwrap();
         assert!(
@@ -721,6 +798,65 @@ mod tests {
             "{:?}",
             planned.case_pairs
         );
+        assert!(
+            planned.case_pairs.iter().any(|(a, b)| {
+                (a == Path::new("caf\u{e9}_") && b == Path::new("cafe\u{301}_"))
+                    || (a == Path::new("cafe\u{301}_") && b == Path::new("caf\u{e9}_"))
+            }),
+            "{:?}",
+            planned.case_pairs
+        );
+    }
+
+    /// A 64 KiB path (~32,000 parts) must not allocate quadratic ancestor
+    /// strings in `plan_trailing_with` (or overflow the stack). Verify both
+    /// the linear-space trie directly (`usize::MAX`) and the `MAX_PATH_LEN`
+    /// skip that leaves uncreatable entries out of the rename map.
+    #[test]
+    fn very_deep_paths_stay_linear_and_do_not_blow_memory() {
+        let deep = format!("{}a", "a/".repeat(31_999));
+        assert_eq!(Path::new(&deep).components().count(), 32_000);
+        let planned =
+            Renames::plan_trailing_with(&units(&[&deep]), |_| false, |_, _| None, usize::MAX)
+                .unwrap();
+        assert!(planned.renames.is_empty());
+        assert!(planned.case_pairs.is_empty());
+
+        // Deep sibling clash at depth 32,000 is still caught in linear space.
+        let prefix = "a/".repeat(31_999);
+        let deep_space = format!("{prefix}leaf ");
+        let deep_under = format!("{prefix}leaf_");
+        let err = Renames::plan_trailing_with(
+            &units(&[&deep_space, &deep_under]),
+            |_| false,
+            |_, _| None,
+            usize::MAX,
+        )
+        .err()
+        .expect("deep sibling clash must be refused");
+        assert!(err.is::<NameRefused>(), "{err:?}");
+
+        // Two deep branches clashing in case at depth 1 emit only the root
+        // meeting pair instead of reconstructing 32,000 deep pairs.
+        let deep_upper = format!("A /{deep}");
+        let deep_lower = format!("a_/{deep}");
+        let planned = Renames::plan_trailing_with(
+            &units(&[&deep_upper, &deep_lower]),
+            |_| false,
+            |_, _| None,
+            usize::MAX,
+        )
+        .unwrap();
+        assert_eq!(
+            planned.case_pairs,
+            vec![(PathBuf::from("A_"), PathBuf::from("a_"))]
+        );
+
+        // Even when every component ends in `.`, entries longer than
+        // `MAX_PATH_LEN` are skipped before filling `Renames`.
+        let deep_dots = format!("{}a.", "a./".repeat(20_000));
+        let planned = Renames::plan_for(&units(&[&deep_dots, "ok /f.txt"]), true).unwrap();
+        assert_eq!(planned.renames.pairs(), vec![("ok ".into(), "ok_".into())]);
     }
 
     #[test]

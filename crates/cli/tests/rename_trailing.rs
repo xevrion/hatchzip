@@ -180,7 +180,7 @@ fn google_takeout_extract_check_list_and_test_with_opt_in() {
     // `list` and `list --json` show the renamed paths.
     let listed = hatchzip(&["list", a, "--rename-trailing"], &[]);
     assert_ok(&listed);
-    let list_out = stdout(&listed);
+    let list_out = stdout(&listed).replace('\\', "/");
     assert!(list_out.contains(TAKEOUT_JSON_RENAMED), "{list_out}");
     assert!(
         list_out.contains("Takeout/Google Fotos/notes__/item__"),
@@ -831,4 +831,413 @@ fn refuses_rename_trailing_with_stdin_and_salvage() {
 
     let stdin = hatchzip_input(&["extract", "-", "--rename-trailing"], &[], "");
     assert_eq!(stdin.status.code(), Some(2), "{}", stderr(&stdin));
+}
+
+/// Hard-link targets are checked against the archive's original names before
+/// renames are applied: a link targeting a renamed name that the archive never
+/// held must be refused, while a link targeting the original name succeeds and
+/// resolves to the renamed file.
+#[test]
+fn hard_links_match_original_names_before_renaming() {
+    let payload = b"original file bytes\n";
+
+    // Refused: archive has `file.`, hard link targets non-existent `file_`.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_entries(
+            tmp.path(),
+            "dangling-renamed.tar",
+            &[],
+            &[("file.", payload)],
+            &[("link", "file_")],
+            false,
+        );
+        let before = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract_with_rename(&archive, &out, &[]);
+        assert!(
+            !run.status.success(),
+            "hard link to non-existent renamed name must be refused: {}",
+            stdout(&run)
+        );
+        let err = stderr(&run);
+        assert!(
+            err.contains("not a file or symbolic link in the archive"),
+            "{err}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!out.exists());
+    }
+
+    // Accepted: archive has `file.`, hard link targets original `file.`.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_entries(
+            tmp.path(),
+            "valid-original.tar",
+            &[],
+            &[("file.", payload)],
+            &[("link", "file.")],
+            false,
+        );
+        let out = tmp.path().join("out");
+        assert_ok(&extract_with_rename(&archive, &out, &[]));
+        assert_consumed(&archive);
+        assert_eq!(fs::read(out.join("file_")).unwrap(), payload);
+        assert_eq!(fs::read(out.join("link")).unwrap(), payload);
+    }
+
+    // Inside a renamed directory: targeting original `dir./file.` succeeds,
+    // while targeting `dir_/file_`, `dir./file_` or `dir_/file.` is refused.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_entries(
+            tmp.path(),
+            "valid-dir.tar",
+            &[],
+            &[("dir./file.", payload)],
+            &[("link", "dir./file.")],
+            false,
+        );
+        let out = tmp.path().join("out");
+        assert_ok(&extract_with_rename(&archive, &out, &[]));
+        assert_consumed(&archive);
+        assert_eq!(fs::read(out.join("dir_/file_")).unwrap(), payload);
+        assert_eq!(fs::read(out.join("link")).unwrap(), payload);
+    }
+
+    for (label, bad_target) in [
+        ("renamed-both", "dir_/file_"),
+        ("renamed-file", "dir./file_"),
+        ("renamed-dir", "dir_/file."),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_entries(
+            tmp.path(),
+            &format!("bad-{label}.tar"),
+            &[],
+            &[("dir./file.", payload)],
+            &[("link", bad_target)],
+            false,
+        );
+        let before = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract_with_rename(&archive, &out, &[]);
+        assert!(
+            !run.status.success(),
+            "{label}: hard link targeting {bad_target:?} must be refused"
+        );
+        let err = stderr(&run);
+        assert!(
+            err.contains("not a file or symbolic link in the archive"),
+            "{label}: {err}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!out.exists());
+    }
+}
+
+/// A ZIP with a very deep path (tens of thousands of components) must be
+/// handled in linear memory and refused cleanly for length before touching
+/// the archive, and a clash placed after a large entry must still be caught.
+#[test]
+fn deep_zip_paths_and_clash_after_large_entry_are_refused_cleanly() {
+    // 20,000 nested components (~40 KB path), plus a deep path with trailing
+    // dots on every component (~45 KB path).
+    for (label, deep_name) in [
+        ("plain_deep", format!("{}a", "a/".repeat(19_999))),
+        ("dots_deep", format!("{}a.", "a./".repeat(15_000))),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_zip_entries(
+            tmp.path(),
+            &format!("{label}.zip"),
+            &[],
+            &[(&deep_name, b"x")],
+        );
+        let before = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract_with_rename(&archive, &out, &[]);
+        assert!(!run.status.success(), "{label}: expected length refusal");
+        let err = stderr(&run);
+        assert!(
+            err.contains("longer than this system allows"),
+            "{label}: unexpected error: {err}"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!out.exists());
+    }
+
+    // Clash placed after a large entry is still refused before touching the archive.
+    {
+        let tmp = TempDir::new().unwrap();
+        let big = noise(256 * 1024, 77);
+        let archive = write_zip_entries(
+            tmp.path(),
+            "clash-after-big.zip",
+            &[],
+            &[("big.bin", &big), ("a..", b"1"), ("a_.", b"2")],
+        );
+        let before = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        let run = extract_with_rename(&archive, &out, &[]);
+        assert!(!run.status.success(), "clash after large entry must refuse");
+        assert!(stderr(&run).contains("extraction refused"));
+        assert_eq!(fs::read(&archive).unwrap(), before);
+        assert!(!out.exists());
+    }
+}
+
+fn write_tar_with_symlinks(
+    dir: &Path,
+    name: &str,
+    files: &[(&str, &[u8])],
+    symlinks: &[(&str, &str)],
+) -> PathBuf {
+    let mut b = tar::Builder::new(Vec::new());
+    for (entry, data) in files {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Regular);
+        h.set_mode(0o644);
+        h.set_size(data.len() as u64);
+        b.append_data(&mut h, entry, *data).unwrap();
+    }
+    for (link_name, target) in symlinks {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_mode(0o777);
+        h.set_size(0);
+        b.append_link(&mut h, link_name, target).unwrap();
+    }
+    let path = dir.join(name);
+    fs::write(&path, b.into_inner().unwrap()).unwrap();
+    path
+}
+
+/// When a symbolic link's verbatim target refers to a path that was renamed,
+/// extraction emits an end-of-run note listing that link (while ignoring
+/// sibling links inside a renamed directory that still resolve cleanly,
+/// respecting `--quiet`, and keeping `--progress-json` stdout clean).
+#[test]
+fn symlinks_pointing_to_renamed_paths_emit_end_of_run_note() {
+    let files: &[(&str, &[u8])] = &[("d /f", b"hello"), ("plain.txt", b"world")];
+    // `s ` -> `d /f` breaks because `d ` becomes `d_`.
+    // `d /sibling` -> `f` still resolves inside `d_` and must NOT be listed.
+    let symlinks: &[(&str, &str)] = &[("s ", "d /f"), ("d /sibling", "f")];
+
+    // Normal output prints the note listing `s_ -> d /f`, not `sibling`.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_with_symlinks(tmp.path(), "links.tar", files, symlinks);
+        let out = tmp.path().join("out");
+        let run = extract_with_rename(&archive, &out, &[]);
+        assert_ok(&run);
+        assert_consumed(&archive);
+        let out_text = stdout(&run);
+        assert!(
+            out_text.contains("1 symbolic link still points to a path that was renamed"),
+            "{out_text}"
+        );
+        assert!(out_text.contains("s_ -> d /f"), "{out_text}");
+        assert!(!out_text.contains("sibling"), "{out_text}");
+        #[cfg(unix)]
+        {
+            assert_eq!(fs::read_link(out.join("s_")).unwrap(), Path::new("d /f"));
+            assert_eq!(fs::read(out.join("d_/sibling")).unwrap(), b"hello");
+        }
+    }
+
+    // `--quiet` suppresses the note.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_with_symlinks(tmp.path(), "links-q.tar", files, symlinks);
+        let out = tmp.path().join("out");
+        let run = hatchzip(
+            &[
+                "extract",
+                archive.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--keep-free",
+                "0",
+                "--yes",
+                "--quiet",
+                "--rename-trailing",
+            ],
+            &[],
+        );
+        assert_ok(&run);
+        assert!(stdout(&run).trim().is_empty(), "{}", stdout(&run));
+    }
+
+    // `--progress-json` keeps stdout pure JSONL and sends the note to stderr.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_with_symlinks(tmp.path(), "links-json.tar", files, symlinks);
+        let out = tmp.path().join("out");
+        let run = hatchzip(
+            &[
+                "extract",
+                archive.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--keep-free",
+                "0",
+                "--yes",
+                "--progress-json",
+                "--rename-trailing",
+            ],
+            &[],
+        );
+        assert_ok(&run);
+        let out_text = stdout(&run);
+        for line in out_text.lines() {
+            serde_json::from_str::<serde_json::Value>(line)
+                .unwrap_or_else(|e| panic!("invalid JSON line {line:?}: {e}"));
+        }
+        assert!(stderr(&run).contains("s_ -> d /f"), "{}", stderr(&run));
+    }
+}
+
+/// Resuming with `--rename-trailing` a run that began without it is always
+/// refused, even when remaining entries need no rename; conversely, a run
+/// started with `--rename-trailing` on an archive with no trailing spaces/dots
+/// resumes cleanly with `--rename-trailing`, and omitting `--rename-trailing`
+/// on resume inherits the journal mode with a note.
+#[test]
+fn resume_rename_trailing_tracks_initial_flag_even_without_remaining_renames() {
+    // Started without `--rename-trailing`, remaining entries have NO trailing
+    // spaces or dots (either plain archive or trailing entry already extracted).
+    {
+        let tmp = TempDir::new().unwrap();
+        // Entries are extracted from the end first, so `plain/a.txt` remains
+        // after batch 1 commits `plain/b.txt` (or `dir /b.txt` on Unix).
+        let second = if cfg!(unix) {
+            "dir /b.txt"
+        } else {
+            "plain/b.txt"
+        };
+        let archive = write_zip_entries(
+            tmp.path(),
+            "no-remaining-trailing.zip",
+            &[],
+            &[("plain/a.txt", b"first"), (second, b"second")],
+        );
+        let out = tmp.path().join("out");
+
+        let crashed = extract(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        assert!(aborted(&crashed), "{}", stderr(&crashed));
+        let [journal_path, _] = side_files(&archive);
+        let before_archive = fs::read(&archive).unwrap();
+        let before_journal = fs::read(&journal_path).unwrap();
+
+        let refused = extract_with_rename(&archive, &out, &[]);
+        assert!(
+            !refused.status.success(),
+            "resuming with --rename-trailing must be refused even when remaining entries need no rename"
+        );
+        assert!(
+            stderr(&refused).contains("began without renaming trailing spaces or dots"),
+            "{}",
+            stderr(&refused)
+        );
+        assert_eq!(fs::read(&archive).unwrap(), before_archive);
+        assert_eq!(fs::read(&journal_path).unwrap(), before_journal);
+
+        // Resuming without `--rename-trailing` succeeds.
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_consumed(&archive);
+    }
+
+    // Started WITH `--rename-trailing` on a plain archive (no renames needed):
+    // repeating `--rename-trailing` on resume succeeds, and journal stays at v3.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_zip_entries(
+            tmp.path(),
+            "plain-with-flag.zip",
+            &[],
+            &[("plain/a.txt", b"first"), ("plain/b.txt", b"second")],
+        );
+        let out = tmp.path().join("out");
+
+        let crashed = extract_with_rename(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        assert!(aborted(&crashed), "{}", stderr(&crashed));
+        let [journal_path, _] = side_files(&archive);
+        let journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+        assert_eq!(journal["version"], 3, "{journal}");
+        assert_eq!(journal["rename_trailing"], true, "{journal}");
+
+        assert_ok(&extract_with_rename(&archive, &out, &[]));
+        assert_consumed(&archive);
+        assert_eq!(fs::read(out.join("plain/a.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(out.join("plain/b.txt")).unwrap(), b"second");
+    }
+
+    // Started WITH `--rename-trailing`, resumed WITHOUT it: inherits journal
+    // mode and prints a clear note.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_zip_entries(
+            tmp.path(),
+            "omit-on-resume.zip",
+            &[],
+            &[(TAKEOUT_JSON, b"first"), ("plain/b.txt", b"second")],
+        );
+        let out = tmp.path().join("out");
+
+        let crashed = extract_with_rename(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        assert!(aborted(&crashed), "{}", stderr(&crashed));
+
+        let resumed = extract(&archive, &out, &[]);
+        assert_ok(&resumed);
+        assert!(
+            stdout(&resumed).contains("started with --rename-trailing"),
+            "{}",
+            stdout(&resumed)
+        );
+        assert_consumed(&archive);
+        assert_eq!(fs::read(out.join(TAKEOUT_JSON_RENAMED)).unwrap(), b"first");
+    }
+}
+
+/// CLI help for `--rename-trailing` notes that `--only` and `--exclude` match
+/// the renamed names.
+#[test]
+fn help_text_documents_only_and_exclude_match_renamed_names() {
+    let out = hatchzip(&["extract", "--help"], &[]);
+    assert_ok(&out);
+    let text = stdout(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        text.contains("--only and --exclude match the renamed names"),
+        "{text}"
+    );
 }
