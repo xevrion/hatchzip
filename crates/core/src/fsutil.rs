@@ -390,11 +390,15 @@ pub fn can_punch(dir: &Path) -> bool {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
     let probe = dir.join(format!(".hatchzip-probe-{}-{seq}", std::process::id()));
-    let verdict = punch_probe(&probe);
+    can_punch_at(&probe)
+}
+
+fn can_punch_at(probe: &Path) -> bool {
+    let verdict = punch_probe(probe);
     if cfg!(debug_assertions) {
         eprintln!(
             "hatchzip: punch probe in {}: {}",
-            dir.display(),
+            probe.parent().unwrap_or(probe).display(),
             verdict.describe()
         );
     }
@@ -845,7 +849,7 @@ mod tests {
             .path()
             .join(format!(".hatchzip-probe-{}", std::process::id()));
         fs::write(&there, b"keep me").unwrap();
-        assert!(matches!(punch_probe(&there), Probe::Failed(_)));
+        assert!(!can_punch_at(&there));
         assert_eq!(fs::read(&there).unwrap(), b"keep me");
     }
 

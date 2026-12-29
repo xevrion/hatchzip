@@ -5168,7 +5168,7 @@ impl Run<'_> {
             .note_held()
             .and_then(|()| self.journal.save(&self.paths))
         {
-            self.journal.resume = prev;
+            restore_resume_if_not_replaced(&mut self.journal.resume, prev, &e);
             return Err(e);
         }
         self.job.resume = Some(point.clone());
@@ -8616,6 +8616,16 @@ pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
 
 /// A journal save that failed for want of space before the new journal
 /// took the old one's place, which is still in force.
+fn restore_resume_if_not_replaced(
+    resume: &mut Option<Resume>,
+    prev: Option<Resume>,
+    err: &anyhow::Error,
+) {
+    if err.downcast_ref::<fsutil::NotReplaced>().is_some() {
+        *resume = prev;
+    }
+}
+
 fn journal_full(e: &anyhow::Error) -> bool {
     is_disk_full(e) && e.downcast_ref::<fsutil::NotReplaced>().is_some()
 }
@@ -10942,5 +10952,28 @@ mod working_path_tests {
                 name(&p)
             );
         }
+    }
+
+    #[test]
+    fn save_point_only_rolls_back_resume_when_journal_was_not_replaced() {
+        let point = Resume {
+            unit: 0,
+            written: 64,
+            bit: 512,
+            crc: 1,
+            stream: None,
+        };
+
+        let mut resume = None;
+        let prev = resume.replace(point.clone());
+        let not_replaced = anyhow::Error::new(fsutil::NotReplaced(PathBuf::from("journal")));
+        restore_resume_if_not_replaced(&mut resume, prev, &not_replaced);
+        assert_eq!(resume, None);
+
+        let mut resume = None;
+        let prev = resume.replace(point.clone());
+        let after_replace = anyhow!("folder flush failed after rename");
+        restore_resume_if_not_replaced(&mut resume, prev, &after_replace);
+        assert_eq!(resume, Some(point));
     }
 }
