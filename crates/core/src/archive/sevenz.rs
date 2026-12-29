@@ -3152,4 +3152,119 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A BCJ2 block whose CALL unpack size is inflated to the full block size
+    /// (passing sevenz-rust2's per-coder `<= block output` check while MAIN
+    /// remains mapped) is rejected by `bcj2_stream` and falls back to
+    /// whole-block decoding instead of splitting the block.
+    #[test]
+    fn a_bcj2_block_with_mismatched_call_size_falls_back_to_whole_block() {
+        let bytes = fixture("bcj2-resets");
+        let orig = Archive::read(&mut io::Cursor::new(bytes), &Password::empty()).unwrap();
+        let before = bcj2_stream(&orig, 0).unwrap();
+        let block_size = orig.blocks[0].get_unpack_size();
+        let call_coder = orig.blocks[0]
+            .coders
+            .iter()
+            .enumerate()
+            .find(|&(i, c)| {
+                c.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_LZMA
+                    && orig.blocks[0].get_unpack_size_at_index(i) == before.layout.call.unpack
+            })
+            .map(|(i, _)| i)
+            .expect("CALL coder");
+
+        // Decode the fixture's LZMA-encoded header so we can rewrite CALL's
+        // unpack size to `block_size` while keeping MAIN and its packed data intact.
+        let header_at = SIGNATURE_HEADER_SIZE as usize
+            + u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize;
+        let mut cur = io::Cursor::new(&bytes[header_at..]);
+        let mut tag = [0u8; 2];
+        cur.read_exact(&mut tag).unwrap();
+        assert_eq!(tag, [ENCODED_HEADER, PACK_INFO]);
+        let pack_pos = number(&mut cur).unwrap();
+        assert_eq!(number(&mut cur).unwrap(), 1);
+        let mut id = [0u8];
+        cur.read_exact(&mut id).unwrap();
+        assert_eq!(id[0], 0x09);
+        let pack_len = number(&mut cur).unwrap();
+        let enc = &bytes[header_at..];
+        let lzma_at = enc
+            .windows(4)
+            .position(|w| w == [0x03, 0x01, 0x01, 0x05])
+            .unwrap();
+        let props = &enc[lzma_at + 4..lzma_at + 9];
+        assert_eq!(enc[lzma_at + 9], 0x0C);
+        let unpack_len = number(&mut io::Cursor::new(&enc[lzma_at + 10..])).unwrap();
+        let packed_at = (SIGNATURE_HEADER_SIZE + pack_pos) as usize;
+        let mut header = Vec::new();
+        lzma_rust2::LzmaReader::new_with_props(
+            &bytes[packed_at..packed_at + pack_len as usize],
+            unpack_len,
+            props[0],
+            u32::from_le_bytes(props[1..5].try_into().unwrap()),
+            None,
+        )
+        .unwrap()
+        .read_to_end(&mut header)
+        .unwrap();
+
+        // Locate kCodersUnpackSize (0x0C) whose 4 numbers match the block's
+        // coder unpack sizes, then replace CALL's size with `block_size`.
+        let want: Vec<u64> = (0..4)
+            .map(|i| orig.blocks[0].get_unpack_size_at_index(i))
+            .collect();
+        let span = (0..header.len())
+            .find_map(|pos| {
+                if header[pos] != 0x0C {
+                    return None;
+                }
+                let mut r = io::Cursor::new(&header[pos + 1..]);
+                let mut ranges = Vec::with_capacity(4);
+                for &expected in &want {
+                    let start = pos + 1 + r.position() as usize;
+                    if number(&mut r).ok()? != expected {
+                        return None;
+                    }
+                    ranges.push(start..pos + 1 + r.position() as usize);
+                }
+                Some(ranges[call_coder].clone())
+            })
+            .expect("kCodersUnpackSize");
+        let mut encoded = [0xFFu8; 9];
+        encoded[1..9].copy_from_slice(&block_size.to_le_bytes());
+        header.splice(span, encoded);
+
+        let mut bad = bytes[..packed_at].to_vec();
+        bad.extend_from_slice(&header);
+        bad[12..20].copy_from_slice(&pack_pos.to_le_bytes());
+        bad[20..28].copy_from_slice(&(header.len() as u64).to_le_bytes());
+        bad[28..32].copy_from_slice(&crc32fast::hash(&header).to_le_bytes());
+        let start_crc = crc32fast::hash(&bad[12..32]).to_le_bytes();
+        bad[8..12].copy_from_slice(&start_crc);
+
+        let parsed = Archive::read(&mut io::Cursor::new(&bad), &Password::empty()).unwrap();
+        assert_eq!(
+            parsed.blocks[0].get_unpack_size_at_index(call_coder),
+            block_size
+        );
+        assert_eq!(bcj2_stream(&parsed, 0).unwrap_err(), Unmapped::Invalid);
+
+        // Before the corruption, the block maps and splits; after, it falls
+        // back to whole-block decoding (`solid_unit` is `None`).
+        let (_d1, _s1, good_open) = opened(bytes);
+        let mut good_unit = good_open.units.iter().find(|u| u.key == 0).unwrap().clone();
+        good_unit.items[0].size = crate::engine::stream_threshold();
+        assert!(good_open.format.solid_unit(&good_unit).is_some());
+
+        let (_d2, _s2, bad_open) = opened(&bad);
+        let mut bad_unit = bad_open.units.iter().find(|u| u.key == 0).unwrap().clone();
+        bad_unit.items[0].size = crate::engine::stream_threshold();
+        assert!(bad_open.format.solid_unit(&bad_unit).is_none());
+        let restarts = bad_open
+            .format
+            .restarts(&bad_unit, &mut lzma2::Budget::default())
+            .unwrap();
+        assert_eq!(restarts.restarts, Restarts::Unmapped(Unmapped::Invalid));
+    }
 }
