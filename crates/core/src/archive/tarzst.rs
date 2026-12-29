@@ -1018,10 +1018,11 @@ impl Feed for ZstdFeed {
                     )
                 })?;
             if n == 0 {
-                // A frame with no output of its own. The tar parser must not
-                // see an end here while frames remain, so go on in this fill.
+                // Frame ended: if `pending` already placed its final byte in
+                // `buf[0]`, return now so `restartable()` can announce the
+                // frame boundary before opening the next frame.
                 self.finish()?;
-                if self.ended || start == buf.len() {
+                if self.ended || start > 0 {
                     return Ok(start);
                 }
                 continue;
@@ -2002,5 +2003,41 @@ mod tests {
             format!("{e:#}").contains("complete the extraction with the build that started it"),
             "{e:#}"
         );
+    }
+
+    #[test]
+    fn a_frame_ending_one_byte_past_a_fill_still_announces_its_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("two.zst");
+        let mut raw = zstd::encode_all(&b"abcde"[..], 1).unwrap();
+        raw.extend_from_slice(&zstd::encode_all(&b"fghij"[..], 1).unwrap());
+        std::fs::write(&path, &raw).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let frames = parse_frames(&mut storage.reader(None), raw.len() as u64, 0).unwrap();
+        assert_eq!(frames.len(), 2);
+        let second_start = frames[1].start;
+
+        let mut feed = ZstdFeed::new(storage, frames, 0, 0);
+        let mut buf = [0u8; 4];
+        assert_eq!(feed.fill(&mut buf).unwrap(), 4);
+        assert_eq!(&buf, b"abcd");
+        assert!(!feed.restartable());
+
+        // The 5th byte was read into `pending`; returning it must stop at the
+        // frame boundary so `restartable()` sees frame 0 finish before frame 1.
+        assert_eq!(feed.fill(&mut buf).unwrap(), 1);
+        assert_eq!(&buf[..1], b"e");
+        assert!(feed.restartable());
+        assert_eq!(feed.point_byte(), Some(second_start));
+
+        let mut rest = Vec::new();
+        loop {
+            let n = feed.fill(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            rest.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(rest, b"fghij");
     }
 }

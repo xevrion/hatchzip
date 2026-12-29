@@ -74,9 +74,18 @@ pub(super) fn output_name(primary: &Path, suffixes: &[&str]) -> PathBuf {
         .iter()
         .find(|s| lower.ends_with(*s) && name.len() > s.len())
         .map(|s| name[..name.len() - s.len()].to_string());
-    match stripped {
-        Some(stem) if !stem.chars().all(|c| c == '.' || c == ' ') => PathBuf::from(stem),
-        _ => PathBuf::from(format!("{file_name}.out")),
+    let usable = |s: &str| {
+        !s.chars().all(|c| c == '.' || c == ' ')
+            && super::safe_unix_path(s).as_deref() == Some(Path::new(s))
+    };
+    if let Some(stem) = stripped.filter(|s| usable(s)) {
+        return PathBuf::from(stem);
+    }
+    let fallback = format!("{file_name}.out");
+    if usable(&fallback) {
+        PathBuf::from(fallback)
+    } else {
+        PathBuf::from("output")
     }
 }
 
@@ -389,6 +398,11 @@ mod tests {
         assert_eq!(name("data.bin"), Path::new("data.bin.out"));
         assert_eq!(name(".xz"), Path::new(".xz.out"));
         assert_eq!(name("...xz"), Path::new("...xz.out"));
+        #[cfg(unix)]
+        {
+            assert_eq!(name("c:.xz"), Path::new("c:.xz.out"));
+            assert_eq!(name(r"a\..\b.xz"), Path::new("output"));
+        }
         let zst = |n: &str| output_name(Path::new(n), &[".zst", ".zstd"]);
         assert_eq!(zst("disk.iso.zst"), Path::new("disk.iso"));
         assert_eq!(zst("disk.iso.zstd"), Path::new("disk.iso"));
