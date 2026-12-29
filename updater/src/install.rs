@@ -136,8 +136,8 @@ const WORK_PREFIX: &str = "hatchzip-update-";
 pub fn new_work_dir() -> std::io::Result<PathBuf> {
     let temp = platform::work_parent();
     fs::create_dir_all(&temp)?;
-    let day_ago = std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60);
-    if let Ok(entries) = fs::read_dir(&temp) {
+    let day_ago = std::time::SystemTime::now().checked_sub(Duration::from_secs(24 * 60 * 60));
+    if let (Some(day_ago), Ok(entries)) = (day_ago, fs::read_dir(&temp)) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let old = entry

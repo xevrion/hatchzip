@@ -161,6 +161,7 @@ impl Flags {
     fn pid(&self) -> Result<u32, String> {
         self.number("app-pid")?
             .and_then(|p| u32::try_from(p).ok())
+            .filter(|&p| p != 0)
             .ok_or_else(|| format!("--app-pid is required and must be a process id; {USAGE}"))
     }
 

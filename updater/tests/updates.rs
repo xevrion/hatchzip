@@ -380,3 +380,29 @@ fn a_feed_from_the_future_is_refused() {
     let err = feed::decide(verified, &current("0.2.0"), None, NOW).unwrap_err();
     assert!(matches!(err, Error::Malformed(_)), "{err}");
 }
+
+#[test]
+fn a_preexisting_partial_file_is_not_removed_on_error() {
+    let key = Key::new();
+    let data = b"setup".to_vec();
+    let f = feed(
+        "0.2.1",
+        1,
+        vec![asset(&key, "HatchZip-x64-setup.exe", &data)],
+    );
+    let release = feed::open(&envelope(&key, &f), &key.keys()).unwrap();
+    let (base, _) = serve(HashMap::from([(
+        "/releases/download/v0.2.1/HatchZip-x64-setup.exe".to_owned(),
+        data,
+    )]));
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("x.exe");
+    let partial = to.with_extension("partial");
+    std::fs::write(&partial, b"keep").unwrap();
+    let asset = release.feed.assets[0].clone();
+    let err = Client::local(&base)
+        .download(&release, &asset, &key.keys(), &to, |_, _| {})
+        .unwrap_err();
+    assert!(matches!(err, Error::Io(_)), "{err}");
+    assert_eq!(std::fs::read(&partial).unwrap(), b"keep");
+}
