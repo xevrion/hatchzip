@@ -436,6 +436,22 @@ impl Damaged {
 #[derive(Debug)]
 pub struct NameRefused(pub anyhow::Error, pub Option<names::NameEncoding>);
 
+/// Marker inside [`NameRefused`] meaning every invalid component in the
+/// refused path ends in a trailing space or dot that replacing with `_` would
+/// clear. Front ends that offer an option for that (such as the CLI's
+/// `--rename-trailing`) check [`NameRefused::trailing_hint`] and add their own
+/// guidance, keeping core error text free of CLI flags.
+#[derive(Debug)]
+pub struct TrailingName(pub anyhow::Error);
+
+impl std::fmt::Display for TrailingName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for TrailingName {}
+
 impl NameRefused {
     /// `error` with `names` noted as the reading, if it is a refusal that
     /// doesn't say one yet.
@@ -447,6 +463,12 @@ impl NameRefused {
             Ok(Self(error, read)) => Self(error, read.or(names)).into(),
             Err(error) => error,
         }
+    }
+
+    /// Whether replacing trailing spaces and dots with `_` would clear every
+    /// invalid component of the refused entry.
+    pub fn trailing_hint(&self) -> bool {
+        self.0.is::<TrailingName>()
     }
 }
 
@@ -1007,6 +1029,7 @@ pub fn open(
         resume,
         password,
         names::NameMode::from_explicit(names),
+        crate::renames::RenameRule::Default,
     )
 }
 
@@ -1020,7 +1043,13 @@ pub fn open_as_detected(
     names: Option<names::NameEncoding>,
 ) -> Result<Opened> {
     let names = names.unwrap_or(names::NameEncoding::Cp437);
-    open_with_names(storage, None, password, names::NameMode::Detected(names))
+    open_with_names(
+        storage,
+        None,
+        password,
+        names::NameMode::Detected(names),
+        crate::renames::RenameRule::Default,
+    )
 }
 
 pub(crate) fn open_with_names(
@@ -1028,6 +1057,7 @@ pub(crate) fn open_with_names(
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
     password: Option<&str>,
     names: names::NameMode,
+    rename_rule: crate::renames::RenameRule<'_>,
 ) -> Result<Opened> {
     let fresh = resume.is_none();
     let (name, tail, point) = match resume {
@@ -1047,8 +1077,8 @@ pub(crate) fn open_with_names(
         );
     }
     match name.as_str() {
-        "zip" => zip::open(storage, tail, password, names),
-        zip::SPLIT => zip::open_split(storage, tail, password, names),
+        "zip" => zip::open(storage, tail, password, names, rename_rule),
+        zip::SPLIT => zip::open_split(storage, tail, password, names, rename_rule),
         "7z" => sevenz::open(storage, tail, password, point),
         "tar" => tar::open(storage, tail),
         ar::NAME => ar::open(storage, tail),

@@ -223,9 +223,9 @@ Shared storage refuses some names other systems take (`unix::android_name_proble
 - a name still too long is cut on a character boundary, keeping its extension;
 - a new name that matches another name in the same folder, ignoring case, is numbered `name (2).ext`, `name (3).ext` and on. Names that need no change keep theirs.
 
-The names are chosen once, from every entry of the archive, when the extraction begins, and the journal records them (`renamed`). A resume and a restore use the recorded names, never ones chosen again: a tar no longer lists the entries it has extracted, so choosing again could number a clash differently. Older builds ignore the field and refuse the original names when they open the archive, before anything is modified. The Check screen says how many names will be changed and lists the first five, old to new.
+The names are chosen once, from every entry of the archive, when the extraction begins, and the journal records them (`renamed`). A resume and a restore use the recorded names, never ones chosen again: a tar no longer lists the entries it has extracted, so choosing again could number a clash differently. Non-`leave_archive` journals with `renamed` are written as version 20 so older builds refuse them; `leave_archive` runs keep version 16 (or 18 with an inside resume point), and older builds without renaming refuse the original names when they open the archive, before anything is modified. The Check screen says how many names will be changed and lists the first five, old to new.
 
-The desktop keeps refusing such names before the archive is touched; only Android renames. `HATCHZIP_ANDROID_RULES` turns the renaming on in a debug build, as it does the rest of the Android rules.
+By default the desktop keeps refusing such names before the archive is touched, and Android renames them automatically; on the desktop `--rename-trailing` opts in to replacing trailing spaces and dots with `_`. `HATCHZIP_ANDROID_RULES` turns the Android renaming on in a debug build, as it does the rest of the Android rules.
 
 Before the archive is touched, the engine still refuses an archive with a symbolic or hard link (`SYMLINKS = false`; shared storage refuses both).
 

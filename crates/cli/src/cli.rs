@@ -392,8 +392,15 @@ pub enum Command {
             marker, or whose compression does not decode to its end, exits with status 4. It \
             takes no other archive and none of --parts, --keep-archive, --replace, --keep-both, \
             --only, --exclude, --nested, --verify-first, --sha256, --skip-damaged, --salvage, \
-            --wait-for-space, --writers, --progress-json, a password, --saved-passwords or \
-            --name-encoding."
+            --wait-for-space, --writers, --progress-json, a password, --saved-passwords, \
+            --name-encoding or --rename-trailing.\n\n\
+            With --rename-trailing, trailing spaces and dots at the end of any entry or folder \
+            name are replaced with _ (one _ per trailing character), so archives such as Google \
+            Takeout can be extracted on Windows. Entry paths and hard link targets are renamed; \
+            symbolic link targets are left unchanged. --only and --exclude match the renamed \
+            names. Every resulting name is checked for clashes before anything is modified, and \
+            the journal remembers the renamed paths so resuming uses the same names with or \
+            without the flag."
     )]
     Extract {
         #[command(flatten)]
@@ -462,9 +469,16 @@ pub enum Command {
                 "password_stdin",
                 "saved_passwords",
                 "name_encoding",
+                "rename_trailing",
             ]
         )]
         salvage: bool,
+        /// Replace trailing spaces and dots in entry and folder names with _
+        /// (needed on Windows for archives such as Google Takeout). --only and
+        /// --exclude match the renamed names. Clashes are refused before the
+        /// archive is modified, and a resumed run remembers the renamed paths
+        #[arg(long)]
+        rename_trailing: bool,
         /// When the disk fills during a run, wait for free space and resume
         /// instead of exiting. Give a time limit as `=30m`, `=2h` or seconds
         /// [default: 1h]. Ctrl+C stops waiting; the run stays resumable
@@ -524,6 +538,11 @@ pub enum Command {
         replace: Replace,
         #[command(flatten)]
         space: Space,
+        /// Replace trailing spaces and dots in entry and folder names with _
+        /// (needed on Windows for archives such as Google Takeout). Clashes
+        /// are refused before the archive is modified
+        #[arg(long)]
+        rename_trailing: bool,
         /// Emit the space plan as JSON
         #[arg(long)]
         json: bool,
@@ -536,6 +555,10 @@ pub enum Command {
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
+        /// Replace trailing spaces and dots in entry and folder names with _
+        /// when listing entries
+        #[arg(long)]
+        rename_trailing: bool,
         /// Emit the archive inventory as JSON
         #[arg(long)]
         json: bool,
@@ -548,6 +571,10 @@ pub enum Command {
         archives: Vec<PathBuf>,
         #[command(flatten)]
         secret: Secret,
+        /// Replace trailing spaces and dots in entry and folder names with _
+        /// before checking names
+        #[arg(long)]
+        rename_trailing: bool,
     },
     /// Find archives that are already extracted, by comparing every byte
     #[command(

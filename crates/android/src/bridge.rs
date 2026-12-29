@@ -234,15 +234,15 @@ pub struct RenamedName {
 
 /// What [`Plan::renamed_count`] and [`Plan::renamed_names`] say of `job`.
 fn renamed_of(job: &hatchzip_core::engine::Job) -> (usize, Vec<RenamedName>) {
-    let changes = job.renamed.changes();
-    let shown = changes
+    let shown = job
+        .renamed_changes()
         .take(RENAMED_SHOWN)
         .map(|(from, to)| RenamedName {
             from: from.to_string_lossy().into_owned(),
             to: to.to_string_lossy().into_owned(),
         })
         .collect();
-    (job.renamed.changes().count(), shown)
+    (job.renamed_changes().count(), shown)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
