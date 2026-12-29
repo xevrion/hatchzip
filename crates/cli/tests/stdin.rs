@@ -1244,25 +1244,70 @@ mod unnamed {
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("out");
         fs::create_dir_all(&out).unwrap();
+        let run = pipe_with_umask(&tar, &out, "0477");
+        assert_ok(&run);
+        assert_eq!(mode_of(&out.join("d")), 0o750);
+        assert_eq!(fs::read(out.join("d/f.txt")).unwrap(), b"f");
+    }
+
+    #[test]
+    fn folder_metadata_is_set_under_a_group_writable_umask() {
+        let tar = tar_of_entries(&[
+            (
+                "parent/implicit/child/data",
+                tar::EntryType::Regular,
+                0o644,
+                b"data",
+            ),
+            (
+                "parent/implicit/child/",
+                tar::EntryType::Directory,
+                0o710,
+                b"",
+            ),
+            ("parent/", tar::EntryType::Directory, 0o770, b""),
+        ]);
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("new/out");
+        let run = pipe_with_umask(&tar, &out, "0002");
+        assert_ok(&run);
+        assert!(
+            !stdout(&run).contains("Did not set the mode and time"),
+            "{}",
+            stdout(&run)
+        );
+
+        let parent = out.join("parent");
+        let implicit = parent.join("implicit");
+        let child = implicit.join("child");
+        assert_folder_mode(&parent, 0o770);
+        assert_folder_time(&parent, 1_000_000_000);
+        assert_folder_mode(&child, 0o710);
+        assert_folder_time(&child, 1_000_000_000);
+        assert_eq!(fs::read(child.join("data")).unwrap(), b"data");
+        for path in [tmp.path().join("new"), out, implicit] {
+            assert_folder_mode(&path, 0o755);
+        }
+    }
+
+    fn pipe_with_umask(tar: &[u8], out: &Path, umask: &str) -> Output {
         let mut child = Command::new("sh")
             .args([
                 "-c",
-                "umask 0477; exec \"$0\" extract - -o \"$1\" --keep-free 0",
+                r#"umask "$1" && exec "$2" extract - -o "$3" --keep-free 0 --yes"#,
+                "sh",
+                umask,
                 env!("CARGO_BIN_EXE_hatchzip"),
                 out.to_str().unwrap(),
             ])
-            // Its own, so nothing made under this umask lands in the shared one.
-            .env("HATCHZIP_STATE_DIR", tmp.path().join("state"))
+            .env("HATCHZIP_STATE_DIR", out.with_extension("state"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(&tar).unwrap();
-        let run = child.wait_with_output().unwrap();
-        assert_ok(&run);
-        assert_eq!(mode_of(&out.join("d")), 0o750);
-        assert_eq!(fs::read(out.join("d/f.txt")).unwrap(), b"f");
+        child.stdin.take().unwrap().write_all(tar).unwrap();
+        child.wait_with_output().unwrap()
     }
 
     /// More folders than the run keeps open at once, with and without the

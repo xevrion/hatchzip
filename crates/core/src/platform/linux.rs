@@ -947,10 +947,11 @@ pub use pipe::{PipeSource, PipeTree};
 mod pipe {
     use std::collections::{HashMap, HashSet};
     use std::ffi::{CStr, CString, OsStr};
-    use std::fs::File;
+    use std::fs::{DirBuilder, File};
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::{Component, Path, PathBuf};
 
     use crate::platform::{FolderMeta, Lookup, NoUnnamedFiles};
@@ -959,6 +960,10 @@ mod pipe {
     /// open for a moment while a path is walked, and one for the file being
     /// written, so the run holds at most 64.
     const FOLDER_PINS: usize = 60;
+
+    // A folder the run makes must protect its children until archived
+    // modes are set, deepest first. The process umask still applies.
+    const NEW_FOLDER_MODE: u32 = 0o755;
 
     /// File systems that have taken `O_TMPFILE` for as long as the kernel
     /// has had it. A folder there that the run can't write to still tells
@@ -1081,8 +1086,8 @@ mod pipe {
     }
 
     impl PipeTree {
-        /// Opens `out`, following any link in the path as given, and
-        /// decides whether this run can use files with no name there.
+        /// Creates `out` if needed, opens it following any link in the path
+        /// as given, and decides whether it can use files with no name there.
         /// `None` only when it positively can't: the file system or kernel
         /// has no `O_TMPFILE` or no `statx` (Linux before 4.11, or a sandbox
         /// that forbids it), or `/proc` is not mounted. See [`takes_unnamed`]
@@ -1091,6 +1096,10 @@ mod pipe {
             if knob("HATCHZIP_PIPE_UNSUPPORTED").is_some() || !proc_mounted() {
                 return Ok(None);
             }
+            DirBuilder::new()
+                .recursive(true)
+                .mode(NEW_FOLDER_MODE)
+                .create(out)?;
             let root = open_at(
                 libc::AT_FDCWD,
                 &cstr(out.as_os_str())?,
@@ -1452,7 +1461,8 @@ mod pipe {
                 let fd = match self.open_dir(parent.0, &cname) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
                         // SAFETY: `cname` is terminated and the parent is open.
-                        if unsafe { libc::mkdirat(parent.0, cname.as_ptr(), 0o777) } == 0 {
+                        if unsafe { libc::mkdirat(parent.0, cname.as_ptr(), NEW_FOLDER_MODE) } == 0
+                        {
                             fresh = true;
                         } else {
                             let e = io::Error::last_os_error();

@@ -133,14 +133,16 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         .context("reading standard input")?;
     let packing = sniff(&head)?;
     session::check_destination(out, false)?;
-    fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     // Decided once, before the first entry, whatever the stream holds.
     let mut unnamed = platform::PipeTree::open(out)
-        .with_context(|| format!("opening {}", out.display()))?
+        .with_context(|| format!("opening or creating {}", out.display()))?
         .map(|tree| Unnamed {
             tree,
             written: HashMap::new(),
         });
+    if unnamed.is_none() {
+        fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    }
 
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
