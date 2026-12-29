@@ -208,6 +208,14 @@ mod no_pipe_tree {
         ) -> io::Result<FolderMeta> {
             match *self {}
         }
+
+        pub fn default_mode(&self) -> Option<u32> {
+            match *self {}
+        }
+
+        pub fn restore_root(&self) -> io::Result<()> {
+            match *self {}
+        }
     }
 }
 
