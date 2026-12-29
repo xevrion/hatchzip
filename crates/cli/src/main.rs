@@ -1689,7 +1689,7 @@ fn say_names(job: &Job) {
 }
 
 fn say_renamed(job: &Job) {
-    let n = job.renamed.changes().count();
+    let n = job.renamed_changes().count();
     if n > 0 {
         say!(
             "  renamed                      {}",
@@ -1784,7 +1784,7 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("{DIM}names read as {names}{DIM:#}");
     }
-    let renamed = job.renamed.changes().count();
+    let renamed = job.renamed_changes().count();
     if renamed > 0 {
         say!(
             "{DIM}{} renamed{DIM:#}",

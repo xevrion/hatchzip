@@ -2082,8 +2082,12 @@ mod tests {
             "videos grandes_".to_string(),
         )])
         .unwrap();
+        let recorded_rule = RenameRule::Recorded {
+            renames: &recorded,
+            trailing: true,
+        };
         assert_eq!(
-            drive_like_inside_with(takeout, RenameRule::Recorded(&recorded)),
+            drive_like_inside_with(takeout, recorded_rule),
             Some(expected.clone())
         );
 
@@ -2096,7 +2100,7 @@ mod tests {
             Some(expected.clone())
         );
         assert_eq!(
-            drive_like_inside_with(leading, RenameRule::Recorded(&recorded)),
+            drive_like_inside_with(leading, recorded_rule),
             Some(expected)
         );
 
@@ -2122,7 +2126,7 @@ mod tests {
                 "Trailing: {bad:?}"
             );
             assert_eq!(
-                drive_like_inside_with(bad, RenameRule::Recorded(&recorded)),
+                drive_like_inside_with(bad, recorded_rule),
                 None,
                 "Recorded: {bad:?}"
             );
@@ -2175,7 +2179,13 @@ mod tests {
             "videos grandes_".to_string(),
         )])
         .unwrap();
-        let (msg_recorded, hint_recorded) = refusal(multi, RenameRule::Recorded(&recorded_multi));
+        let (msg_recorded, hint_recorded) = refusal(
+            multi,
+            RenameRule::Recorded {
+                renames: &recorded_multi,
+                trailing: true,
+            },
+        );
         assert!(
             msg_recorded.contains("character that Windows does not allow") && !hint_recorded,
             "{msg_recorded} (hint={hint_recorded})"

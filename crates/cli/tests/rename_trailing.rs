@@ -1241,3 +1241,382 @@ fn help_text_documents_only_and_exclude_match_renamed_names() {
         "{text}"
     );
 }
+
+/// After an interrupted restore (`journal.restoring` set and the new index
+/// already appended past `committed_len`), running `extract --rename-trailing`
+/// on an extraction that began without it must refuse BEFORE `restore::recover`
+/// runs, leaving both the archive bytes/length and the journal bytes unchanged.
+#[test]
+fn interrupted_restore_refuses_rename_trailing_without_modifying_archive_or_journal() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_zip_entries(
+        tmp.path(),
+        "interrupted-restore.zip",
+        &[],
+        &[
+            ("plain/a.txt", b"first"),
+            ("plain/b.txt", b"second"),
+            ("plain/c.txt", b"third"),
+        ],
+    );
+    let out = tmp.path().join("out");
+
+    // Start an extraction without `--rename-trailing` and crash after one commit.
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(aborted(&crashed), "{}", stderr(&crashed));
+
+    // Start a restore and crash after the new index has been written past
+    // `committed_len` and `journal.restoring` has been saved.
+    let cut_restore = hatchzip(
+        &[
+            "restore",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &[("HATCHZIP_CRASH_AT", "restore-written")],
+    );
+    assert!(aborted(&cut_restore), "{}", stderr(&cut_restore));
+
+    let [journal_path, _] = side_files(&archive);
+    let before_archive = fs::read(&archive).unwrap();
+    let before_journal = fs::read(&journal_path).unwrap();
+    let journal: serde_json::Value = serde_json::from_slice(&before_journal).unwrap();
+    assert!(
+        !journal["restoring"].is_null(),
+        "expected restoring state in journal: {journal}"
+    );
+    let committed_len = journal["committed_len"].as_u64().unwrap();
+    assert!(
+        before_archive.len() as u64 > committed_len,
+        "expected restore-written to leave archive ({}) longer than committed_len ({committed_len})",
+        before_archive.len()
+    );
+
+    // Passing `--rename-trailing` must refuse without running restore::recover().
+    let refused = extract_with_rename(&archive, &out, &[]);
+    assert!(
+        !refused.status.success(),
+        "extract --rename-trailing must be refused"
+    );
+    let err = stderr(&refused);
+    assert!(
+        err.contains("began without renaming trailing spaces or dots")
+            && err.contains("Nothing was modified"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read(&archive).unwrap(),
+        before_archive,
+        "archive was modified despite refusal"
+    );
+    assert_eq!(
+        fs::read(&journal_path).unwrap(),
+        before_journal,
+        "journal was modified despite refusal"
+    );
+
+    // Read-only `check --rename-trailing` refuses cleanly and modifies nothing.
+    let chk = hatchzip(
+        &[
+            "check",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--rename-trailing",
+        ],
+        &[],
+    );
+    assert!(!chk.status.success());
+    assert_eq!(fs::read(&archive).unwrap(), before_archive);
+    assert_eq!(fs::read(&journal_path).unwrap(), before_journal);
+
+    // Resuming without `--rename-trailing` recovers the interrupted restore
+    // and completes the extraction cleanly.
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_consumed(&archive);
+    assert_eq!(fs::read(out.join("plain/a.txt")).unwrap(), b"first");
+    assert_eq!(fs::read(out.join("plain/b.txt")).unwrap(), b"second");
+    assert_eq!(fs::read(out.join("plain/c.txt")).unwrap(), b"third");
+}
+
+/// With `--only` or `--exclude`, the extraction plan counts only the renames
+/// affecting the selected entries (and their ancestor directories / hard-link
+/// targets), both on a fresh extraction and on resume, and unselected trailing
+/// or overlong entries do not inflate the count or block the run.
+#[test]
+fn only_and_exclude_scope_rename_count_and_handle_unselected_entries() {
+    // 1. Selecting only clean entries reports 0 renamed names (omits the
+    //    `renamed` plan line) on both fresh extract and resume.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_zip_entries(
+            tmp.path(),
+            "only-clean.zip",
+            &[TAKEOUT_DIR],
+            &[
+                (TAKEOUT_JSON, b"json"),
+                ("Takeout/Google Fotos/notes. /item..", b"notes"),
+                ("plain/one.txt", b"one"),
+                ("plain/two.txt", b"two"),
+            ],
+        );
+        let a = archive.to_str().unwrap();
+        let out = tmp.path().join("out");
+        let o = out.to_str().unwrap();
+
+        let crashed = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+                "--only",
+                "plain",
+            ],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        assert!(aborted(&crashed), "{}", stderr(&crashed));
+        assert!(
+            !stdout(&crashed).contains("  renamed"),
+            "clean --only should not report renamed names:\n{}",
+            stdout(&crashed)
+        );
+
+        let resumed = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+            ],
+            &[],
+        );
+        assert_ok(&resumed);
+        assert!(
+            !stdout(&resumed).contains("  renamed"),
+            "resumed clean --only should not report renamed names:\n{}",
+            stdout(&resumed)
+        );
+        assert!(archive.exists(), "--only keeps the archive");
+        assert_eq!(fs::read(out.join("plain/one.txt")).unwrap(), b"one");
+        assert_eq!(fs::read(out.join("plain/two.txt")).unwrap(), b"two");
+        assert!(!out.join("Takeout").exists());
+    }
+
+    // 2. Selecting one file inside one renamed folder reports only that 1
+    //    ancestor rename (not unrelated renamed folders/files).
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_zip_entries(
+            tmp.path(),
+            "only-one-renamed.zip",
+            &[],
+            &[
+                (TAKEOUT_JSON, b"json"),
+                ("Takeout/Google Fotos/notes. /item..", b"notes"),
+                ("plain/one.txt", b"one"),
+            ],
+        );
+        let a = archive.to_str().unwrap();
+        let out = tmp.path().join("out");
+        let o = out.to_str().unwrap();
+
+        let run = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+                "--only",
+                TAKEOUT_JSON_RENAMED,
+            ],
+            &[],
+        );
+        assert_ok(&run);
+        let text = stdout(&run);
+        assert!(
+            text.contains("  renamed                      1 name\n")
+                || text.contains("  renamed                      1 name\r\n"),
+            "expected exactly 1 renamed name:\n{text}"
+        );
+        assert_eq!(fs::read(out.join(TAKEOUT_JSON_RENAMED)).unwrap(), b"json");
+        assert!(!out.join("Takeout/Google Fotos/notes__").exists());
+    }
+
+    // 3. Excluding renamed entries removes them from the rename count.
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_zip_entries(
+            tmp.path(),
+            "exclude-renamed.zip",
+            &[],
+            &[
+                (TAKEOUT_JSON, b"json"),
+                ("Takeout/Google Fotos/notes. /item..", b"notes"),
+                ("plain/one.txt", b"one"),
+            ],
+        );
+        let a = archive.to_str().unwrap();
+        let out = tmp.path().join("out");
+        let o = out.to_str().unwrap();
+
+        let run = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+                "--exclude",
+                "Takeout/Google Fotos/notes__/**",
+            ],
+            &[],
+        );
+        assert_ok(&run);
+        let text = stdout(&run);
+        assert!(
+            text.contains("  renamed                      1 name\n")
+                || text.contains("  renamed                      1 name\r\n"),
+            "expected exactly 1 renamed name after --exclude:\n{text}"
+        );
+        assert_eq!(fs::read(out.join(TAKEOUT_JSON_RENAMED)).unwrap(), b"json");
+        assert_eq!(fs::read(out.join("plain/one.txt")).unwrap(), b"one");
+        assert!(!out.join("Takeout/Google Fotos/notes__").exists());
+    }
+
+    // 4. Selecting a hard link brings its renamed target along and counts
+    //    the target's renames (and not unrelated renames).
+    {
+        let tmp = TempDir::new().unwrap();
+        let archive = write_tar_entries(
+            tmp.path(),
+            "only-hardlink.tar",
+            &[],
+            &[("dir./target.", b"payload"), ("other./unused.", b"skip")],
+            &[("plain/link", "dir./target.")],
+            false,
+        );
+        let a = archive.to_str().unwrap();
+        let out = tmp.path().join("out");
+        let o = out.to_str().unwrap();
+
+        let run = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+                "--only",
+                "plain/link",
+            ],
+            &[],
+        );
+        assert_ok(&run);
+        let text = stdout(&run);
+        assert!(
+            text.contains("  renamed                      2 names\n")
+                || text.contains("  renamed                      2 names\r\n"),
+            "expected 2 renamed names (dir_ and dir_/target_):\n{text}"
+        );
+        assert_eq!(fs::read(out.join("plain/link")).unwrap(), b"payload");
+        assert_eq!(fs::read(out.join("dir_/target_")).unwrap(), b"payload");
+        assert!(!out.join("other_").exists());
+    }
+
+    // 5. An unselected overlong entry with trailing dots (> MAX_PATH_LEN) does
+    //    not block or inflate the rename count on either fresh extract or resume.
+    {
+        let tmp = TempDir::new().unwrap();
+        let overlong = format!("{}a.", "a./".repeat(15_000));
+        let archive = write_zip_entries(
+            tmp.path(),
+            "only-with-overlong.zip",
+            &[],
+            &[
+                (&overlong, b"overlong"),
+                ("plain/one.txt", b"one"),
+                ("plain/two.txt", b"two"),
+            ],
+        );
+        let a = archive.to_str().unwrap();
+        let out = tmp.path().join("out");
+        let o = out.to_str().unwrap();
+
+        let crashed = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+                "--only",
+                "plain",
+            ],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        assert!(aborted(&crashed), "{}", stderr(&crashed));
+        assert!(
+            !stdout(&crashed).contains("  renamed"),
+            "overlong unselected entry should not inflate rename count:\n{}",
+            stdout(&crashed)
+        );
+
+        let resumed = hatchzip(
+            &[
+                "extract",
+                a,
+                "-o",
+                o,
+                "--keep-free",
+                "0",
+                "--yes",
+                "--rename-trailing",
+            ],
+            &[],
+        );
+        assert_ok(&resumed);
+        assert_eq!(fs::read(out.join("plain/one.txt")).unwrap(), b"one");
+        assert_eq!(fs::read(out.join("plain/two.txt")).unwrap(), b"two");
+    }
+}

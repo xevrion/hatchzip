@@ -944,17 +944,9 @@ fn open_any(
             check_recorded_case(&journal)?;
             check_output_still_there(&journal)?;
         }
-        if journal.restoring.is_some() {
-            if !writable {
-                bail!(
-                    "a restore of this archive was interrupted. Run restore again to complete \
-                     it, or run extract to resume the extraction"
-                );
-            }
-            crate::restore::recover(&mut journal, paths)?;
-        }
-        // Refused before any orphan finish or pending truncation, so passing
-        // `--rename-trailing` against a run that began without it never
+        // Refused before restore recovery, orphan finish, or pending
+        // truncation, so passing `--rename-trailing` against a run that began
+        // without it leaves the archive and journal untouched and never
         // succeeds silently even when remaining entries need no rename.
         if options.rename_trailing && !journal.rename_trailing {
             bail!(
@@ -963,6 +955,15 @@ fn open_any(
                  was modified",
                 primary.display()
             );
+        }
+        if journal.restoring.is_some() {
+            if !writable {
+                bail!(
+                    "a restore of this archive was interrupted. Run restore again to complete \
+                     it, or run extract to resume the extraction"
+                );
+            }
+            crate::restore::recover(&mut journal, paths)?;
         }
         if !journal.active_parts()[0].0.exists() {
             check_first_part_gone(&journal)?;

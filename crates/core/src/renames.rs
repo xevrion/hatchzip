@@ -23,6 +23,13 @@ use crate::archive::{Kind, NameRefused, Unit};
 use crate::fsutil::fold_name;
 use crate::{one_line, platform};
 
+/// Cap on the total bytes stored in [`Renames`] (original paths plus their
+/// replacement component names), which the journal serializes as well. A
+/// single 10,000-part `a./a./...` path fits under Windows' 32,000-character
+/// limit yet expands to ~150 MB of ancestor entries, so anything above this
+/// budget is refused before touching the archive.
+pub(crate) const MAX_RENAME_PATH_BYTES: usize = 64 * 1024 * 1024;
+
 /// Which names [`crate::archive::zip`] lets past its Windows component check
 /// so [`Renames`] can map them before [`crate::engine::check_units`] checks
 /// every resulting name.
@@ -32,8 +39,14 @@ pub(crate) enum RenameRule<'a> {
     Default,
     /// Trailing spaces and dots in each path component will become `_`.
     Trailing,
-    /// Resuming or restoring with names a journal recorded.
-    Recorded(&'a Renames),
+    /// Resuming or restoring with names a journal recorded. When `trailing` is
+    /// set, entries longer than `MAX_PATH_LEN` (which [`Renames::plan_for`]
+    /// skips) still allow trailing spaces and dots so resuming a `--only` run
+    /// does not trip on an unselected overlong entry.
+    Recorded {
+        renames: &'a Renames,
+        trailing: bool,
+    },
 }
 
 impl RenameRule<'_> {
@@ -45,10 +58,17 @@ impl RenameRule<'_> {
             Self::Trailing => path
                 .iter()
                 .all(|part| takes_with(&part.to_string_lossy(), true)),
-            Self::Recorded(recorded) => recorded
-                .path(path)
-                .iter()
-                .all(|part| takes(&part.to_string_lossy())),
+            Self::Recorded { renames, trailing } => {
+                if trailing && platform::path_len(path) > platform::MAX_PATH_LEN {
+                    path.iter()
+                        .all(|part| takes_with(&part.to_string_lossy(), true))
+                } else {
+                    renames
+                        .path(path)
+                        .iter()
+                        .all(|part| takes(&part.to_string_lossy()))
+                }
+            }
         }
     }
 }
@@ -109,7 +129,21 @@ pub(crate) fn path_problem_with(
             }
             Cow::Owned(out)
         }
-        RenameRule::Recorded(recorded) => recorded.path(path),
+        RenameRule::Recorded { renames, trailing } => {
+            if trailing && platform::path_len(path) > platform::MAX_PATH_LEN {
+                let mut out = PathBuf::new();
+                for part in path.iter() {
+                    let s = part.to_string_lossy();
+                    match rename_trailing(&s) {
+                        Some(r) => out.push(r),
+                        None => out.push(part),
+                    }
+                }
+                Cow::Owned(out)
+            } else {
+                renames.path(path)
+            }
+        }
     };
     let why = effective
         .iter()
@@ -138,6 +172,9 @@ pub(crate) struct Planned {
 struct Node {
     parent: usize,
     orig: OsString,
+    /// Byte length of the full original path from the root to this node,
+    /// including single-byte path separators between components.
+    path_bytes: usize,
     children: BTreeMap<OsString, usize>,
     mapped: Option<String>,
     /// Whether this node or any of its ancestors had its component renamed.
@@ -148,6 +185,7 @@ fn build_trie(units: &[Unit], max_path_len: usize) -> Vec<Node> {
     let mut nodes = vec![Node {
         parent: 0,
         orig: OsString::new(),
+        path_bytes: 0,
         children: BTreeMap::new(),
         mapped: None,
         any_changed: false,
@@ -163,9 +201,19 @@ fn build_trie(units: &[Unit], max_path_len: usize) -> Vec<Node> {
             } else {
                 let next_id = nodes.len();
                 let owned = part.to_os_string();
+                let part_bytes = owned.len();
+                let path_bytes = if cur == 0 {
+                    part_bytes
+                } else {
+                    nodes[cur]
+                        .path_bytes
+                        .saturating_add(1)
+                        .saturating_add(part_bytes)
+                };
                 nodes.push(Node {
                     parent: cur,
                     orig: owned.clone(),
+                    path_bytes,
                     children: BTreeMap::new(),
                     mapped: None,
                     any_changed: false,
@@ -176,6 +224,19 @@ fn build_trie(units: &[Unit], max_path_len: usize) -> Vec<Node> {
         }
     }
     nodes
+}
+
+fn rename_cap_error(max_rename_bytes: usize) -> anyhow::Error {
+    NameRefused(
+        anyhow!(
+            "this archive needs more than {} of renamed paths, more than HatchZip can \
+             keep track of; extraction refused. Extract this archive with another program. \
+             The archive was not modified",
+            crate::engine::human(max_rename_bytes as u64)
+        ),
+        None,
+    )
+    .into()
 }
 
 fn orig_path(nodes: &[Node], mut id: usize) -> PathBuf {
@@ -220,7 +281,7 @@ impl Renames {
     pub(crate) fn plan_for(units: &[Unit], rename_trailing: bool) -> Result<Planned> {
         if !rename_trailing {
             return Ok(Planned {
-                renames: Self::plan(units),
+                renames: Self::plan(units)?,
                 case_pairs: Vec::new(),
             });
         }
@@ -229,6 +290,7 @@ impl Renames {
             |n| platform::name_problem(n).is_some(),
             platform::safe_name,
             platform::MAX_PATH_LEN,
+            MAX_RENAME_PATH_BYTES,
         )
     }
 
@@ -237,17 +299,18 @@ impl Renames {
     /// one is numbered `name (2)`, `name (3)` and on, if it would otherwise
     /// be one of them or another renamed one, compared without case, since
     /// shared storage may fold it.
-    pub(crate) fn plan(units: &[Unit]) -> Self {
+    pub(crate) fn plan(units: &[Unit]) -> Result<Self> {
         // Where the platform renames nothing, as on the desktop, there is
         // nothing to look at.
         if platform::safe_name("x.", 1).is_none() {
-            return Self::default();
+            return Ok(Self::default());
         }
         Self::plan_with(
             units,
             |n| platform::name_problem(n).is_some(),
             platform::safe_name,
             platform::MAX_PATH_LEN,
+            MAX_RENAME_PATH_BYTES,
         )
     }
 
@@ -256,9 +319,11 @@ impl Renames {
         refused: impl Fn(&str) -> bool,
         safe_name: impl Fn(&str, u32) -> Option<String>,
         max_path_len: usize,
+        max_rename_bytes: usize,
     ) -> Result<Planned> {
         let mut nodes = build_trie(units, max_path_len);
-        let mut names = BTreeMap::new();
+        let mut renamed_ids: Vec<usize> = Vec::new();
+        let mut rename_bytes: usize = 0;
         let platform_renames = safe_name("x.", 1).is_some();
 
         // Nodes are pushed parent-before-child, so `0..nodes.len()` visits
@@ -339,15 +404,29 @@ impl Renames {
                     changed.then_some(next)
                 };
                 if let Some(mapped) = final_name {
-                    nodes[child_id].mapped = Some(mapped.clone());
+                    let entry_bytes = nodes[child_id].path_bytes.saturating_add(mapped.len());
+                    let next_bytes = rename_bytes.saturating_add(entry_bytes);
+                    if next_bytes > max_rename_bytes {
+                        return Err(rename_cap_error(max_rename_bytes));
+                    }
+                    rename_bytes = next_bytes;
+                    nodes[child_id].mapped = Some(mapped);
                     nodes[child_id].any_changed = true;
-                    names.insert(orig_path(&nodes, child_id), mapped);
+                    renamed_ids.push(child_id);
                 } else {
                     nodes[child_id].any_changed = parent_changed;
                 }
             }
         }
 
+        let mut names = BTreeMap::new();
+        for id in renamed_ids {
+            let mapped = nodes[id]
+                .mapped
+                .clone()
+                .expect("renamed node has mapped name");
+            names.insert(orig_path(&nodes, id), mapped);
+        }
         let renames = Self(names);
 
         // Any two distinct original paths (folders included) that end up
@@ -414,9 +493,11 @@ impl Renames {
         refused: impl Fn(&str) -> bool,
         safe_name: impl Fn(&str, u32) -> Option<String>,
         max_path_len: usize,
-    ) -> Self {
+        max_rename_bytes: usize,
+    ) -> Result<Self> {
         let nodes = build_trie(units, max_path_len);
-        let mut names = BTreeMap::new();
+        let mut pending: Vec<(usize, String)> = Vec::new();
+        let mut rename_bytes: usize = 0;
         for node in &nodes {
             if node.children.is_empty() {
                 continue;
@@ -442,10 +523,20 @@ impl Renames {
                 };
                 // Refused when the units are checked.
                 let Some(safe) = safe else { continue };
-                names.insert(orig_path(&nodes, child_id), safe);
+                let entry_bytes = nodes[child_id].path_bytes.saturating_add(safe.len());
+                let next_bytes = rename_bytes.saturating_add(entry_bytes);
+                if next_bytes > max_rename_bytes {
+                    return Err(rename_cap_error(max_rename_bytes));
+                }
+                rename_bytes = next_bytes;
+                pending.push((child_id, safe));
             }
         }
-        Self(names)
+        let mut names = BTreeMap::new();
+        for (id, safe) in pending {
+            names.insert(orig_path(&nodes, id), safe);
+        }
+        Ok(Self(names))
     }
 
     /// Names a journal recorded. It is a file anyone could have written, so
@@ -579,12 +670,19 @@ mod tests {
 
     #[test]
     fn plain_names_are_left_alone() {
-        let plan = Renames::plan(&units(&["a.txt", "dir/b.txt"]));
+        let plan = Renames::plan(&units(&["a.txt", "dir/b.txt"])).unwrap();
         assert!(plan.is_empty());
         assert_eq!(plan.path(Path::new("a.txt")), Path::new("a.txt"));
         // Where the platform renames nothing, a refused name stays as it is,
         // for the check of the units to refuse.
-        let none = Renames::plan_with(&units(&["a:b"]), |_| true, |_, _| None, usize::MAX);
+        let none = Renames::plan_with(
+            &units(&["a:b"]),
+            |_| true,
+            |_, _| None,
+            usize::MAX,
+            MAX_RENAME_PATH_BYTES,
+        )
+        .unwrap();
         assert!(none.is_empty());
     }
 
@@ -612,7 +710,8 @@ mod tests {
             "dir./y.txt",
             "dir/z.txt",
         ]);
-        let plan = Renames::plan_with(&all, refused, safe, usize::MAX);
+        let plan =
+            Renames::plan_with(&all, refused, safe, usize::MAX, MAX_RENAME_PATH_BYTES).unwrap();
         plan.apply(&mut all);
         let got: Vec<_> = all[0].items.iter().map(|i| i.path.clone()).collect();
         let want: Vec<PathBuf> = [
@@ -718,8 +817,14 @@ mod tests {
             "Takeout/Google Fotos/notes. /item..",
             "Takeout/Google Fotos/plain/keep.txt",
         ]);
-        let planned =
-            Renames::plan_trailing_with(&all, |_| false, |_, _| None, usize::MAX).unwrap();
+        let planned = Renames::plan_trailing_with(
+            &all,
+            |_| false,
+            |_, _| None,
+            usize::MAX,
+            MAX_RENAME_PATH_BYTES,
+        )
+        .unwrap();
         assert!(planned.case_pairs.is_empty());
         planned.renames.apply(&mut all);
         let got: Vec<_> = all[0].items.iter().map(|i| i.path.clone()).collect();
@@ -756,10 +861,15 @@ mod tests {
             ("nested ancestor", &["a /b /x.txt", "a /b_/y.txt"][..]),
             ("double dot vs underscore dot", &["a..", "a_."][..]),
         ] {
-            let err =
-                Renames::plan_trailing_with(&units(names), |_| false, |_, _| None, usize::MAX)
-                    .err()
-                    .unwrap_or_else(|| panic!("{label}: expected clash error"));
+            let err = Renames::plan_trailing_with(
+                &units(names),
+                |_| false,
+                |_, _| None,
+                usize::MAX,
+                MAX_RENAME_PATH_BYTES,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{label}: expected clash error"));
             assert!(
                 err.is::<NameRefused>(),
                 "{label}: expected NameRefused, got {err:?}"
@@ -780,6 +890,7 @@ mod tests {
             |_| false,
             |_, _| None,
             usize::MAX,
+            MAX_RENAME_PATH_BYTES,
         )
         .unwrap();
         assert!(
@@ -816,9 +927,14 @@ mod tests {
     fn very_deep_paths_stay_linear_and_do_not_blow_memory() {
         let deep = format!("{}a", "a/".repeat(31_999));
         assert_eq!(Path::new(&deep).components().count(), 32_000);
-        let planned =
-            Renames::plan_trailing_with(&units(&[&deep]), |_| false, |_, _| None, usize::MAX)
-                .unwrap();
+        let planned = Renames::plan_trailing_with(
+            &units(&[&deep]),
+            |_| false,
+            |_, _| None,
+            usize::MAX,
+            MAX_RENAME_PATH_BYTES,
+        )
+        .unwrap();
         assert!(planned.renames.is_empty());
         assert!(planned.case_pairs.is_empty());
 
@@ -831,6 +947,7 @@ mod tests {
             |_| false,
             |_, _| None,
             usize::MAX,
+            MAX_RENAME_PATH_BYTES,
         )
         .err()
         .expect("deep sibling clash must be refused");
@@ -845,6 +962,7 @@ mod tests {
             |_| false,
             |_, _| None,
             usize::MAX,
+            MAX_RENAME_PATH_BYTES,
         )
         .unwrap();
         assert_eq!(
@@ -857,6 +975,109 @@ mod tests {
         let deep_dots = format!("{}a.", "a./".repeat(20_000));
         let planned = Renames::plan_for(&units(&[&deep_dots, "ok /f.txt"]), true).unwrap();
         assert_eq!(planned.renames.pairs(), vec![("ok ".into(), "ok_".into())]);
+    }
+
+    /// A 10,000-part `a./a./...` path fits under Windows' 32,000-character
+    /// limit (`29,999` bytes) and would store ~150 MB of ancestor paths in
+    /// `Renames` without the byte cap. Both a single such path and ten
+    /// branches must be refused cleanly above the 64 MiB cap.
+    #[test]
+    fn deep_every_part_renamed_refuses_above_cap() {
+        let deep = format!("{}a.", "a./".repeat(9_999));
+        assert_eq!(Path::new(&deep).components().count(), 10_000);
+        assert!(deep.len() <= 32_000, "len={}", deep.len());
+
+        let err = Renames::plan_trailing_with(
+            &units(&[&deep]),
+            |_| false,
+            |_, _| None,
+            32_000,
+            MAX_RENAME_PATH_BYTES,
+        )
+        .err()
+        .expect("10,000-part every-component-renamed path must be refused above cap");
+        assert!(err.is::<NameRefused>(), "{err:?}");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("renamed paths") && msg.contains("The archive was not modified"),
+            "{msg}"
+        );
+
+        // Ten distinct 10,000-part branches (which would cost ~1.5 GB without
+        // the cap) refuse immediately once the 64 MiB cap is crossed.
+        let branches: Vec<String> = (0..10)
+            .map(|i| format!("b{i}./{}a.", "a./".repeat(9_998)))
+            .collect();
+        let branch_refs: Vec<&str> = branches.iter().map(String::as_str).collect();
+        let err = Renames::plan_trailing_with(
+            &units(&branch_refs),
+            |_| false,
+            |_, _| None,
+            32_000,
+            MAX_RENAME_PATH_BYTES,
+        )
+        .err()
+        .expect("10 deep branches must be refused above cap");
+        assert!(err.is::<NameRefused>(), "{err:?}");
+
+        // Platform automatic renaming (`plan_with`) enforces the same cap.
+        let err = Renames::plan_with(
+            &units(&[&deep]),
+            |n| n.ends_with('.'),
+            |n, _| Some(n.replace('.', "_")),
+            32_000,
+            MAX_RENAME_PATH_BYTES,
+        )
+        .expect_err("plan_with must refuse above cap");
+        assert!(err.is::<NameRefused>(), "{err:?}");
+    }
+
+    /// Exact boundary check for the rename-path byte cap: at the cap passes,
+    /// one byte over refuses, for both `plan_trailing_with` and `plan_with`.
+    #[test]
+    fn rename_path_byte_cap_boundary() {
+        // Entry 1: "dir." (4) + "dir_" (4) = 8 bytes
+        // Entry 2: "dir./file." (10 on Unix and Windows) + "file_" (5) = 15 bytes
+        // Total = 23 bytes.
+        let sample = units(&["dir./file."]);
+        let exact = 23;
+
+        let ok = Renames::plan_trailing_with(&sample, |_| false, |_, _| None, usize::MAX, exact)
+            .expect("exact cap must pass");
+        let stored_bytes: usize = ok
+            .renames
+            .pairs()
+            .iter()
+            .map(|(from, to)| from.as_os_str().len() + to.len())
+            .sum();
+        assert_eq!(stored_bytes, exact);
+
+        let err =
+            Renames::plan_trailing_with(&sample, |_| false, |_, _| None, usize::MAX, exact - 1)
+                .err()
+                .expect("one byte over cap must refuse");
+        assert!(err.is::<NameRefused>(), "{err:?}");
+
+        // Same boundary in `plan_with`.
+        let ok = Renames::plan_with(
+            &sample,
+            |n| n.ends_with('.'),
+            |n, _| Some(n.replace('.', "_")),
+            usize::MAX,
+            exact,
+        )
+        .expect("plan_with exact cap must pass");
+        assert_eq!(ok.pairs().len(), 2);
+
+        let err = Renames::plan_with(
+            &sample,
+            |n| n.ends_with('.'),
+            |n, _| Some(n.replace('.', "_")),
+            usize::MAX,
+            exact - 1,
+        )
+        .expect_err("plan_with one byte over cap must refuse");
+        assert!(err.is::<NameRefused>(), "{err:?}");
     }
 
     #[test]
@@ -889,11 +1110,47 @@ mod tests {
         )])
         .unwrap();
         assert_eq!(
-            path_problem_with(multi, RenameRule::Recorded(&recorded), win),
+            path_problem_with(
+                multi,
+                RenameRule::Recorded {
+                    renames: &recorded,
+                    trailing: true,
+                },
+                win
+            ),
             Some((
                 "it contains a character that Windows does not allow in names",
                 false
             ))
+        );
+
+        // On resume with `trailing: true`, an overlong path that was skipped
+        // by `Renames::plan_for` (so absent from `recorded`) is still accepted
+        // if trailing rename clears it, while `trailing: false` refuses it.
+        let overlong = format!("{}a.", "a./".repeat(platform::MAX_PATH_LEN / 2 + 2));
+        assert!(platform::path_len(Path::new(&overlong)) > platform::MAX_PATH_LEN);
+        let empty = Renames::default();
+        assert_eq!(
+            path_problem_with(
+                Path::new(&overlong),
+                RenameRule::Recorded {
+                    renames: &empty,
+                    trailing: true,
+                },
+                win
+            ),
+            None
+        );
+        assert_eq!(
+            path_problem_with(
+                Path::new(&overlong),
+                RenameRule::Recorded {
+                    renames: &empty,
+                    trailing: false,
+                },
+                win
+            ),
+            Some(("Windows removes a trailing dot or space from names", false))
         );
     }
 }

@@ -1298,7 +1298,10 @@ impl Job {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
         let rule = match &renamed {
-            Some(r) => crate::renames::RenameRule::Recorded(r),
+            Some(r) => crate::renames::RenameRule::Recorded {
+                renames: r,
+                trailing: rename_trailing,
+            },
             None if rename_trailing => crate::renames::RenameRule::Trailing,
             None => crate::renames::RenameRule::Default,
         };
@@ -1424,7 +1427,10 @@ impl Job {
         // detection did.
         let names = journal.name_mode();
         let renamed = Renames::recorded(&journal.renamed)?;
-        let rule = crate::renames::RenameRule::Recorded(&renamed);
+        let rule = crate::renames::RenameRule::Recorded {
+            renames: &renamed,
+            trailing: journal.rename_trailing,
+        };
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
             archive::open_with_names(&storage, None, password, names, rule)?
@@ -1898,6 +1904,21 @@ impl Job {
     /// records.
     pub fn selection(&self) -> Option<&[PathBuf]> {
         self.only.as_ref().map(|o| o.paths.as_slice())
+    }
+
+    /// Every renamed entry or folder in this job, as the archive names it and
+    /// where it goes. When only some entries are selected, only renames
+    /// affecting the selected paths (themselves, entries inside them, or
+    /// their ancestor folders) are included.
+    pub fn renamed_changes(&self) -> impl Iterator<Item = (&Path, PathBuf)> {
+        let only = self.selection();
+        self.renamed.changes().filter(move |(_, to)| {
+            only.is_none_or(|paths| {
+                paths
+                    .iter()
+                    .any(|sel| to.starts_with(sel) || sel.starts_with(to))
+            })
+        })
     }
 
     /// `unit` as the decoder needs it: whole, with the entries left out of
