@@ -163,6 +163,7 @@ fn resolve(secret: &mut Secret) -> Result<()> {
             .read_line(&mut line)
             .context("cannot read the password from standard input")?;
         let password = line.trim_end_matches('\n').trim_end_matches('\r');
+        let password = password.strip_prefix('\u{feff}').unwrap_or(password);
         if password.is_empty() {
             bail!("--password-stdin found no password on standard input");
         }
