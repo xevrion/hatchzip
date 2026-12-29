@@ -853,7 +853,7 @@ mod tests {
     fn resumed_bad_flags_and_overpadded_index_are_refused() {
         let mut bytes = fixture("multi").to_vec();
         let n = bytes.len();
-        bytes[n - 3] = 0x10;
+        bytes[n - 3] |= 0x10;
         let crc = crc32(&bytes[n - 8..n - 2]);
         bytes[n - 12..n - 8].copy_from_slice(&crc.to_le_bytes());
         let err = Xz::parse_resumed(&mut Cursor::new(&bytes), n as u64, 12).unwrap_err();
