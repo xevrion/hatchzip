@@ -394,6 +394,40 @@ fn a_cut_stream_exits_4_and_keeps_the_whole_files() {
 }
 
 #[test]
+fn zero_padding_after_a_compressed_stream_is_accepted() {
+    let files = sample_files();
+    let tar = tar_bytes_of(&files);
+    let (head, tail) = tar.split_at(tar.len() / 2);
+    let gz = |part: &[u8]| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(part).unwrap();
+        e.finish().unwrap()
+    };
+    let bz2 = |part: &[u8]| {
+        let mut e = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+        e.write_all(part).unwrap();
+        e.finish().unwrap()
+    };
+    // Two members, so that the padding is looked for after the last one.
+    for stream in [
+        [gz(head), gz(tail)].concat(),
+        [bz2(head), bz2(tail)].concat(),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let out = tmp.path().join("out");
+        let mut padded = stream.clone();
+        padded.resize(stream.len() + 100_000, 0);
+        assert_ok(&pipe(&padded, &out, &[], &[]));
+        assert_tree(&out, &files);
+
+        // Anything else after the zeros is not padding.
+        padded.push(1);
+        let run = pipe(&padded, &tmp.path().join("damaged"), &[], &[]);
+        assert_eq!(run.status.code(), Some(4), "{}", stderr(&run));
+    }
+}
+
+#[test]
 fn zip_and_7z_are_refused_with_nothing_written() {
     let files = sample_files();
     let tmp = TempDir::new().unwrap();

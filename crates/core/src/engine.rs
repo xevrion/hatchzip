@@ -5383,9 +5383,14 @@ impl Run<'_> {
         }
 
         self.job.check_gaps()?;
-        self.journal.resume = Some(point.clone());
-        self.note_held()?;
-        self.journal.save(&self.paths)?;
+        let prev = self.journal.resume.replace(point.clone());
+        if let Err(e) = self
+            .note_held()
+            .and_then(|()| self.journal.save(&self.paths))
+        {
+            restore_resume_if_not_replaced(&mut self.journal.resume, prev, &e);
+            return Err(e);
+        }
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
 
@@ -7346,13 +7351,13 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     let aside = replace::folder(out);
     let mut todo = Vec::new();
     let mut newcomers = Vec::new();
-    for link in &journal.links {
+    for link in as_made(&journal.links) {
         let path = out.join(&link.path);
         let Ok(meta) = fs::symlink_metadata(&path) else {
             todo.push(link.clone());
             continue;
         };
-        if !link.hard && fs::read_link(&path).is_ok_and(|t| t == link.target) {
+        if !link.hard && platform::symlink_is_ours(&path, &link.target) {
             continue;
         }
         let listed = journal
@@ -7957,12 +7962,24 @@ impl DiskSink<'_> {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
             let read = fill(data, &mut self.buf[..BUF_SIZE], piece);
-            tally.add(&self.buf[..read.len]);
+            let fits = match item.kind {
+                Kind::File => (item.size - tally.bytes).min(read.len as u64) as usize,
+                _ => read.len,
+            };
+            tally.add(&self.buf[..fits]);
+            if fits < read.len {
+                return Err(self.watch.mismatch("it is larger than the archive records"));
+            }
             if let Some(e) = read.failed {
                 let left = item.size.saturating_sub(tally.bytes);
                 return Err(self.watch.unread(e, left));
             }
             if read.ended {
+                if item.kind == Kind::File && tally.bytes != item.size {
+                    return Err(self
+                        .watch
+                        .mismatch("it is smaller than the archive records"));
+                }
                 return Ok(());
             }
         }
@@ -8819,6 +8836,16 @@ pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
 
 /// A journal save that failed for want of space before the new journal
 /// took the old one's place, which is still in force.
+fn restore_resume_if_not_replaced(
+    resume: &mut Option<Resume>,
+    prev: Option<Resume>,
+    err: &anyhow::Error,
+) {
+    if err.downcast_ref::<fsutil::NotReplaced>().is_some() {
+        *resume = prev;
+    }
+}
+
 fn journal_full(e: &anyhow::Error) -> bool {
     is_disk_full(e) && e.downcast_ref::<fsutil::NotReplaced>().is_some()
 }
@@ -11213,5 +11240,28 @@ mod working_path_tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn save_point_only_rolls_back_resume_when_journal_was_not_replaced() {
+        let point = Resume {
+            unit: 0,
+            written: 64,
+            bit: 512,
+            crc: 1,
+            stream: None,
+        };
+
+        let mut resume = None;
+        let prev = resume.replace(point.clone());
+        let not_replaced = anyhow::Error::new(fsutil::NotReplaced(PathBuf::from("journal")));
+        restore_resume_if_not_replaced(&mut resume, prev, &not_replaced);
+        assert_eq!(resume, None);
+
+        let mut resume = None;
+        let prev = resume.replace(point.clone());
+        let after_replace = anyhow!("folder flush failed after rename");
+        restore_resume_if_not_replaced(&mut resume, prev, &after_replace);
+        assert_eq!(resume, Some(point));
     }
 }
