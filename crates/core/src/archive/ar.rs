@@ -10,6 +10,7 @@
 //! 12-byte name at the start of the data. The `/` and `__.SYMDEF` members are
 //! a linker's symbol table and extract to nothing, like `//`.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
@@ -62,21 +63,9 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     if magic != MAGIC {
         bail!(damaged("it does not start with the ar signature"));
     }
-    enum RawName {
-        Direct(Vec<u8>),
-        Long(usize, usize),
-    }
-    struct RawMember {
-        name: RawName,
-        start: u64,
-        data_start: u64,
-        size: u64,
-        mode: Option<u32>,
-        mtime: Option<i64>,
-    }
-
-    let mut raw_members = Vec::new();
-    let mut long_tables: Vec<Vec<u8>> = Vec::new();
+    let mut units = Vec::new();
+    let mut members = Vec::new();
+    let mut long_names: HashMap<usize, Vec<u8>> = HashMap::new();
     let mut end = MAGIC.len() as u64;
     let mut spans: Vec<_> = std::iter::once(0..end).collect();
     loop {
@@ -117,7 +106,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                     .take(size)
                     .read_to_end(&mut table)
                     .context("reading the ar long-name table")?;
-                long_tables.push(table);
+                long_names = parse_long_names(&table);
                 None
             }
             _ if raw.starts_with(b"#1/") => {
@@ -134,103 +123,42 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                 data_start += n;
                 size -= n;
                 // macOS tools write the table's name this way too.
-                (!is_bsd_symbol_table(&name)).then_some(RawName::Direct(name))
+                (!is_bsd_symbol_table(&name)).then_some(name)
             }
             _ if raw.len() > 1 && raw[0] == b'/' => {
-                let table_idx = long_tables
-                    .len()
-                    .checked_sub(1)
+                let name = number(&raw[1..], 10)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| long_names.get(&n))
+                    .cloned()
                     .ok_or_else(|| anyhow!(damaged("a long name points outside its table")))?;
-                let at = number(&raw[1..], 10)
-                    .map(|n| n as usize)
-                    .filter(|&n| n < long_tables[table_idx].len())
-                    .ok_or_else(|| anyhow!(damaged("a long name points outside its table")))?;
-                Some(RawName::Long(table_idx, at))
+                Some(name)
             }
-            _ => Some(RawName::Direct(
-                raw.strip_suffix(b"/").unwrap_or(raw).to_vec(),
-            )),
+            _ => Some(raw.strip_suffix(b"/").unwrap_or(raw).to_vec()),
         };
         if let Some(name) = name {
-            raw_members.push(RawMember {
-                name,
+            let name = String::from_utf8_lossy(&name).into_owned();
+            let path = safe_unix_path(&name).ok_or_else(|| {
+                anyhow!(
+                    "'{name}' would be written outside the destination folder; extraction refused"
+                )
+            })?;
+            units.push(Unit {
                 start,
-                data_start,
-                size,
-                mode: header.mode,
-                mtime: header.mtime,
+                key: members.len(),
+                items: vec![Item {
+                    path,
+                    size,
+                    kind: Kind::File,
+                    mode: header.mode,
+                    mtime: header.mtime.and_then(fsutil::from_epoch_secs),
+                }],
+                encrypted: false,
             });
+            members.push(Member { data_start, size });
         }
         reader
             .seek(SeekFrom::Start(end))
             .context("reading the ar headers")?;
-    }
-
-    let mut table_offsets: Vec<Vec<usize>> = vec![Vec::new(); long_tables.len()];
-    for m in &raw_members {
-        if let RawName::Long(table_idx, at) = m.name {
-            table_offsets[table_idx].push(at);
-        }
-    }
-    for offsets in &mut table_offsets {
-        offsets.sort_unstable();
-        offsets.dedup();
-    }
-
-    let mut units = Vec::with_capacity(raw_members.len());
-    let mut members = Vec::with_capacity(raw_members.len());
-    for m in raw_members {
-        let bytes = match m.name {
-            RawName::Direct(bytes) => bytes,
-            RawName::Long(table_idx, at) => {
-                let table = &long_tables[table_idx];
-                let rest = &table[at..];
-                let (entry, end_offset) = if table.windows(2).any(|w| w == b"/\n") {
-                    match rest.windows(2).position(|w| w == b"/\n") {
-                        Some(i) => (&rest[..i], at + i + 2),
-                        None => {
-                            let s = rest.strip_suffix(b"\n").unwrap_or(rest);
-                            (s.strip_suffix(b"/").unwrap_or(s), table.len())
-                        }
-                    }
-                } else {
-                    match rest.iter().position(|&b| b == b'\n') {
-                        Some(i) => {
-                            let s = &rest[..i];
-                            (s.strip_suffix(b"/").unwrap_or(s), at + i + 1)
-                        }
-                        None => (rest.strip_suffix(b"/").unwrap_or(rest), table.len()),
-                    }
-                };
-                let offsets = &table_offsets[table_idx];
-                if let Some(&next) = offsets.get(offsets.partition_point(|&o| o <= at))
-                    && next < end_offset
-                {
-                    bail!(damaged("a long name overlaps another entry in its table"));
-                }
-                entry.to_vec()
-            }
-        };
-        let name = String::from_utf8_lossy(&bytes).into_owned();
-        let path = safe_unix_path(&name).ok_or_else(|| {
-            anyhow!("'{name}' would be written outside the destination folder; extraction refused")
-        })?;
-        units.push(Unit {
-            start: m.start,
-            key: members.len(),
-            items: vec![Item {
-                path,
-                size: m.size,
-                kind: Kind::File,
-                mode: m.mode,
-                mtime: m.mtime.and_then(fsutil::from_epoch_secs),
-            }],
-            encrypted: false,
-        });
-        members.push(Member {
-            data_start: m.data_start,
-            size: m.size,
-        });
     }
     Ok(Opened {
         name: NAME,
@@ -242,6 +170,37 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         units,
         tail_start: resuming.unwrap_or(end),
     })
+}
+
+fn parse_long_names(table: &[u8]) -> HashMap<usize, Vec<u8>> {
+    let mut entries = HashMap::new();
+    let slash_nl = table.windows(2).any(|w| w == b"/\n");
+    let mut at = 0;
+    while at < table.len() {
+        let rest = &table[at..];
+        let (entry, next) = if slash_nl {
+            match rest.windows(2).position(|w| w == b"/\n") {
+                Some(i) => (&rest[..i], at + i + 2),
+                None => {
+                    let s = rest.strip_suffix(b"\n").unwrap_or(rest);
+                    (s.strip_suffix(b"/").unwrap_or(s), table.len())
+                }
+            }
+        } else {
+            match rest.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    let s = &rest[..i];
+                    (s.strip_suffix(b"/").unwrap_or(s), at + i + 1)
+                }
+                None => (rest.strip_suffix(b"/").unwrap_or(rest), table.len()),
+            }
+        };
+        if !entry.is_empty() {
+            entries.insert(at, entry.to_vec());
+        }
+        at = next;
+    }
+    entries
 }
 
 /// The header at `at`, or `None` at the end: the end of the file, or only
@@ -559,6 +518,17 @@ mod tests {
         member(&mut mixed, "/0", b"one");
         member(&mut mixed, "/20", b"two");
         assert!(opened(&mixed).is_err());
+
+        // An offset pointing into the middle of an entry is refused.
+        let mut mid = MAGIC.to_vec();
+        member(
+            &mut mid,
+            "//",
+            b"first-long-name.txt/\nsecond-long-name.txt/\n",
+        );
+        member(&mut mid, "/0", b"one");
+        member(&mut mid, "/27", b"two");
+        assert!(opened(&mid).is_err());
         Ok(())
     }
 
