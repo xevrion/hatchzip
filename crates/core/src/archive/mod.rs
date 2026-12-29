@@ -1007,6 +1007,7 @@ pub fn open(
         resume,
         password,
         names::NameMode::from_explicit(names),
+        crate::renames::RenameRule::Default,
     )
 }
 
@@ -1020,7 +1021,13 @@ pub fn open_as_detected(
     names: Option<names::NameEncoding>,
 ) -> Result<Opened> {
     let names = names.unwrap_or(names::NameEncoding::Cp437);
-    open_with_names(storage, None, password, names::NameMode::Detected(names))
+    open_with_names(
+        storage,
+        None,
+        password,
+        names::NameMode::Detected(names),
+        crate::renames::RenameRule::Default,
+    )
 }
 
 pub(crate) fn open_with_names(
@@ -1028,6 +1035,7 @@ pub(crate) fn open_with_names(
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
     password: Option<&str>,
     names: names::NameMode,
+    rename_rule: crate::renames::RenameRule<'_>,
 ) -> Result<Opened> {
     let fresh = resume.is_none();
     let (name, tail, point) = match resume {
@@ -1047,8 +1055,8 @@ pub(crate) fn open_with_names(
         );
     }
     match name.as_str() {
-        "zip" => zip::open(storage, tail, password, names),
-        zip::SPLIT => zip::open_split(storage, tail, password, names),
+        "zip" => zip::open(storage, tail, password, names, rename_rule),
+        zip::SPLIT => zip::open_split(storage, tail, password, names, rename_rule),
         "7z" => sevenz::open(storage, tail, password, point),
         "tar" => tar::open(storage, tail),
         ar::NAME => ar::open(storage, tail),

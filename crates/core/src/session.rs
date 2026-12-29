@@ -95,6 +95,7 @@ pub fn inspect_volumes(
         true,
         password,
         names,
+        false,
         reads.clone(),
     )
     .map(VolumeInspection)
@@ -372,6 +373,18 @@ pub fn case_sensitive(dir: &Path) -> bool {
     crate::platform::case_sensitive(dir)
 }
 
+/// Options that control how entry names are decoded or renamed when opening
+/// an archive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// How a ZIP's names that are not marked as UTF-8 are read; detected when
+    /// `None`.
+    pub names: Option<NameEncoding>,
+    /// Replace trailing spaces and dots in each path component with `_`,
+    /// refusing any clash before the archive is touched.
+    pub rename_trailing: bool,
+}
+
 /// `writable` is false for anything that only looks, so it works on
 /// read-only media and never takes the lock. For a fresh extraction the
 /// output folder may already hold other files, but no folder where the
@@ -394,6 +407,30 @@ pub fn open(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    open_with(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        OpenOptions::default(),
+        reads,
+    )
+}
+
+/// [`open`] with explicit [`OpenOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn open_with(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    options: OpenOptions,
+    reads: &Arc<Reads>,
+) -> Result<State> {
     open_any(
         primary,
         paths,
@@ -401,7 +438,7 @@ pub fn open(
         only,
         writable,
         password,
-        None,
+        options,
         Volumes::default(),
         reads,
         false,
@@ -837,16 +874,17 @@ pub(crate) fn open_shared(
         None,
         true,
         password,
-        None,
+        OpenOptions::default(),
         Volumes::default(),
         reads,
         true,
     )
 }
 
-/// `names` is how a ZIP's names that are not UTF-8 are read in a fresh
-/// run, detected when `None`. A half-extracted archive goes on reading them
-/// as its journal records, and one given here must be the same.
+/// `options.names` is how a ZIP's names that are not UTF-8 are read in a
+/// fresh run, detected when `None`; `options.rename_trailing` replaces
+/// trailing spaces and dots with `_`. A half-extracted archive goes on with
+/// what its journal records.
 #[allow(clippy::too_many_arguments)]
 fn open_any(
     primary: &Path,
@@ -855,7 +893,7 @@ fn open_any(
     only: Option<&[PathBuf]>,
     writable: bool,
     password: Option<&str>,
-    names: Option<NameEncoding>,
+    options: OpenOptions,
     volumes: Volumes,
     reads: &Arc<Reads>,
     shared: bool,
@@ -952,15 +990,29 @@ fn open_any(
         if let Some(given) = only {
             check_same_selection(&journal, given)?;
         }
-        let job = Job::resume(&journal, tail, writable, password, reads.clone())?;
-        if let Some(given) = names {
+        let job = Job::resume_with(
+            &journal,
+            tail,
+            writable,
+            password,
+            options.rename_trailing,
+            reads.clone(),
+        )?;
+        if let Some(given) = options.names {
             check_same_names(&job, given)?;
         }
         check_no_links_on_the_way(&job, &journal.output)?;
         return Ok(State::Resume(job, journal));
     }
     if volumes.given.is_empty() {
-        let job = Job::open_names(primary, writable, password, names, reads.clone())?;
+        let job = Job::open_with(
+            primary,
+            writable,
+            password,
+            options.names,
+            options.rename_trailing,
+            reads.clone(),
+        )?;
         return open_fresh(job, paths, output, only, writable);
     }
     // Only a run whose journal is next to the first volume is recorded,
@@ -977,7 +1029,8 @@ fn open_any(
         writable,
         volumes.keep,
         password,
-        names,
+        options.names,
+        options.rename_trailing,
         reads.clone(),
     )?;
     open_fresh(job, paths, output, only, writable)
@@ -1205,6 +1258,7 @@ fn open_selected_volumes(
         mode == VolumeOpenMode::Keep,
         password,
         names,
+        false,
         reads.clone(),
     )?;
     if mode == VolumeOpenMode::InPlace {
@@ -1541,8 +1595,41 @@ pub fn open_encrypted_noting(
     output: Output,
     only: Option<&[PathBuf]>,
     writable: bool,
-    mut password: Option<String>,
+    password: Option<String>,
     names: Option<NameEncoding>,
+    volumes: Volumes,
+    reads: &Arc<Reads>,
+    ask: impl FnMut(bool) -> Option<String>,
+    slow: impl FnMut(&Path, u64),
+) -> Result<(State, Option<String>)> {
+    open_encrypted_with(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        OpenOptions {
+            names,
+            rename_trailing: false,
+        },
+        volumes,
+        reads,
+        ask,
+        slow,
+    )
+}
+
+/// [`open_encrypted_noting`] with explicit [`OpenOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn open_encrypted_with(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    mut password: Option<String>,
+    options: OpenOptions,
     volumes: Volumes,
     reads: &Arc<Reads>,
     mut ask: impl FnMut(bool) -> Option<String>,
@@ -1557,7 +1644,7 @@ pub fn open_encrypted_noting(
             only,
             writable,
             password.as_deref(),
-            names,
+            options,
             volumes,
             reads,
             false,

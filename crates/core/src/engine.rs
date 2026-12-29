@@ -358,6 +358,9 @@ pub struct Job {
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
+    /// Case-only pairs introduced by trailing space/dot renaming, folded into
+    /// [`Self::case_clashes`] by [`Self::check_layout`].
+    rename_case_pairs: Vec<(PathBuf, PathBuf)>,
     /// The archive's download mark; see [`crate::download_mark`].
     mark: Arc<Mark>,
     /// [`Reads::gaps`] when the current batch or stream unit began.
@@ -818,14 +821,22 @@ pub(crate) fn check_units(
 
     let mut seen = HashSet::new();
     for item in units.iter().flat_map(|u| &u.items) {
-        for part in item.path.iter() {
-            if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
-                return Err(archive::NameRefused(anyhow!(
-                    "'{}' cannot be created at this location: {why}. The archive was not modified",
+        if let Some((why, suggest)) =
+            crate::renames::path_problem(&item.path, crate::renames::RenameRule::Default)
+        {
+            let hint = if suggest {
+                " Run with --rename-trailing to replace trailing spaces and dots with _."
+            } else {
+                ""
+            };
+            return Err(archive::NameRefused(
+                anyhow!(
+                    "'{}' cannot be created at this location: {why}.{hint} The archive was not modified",
                     one_line(&item.path)
-                ), None)
-                .into());
-            }
+                ),
+                None,
+            )
+            .into());
         }
         if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
             return Err(archive::NameRefused(
@@ -1043,12 +1054,26 @@ impl Job {
         names: Option<NameEncoding>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
+        Self::open_with(path, writable, password, names, false, reads)
+    }
+
+    /// [`Job::open_names`], optionally replacing trailing spaces and dots in
+    /// each path component with `_`.
+    pub fn open_with(
+        path: &Path,
+        writable: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        rename_trailing: bool,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
         let mut job = Self::open_storage(
             storage,
             password,
             NameMode::from_explicit(names),
             reads,
+            rename_trailing,
             None,
         )?;
         job.case_clashes = Box::new(job.check_layout()?);
@@ -1071,6 +1096,7 @@ impl Job {
             password,
             NameMode::from_explicit(names),
             reads,
+            false,
             None,
         )?;
         job.case_clashes = Box::new(job.check_layout()?);
@@ -1092,7 +1118,14 @@ impl Job {
         renamed: &Renames,
     ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
-        Self::open_storage(storage, password, names, reads, Some(renamed.clone()))
+        Self::open_storage(
+            storage,
+            password,
+            names,
+            reads,
+            false,
+            Some(renamed.clone()),
+        )
     }
 
     /// [`Job::open_held`] for a split set handed over open: see
@@ -1112,22 +1145,20 @@ impl Job {
         // A set that ends early reads as a damaged archive; the likely
         // cause is a part that is not there.
         let after = storage.volume_after_last();
-        let mut job =
-            Self::open_storage(storage, password, NameMode::Auto, reads, None).map_err(|e| {
-                match after.as_deref().and_then(Path::file_name) {
-                    Some(next)
-                        if !e.is::<archive::PasswordNeeded>()
-                            && !e.is::<archive::WrongPassword>()
-                            && !e.is::<archive::StrayVolume>() =>
-                    {
-                        e.context(format!(
-                            "{} was not found next to the first part. If the archive has more \
+        let mut job = Self::open_storage(storage, password, NameMode::Auto, reads, false, None)
+            .map_err(|e| match after.as_deref().and_then(Path::file_name) {
+                Some(next)
+                    if !e.is::<archive::PasswordNeeded>()
+                        && !e.is::<archive::WrongPassword>()
+                        && !e.is::<archive::StrayVolume>() =>
+                {
+                    e.context(format!(
+                        "{} was not found next to the first part. If the archive has more \
                          parts, put them in one folder. Nothing was modified",
-                            next.to_string_lossy()
-                        ))
-                    }
-                    _ => e,
+                        next.to_string_lossy()
+                    ))
                 }
+                _ => e,
             })?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
@@ -1147,10 +1178,12 @@ impl Job {
             password,
             names,
             Arc::default(),
+            false,
             Some(renamed.clone()),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_selected_volumes(
         primary: &Path,
         selected: &[PathBuf],
@@ -1158,6 +1191,7 @@ impl Job {
         keep: bool,
         password: Option<&str>,
         names: Option<NameEncoding>,
+        rename_trailing: bool,
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let mut storage = Storage::open_selected_volumes(primary, selected, writable)?;
@@ -1179,6 +1213,7 @@ impl Job {
             password,
             NameMode::from_explicit(names),
             reads,
+            rename_trailing,
             None,
         );
         let mut job = opened.map_err(|e| match after {
@@ -1211,7 +1246,7 @@ impl Job {
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_volume_selection();
         let renamed = Some(self.renamed.clone());
-        Self::open_storage(storage, password, names, Default::default(), renamed)
+        Self::open_storage(storage, password, names, Default::default(), false, renamed)
     }
 
     fn open_storage(
@@ -1219,18 +1254,24 @@ impl Job {
         password: Option<&str>,
         names: NameMode,
         reads: Arc<Reads>,
+        rename_trailing: bool,
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let opened = archive::open_with_names(&storage, None, password, names)?;
+        let rule = match &renamed {
+            Some(r) => crate::renames::RenameRule::Recorded(r),
+            None if rename_trailing => crate::renames::RenameRule::Trailing,
+            None => crate::renames::RenameRule::Default,
+        };
+        let opened = archive::open_with_names(&storage, None, password, names, rule)?;
         let top = storage.original_len();
         // The tail is read into memory when the extraction begins and stays
         // there until it ends. An index is nowhere near this big. A run
         // that already began is refused at its journal, which checks the
         // saved tail against the same bound before reading it.
         check_tail(top, opened.tail_start)?;
-        Self::build_named(storage, opened, top, renamed)
+        Self::build_named(storage, opened, top, rename_trailing, renamed)
     }
 
     /// Reopens an archive a previous run already started on. A read-only
@@ -1243,7 +1284,29 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
-        Self::reopen_journaled(journal, tail, writable, password, reads, false)
+        Self::reopen_journaled(journal, tail, writable, password, reads, false, false)
+    }
+
+    /// [`Job::resume`], refusing `rename_trailing` before any pending
+    /// truncation when the extraction began without renaming trailing spaces
+    /// or dots and remaining entries still hold them.
+    pub(crate) fn resume_with(
+        journal: &Journal,
+        tail: Arc<Tail>,
+        writable: bool,
+        password: Option<&str>,
+        rename_trailing: bool,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
+        Self::reopen_journaled(
+            journal,
+            tail,
+            writable,
+            password,
+            reads,
+            false,
+            rename_trailing,
+        )
     }
 
     /// A kept archive was never cut, so it still holds the units its
@@ -1258,7 +1321,15 @@ impl Job {
         if !journal.keep {
             bail!("only a kept archive still holds the entries its extraction committed");
         }
-        Self::reopen_journaled(journal, tail, false, password, Default::default(), true)
+        Self::reopen_journaled(
+            journal,
+            tail,
+            false,
+            password,
+            Default::default(),
+            true,
+            false,
+        )
     }
 
     fn reopen_journaled(
@@ -1268,6 +1339,7 @@ impl Job {
         password: Option<&str>,
         reads: Arc<Reads>,
         whole: bool,
+        rename_trailing: bool,
     ) -> Result<Self> {
         if journal.selected_volumes() && journal.keep {
             let samples = journal.kept_volume_samples()?;
@@ -1344,24 +1416,26 @@ impl Job {
         // without a record read them as CP437, which every build before
         // detection did.
         let names = journal.name_mode();
+        let renamed = Renames::recorded(&journal.renamed)?;
+        let rule = crate::renames::RenameRule::Recorded(&renamed);
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open_with_names(&storage, None, password, names)?
+            archive::open_with_names(&storage, None, password, names, rule)?
         } else {
             archive::open_with_names(
                 &storage,
                 Some((&journal.format, tail, point)),
                 password,
                 names,
+                rule,
             )?
         };
-        let renamed = Renames::recorded(&journal.renamed)?;
         let top = if whole {
             u64::MAX
         } else {
             journal.committed_len
         };
-        let mut job = Self::build_named(storage, opened, top, Some(renamed))?;
+        let mut job = Self::build_named(storage, opened, top, false, Some(renamed))?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -1406,6 +1480,24 @@ impl Job {
                 );
             }
         }
+        // Refused before any pending truncation below, so a conflicting
+        // `--rename-trailing` leaves the archive untouched. `build_named` has
+        // already applied `journal.renamed`, so a run that began with
+        // `--rename-trailing` leaves no trailing spaces or dots in `job.units`.
+        if rename_trailing
+            && job
+                .units
+                .iter()
+                .flat_map(|u| &u.items)
+                .any(|i| crate::renames::has_trailing(&i.path))
+        {
+            bail!(
+                "the extraction of {} began without renaming trailing spaces or dots. Run it \
+                 again without --rename-trailing to continue it, or run restore first. Nothing \
+                 was modified",
+                job.storage.primary().display()
+            );
+        }
         // The last run committed a batch but stopped before truncating. Cut
         // only once everything above agrees with the journal: one that does
         // not belong to this archive must leave it as it was.
@@ -1420,7 +1512,7 @@ impl Job {
 
     #[cfg(test)]
     fn build(storage: Arc<Storage>, opened: archive::Opened, top: u64) -> Result<Self> {
-        Self::build_named(storage, opened, top, None)
+        Self::build_named(storage, opened, top, false, None)
     }
 
     /// [`Self::build`] with the names a journal recorded, if any, instead
@@ -1430,11 +1522,19 @@ impl Job {
         storage: Arc<Storage>,
         opened: archive::Opened,
         top: u64,
+        rename_trailing: bool,
         recorded: Option<Renames>,
     ) -> Result<Self> {
         let mark = Arc::new(Mark::of(&storage));
         let mut units = opened.units;
-        let renamed = recorded.unwrap_or_else(|| Renames::plan(&units));
+        let (renamed, rename_case_pairs) = match recorded {
+            Some(recorded) => (recorded, Vec::new()),
+            None => {
+                let planned = Renames::plan_for(&units, rename_trailing)
+                    .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
+                (planned.renames, planned.case_pairs)
+            }
+        };
         renamed.apply(&mut units);
         check_units(&mut units, storage.original_len(), opened.tail_start, top)
             .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
@@ -1463,6 +1563,7 @@ impl Job {
             unflushed: Unflushed::default(),
             writers: Writers::Auto,
             renamed,
+            rename_case_pairs,
             mark,
             batch_gaps,
         })
@@ -1832,8 +1933,12 @@ impl Job {
     /// entries it has extracted, and one an older release started on has to
     /// stay resumable and restorable.
     fn check_layout(&self) -> Result<CaseClashes> {
-        check_layout(&self.units)
-            .map_err(|e| archive::NameRefused(e, self.format.name_encoding()).into())
+        let mut clashes = check_layout(&self.units)
+            .map_err(|e| archive::NameRefused(e, self.format.name_encoding()))?;
+        for (a, b) in &self.rename_case_pairs {
+            clashes.add_pair(a, b);
+        }
+        Ok(clashes)
     }
 
     /// `Some(punch)` if holes punched in the archive give its space back.

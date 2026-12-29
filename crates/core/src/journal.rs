@@ -113,7 +113,14 @@ pub(crate) const LEAVE_INSIDE_VERSION: u32 = 18;
 /// does. Builds before it would ignore `names_explicit` and leave those names
 /// as UTF-8 on resume, splitting the output across two paths.
 const EXPLICIT_NAMES_VERSION: u32 = 19;
-const READABLE: [u32; 18] = [
+/// A run that renames entries (opt-in `--rename-trailing`, or Android's
+/// automatic renaming when `leave_archive` is not set) writes version 20,
+/// whatever else it does, a 7z or inside resume point included. Builds before
+/// it on Linux or macOS would ignore `renamed` and resume trailing-space/dot
+/// entries under their original names, splitting the output and missing
+/// uncommitted or streamed files.
+const RENAMED_VERSION: u32 = 20;
+const READABLE: [u32; 19] = [
     2,
     3,
     4,
@@ -132,6 +139,7 @@ const READABLE: [u32; 18] = [
     INSIDE_POINT_VERSION,
     LEAVE_INSIDE_VERSION,
     EXPLICIT_NAMES_VERSION,
+    RENAMED_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -381,12 +389,12 @@ pub struct Journal {
     /// ([`crate::engine::finish_emptied`]) are left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
-    /// Entries extracted under another name, because the output refuses
-    /// the archive's ([`crate::renames::Renames`]): the archive's path and
-    /// the name its last part gets. A resume and a restore use these, never
-    /// names chosen again. No version of its own: a build without renaming
-    /// refuses those names when it opens the archive, before anything is
-    /// modified, and a desktop build never writes any.
+    /// Entries extracted under another name than the archive's
+    /// ([`crate::renames::Renames`]): the archive's path and the name its last
+    /// part gets, from Android's automatic renaming or opt-in
+    /// `--rename-trailing`. A resume and a restore use these, never names
+    /// chosen again. Written at [`RENAMED_VERSION`] unless `leave_archive`
+    /// keeps its own version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed: Vec<(PathBuf, String)>,
     /// The folders this run creates, recorded before it creates any (see
@@ -1397,12 +1405,20 @@ impl Journal {
             // RAR keeps its index in every volume's headers and saves no
             // tail; the other formats save theirs as any extraction does.
             let rar = plan.format == crate::archive::RAR;
-            // Names read as a code page need a version of their own too.
+            // Names read as a code page or renamed entries need a version of
+            // their own too.
             if names.is_some() {
                 bail!(
                     "this ZIP's names are not UTF-8, and an archive whose parts are in several \
                      folders is only extracted with names that are. Put every part next to the \
                      first one and try again. Nothing was modified"
+                );
+            }
+            if !plan.renamed.is_empty() {
+                bail!(
+                    "entries whose names are changed cannot be extracted from an archive whose \
+                     parts are in several folders. Put every part next to the first one and try \
+                     again. Nothing was modified"
                 );
             }
             if plan.shared
@@ -1420,6 +1436,8 @@ impl Journal {
             } else {
                 SELECTED_IN_PLACE_VERSION
             }
+        } else if !plan.renamed.is_empty() {
+            RENAMED_VERSION
         } else if names_explicit {
             EXPLICIT_NAMES_VERSION
         } else if names.is_some() {
@@ -1536,21 +1554,27 @@ impl Journal {
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
         // the point.
-        // Nor does the version of a run left to its front end, which takes
-        // over the 7z point's.
+        // Nor does the version of a run left to its front end, or a renamed
+        // run (version 20 is newer than both 15 and 17, so builds that read
+        // it know both resume points too).
         let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
+        let renamed_file = version == RENAMED_VERSION;
         let sevenz_point = journal.sevenz_point();
-        if sevenz_point != (version == SEVENZ_POINT_VERSION || (leaves && sevenz_point))
+        if sevenz_point
+            != (version == SEVENZ_POINT_VERSION || ((leaves || renamed_file) && sevenz_point))
             || (sevenz_point && journal.format != "7z")
         {
             bail!("{} is damaged", paths.journal.display());
         }
         // The same for a point inside an xz block or a zstd frame, which
         // only a .tar.xz, a .tar.zst or a .xz or .zst holding one file makes:
-        // version 17, or 18 for a run left to its front end. Never 16, which
-        // 0.2.0 reads.
+        // version 17, 18 for a run left to its front end, or 20 for a renamed
+        // run. Never 16, which 0.2.0 reads.
         let inside_point = journal.inside_point();
-        if inside_point != (version == INSIDE_POINT_VERSION || version == LEAVE_INSIDE_VERSION)
+        if inside_point
+            != (version == INSIDE_POINT_VERSION
+                || version == LEAVE_INSIDE_VERSION
+                || (renamed_file && inside_point))
             || (inside_point
                 && !matches!(journal.format.as_str(), "tar.xz" | "xz" | "tar.zst" | "zst"))
         {
@@ -1591,8 +1615,10 @@ impl Journal {
         // the version says nothing about the rest; the fields do.
         let names = version == NAMES_VERSION;
         let explicit_names = version == EXPLICIT_NAMES_VERSION;
+        let renamed_v = version == RENAMED_VERSION;
         let any_names = names || explicit_names;
-        let later = folders || selects || skips || shares || selected_volumes || any_names;
+        let later =
+            folders || selects || skips || shares || selected_volumes || any_names || renamed_v;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
         let inside = |p: &PathBuf| {
             p.components().next().is_some()
@@ -1603,20 +1629,30 @@ impl Journal {
             && !shares
             && !selected_volumes
             && !any_names
+            && !renamed_v
             && journal.folders.is_some() != folders)
-            || (!any_names && journal.shared != shares)
+            || (!any_names && !renamed_v && journal.shared != shares)
             || (journal.shared && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
-            || (!skips && !selected_volumes && !any_names && journal.only.is_some() != selects)
-            || ((journal.only.is_some() || selects || version == SELECTED_KEEP_VERSION) && !journal.keep)
+            || (!skips
+                && !selected_volumes
+                && !any_names
+                && !renamed_v
+                && journal.only.is_some() != selects)
+            || ((journal.only.is_some() || selects || version == SELECTED_KEEP_VERSION)
+                && !journal.keep)
             || (version == SELECTED_IN_PLACE_VERSION && journal.keep)
-            || (!any_names && journal.skip_damaged != skips)
+            || (!any_names && !renamed_v && journal.skip_damaged != skips)
             || (journal.skip_damaged && journal.replace.is_some())
             || (!journal.skip_damaged && !journal.damaged.is_empty())
-            || journal.names.is_some() != any_names
-            || journal.names_explicit != explicit_names
-            || (journal.names == Some(NameEncoding::Cp437) && !explicit_names)
-            || (any_names && !matches!(journal.format.as_str(), "zip" | crate::archive::SPLIT_ZIP))
+            || (!renamed_v && journal.names.is_some() != any_names)
+            || (!renamed_v && journal.names_explicit != explicit_names)
+            || (journal.names_explicit && journal.names.is_none())
+            || (journal.names == Some(NameEncoding::Cp437) && !journal.names_explicit)
+            || (journal.names.is_some()
+                && !matches!(journal.format.as_str(), "zip" | crate::archive::SPLIT_ZIP))
+            || (renamed_v && journal.renamed.is_empty())
+            || (selected_volumes && !journal.renamed.is_empty())
             || !journal
                 .damaged
                 .iter()
@@ -1699,6 +1735,11 @@ impl Journal {
             LEAVE_INSIDE_VERSION
         } else if self.leave_archive {
             LEAVE_ARCHIVE_VERSION
+        } else if !self.renamed.is_empty() && !self.selected_volumes() {
+            // Version 20 is newer than both 15 and 17, so a renamed run with
+            // a 7z or inside resume point stays at 20 rather than dropping
+            // back to a version older builds could read without `renamed`.
+            RENAMED_VERSION
         } else if self.sevenz_point() && !self.selected_volumes() {
             SEVENZ_POINT_VERSION
         } else if self.inside_point() && !self.selected_volumes() {
@@ -1794,6 +1835,9 @@ impl Journal {
     /// The version a journal with these fields is written as, for any but
     /// selected volumes.
     fn version_now(&self) -> u32 {
+        if !self.renamed.is_empty() {
+            return RENAMED_VERSION;
+        }
         if self.names_explicit {
             return EXPLICIT_NAMES_VERSION;
         }
@@ -2724,17 +2768,19 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, EXPLICIT_NAMES_VERSION + 1))
+        let err = Journal::load(&write(&dir, RENAMED_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
-        // The 7z point version is only ever written with a 7z point, and the
-        // inside point versions only with a point inside an xz block.
+        // The 7z point version is only ever written with a 7z point, the
+        // inside point versions only with a point inside an xz block, and the
+        // renamed version only with renamed entries.
         for version in [
             SEVENZ_POINT_VERSION,
             INSIDE_POINT_VERSION,
             LEAVE_INSIDE_VERSION,
             EXPLICIT_NAMES_VERSION,
+            RENAMED_VERSION,
         ] {
             let err = Journal::load(&write(&dir, version)).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
@@ -2743,5 +2789,103 @@ mod tests {
         assert!(format!("{err:#}").contains("older HatchZip"), "{err:#}");
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A non-empty `renamed` list writes version 20 (except when
+    /// `leave_archive` keeps 16/18), while an empty one stays at version 3.
+    /// Pre-existing earlier journals that already recorded `renamed` still
+    /// load cleanly and upgrade to version 20 on save.
+    #[test]
+    fn renamed_entries_write_version_20_and_preserve_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let renamed = r#","renamed":[["videos grandes ","videos grandes_"]]"#;
+
+        // Without `renamed`, version stays at 3.
+        let plain_paths = write(dir, VERSION);
+        let (plain, _) = Journal::load(&plain_paths).unwrap();
+        assert_eq!(plain.version, VERSION);
+        assert!(plain.renamed.is_empty());
+
+        // With `renamed`, version 20 loads with every combination of other
+        // fields and stays at version 20 when saved.
+        for extra in [
+            "",
+            r#","keep":true"#,
+            r#","replace":{"moved":true}"#,
+            r#","folders":{"count":1,"crc":0}"#,
+            r#","keep":true,"only":["videos grandes_"]"#,
+            r#","skip_damaged":true"#,
+            r#","names":"cp932""#,
+            r#","names":"cp437","names_explicit":true"#,
+        ] {
+            let fields = format!("{renamed}{extra}");
+            let paths = write_with(dir, RENAMED_VERSION, &fields);
+            let (mut journal, _) =
+                Journal::load(&paths).unwrap_or_else(|e| panic!("{fields}: {e}"));
+            assert_eq!(journal.version, RENAMED_VERSION, "{fields}");
+            assert_eq!(journal.renamed.len(), 1, "{fields}");
+            journal.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], RENAMED_VERSION, "{fields}");
+            if !journal.skip_damaged && journal.replace.is_none() {
+                journal.allow_damaged(&paths).unwrap();
+                assert_eq!(Journal::load(&paths).unwrap().0.version, RENAMED_VERSION);
+            }
+        }
+
+        // A renamed 7z or xz run with a resume point stays at version 20 so
+        // older builds that know 15/17 still refuse it.
+        let sevenz_point = r#","resume":{"unit":0,"written":0,"bit":0,"crc":0,"stream":{"kind":"7z","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":0,"at":"boundary"}}"#;
+        let paths = write_with(dir, RENAMED_VERSION, &format!("{renamed}{sevenz_point}"));
+        let text = fs::read_to_string(&paths.journal).unwrap();
+        fs::write(
+            &paths.journal,
+            text.replace(r#""format":"zip""#, r#""format":"7z""#),
+        )
+        .unwrap();
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.sevenz_point());
+        journal.save(&paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], RENAMED_VERSION);
+
+        // `leave_archive` with `renamed` keeps version 16 on disk.
+        let leaving = format!(r#","leave_archive":true{renamed}"#);
+        let paths = write_with(dir, LEAVE_ARCHIVE_VERSION, &leaving);
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.leave_archive);
+        assert_eq!(journal.version, RENAMED_VERSION);
+        journal.save(&paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], LEAVE_ARCHIVE_VERSION);
+
+        // Pre-existing earlier Android journals that recorded `renamed` at
+        // version 3 still load cleanly.
+        let legacy = write_with(dir, VERSION, renamed);
+        let (journal, _) = Journal::load(&legacy).unwrap();
+        assert_eq!(journal.renamed.len(), 1);
+        assert_eq!(journal.version, RENAMED_VERSION);
+
+        // Version 20 without `renamed`, or with invalid field combinations, is refused.
+        for bad in [
+            write(dir, RENAMED_VERSION),
+            write_with(
+                dir,
+                RENAMED_VERSION,
+                &format!(r#"{renamed},"names":"cp437""#),
+            ),
+            write_with(
+                dir,
+                RENAMED_VERSION,
+                &format!(r#"{renamed},"names_explicit":true"#),
+            ),
+            write_with(dir, RENAMED_VERSION, &format!(r#"{renamed},"only":["a"]"#)),
+        ] {
+            assert!(Journal::load(&bad).is_err());
+        }
     }
 }

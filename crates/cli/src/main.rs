@@ -302,6 +302,7 @@ fn open(
     only: Option<&[PathBuf]>,
     writable: bool,
     secret: Secret,
+    rename_trailing: bool,
     volumes: session::Volumes,
 ) -> Result<(State, Paths)> {
     // Opened as a file, a folder fails with "Is a directory" and no path.
@@ -326,14 +327,17 @@ fn open(
     let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
     let output = output.map_or(session::Output::Default, session::Output::Named);
-    let opened = session::open_encrypted_noting(
+    let opened = session::open_encrypted_with(
         &primary,
         &paths,
         output,
         only,
         writable,
         secret.password.clone(),
-        secret.name_encoding,
+        session::OpenOptions {
+            names: secret.name_encoding,
+            rename_trailing,
+        },
         volumes,
         &reads,
         |wrong| {
@@ -508,6 +512,7 @@ fn run(mut command: Command) -> Result<u8> {
             exclude,
             skip_damaged,
             salvage,
+            rename_trailing,
             wait_for_space,
             writers,
             progress_json: _,
@@ -543,6 +548,7 @@ fn run(mut command: Command) -> Result<u8> {
                 several: false,
                 nested,
                 skip_damaged,
+                rename_trailing,
                 wait_for_space,
                 parts,
                 writers: writers.unwrap_or_default(),
@@ -555,29 +561,39 @@ fn run(mut command: Command) -> Result<u8> {
             keep,
             replace,
             space,
+            rename_trailing,
             json: as_json,
         } => {
             if as_json {
-                check_json_all(target, keep.keep_archive, space)
+                check_json_all(target, keep.keep_archive, space, rename_trailing)
             } else {
-                check_all(target, keep.keep_archive, replace, space)
+                check_all(target, keep.keep_archive, replace, space, rename_trailing)
             }
         }
         Command::List {
             archives,
             secret,
+            rename_trailing,
             json: as_json,
         } => {
             let archives = distinct(&archives)?;
             if as_json {
-                list_json_all(&archives, secret)
+                list_json_all(&archives, secret, rename_trailing)
             } else {
-                Ok(each(&archives, true, |a| list(a, secret.clone())))
+                Ok(each(&archives, true, |a| {
+                    list(a, secret.clone(), rename_trailing)
+                }))
             }
         }
-        Command::Test { archives, secret } => {
+        Command::Test {
+            archives,
+            secret,
+            rename_trailing,
+        } => {
             let archives = distinct(&archives)?;
-            let code = each(&archives, true, |a| test_command(a, secret.clone()));
+            let code = each(&archives, true, |a| {
+                test_command(a, secret.clone(), rename_trailing)
+            });
             if archives.len() > 1 && code == 0 {
                 say!("{GOOD}All {} archives passed.{GOOD:#}", archives.len());
             }
@@ -1075,6 +1091,7 @@ fn report_short(
         );
     }
     say_names(job);
+    say_renamed(job);
     say!("  available                    {}", human(plan.free));
     if plan.keep_archive {
         say!(
@@ -1186,7 +1203,13 @@ fn file_bound_reason(file: session::FileBound, short: &str) -> String {
     )
 }
 
-fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {
+fn check_all(
+    target: Target,
+    keep: bool,
+    replace: Replace,
+    space: Space,
+    rename_trailing: bool,
+) -> Result<u8> {
     let (target, parts) = split_parts(target)?;
     let archives = distinct(&target.archives)?;
     let code = each(&archives, false, |a| {
@@ -1196,6 +1219,7 @@ fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Resu
             target.secret.clone(),
             (keep, &replace),
             &space,
+            rename_trailing,
             &parts,
         )
     });
@@ -1210,7 +1234,7 @@ fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Resu
     Ok(code)
 }
 
-fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
+fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: bool) -> Result<u8> {
     let (target, parts) = split_parts(target)?;
     let archives = distinct(&target.archives)?;
     let mut results = Vec::with_capacity(archives.len());
@@ -1223,6 +1247,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
             None,
             false,
             target.secret.clone(),
+            rename_trailing,
             session::Volumes {
                 given: &parts,
                 keep,
@@ -1564,10 +1589,19 @@ fn check(
     secret: Secret,
     (keep, replace): (bool, &Replace),
     space: &Space,
+    rename_trailing: bool,
     parts: &[PathBuf],
 ) -> Result<u8> {
     let volumes = session::Volumes { given: parts, keep };
-    let (state, _) = open(archive, output, None, false, secret, volumes)?;
+    let (state, _) = open(
+        archive,
+        output,
+        None,
+        false,
+        secret,
+        rename_trailing,
+        volumes,
+    )?;
     let fits = match state {
         State::Fresh(job, out) => {
             in_place_possible(&job, keep)?;
@@ -1648,6 +1682,16 @@ fn say_names(job: &Job) {
     }
 }
 
+fn say_renamed(job: &Job) {
+    let n = job.renamed.changes().count();
+    if n > 0 {
+        say!(
+            "  renamed                      {}",
+            count(n as u64, "name", "names")
+        );
+    }
+}
+
 /// On a partially extracted archive: how many entries an earlier run went
 /// past as damaged. The run that completes the extraction lists them.
 fn say_damaged_so_far(journal: &Journal) {
@@ -1685,8 +1729,18 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
     }
 }
 
-fn list(archive: &Path, secret: Secret) -> Result<u8> {
-    let (job, journal) = match open(archive, None, None, false, secret, Default::default())?.0 {
+fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
+    let (job, journal) = match open(
+        archive,
+        None,
+        None,
+        false,
+        secret,
+        rename_trailing,
+        Default::default(),
+    )?
+    .0
+    {
         State::Fresh(job, _) => (job, None),
         State::Resume(job, journal) => (job, Some(journal)),
         State::Orphan(_) => bail!("no entries remain in this archive"),
@@ -1724,13 +1778,20 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("{DIM}names read as {names}{DIM:#}");
     }
+    let renamed = job.renamed.changes().count();
+    if renamed > 0 {
+        say!(
+            "{DIM}{} renamed{DIM:#}",
+            count(renamed as u64, "name", "names")
+        );
+    }
     if let Some(why) = job.extraction_refusal() {
         say!("{DIM}note: {why}{DIM:#}");
     }
     Ok(0)
 }
 
-fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
+fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) -> Result<u8> {
     let mut results = Vec::with_capacity(archives.len());
     let mut first_code = 0;
 
@@ -1741,6 +1802,7 @@ fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
             None,
             false,
             secret.clone(),
+            rename_trailing,
             Default::default(),
         ) {
             Ok((State::Fresh(job, _), _)) => {
@@ -1839,8 +1901,18 @@ fn list_json_job(archive: &Path, job: Job, state: json::ArchiveState) -> json::L
     }
 }
 
-fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, None, false, secret, Default::default())?.0 {
+fn test_command(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
+    let job = match open(
+        archive,
+        None,
+        None,
+        false,
+        secret,
+        rename_trailing,
+        Default::default(),
+    )?
+    .0
+    {
         State::Fresh(job, _) => job,
         _ => bail!(
             "this archive is partially extracted and cannot be tested. Run extract to resume it, or restore to undo it"
@@ -2871,6 +2943,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         exclude,
         skip_damaged,
         salvage,
+        rename_trailing,
         wait_for_space,
         writers,
         progress_json,
@@ -2891,6 +2964,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (!exclude.is_empty(), "--exclude"),
         (skip_damaged, "--skip-damaged"),
         (salvage, "--salvage"),
+        (rename_trailing, "--rename-trailing"),
         (wait_for_space.is_some(), "--wait-for-space"),
         // Files from a pipe are written one at a time as they arrive.
         (writers.is_some(), "--writers"),
@@ -3274,6 +3348,8 @@ struct Options {
     nested: bool,
     /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
     skip_damaged: bool,
+    /// Replace trailing spaces and dots in entry and folder names with `_`.
+    rename_trailing: bool,
     /// Wait this long for space when the disk fills during a run.
     wait_for_space: Option<Duration>,
     /// With `--parts`, the parts given besides the first one.
@@ -3657,6 +3733,7 @@ fn chosen(
         None,
         false,
         secret.clone(),
+        opts.rename_trailing,
         volumes,
     )?
     .0
@@ -3713,7 +3790,15 @@ fn extract(
         keep: opts.keep,
     };
     let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
-    let (state, paths) = open(archive, output, only.as_deref(), true, secret, volumes)?;
+    let (state, paths) = open(
+        archive,
+        output,
+        only.as_deref(),
+        true,
+        secret,
+        opts.rename_trailing,
+        volumes,
+    )?;
     let mut kept: Vec<PathBuf> = Vec::new();
     // With --verify-first the bar fills twice, so each pass is named and
     // the second doesn't read as a restart (issue #154).

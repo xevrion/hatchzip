@@ -134,6 +134,7 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
         None,
         false,
         args.secret.clone(),
+        false,
         volumes,
     )?;
     let job = match state {
@@ -314,6 +315,7 @@ fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
         several: false,
         nested: false,
         skip_damaged: false,
+        rename_trailing: false,
         wait_for_space: None,
         parts: Vec::new(),
         writers: Writers::default(),
