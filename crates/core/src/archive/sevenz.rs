@@ -482,7 +482,8 @@ impl<'a> Checked<'a> {
     }
 
     fn settle(&mut self) {
-        self.ended = Some(u64::from(self.crc.clone().finalize()) == self.expected);
+        self.ended =
+            Some(self.left == 0 && u64::from(self.crc.clone().finalize()) == self.expected);
     }
 }
 
@@ -1099,28 +1100,38 @@ fn bcj2_stream(archive: &Archive, block: usize) -> Result<Bcj2Stream, Unmapped> 
         .first()
         .and_then(|&p| lzma2::dict_size(p))
         .ok_or(Unmapped::Invalid)?;
-    if folder.get_unpack_size_at_index(bcj2) != folder.get_unpack_size() {
+    let size = folder.get_unpack_size();
+    if folder.get_unpack_size_at_index(bcj2) != size {
         return Err(Unmapped::Invalid);
     }
     let (start, len) = stream_at(main_pack).ok_or(Unmapped::Invalid)?;
     let (rc_start, rc_len) = stream_at(rc_pack).ok_or(Unmapped::Invalid)?;
+    let main_output = folder.get_unpack_size_at_index(main);
+    let (call, jump) = (side(call, call_pack)?, side(jump, jump_pack)?);
+    if main_output
+        .checked_add(call.unpack)
+        .and_then(|n| n.checked_add(jump.unpack))
+        != Some(size)
+    {
+        return Err(Unmapped::Invalid);
+    }
     Ok(Bcj2Stream {
         main: Lzma2Stream {
             start,
             len,
-            output: folder.get_unpack_size_at_index(main),
+            output: main_output,
             coder: main,
             filter: None,
         },
         layout: sevenz_walk::Bcj2Layout {
-            size: folder.get_unpack_size(),
-            main_output: folder.get_unpack_size_at_index(main),
+            size,
+            main_output,
             rc: sevenz_walk::Span {
                 start: rc_start,
                 len: rc_len,
             },
-            call: side(call, call_pack)?,
-            jump: side(jump, jump_pack)?,
+            call,
+            jump,
         },
     })
 }
@@ -1410,7 +1421,11 @@ impl Format for SevenZ {
                 Ok(map) if map.complete => Restarts::Mapped {
                     points: map.points.len() as u64 + u64::from(at.is_some()),
                     widest: match &bcj2 {
-                        Some(l) => (map.widest() + l.call.unpack + l.jump.unpack).min(l.size),
+                        Some(l) => map
+                            .widest()
+                            .saturating_add(l.call.unpack)
+                            .saturating_add(l.jump.unpack)
+                            .min(l.size),
                         None => map.widest(),
                     },
                     estimated: bcj2.is_some(),
@@ -1945,13 +1960,19 @@ mod tests {
         assert_eq!(out, file);
         assert!(checked.finish().is_ok());
 
-        // Data that ends early is settled by what came out.
-        let mut short = &file[..30];
-        let mut checked = Checked::new(&mut short, u64::from(crc32fast::hash(file)), 40);
-        let mut out = Vec::new();
-        let e = checked.read_to_end(&mut out).unwrap_err();
-        assert!(is_wrong(&e), "{e:?}");
-        assert_eq!(out, &file[..30]);
+        // Data that ends early fails even when the partial bytes match the expected CRC.
+        for (slice, crc) in [
+            (&file[..30], crc32fast::hash(file)),
+            (&file[..30], crc32fast::hash(&file[..30])),
+            (&[][..], 0),
+        ] {
+            let mut short = slice;
+            let mut checked = Checked::new(&mut short, u64::from(crc), 40);
+            let mut out = Vec::new();
+            let e = checked.read_to_end(&mut out).unwrap_err();
+            assert!(is_wrong(&e), "{e:?}");
+            assert_eq!(out, slice);
+        }
     }
 
     /// The solid fixtures: a block of several files is checked here, file
