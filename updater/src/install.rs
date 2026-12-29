@@ -136,8 +136,16 @@ const WORK_PREFIX: &str = "hatchzip-update-";
 pub fn new_work_dir() -> std::io::Result<PathBuf> {
     let temp = platform::work_parent();
     fs::create_dir_all(&temp)?;
-    let day_ago = std::time::SystemTime::now().checked_sub(Duration::from_secs(24 * 60 * 60));
-    if let (Some(day_ago), Ok(entries)) = (day_ago, fs::read_dir(&temp)) {
+    clean_old_work_dirs(&temp, std::time::SystemTime::now());
+    Ok(tempfile::Builder::new()
+        .prefix(WORK_PREFIX)
+        .tempdir_in(temp)?
+        .keep())
+}
+
+fn clean_old_work_dirs(temp: &Path, now: std::time::SystemTime) {
+    let day_ago = now.checked_sub(Duration::from_secs(24 * 60 * 60));
+    if let (Some(day_ago), Ok(entries)) = (day_ago, fs::read_dir(temp)) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let old = entry
@@ -152,10 +160,6 @@ pub fn new_work_dir() -> std::io::Result<PathBuf> {
             }
         }
     }
-    Ok(tempfile::Builder::new()
-        .prefix(WORK_PREFIX)
-        .tempdir_in(temp)?
-        .keep())
 }
 
 /// What `apply` leaves for the app to read on its next start, through
@@ -439,6 +443,15 @@ mod tests {
             Kind::of_asset("HatchZip-x86_64.AppImage"),
             Some(Kind::AppImage)
         );
+    }
+
+    #[test]
+    fn clock_near_epoch_skips_cleanup_without_panicking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join("hatchzip-update-recent");
+        std::fs::create_dir(&kept).unwrap();
+        super::clean_old_work_dirs(tmp.path(), std::time::SystemTime::UNIX_EPOCH);
+        assert!(kept.exists());
     }
 
     /// The whole second half with stand-ins: a copy of whoami.exe as the

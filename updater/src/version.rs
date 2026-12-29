@@ -63,6 +63,10 @@ impl Version {
     pub fn is_pre_release(&self) -> bool {
         self.pre.is_some()
     }
+
+    pub fn same_text(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
 }
 
 impl fmt::Display for Version {
