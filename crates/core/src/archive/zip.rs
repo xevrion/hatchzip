@@ -110,6 +110,7 @@ pub(crate) fn open(
     tail: Option<Arc<Tail>>,
     password: Option<&str>,
     names: NameMode,
+    rename_mode: crate::renames::RenameMode<'_>,
 ) -> Result<Opened> {
     if tail.is_none() {
         refuse_lone_segment(storage)?;
@@ -140,7 +141,16 @@ pub(crate) fn open(
         refusal: refusals.refusal.or(doubt),
         duplicate: refusals.duplicate,
     };
-    listing("zip", storage, zip, tail_start, password, refusals, names)
+    listing(
+        "zip",
+        storage,
+        zip,
+        tail_start,
+        password,
+        refusals,
+        names,
+        rename_mode,
+    )
 }
 
 /// What [`Zip::refuses_in_place`] and [`Zip::refuses_extraction`] say.
@@ -181,6 +191,7 @@ fn fresh_checks<R: Read + Seek>(
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
+#[allow(clippy::too_many_arguments)]
 fn listing<R: Read + Seek>(
     name: &'static str,
     storage: &Arc<Storage>,
@@ -189,9 +200,10 @@ fn listing<R: Read + Seek>(
     password: Option<&str>,
     refusals: Refusals,
     names: NameMode,
+    rename_mode: crate::renames::RenameMode<'_>,
 ) -> Result<Opened> {
     let auto = matches!(names, NameMode::Auto | NameMode::Detected(_));
-    let (units, names, names_explicit) = units(&mut zip, names)?;
+    let (units, names, names_explicit) = units(&mut zip, names, rename_mode)?;
     Ok(Opened {
         name,
         format: Box::new(Zip {
@@ -220,7 +232,7 @@ pub(crate) fn read_back<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<V
     if zip.has_overlapping_entries()? {
         bail!("entries in the archive overlap");
     }
-    units(&mut zip, NameMode::Auto).map(|(units, _, _)| units)
+    units(&mut zip, NameMode::Auto, crate::renames::RenameMode::Exact).map(|(units, _, _)| units)
 }
 
 /// The units, the encoding unflagged names were read in (if any), and whether
@@ -228,6 +240,7 @@ pub(crate) fn read_back<R: Read + Seek>(mut make: impl FnMut() -> R) -> Result<V
 fn units<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     names: NameMode,
+    rename_mode: crate::renames::RenameMode<'_>,
 ) -> Result<(Vec<Unit>, Option<NameEncoding>, bool)> {
     // The extended timestamp field (written by Info-ZIP zip) and the NTFS
     // field (written by 7-Zip and Windows tools) hold the modification time
@@ -341,17 +354,16 @@ fn units<R: Read + Seek>(
         // A name decoded here gets HatchZip's own rules only, the crate's
         // knowing nothing of it.
         let enclosed = match &decoded {
-            Some(name) => own_rules(name),
-            None => e.enclosed_name().or_else(|| drive_like_inside(&name)),
+            Some(name) => own_rules(name, rename_mode),
+            None => e
+                .enclosed_name()
+                .or_else(|| drive_like_inside(&name, rename_mode)),
         };
         let path = enclosed
             .filter(|p| is_dir || !p.as_os_str().is_empty())
             .ok_or_else(|| {
-                let why = safe_path(&name).and_then(|p| {
-                    p.iter().find_map(|part| {
-                        crate::platform::name_problem(&part.to_string_lossy())
-                    })
-                });
+                let why =
+                    safe_path(&name).and_then(|p| crate::renames::path_problem(&p, rename_mode));
                 anyhow::Error::new(super::NameRefused(match why {
                     Some(why) => anyhow!(
                         "'{name}' cannot be created at this location: {why}. The archive was not modified"
@@ -394,11 +406,9 @@ const UTF8_FLAG: u16 = 1 << 11;
 /// [`drive_like_inside`]'s rules, for a name the crate never saw: relative
 /// once leading slashes are dropped, free of `..` and drives, and creatable
 /// on this system, under its own name or the one it is given there.
-fn own_rules(name: &str) -> Option<PathBuf> {
+fn own_rules(name: &str, rename_mode: crate::renames::RenameMode<'_>) -> Option<PathBuf> {
     let path = safe_path(name)?;
-    path.iter()
-        .all(|part| crate::renames::takes(&part.to_string_lossy()))
-        .then_some(path)
+    crate::renames::allows_path(&path, rename_mode).then_some(path)
 }
 
 /// zip 9.5 reads every name with Windows rules on every system, so a later
@@ -408,7 +418,7 @@ fn own_rules(name: &str) -> Option<PathBuf> {
 /// find it relative, free of `..`, and creatable on this system. A name that
 /// starts at a root or a drive gets no second chance: zip already strips
 /// those when they are harmless, so reaching here means it found more wrong.
-fn drive_like_inside(name: &str) -> Option<PathBuf> {
+fn drive_like_inside(name: &str, rename_mode: crate::renames::RenameMode<'_>) -> Option<PathBuf> {
     let first = name.split(['/', '\\']).next().unwrap_or_default();
     let drive = first
         .as_bytes()
@@ -422,9 +432,7 @@ fn drive_like_inside(name: &str) -> Option<PathBuf> {
     // the path with a drive, which `safe_path` refuses, and `name_problem`
     // refuses any `:` as well.
     let path = safe_path(name)?;
-    path.iter()
-        .all(|part| crate::renames::takes(&part.to_string_lossy()))
-        .then_some(path)
+    crate::renames::allows_path(&path, rename_mode).then_some(path)
 }
 
 impl Zip {
@@ -1804,6 +1812,7 @@ pub(crate) fn open_split(
     saved: Option<Arc<Tail>>,
     password: Option<&str>,
     names: NameMode,
+    rename_mode: crate::renames::RenameMode<'_>,
 ) -> Result<Opened> {
     let parts = storage.parts();
     if let Some(p) = parts.iter().find(|p| p.len == 0) {
@@ -1897,7 +1906,16 @@ pub(crate) fn open_split(
         duplicate,
         ..Default::default()
     };
-    listing(SPLIT, storage, zip, tail_start, password, refusals, names)
+    listing(
+        SPLIT,
+        storage,
+        zip,
+        tail_start,
+        password,
+        refusals,
+        names,
+        rename_mode,
+    )
 }
 
 /// [`rebuild_index`] for a native split ZIP. The records of the entries
@@ -1966,7 +1984,7 @@ mod tests {
         let name = "wine/dosdevices/c:/x.txt";
         let creatable = crate::platform::name_problem("c:").is_none();
         assert_eq!(
-            drive_like_inside(name),
+            drive_like_inside(name, crate::renames::RenameMode::Exact),
             creatable.then(|| ["wine", "dosdevices", "c:", "x.txt"]
                 .iter()
                 .collect::<PathBuf>())
@@ -1992,8 +2010,39 @@ mod tests {
             "a/c:/../../x",
             "a/c:/x\0",
         ] {
-            assert_eq!(drive_like_inside(name), None, "{name:?}");
+            for mode in [
+                crate::renames::RenameMode::Exact,
+                crate::renames::RenameMode::TrimTrailingDotsSpaces,
+            ] {
+                assert_eq!(drive_like_inside(name, mode), None, "{name:?} {mode:?}");
+            }
         }
+    }
+
+    #[test]
+    fn trailing_space_fallback_accepts_under_trim_and_recorded_modes() {
+        let name = "Takeout/Google Fotos/videos grandes /C0319.MP4.supplemental-metadata.json";
+        let expected: PathBuf = [
+            "Takeout",
+            "Google Fotos",
+            "videos grandes ",
+            "C0319.MP4.supplemental-metadata.json",
+        ]
+        .iter()
+        .collect();
+        assert_eq!(
+            drive_like_inside(name, crate::renames::RenameMode::TrimTrailingDotsSpaces),
+            Some(expected.clone())
+        );
+        let recorded = crate::renames::Renames::recorded(&[(
+            PathBuf::from("Takeout/Google Fotos/videos grandes "),
+            "videos grandes".to_string(),
+        )])
+        .unwrap();
+        assert_eq!(
+            drive_like_inside(name, crate::renames::RenameMode::Recorded(&recorded)),
+            Some(expected)
+        );
     }
 
     struct CountingReader<R> {
@@ -2069,10 +2118,16 @@ mod tests {
         let storage = Arc::new(Storage::open(&path, false).unwrap());
         let zip = open_archive(|| storage.reader(None)).unwrap();
         let meta = zip.metadata();
-        let unit = open(&storage, None, None, NameMode::Auto)
-            .unwrap()
-            .units
-            .remove(0);
+        let unit = open(
+            &storage,
+            None,
+            None,
+            NameMode::Auto,
+            crate::renames::RenameMode::Exact,
+        )
+        .unwrap()
+        .units
+        .remove(0);
         let format = Zip {
             storage,
             meta,
@@ -2619,7 +2674,14 @@ mod tests {
         let path = dir.path().join("outer.zip");
         std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        let opened = open(&storage, None, None, NameMode::Auto).unwrap();
+        let opened = open(
+            &storage,
+            None,
+            None,
+            NameMode::Auto,
+            crate::renames::RenameMode::Exact,
+        )
+        .unwrap();
         assert_eq!(opened.units.len(), parts.len());
     }
 
@@ -2848,10 +2910,16 @@ mod tests {
         let path = tmp.path().join("a.zip");
         std::fs::write(&path, bytes).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
-        open(&storage, None, None, NameMode::Auto)
-            .unwrap()
-            .format
-            .refuses_in_place()
+        open(
+            &storage,
+            None,
+            None,
+            NameMode::Auto,
+            crate::renames::RenameMode::Exact,
+        )
+        .unwrap()
+        .format
+        .refuses_in_place()
     }
 
     /// An end record naming no entries whose empty central directory sits
@@ -3125,26 +3193,39 @@ mod tests {
         buf.extend_from_slice(&0u16.to_le_bytes());
 
         let mut zip = ZipArchive::new(std::io::Cursor::new(buf)).unwrap();
-        let (auto_units, auto_enc, auto_exp) = units(&mut zip, NameMode::Auto).unwrap();
+        let (auto_units, auto_enc, auto_exp) =
+            units(&mut zip, NameMode::Auto, crate::renames::RenameMode::Exact).unwrap();
         assert_eq!(auto_enc, None);
         assert!(!auto_exp);
         assert_eq!(auto_units[0].items[0].path, PathBuf::from("Ŀ¼/a.txt"));
 
         // Resuming an auto-detected GBK run must keep valid-UTF-8 unflagged names as UTF-8.
-        let (det_units, det_enc, det_exp) =
-            units(&mut zip, NameMode::Detected(NameEncoding::Gbk)).unwrap();
+        let (det_units, det_enc, det_exp) = units(
+            &mut zip,
+            NameMode::Detected(NameEncoding::Gbk),
+            crate::renames::RenameMode::Exact,
+        )
+        .unwrap();
         assert_eq!(det_enc, None);
         assert!(!det_exp);
         assert_eq!(det_units[0].items[0].path, PathBuf::from("Ŀ¼/a.txt"));
 
-        let (gbk_units, gbk_enc, gbk_exp) =
-            units(&mut zip, NameMode::Explicit(NameEncoding::Gbk)).unwrap();
+        let (gbk_units, gbk_enc, gbk_exp) = units(
+            &mut zip,
+            NameMode::Explicit(NameEncoding::Gbk),
+            crate::renames::RenameMode::Exact,
+        )
+        .unwrap();
         assert_eq!(gbk_enc, Some(NameEncoding::Gbk));
         assert!(gbk_exp);
         assert_eq!(gbk_units[0].items[0].path, PathBuf::from("目录/a.txt"));
 
-        let (cp437_units, cp437_enc, cp437_exp) =
-            units(&mut zip, NameMode::Explicit(NameEncoding::Cp437)).unwrap();
+        let (cp437_units, cp437_enc, cp437_exp) = units(
+            &mut zip,
+            NameMode::Explicit(NameEncoding::Cp437),
+            crate::renames::RenameMode::Exact,
+        )
+        .unwrap();
         assert_eq!(cp437_enc, Some(NameEncoding::Cp437));
         assert!(cp437_exp);
         assert_eq!(cp437_units[0].items[0].path, PathBuf::from("─┐┬╝/a.txt"));
@@ -3252,7 +3333,13 @@ mod tests {
         let path = tmp.path().join("short-count.zip");
         std::fs::write(&path, &buf)?;
         let storage = Arc::new(Storage::open(&path, false)?);
-        let opened = open(&storage, None, None, NameMode::Auto)?;
+        let opened = open(
+            &storage,
+            None,
+            None,
+            NameMode::Auto,
+            crate::renames::RenameMode::Exact,
+        )?;
         let why = opened
             .format
             .refuses_in_place()
@@ -3280,7 +3367,13 @@ mod tests {
         let path = tmp.path().join("normal.zip");
         std::fs::write(&path, &buf)?;
         let storage = Arc::new(Storage::open(&path, false)?);
-        let opened = open(&storage, None, None, NameMode::Auto)?;
+        let opened = open(
+            &storage,
+            None,
+            None,
+            NameMode::Auto,
+            crate::renames::RenameMode::Exact,
+        )?;
         assert_eq!(opened.format.refuses_in_place(), None);
         assert_eq!(opened.units.len(), 2);
         Ok(())
@@ -3345,7 +3438,13 @@ mod tests {
         let path = tmp.path().join("wrapped.zip");
         std::fs::write(&path, &buf)?;
         let storage = Arc::new(Storage::open(&path, false)?);
-        let opened = open(&storage, None, None, NameMode::Auto)?;
+        let opened = open(
+            &storage,
+            None,
+            None,
+            NameMode::Auto,
+            crate::renames::RenameMode::Exact,
+        )?;
         let why = opened
             .format
             .refuses_in_place()

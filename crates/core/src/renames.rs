@@ -9,20 +9,102 @@
 //! clash differently, and a restore must find each file where it was put.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
-use crate::archive::{Kind, Unit};
+use crate::archive::{Kind, NameRefused, Unit};
 use crate::fsutil::fold_name;
+use crate::listing::one_line;
 use crate::platform;
+
+/// Opt-in path normalization when opening an archive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NamePolicy {
+    /// Keep the archive's names as they are (except where the platform's own
+    /// rules rename them, as on Android's shared storage).
+    #[default]
+    Exact,
+    /// Strip trailing spaces and dots from every path component so names from
+    /// Unix or cloud exports (such as Google Takeout) can be created on
+    /// Windows. Refuses any empty result or collision (including distinct
+    /// folders that normalize to the same name) before anything is modified.
+    TrimTrailingDotsSpaces,
+}
+
+/// How an archive parser checks a path that the underlying crate refused for
+/// platform naming rules.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum RenameMode<'a> {
+    #[default]
+    Exact,
+    TrimTrailingDotsSpaces,
+    Recorded(&'a Renames),
+}
+
+/// Strips trailing dots and spaces, the characters Windows silently removes
+/// from the end of file and folder names.
+pub(crate) fn trim_trailing(name: &str) -> &str {
+    name.trim_end_matches(['.', ' '])
+}
+
+/// Whether any component of any entry in `units` ends with a dot or space.
+pub(crate) fn has_trailing_dots_or_spaces(units: &[Unit]) -> bool {
+    units.iter().flat_map(|u| &u.items).any(|item| {
+        item.path.iter().any(|part| {
+            let text = part.to_string_lossy();
+            trim_trailing(&text) != text
+        })
+    })
+}
 
 /// Whether an entry may have `name` as one part of its path: the output
 /// takes it as it is, or the platform gives it one the output takes.
 pub(crate) fn takes(name: &str) -> bool {
     platform::name_problem(name).is_none() || platform::safe_name(name, 1).is_some()
+}
+
+/// Whether `path` is acceptable to the ZIP parser under `mode`.
+pub(crate) fn allows_path(path: &Path, mode: RenameMode<'_>) -> bool {
+    match mode {
+        RenameMode::Exact => path.iter().all(|part| takes(&part.to_string_lossy())),
+        RenameMode::TrimTrailingDotsSpaces => path.iter().all(|part| {
+            let text = part.to_string_lossy();
+            let trimmed = trim_trailing(&text);
+            // Leave an all-dots/spaces component to `plan_trim_trailing` so
+            // every platform reports the same empty-name refusal.
+            trimmed.is_empty() || takes(trimmed)
+        }),
+        RenameMode::Recorded(renamed) => renamed
+            .path(path)
+            .iter()
+            .all(|part| takes(&part.to_string_lossy())),
+    }
+}
+
+/// Why `path` cannot be created under `mode`, if [`platform::name_problem`]
+/// refuses any resulting component.
+pub(crate) fn path_problem(path: &Path, mode: RenameMode<'_>) -> Option<&'static str> {
+    match mode {
+        RenameMode::Exact => path
+            .iter()
+            .find_map(|part| platform::name_problem(&part.to_string_lossy())),
+        RenameMode::TrimTrailingDotsSpaces => path.iter().find_map(|part| {
+            let text = part.to_string_lossy();
+            let trimmed = trim_trailing(&text);
+            if trimmed.is_empty() {
+                platform::name_problem(&text)
+            } else {
+                platform::name_problem(trimmed)
+            }
+        }),
+        RenameMode::Recorded(renamed) => renamed
+            .path(path)
+            .iter()
+            .find_map(|part| platform::name_problem(&part.to_string_lossy())),
+    }
 }
 
 /// For each path in the archive whose last name the output can't hold, the
@@ -48,6 +130,132 @@ impl Renames {
             |n| platform::name_problem(n).is_some(),
             platform::safe_name,
         )
+    }
+
+    /// Plans renames for `units` under `policy`. With
+    /// [`NamePolicy::TrimTrailingDotsSpaces`], every trailing dot and space is
+    /// removed from every path component and any resulting empty name or
+    /// collision (exact or case-insensitive, across files and folders) is
+    /// refused before anything is modified.
+    pub(crate) fn plan_with_policy(units: &[Unit], policy: NamePolicy) -> Result<Self> {
+        match policy {
+            NamePolicy::Exact => Ok(Self::plan(units)),
+            NamePolicy::TrimTrailingDotsSpaces => {
+                let trimmed = Self::plan_trim_trailing(units)?;
+                if platform::safe_name("x.", 1).is_none() {
+                    return Ok(trimmed);
+                }
+                let mut adjusted = units.to_vec();
+                trimmed.apply(&mut adjusted);
+                let platform = Self::plan(&adjusted);
+                if platform.is_empty() {
+                    return Ok(trimmed);
+                }
+                let mut combined = BTreeMap::new();
+                for path in unique_paths(units) {
+                    let renamed_leaf = {
+                        let mid = trimmed.path(&path);
+                        let final_path = platform.path(&mid);
+                        (final_path.file_name() != path.file_name())
+                            .then(|| final_path.file_name())
+                            .flatten()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    };
+                    if let Some(name) = renamed_leaf {
+                        combined.insert(path, name);
+                    }
+                }
+                Ok(Self(combined))
+            }
+        }
+    }
+
+    fn plan_trim_trailing(units: &[Unit]) -> Result<Self> {
+        let mut all: Vec<PathBuf> = unique_paths(units).into_iter().collect();
+        // Shallowest first so colliding folders are reported at the folder
+        // itself rather than on an arbitrary file inside them.
+        all.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then(a.cmp(b))
+        });
+
+        let mut seen_folded: HashMap<String, Vec<(PathBuf, PathBuf, bool)>> = HashMap::new();
+        let mut names = BTreeMap::new();
+
+        for orig in all {
+            let mut norm = PathBuf::new();
+            let mut changed = false;
+            for part in orig.iter() {
+                let text = part.to_string_lossy();
+                let trimmed = trim_trailing(&text);
+                if trimmed.is_empty() {
+                    return Err(NameRefused(
+                        anyhow!(
+                            "'{}' cannot be normalized: removing trailing spaces and dots leaves \
+                             an empty name. The archive was not modified",
+                            one_line(&orig)
+                        ),
+                        None,
+                    )
+                    .into());
+                }
+                if trimmed != text {
+                    changed = true;
+                }
+                norm.push(trimmed);
+            }
+
+            let folded = fold_name(&norm.to_string_lossy());
+            let bucket = seen_folded.entry(folded).or_default();
+            for (prev_orig, prev_norm, prev_changed) in bucket.iter() {
+                if *prev_norm == norm {
+                    return Err(NameRefused(
+                        anyhow!(
+                            "'{}' and '{}' both normalize to '{}'; extraction refused. The \
+                             archive was not modified",
+                            one_line(prev_orig),
+                            one_line(&orig),
+                            one_line(&norm)
+                        ),
+                        None,
+                    )
+                    .into());
+                }
+                if *prev_changed || changed {
+                    let show = |o: &Path, n: &Path, c: bool| {
+                        if c {
+                            format!("'{}' (as '{}')", one_line(o), one_line(n))
+                        } else {
+                            format!("'{}'", one_line(o))
+                        }
+                    };
+                    return Err(NameRefused(
+                        anyhow!(
+                            "{} and {} collide on case-insensitive filesystems; extraction \
+                             refused. The archive was not modified",
+                            show(prev_orig, prev_norm, *prev_changed),
+                            show(&orig, &norm, changed)
+                        ),
+                        None,
+                    )
+                    .into());
+                }
+            }
+            bucket.push((orig.clone(), norm, changed));
+
+            let trimmed_leaf = orig.file_name().and_then(|leaf| {
+                let text = leaf.to_string_lossy();
+                let trimmed = trim_trailing(&text);
+                (trimmed != text).then(|| trimmed.to_string())
+            });
+            if let Some(trimmed) = trimmed_leaf {
+                names.insert(orig, trimmed);
+            }
+        }
+
+        Ok(Self(names))
     }
 
     fn plan_with(
@@ -200,6 +408,19 @@ impl Renames {
     }
 }
 
+/// Every distinct non-empty item path and ancestor folder path in `units`.
+fn unique_paths(units: &[Unit]) -> BTreeSet<PathBuf> {
+    let mut paths = BTreeSet::new();
+    for item in units.iter().flat_map(|u| &u.items) {
+        let mut cur = PathBuf::new();
+        for part in item.path.iter() {
+            cur.push(part);
+            paths.insert(cur.clone());
+        }
+    }
+    paths
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +516,112 @@ mod tests {
             );
         }
         assert!(Renames::recorded(&[("../a:b".into(), "x".into())]).is_err());
+    }
+
+    #[test]
+    fn trailing_spaces_and_dots_normalize_preserving_takeout_sidecars() {
+        let mut all = units(&[
+            "Takeout/Google Fotos/videos grandes /C0319.MP4",
+            "Takeout/Google Fotos/videos grandes /C0319.MP4.supplemental-metadata.json",
+            "Takeout/Google Fotos/Album 2024 . / notes. ",
+            " leading /file.txt",
+        ]);
+        // Explicit directory entry matching the same trailing-space folder is not a collision.
+        all[0].items.push(Item {
+            path: PathBuf::from("Takeout/Google Fotos/videos grandes "),
+            size: 0,
+            kind: Kind::Dir,
+            mode: None,
+            mtime: None,
+        });
+        let plan = Renames::plan_trim_trailing(&all).unwrap();
+        // Only affected components are recorded, not every file under them.
+        assert_eq!(plan.pairs().len(), 4);
+        plan.apply(&mut all);
+        let got: Vec<_> = all[0].items.iter().map(|i| i.path.clone()).collect();
+        assert_eq!(
+            got,
+            [
+                "Takeout/Google Fotos/videos grandes/C0319.MP4",
+                "Takeout/Google Fotos/videos grandes/C0319.MP4.supplemental-metadata.json",
+                "Takeout/Google Fotos/Album 2024/ notes",
+                " leading/file.txt",
+                "Takeout/Google Fotos/videos grandes",
+            ]
+            .map(PathBuf::from)
+        );
+        // Round-trip back to archive names and idempotence.
+        assert_eq!(
+            plan.original(Path::new("Takeout/Google Fotos/videos grandes/C0319.MP4")),
+            Path::new("Takeout/Google Fotos/videos grandes /C0319.MP4")
+        );
+        assert_eq!(
+            plan.original(Path::new("Takeout/Google Fotos/Album 2024/ notes")),
+            Path::new("Takeout/Google Fotos/Album 2024 . / notes. ")
+        );
+        assert_eq!(plan.path(&got[2]), got[2]);
+        assert_eq!(Renames::recorded(&plan.pairs()).unwrap(), plan);
+    }
+
+    #[test]
+    fn trailing_normalization_refuses_directory_and_file_collisions() {
+        for (label, case) in [
+            (
+                "distinct folders normalizing to same name",
+                &[
+                    "Takeout/videos grandes /a.mp4",
+                    "Takeout/videos grandes/b.mp4",
+                ][..],
+            ),
+            (
+                "two trailing folders normalizing to same name",
+                &["dir /a.txt", "dir./b.txt"][..],
+            ),
+            (
+                "distinct folders colliding case-insensitively",
+                &[
+                    "Takeout/videos grandes /a.mp4",
+                    "Takeout/VIDEOS GRANDES/b.mp4",
+                ][..],
+            ),
+            (
+                "two files normalizing to same name",
+                &["notes.", "notes"][..],
+            ),
+            (
+                "two trailing files normalizing to same name",
+                &["notes ", "notes."][..],
+            ),
+            (
+                "file colliding case-insensitively after normalization",
+                &["notes.", "NOTES"][..],
+            ),
+            (
+                "file colliding with folder after normalization",
+                &["album.", "album/photo.jpg"][..],
+            ),
+        ] {
+            let err = Renames::plan_trim_trailing(&units(case))
+                .expect_err(label)
+                .to_string();
+            assert!(
+                err.contains("extraction refused") && err.contains("not modified"),
+                "{label}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_normalization_refuses_empty_result_and_leaves_unchanged_case_pairs() {
+        for bad in ["   /a.txt", ".../a.txt", "dir/ . "] {
+            let err = Renames::plan_trim_trailing(&units(&[bad]))
+                .expect_err(bad)
+                .to_string();
+            assert!(err.contains("empty name"), "{bad}: {err}");
+        }
+        // Unchanged names that only differ in case are left to the engine's
+        // regular case-clash check rather than falsely rejected as collisions.
+        let plan = Renames::plan_trim_trailing(&units(&["dir/a.txt", "DIR/b.txt"])).unwrap();
+        assert!(plan.is_empty());
     }
 }

@@ -646,6 +646,19 @@ hatchzip extract old.zip --name-encoding gbk
 
 The desktop app detects the encoding the same way. For a ZIP with such names, the contents view shows **File name encoding** under the archive's name, set to the encoding the names were read in, such as "Japanese (Shift JIS / CP932)". Choosing another one reads the names again, so the list shows them as they will be extracted, and the extraction, **Extract selected…** and dragging rows out use that choice. After a run that leaves the archive without progress files, such as one that keeps it, Back shows it again in the encoding picked for it, and then also keeps a destination folder chosen with Browse. A partially extracted archive keeps the encoding its extraction began with, and the list cannot be changed. Archives whose names are marked as UTF-8 show no list.
 
+### Trailing spaces and dots in names on Windows
+
+Windows refuses file and folder names ending with a space or dot, which cloud exports such as Google Takeout can produce (for example, `Takeout/Google Fotos/videos grandes /C0319.MP4.supplemental-metadata.json`). By default, HatchZip refuses those entries up front on Windows without modifying the archive.
+
+To extract them with trailing spaces and dots stripped from every path component, while keeping the in-place workflow:
+
+```sh
+hatchzip check takeout.zip --normalize-windows-names
+hatchzip extract takeout.zip --normalize-windows-names
+```
+
+Before anything is modified, HatchZip checks every normalized path for collisions (including distinct folders that would collapse to the same name, case-insensitive collisions caused by normalization, and components that become empty) and aborts rather than silently merging or overwriting entries. An interrupted extraction records the normalized names in its journal and resumes with them automatically; `restore` keeps the remaining archive entries under their original names. `--normalize-windows-names` is also available on `list` and `test`.
+
 ### Compress one file with Zstandard
 
 On the command line, run `hatchzip pack dump.sql --keep-source --format zst` to write `dump.sql.zst`. Add `--check` to see the space required without writing. The original file stays in place, so the whole output must fit.

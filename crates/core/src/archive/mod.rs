@@ -1029,6 +1029,22 @@ pub(crate) fn open_with_names(
     password: Option<&str>,
     names: names::NameMode,
 ) -> Result<Opened> {
+    open_with_options(
+        storage,
+        resume,
+        password,
+        names,
+        crate::renames::RenameMode::Exact,
+    )
+}
+
+pub(crate) fn open_with_options(
+    storage: &Arc<Storage>,
+    resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
+    password: Option<&str>,
+    names: names::NameMode,
+    rename_mode: crate::renames::RenameMode<'_>,
+) -> Result<Opened> {
     let fresh = resume.is_none();
     let (name, tail, point) = match resume {
         Some((name, tail, point)) => (name.to_string(), Some(tail), point),
@@ -1047,8 +1063,8 @@ pub(crate) fn open_with_names(
         );
     }
     match name.as_str() {
-        "zip" => zip::open(storage, tail, password, names),
-        zip::SPLIT => zip::open_split(storage, tail, password, names),
+        "zip" => zip::open(storage, tail, password, names, rename_mode),
+        zip::SPLIT => zip::open_split(storage, tail, password, names, rename_mode),
         "7z" => sevenz::open(storage, tail, password, point),
         "tar" => tar::open(storage, tail),
         ar::NAME => ar::open(storage, tail),

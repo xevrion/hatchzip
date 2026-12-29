@@ -382,11 +382,10 @@ pub struct Journal {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
     /// Entries extracted under another name, because the output refuses
-    /// the archive's ([`crate::renames::Renames`]): the archive's path and
-    /// the name its last part gets. A resume and a restore use these, never
-    /// names chosen again. No version of its own: a build without renaming
-    /// refuses those names when it opens the archive, before anything is
-    /// modified, and a desktop build never writes any.
+    /// the archive's or because the user opted into Windows-compatible
+    /// trailing dot/space normalization ([`crate::renames::Renames`]): the
+    /// archive's path and the name its last part gets. A resume and a restore
+    /// use these, never names chosen again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed: Vec<(PathBuf, String)>,
     /// The folders this run creates, recorded before it creates any (see

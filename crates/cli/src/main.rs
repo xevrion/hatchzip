@@ -141,6 +141,12 @@ fn fail(e: &anyhow::Error) -> u8 {
     } else if e.is::<Damaged>() {
         EXIT_DAMAGED
     } else {
+        if format!("{e:#}").contains("Windows removes a trailing dot or space from names") {
+            eprintln!(
+                "Pass --normalize-windows-names to remove trailing spaces and dots from file and \
+                 folder names (collisions are refused before anything is modified)."
+            );
+        }
         EXIT_FAILURE
     }
 }
@@ -327,7 +333,7 @@ fn open(
     let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
     let output = output.map_or(session::Output::Default, session::Output::Named);
-    let opened = session::open_encrypted_noting(
+    let opened = session::open_encrypted_with_policy(
         &primary,
         &paths,
         output,
@@ -335,6 +341,7 @@ fn open(
         writable,
         secret.password.clone(),
         secret.name_encoding,
+        secret.name_policy,
         volumes,
         &reads,
         |wrong| {
@@ -486,17 +493,36 @@ fn run(mut command: Command) -> Result<u8> {
     }
     match &mut command {
         Command::Extract {
-            target, salvage, ..
-        } if !*salvage => resolve(&mut target.secret)?,
-        Command::Check { target, .. } => resolve(&mut target.secret)?,
-        Command::List { secret, .. }
-        | Command::Test { secret, .. }
-        | Command::Cleanup { secret, .. } => resolve(secret)?,
+            target,
+            normalize,
+            salvage,
+            ..
+        } if !*salvage => {
+            target.secret.name_policy = normalize.policy();
+            resolve(&mut target.secret)?;
+        }
+        Command::Check {
+            target, normalize, ..
+        } => {
+            target.secret.name_policy = normalize.policy();
+            resolve(&mut target.secret)?;
+        }
+        Command::List {
+            secret, normalize, ..
+        }
+        | Command::Test {
+            secret, normalize, ..
+        } => {
+            secret.name_policy = normalize.policy();
+            resolve(secret)?;
+        }
+        Command::Cleanup { secret, .. } => resolve(secret)?,
         _ => {}
     }
     match command {
         Command::Extract {
             target,
+            normalize: _,
             keep,
             replace,
             verify_first,
@@ -553,6 +579,7 @@ fn run(mut command: Command) -> Result<u8> {
         }
         Command::Check {
             target,
+            normalize: _,
             keep,
             replace,
             space,
@@ -567,6 +594,7 @@ fn run(mut command: Command) -> Result<u8> {
         Command::List {
             archives,
             secret,
+            normalize: _,
             json: as_json,
         } => {
             let archives = distinct(&archives)?;
@@ -576,7 +604,11 @@ fn run(mut command: Command) -> Result<u8> {
                 Ok(each(&archives, true, |a| list(a, secret.clone())))
             }
         }
-        Command::Test { archives, secret } => {
+        Command::Test {
+            archives,
+            secret,
+            normalize: _,
+        } => {
             let archives = distinct(&archives)?;
             let code = each(&archives, true, |a| test_command(a, secret.clone()));
             if archives.len() > 1 && code == 0 {
@@ -607,6 +639,7 @@ fn run(mut command: Command) -> Result<u8> {
                 saved: Default::default(),
                 for_zip: false,
                 name_encoding: None,
+                name_policy: Default::default(),
             };
             restore(&archive, output.as_deref(), secret)
         }
@@ -646,6 +679,7 @@ fn run(mut command: Command) -> Result<u8> {
                 saved: Default::default(),
                 for_zip: false,
                 name_encoding: None,
+                name_policy: Default::default(),
             };
             // A password given any way means to encrypt with it; one taken
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
@@ -1647,6 +1681,14 @@ fn say_names(job: &Job) {
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("  names                        {names}");
     }
+    if !job.renamed.is_empty() {
+        let count = job.renamed.changes().count();
+        say!(
+            "  normalized                   {} {}",
+            count,
+            if count == 1 { "name" } else { "names" }
+        );
+    }
 }
 
 /// On a partially extracted archive: how many entries an earlier run went
@@ -1724,6 +1766,14 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     }
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("{DIM}names read as {names}{DIM:#}");
+    }
+    if !job.renamed.is_empty() {
+        let count = job.renamed.changes().count();
+        say!(
+            "{DIM}{} {} normalized{DIM:#}",
+            count,
+            if count == 1 { "name" } else { "names" }
+        );
     }
     if let Some(why) = job.extraction_refusal() {
         say!("{DIM}note: {why}{DIM:#}");
@@ -2860,6 +2910,7 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
 fn extract_stdin(command: Command) -> Result<u8> {
     let Command::Extract {
         target,
+        normalize,
         keep,
         replace,
         verify_first,
@@ -2903,6 +2954,10 @@ fn extract_stdin(command: Command) -> Result<u8> {
         ),
         (secret.saved_passwords, "--saved-passwords"),
         (secret.name_encoding.is_some(), "--name-encoding"),
+        (
+            normalize.normalize_windows_names,
+            "--normalize-windows-names",
+        ),
         (target.parts, "--parts"),
     ];
     if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
