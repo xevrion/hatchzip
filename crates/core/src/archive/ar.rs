@@ -184,19 +184,30 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             RawName::Direct(bytes) => bytes,
             RawName::Long(table_idx, at) => {
                 let table = &long_tables[table_idx];
-                let offsets = &table_offsets[table_idx];
-                let limit = offsets
-                    .get(offsets.partition_point(|&o| o <= at))
-                    .copied()
-                    .unwrap_or(table.len());
-                let slice = &table[at..limit];
-                let entry = match slice.windows(2).position(|w| w == b"/\n") {
-                    Some(i) => &slice[..i],
-                    None => {
-                        let s = slice.strip_suffix(b"\n").unwrap_or(slice);
-                        s.strip_suffix(b"/").unwrap_or(s)
+                let rest = &table[at..];
+                let (entry, end_offset) = if table.windows(2).any(|w| w == b"/\n") {
+                    match rest.windows(2).position(|w| w == b"/\n") {
+                        Some(i) => (&rest[..i], at + i + 2),
+                        None => {
+                            let s = rest.strip_suffix(b"\n").unwrap_or(rest);
+                            (s.strip_suffix(b"/").unwrap_or(s), table.len())
+                        }
+                    }
+                } else {
+                    match rest.iter().position(|&b| b == b'\n') {
+                        Some(i) => {
+                            let s = &rest[..i];
+                            (s.strip_suffix(b"/").unwrap_or(s), at + i + 1)
+                        }
+                        None => (rest.strip_suffix(b"/").unwrap_or(rest), table.len()),
                     }
                 };
+                let offsets = &table_offsets[table_idx];
+                if let Some(&next) = offsets.get(offsets.partition_point(|&o| o <= at))
+                    && next < end_offset
+                {
+                    bail!(damaged("a long name overlaps another entry in its table"));
+                }
                 entry.to_vec()
             }
         };
@@ -506,21 +517,48 @@ mod tests {
     }
 
     #[test]
-    fn a_newline_terminated_long_name_does_not_merge_with_a_later_slash_name() -> Result<()> {
+    fn newline_terminated_long_names_stay_consistent_across_resume() -> Result<()> {
         let mut b = MAGIC.to_vec();
-        member(
-            &mut b,
-            "//",
-            b"first-long-name.txt\nsecond-long-name.txt/\n",
-        );
+        member(&mut b, "//", b"first-long-name.txt\nsecond-long-name.txt\n");
         member(&mut b, "/0", b"one");
+        let second_start = b.len() as u64;
         member(&mut b, "/20", b"two");
-        let (_dir, o) = opened(&b)?;
-        let names: Vec<_> = o.units.iter().map(|u| u.items[0].path.clone()).collect();
+
+        let (_dir, full) = opened(&b)?;
+        let names: Vec<_> = full.units.iter().map(|u| u.items[0].path.clone()).collect();
         assert_eq!(
             names,
             ["first-long-name.txt", "second-long-name.txt"].map(std::path::PathBuf::from)
         );
+
+        // Resume after the second member has been cut away: the first member
+        // must keep the exact same name.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.a");
+        std::fs::write(&path, &b[..second_start as usize])?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let tail = Arc::new(Tail {
+            start: second_start,
+            bytes: Vec::new(),
+        });
+        let resumed = open(&storage, Some(tail))?;
+        assert_eq!(resumed.units.len(), 1);
+        assert_eq!(
+            resumed.units[0].items[0].path,
+            std::path::PathBuf::from("first-long-name.txt")
+        );
+
+        // A mixed table where a later member points inside a `/\n` entry is refused
+        // instead of changing names after a cut on resume.
+        let mut mixed = MAGIC.to_vec();
+        member(
+            &mut mixed,
+            "//",
+            b"first-long-name.txt\nsecond-long-name.txt/\n",
+        );
+        member(&mut mixed, "/0", b"one");
+        member(&mut mixed, "/20", b"two");
+        assert!(opened(&mixed).is_err());
         Ok(())
     }
 
