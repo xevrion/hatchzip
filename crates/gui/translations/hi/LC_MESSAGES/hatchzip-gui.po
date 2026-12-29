@@ -10,6 +10,15 @@ msgstr "नाम"
 msgid "Size"
 msgstr "आकार"
 
+msgid "Modified"
+msgstr "संशोधित"
+
+msgid "Open"
+msgstr "खोलें"
+
+msgid "View"
+msgstr "देखें"
+
 msgid "File"
 msgstr "फ़ाइल"
 
@@ -49,8 +58,8 @@ msgstr "HatchZip के बारे में"
 msgid "Version {}"
 msgstr "संस्करण {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "बड़े आर्काइव को उसी जगह एक्सट्रैक्ट करता है। एक्सट्रैक्शन के दौरान आर्काइव धीरे-धीरे हटता है, इसलिए केवल एक्सट्रैक्ट की गई फ़ाइलों के लिए जगह चाहिए।"
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "बड़े आर्काइव को उसी जगह निकालते हुए जगह खाली करता है।"
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT या Apache-2.0 लाइसेंस के तहत उपलब्ध"
@@ -60,9 +69,6 @@ msgstr "आर्काइव खोलने के लिए यहाँ छ�
 
 msgid "Drop an archive here"
 msgstr "आर्काइव यहाँ छोड़ें"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip एक्सट्रैक्ट करते समय आर्काइव हटाता जाता है, इसलिए केवल फ़ाइलों के लिए जगह चाहिए।"
 
 msgid "Open archive…"
 msgstr "आर्काइव खोलें…"
@@ -154,11 +160,11 @@ msgstr "एक्सट्रैक्शन फिर शुरू करें
 msgid "Finish"
 msgstr "पूरा करें"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "या आर्काइव को इस विंडो पर खींचें। समर्थित फ़ॉर्मैट: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst और विभाजित आर्काइव।"
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "समर्थित फ़ॉर्मैट: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst और विभाजित आर्काइव।"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "या आर्काइव को इस विंडो पर खींचें। समर्थित फ़ॉर्मैट: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR और विभाजित आर्काइव।"
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "समर्थित फ़ॉर्मैट: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR और विभाजित आर्काइव।"
 
 msgid "Opening {}…"
 msgstr "{} खोला जा रहा है…"
@@ -994,6 +1000,15 @@ msgstr "पूरे रिलीज़ नोट्स"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip को {} से इंस्टॉल किया गया था। इसे अपडेट करने के लिए यह कमांड चलाएँ:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "HatchZip बंद करने से पहले फ़ाइलें पेस्ट करें।"
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "HatchZip पर क्लिक करें और विंडो बदले बिना फिर से कॉपी करें।"
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "चुनी गई प्रविष्टियों को क्लिपबोर्ड पर कॉपी नहीं किया जा सका।"
+
 msgid "Copy"
 msgstr "कॉपी करें"
 
@@ -1202,3 +1217,12 @@ msgstr "{}% एक्सट्रैक्ट हुआ"
 
 msgid "{} of archive space freed"
 msgstr "आर्काइव की {} जगह खाली हुई"
+
+msgid "Choose…"
+msgstr "चुनें…"
+
+msgid "Options"
+msgstr "विकल्प"
+
+msgid "You have {}."
+msgstr "आपके पास संस्करण {} है।"

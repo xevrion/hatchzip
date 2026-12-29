@@ -508,6 +508,43 @@ fn password_file_opens_every_archive() {
     }
 }
 
+#[test]
+fn a_byte_order_mark_is_no_part_of_the_password() {
+    // As Windows PowerShell 5.1 saves it with `Set-Content -Encoding UTF8`,
+    // and with `>`, which writes UTF-16.
+    let utf8 = format!("\u{feff}{PW}\r\n").into_bytes();
+    let utf16: Vec<u8> = format!("\u{feff}{PW}\r\nnot this line\r\n")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for bytes in [&utf8, &utf16] {
+        let tmp = TempDir::new().unwrap();
+        let files = sample_files();
+        let archive = build_zip(tmp.path(), &files, Crypto::Aes);
+        let file = tmp.path().join("pw.txt");
+        fs::write(&file, bytes).unwrap();
+        only_mine(&file);
+        let run = extract_several(
+            &[&archive],
+            &["--password-file", file.to_str().unwrap()],
+            &[ASK],
+            "",
+        );
+        assert_ok(&run);
+        assert_consumed(&archive);
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let archive = build_zip(tmp.path(), &sample_files(), Crypto::Aes);
+    let run = extract_several(
+        &[&archive],
+        &["--password-stdin"],
+        &[ASK],
+        &format!("\u{feff}{PW}\n"),
+    );
+    assert_ok(&run);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_password_file_everyone_can_read_is_refused() {

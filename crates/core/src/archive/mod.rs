@@ -827,6 +827,10 @@ pub trait Format: Send + Sync {
         false
     }
 
+    fn names_auto(&self) -> bool {
+        false
+    }
+
     /// For a unit that is a solid block: whether its compressed data has
     /// places decoding could restart at, for `check` to report. Read only,
     /// and nothing the extraction depends on: a block is still freed only
@@ -1004,6 +1008,19 @@ pub fn open(
         password,
         names::NameMode::from_explicit(names),
     )
+}
+
+/// [`open`] for what is left of an archive a run already read, with a ZIP's
+/// names that are not UTF-8 read as `names`, what that run found them to be,
+/// the way a resumed run or `restore` reads them. Detecting the encoding
+/// again over fewer names can choose another one.
+pub fn open_as_detected(
+    storage: &Arc<Storage>,
+    password: Option<&str>,
+    names: Option<names::NameEncoding>,
+) -> Result<Opened> {
+    let names = names.unwrap_or(names::NameEncoding::Cp437);
+    open_with_names(storage, None, password, names::NameMode::Detected(names))
 }
 
 pub(crate) fn open_with_names(

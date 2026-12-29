@@ -161,6 +161,7 @@ impl Flags {
     fn pid(&self) -> Result<u32, String> {
         self.number("app-pid")?
             .and_then(|p| u32::try_from(p).ok())
+            .filter(|&p| p != 0)
             .ok_or_else(|| format!("--app-pid is required and must be a process id; {USAGE}"))
     }
 
@@ -258,20 +259,7 @@ fn install(flags: &Flags) -> Result<Value, String> {
         return Ok(json!({"status": "disabled"}));
     };
     let client = Client::github();
-    let release: Verified = match latest(&client, &keys, &current, seen)? {
-        Decision::Update(release) if release.version == wanted => release,
-        Decision::Update(release) => {
-            return Err(format!(
-                "the latest version is {} now, not {wanted}; check for updates again",
-                release.version
-            ));
-        }
-        Decision::Current { .. } => {
-            return Err(format!(
-                "{wanted} is not newer than {current}, so it was not installed"
-            ));
-        }
-    };
+    let release = chosen_release(latest(&client, &keys, &current, seen)?, &current, &wanted)?;
     let asset = release
         .asset(&asset_name)
         .ok_or_else(|| format!("{wanted} has no {asset_name}"))?
@@ -361,6 +349,23 @@ fn apply(flags: &Flags) -> Result<Value, String> {
     serde_json::to_value(install::apply(&job)).map_err(|e| e.to_string())
 }
 
+fn chosen_release(
+    decision: Decision,
+    current: &Version,
+    wanted: &Version,
+) -> Result<Verified, String> {
+    match decision {
+        Decision::Update(release) if release.version.same_text(wanted) => Ok(release),
+        Decision::Update(release) => Err(format!(
+            "the latest version is {} now, not {wanted}; check for updates again",
+            release.version
+        )),
+        Decision::Current { .. } => Err(format!(
+            "{wanted} is not newer than {current}, so it was not installed"
+        )),
+    }
+}
+
 fn result() -> Value {
     let path = install::result_file();
     let value = std::fs::read(&path)
@@ -369,4 +374,42 @@ fn result() -> Value {
         .and_then(|o| serde_json::to_value(o).ok());
     let _ = std::fs::remove_file(&path);
     value.unwrap_or_else(|| json!({"status": "none"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use hatchzip_updater::feed::{Decision, Feed, Verified};
+    use hatchzip_updater::version::Version;
+
+    use super::{Flags, chosen_release};
+
+    #[test]
+    fn refuses_pid_zero() {
+        let flags = Flags::parse(&[OsString::from("--app-pid"), OsString::from("0")]).unwrap();
+        assert!(flags.pid().is_err());
+
+        let flags = Flags::parse(&[OsString::from("--app-pid"), OsString::from("42")]).unwrap();
+        assert_eq!(flags.pid().unwrap(), 42);
+    }
+
+    #[test]
+    fn install_requires_exact_version_text() {
+        let current = Version::parse("0.2.0").unwrap();
+        let release = Verified {
+            feed: Feed {
+                product: "hatchzip".into(),
+                version: "0.2.1+abc".into(),
+                published: 1,
+                notes: String::new(),
+                assets: Vec::new(),
+            },
+            version: Version::parse("0.2.1+abc").unwrap(),
+        };
+        let same = Version::parse("0.2.1+abc").unwrap();
+        let different_build = Version::parse("0.2.1+def").unwrap();
+        assert!(chosen_release(Decision::Update(release.clone()), &current, &same).is_ok());
+        assert!(chosen_release(Decision::Update(release), &current, &different_build).is_err());
+    }
 }

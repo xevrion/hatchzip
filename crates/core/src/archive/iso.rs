@@ -119,6 +119,8 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         mut metadata_end,
         unlisted,
         unread,
+        mixed_names,
+        declared_data,
         other_extents,
         udf,
         ..
@@ -145,16 +147,31 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
             }
         }
     }
-    let mut in_place = unlisted.map(|what| {
-        format!(
-            "the image holds {what}, which is not one of its files, so extracting it in place \
-             would delete it unseen"
+    let mut in_place = if mixed_names {
+        Some(
+            "only some of the image's Rock Ridge records hold their names, so the names it lists \
+             could change as files are cut from it"
+                .to_string(),
         )
-    });
+    } else {
+        unlisted.map(|what| {
+            format!(
+                "the image holds {what}, which is not one of its files, so extracting it in place \
+                 would delete it unseen"
+            )
+        })
+    };
     if unread && in_place.is_none() {
         in_place = Some(
             "part of the image's Rock Ridge data, which holds its links and permissions, can't be \
              read, so extracting it in place could leave empty files where links belong"
+                .to_string(),
+        );
+    }
+    if declared_data && in_place.is_none() {
+        in_place = Some(
+            "a link or folder in the image also points at file data, so cutting that file \
+             from the image would take the link or folder with it"
                 .to_string(),
         );
     }
@@ -293,6 +310,11 @@ struct Scan {
     /// Part of the Rock Ridge tree beside a UDF one can't be read, so links
     /// may be among the UDF tree's empty files.
     unread: bool,
+    /// The names come from Joliet because some Rock Ridge records have no
+    /// `NM`, but others have one.
+    mixed_names: bool,
+    /// A Rock Ridge link or moved folder declares data; see [`Names`].
+    declared_data: bool,
     /// File extents found only in directory trees not used for naming.
     other_extents: Vec<(u64, u64)>,
     udf: bool,
@@ -408,6 +430,8 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
     let mut walked = HashSet::new();
     let mut associated = false;
     let mut other_extents = Vec::new();
+    let mut mixed_names = false;
+    let mut declared_data = false;
     // UDF gives the names where the image has it: on a Windows image the
     // ISO 9660 side holds only a note saying so.
     if udf {
@@ -422,7 +446,7 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             (Some(_), _) | (None, None) => primary,
             (None, Some(j)) => j,
         };
-        let unnamed = walk(
+        let names = walk(
             reader,
             from,
             skip.is_some(),
@@ -437,12 +461,17 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
             None,
         )?;
         walked.insert(root(from));
+        declared_data = names.declared_data;
         // hdiutil writes Rock Ridge without NM entries, so its plain names
         // are cut to 8.3 and upper case; Joliet has the real ones then.
-        if unnamed
+        if names.without
             && let Some(j) = &joliet
             && walked.insert(root(j))
         {
+            // Restore takes out the records of the files it cuts. Were those
+            // all that lack a name, the image would read its Rock Ridge
+            // names again, which list what the Joliet tree may not.
+            mixed_names = names.with;
             let rock_ridge = std::mem::take(&mut found);
             other_extents.extend(rock_ridge.iter().flat_map(|f| f.extents.iter().copied()));
             walk(
@@ -504,6 +533,8 @@ fn scan(reader: &mut Reader, len: u64) -> Result<Scan> {
         descriptors,
         unlisted,
         unread,
+        mixed_names,
+        declared_data,
         other_extents,
         udf,
         udf_folders,
@@ -610,44 +641,86 @@ fn take_links_and_modes(found: &mut [Found], rock_ridge: &[Found]) -> bool {
     placed
 }
 
+fn extents_overlap(a: &[(u64, u64)], b: &[(u64, u64)]) -> bool {
+    a.iter().any(|&(sa, la)| {
+        la > 0
+            && sa != ZEROS
+            && sa.checked_add(la).is_some_and(|ea| {
+                b.iter().any(|&(sb, lb)| {
+                    lb > 0 && sb != ZEROS && sb.checked_add(lb).is_some_and(|eb| sa < eb && sb < ea)
+                })
+            })
+    })
+}
+
 fn take_links_and_modes_by_extent(found: &mut [Found], rock_ridge: &[Found]) -> bool {
-    let mut at: HashMap<Vec<(u64, u64)>, Option<usize>> = HashMap::new();
+    let mut at: HashMap<Vec<(u64, u64)>, Vec<usize>> = HashMap::new();
     for (i, f) in found.iter().enumerate() {
-        if f.extents.is_empty() {
-            continue;
+        if !f.extents.is_empty() {
+            at.entry(f.extents.clone()).or_default().push(i);
         }
-        at.entry(f.extents.clone())
-            .and_modify(|slot| *slot = None)
-            .or_insert(Some(i));
     }
-    let mut rr_counts: HashMap<&[(u64, u64)], usize> = HashMap::new();
-    for r in rock_ridge {
+    let mut rr_by_extent: HashMap<&[(u64, u64)], Vec<usize>> = HashMap::new();
+    for (i, r) in rock_ridge.iter().enumerate() {
         if !r.extents.is_empty() {
-            *rr_counts.entry(r.extents.as_slice()).or_insert(0) += 1;
+            rr_by_extent
+                .entry(r.extents.as_slice())
+                .or_default()
+                .push(i);
         }
     }
+
     let mut placed = true;
-    for r in rock_ridge {
-        if r.extents.is_empty() || rr_counts.get(r.extents.as_slice()).copied().unwrap_or(0) > 1 {
-            placed &= r.kind != Kind::Symlink;
+    for (ri, r) in rock_ridge.iter().enumerate() {
+        if r.kind != Kind::Symlink {
             continue;
         }
-        let Some(f) = at
-            .get(r.extents.as_slice())
-            .copied()
+        let Some(targets) = (!r.extents.is_empty())
+            .then(|| at.get(r.extents.as_slice()))
             .flatten()
-            .map(|i| &mut found[i])
+            .filter(|t| t.len() == 1)
         else {
-            placed &= r.kind != Kind::Symlink;
+            placed = false;
             continue;
         };
-        if r.kind == Kind::Symlink && f.kind == Kind::File {
-            f.kind = Kind::Symlink;
-            f.size = r.size;
-            f.target.clone_from(&r.target);
+        let target_idx = targets[0];
+        let overlaps_rr = rock_ridge
+            .iter()
+            .enumerate()
+            .any(|(oi, o)| oi != ri && extents_overlap(&r.extents, &o.extents));
+        let overlaps_found = found
+            .iter()
+            .enumerate()
+            .any(|(fi, f)| fi != target_idx && extents_overlap(&r.extents, &f.extents));
+        if overlaps_rr || overlaps_found || found[target_idx].kind != Kind::File {
+            placed = false;
+            continue;
         }
-        if r.kind == f.kind && r.mode.is_some() {
+        let f = &mut found[target_idx];
+        f.kind = Kind::Symlink;
+        f.size = r.size;
+        f.target.clone_from(&r.target);
+        if r.mode.is_some() {
             f.mode = r.mode;
+        }
+    }
+
+    for (extents, rr_indices) in rr_by_extent {
+        if !rr_indices.iter().all(|&i| rock_ridge[i].kind == Kind::File) {
+            continue;
+        }
+        let Some(mode) = rock_ridge[rr_indices[0]].mode else {
+            continue;
+        };
+        if !rr_indices.iter().all(|&i| rock_ridge[i].mode == Some(mode)) {
+            continue;
+        }
+        if let Some(targets) = at.get(extents) {
+            for &fi in targets {
+                if found[fi].kind == Kind::File {
+                    found[fi].mode = Some(mode);
+                }
+            }
         }
     }
     placed
@@ -699,6 +772,18 @@ fn has_unlisted_tree_extent(
     false
 }
 
+/// Whether the records a Rock Ridge walk named have an `NM` entry, and
+/// whether one it made a link or a moved folder declares data.
+#[derive(Default)]
+struct Names {
+    with: bool,
+    without: bool,
+    /// Restore keeps or drops a record by the data it declares, so it would
+    /// drop such a link or folder with whichever file's data lies there,
+    /// while extraction puts it in the lowest unit.
+    declared_data: bool,
+}
+
 /// `unread` is for a tree that only adds to the names of another: it is set
 /// where Rock Ridge fields can't be read, and the walk goes on. Without it
 /// such a field fails the walk.
@@ -716,8 +801,8 @@ fn walk(
     metadata_end: &mut u64,
     associated: &mut bool,
     mut unread: Option<&mut bool>,
-) -> Result<bool> {
-    let mut unnamed = false;
+) -> Result<Names> {
+    let mut names = Names::default();
     let mut seen = HashSet::new();
     let mut stack = vec![(volume.root.clone(), PathBuf::new(), 0usize)];
     let mut records = 0usize;
@@ -760,7 +845,10 @@ fn walk(
             if rr.relocated {
                 continue;
             }
-            unnamed |= rock_ridge && rr.name.is_none();
+            if rock_ridge {
+                names.with |= rr.name.is_some();
+                names.without |= rr.name.is_none();
+            }
             let name = match &rr.name {
                 Some(n) => n.clone(),
                 None if volume.joliet => joliet_name(&r.name),
@@ -774,6 +862,7 @@ fn walk(
             if is_dir {
                 let mut sub = r.clone();
                 if let Some(child) = rr.child {
+                    names.declared_data |= r.flags & DIR == 0 && r.size > 0;
                     sub.extent = child;
                     sub.size = SECTOR;
                     let dot = read_dir(reader, &sub, len, budget)?;
@@ -821,6 +910,9 @@ fn walk(
                 other_extents.extend(extents.into_iter().filter(|&(at, n)| n > 0 && at != ZEROS));
                 continue;
             };
+            if rr.link.is_some() && !rr.link_in_data {
+                names.declared_data |= extents.iter().any(|e| e.1 > 0);
+            }
             let (kind, size, target) = match rr.link {
                 Some(target) => (Kind::Symlink, target.len() as u64, Some(target)),
                 None => (Kind::File, extents.iter().map(|e| e.1).sum(), None),
@@ -843,7 +935,7 @@ fn walk(
             });
         }
     }
-    Ok(unnamed)
+    Ok(names)
 }
 
 fn checked(path: &Path) -> Result<PathBuf> {
@@ -1609,6 +1701,105 @@ mod tests {
         Ok(())
     }
 
+    /// Found by the iso fuzz target. One record without `NM` makes the image
+    /// take its Joliet names, which have no link. Once restore took that
+    /// record out with its file, the image took its Rock Ridge names again
+    /// and listed the link.
+    #[test]
+    fn rock_ridge_names_on_only_some_records_are_refused_in_place() -> Result<()> {
+        let link = [rr_nm("link"), b"SL\x0c\x01\x00\x00\x05a.txt".to_vec()].concat();
+        let image = |b_named: bool| {
+            let b = if b_named { rr_nm("b.txt") } else { Vec::new() };
+            two_tree_iso(
+                &[
+                    ("A.TXT;1", 23, b"first", rr_nm("a.txt")),
+                    ("B.TXT;1", 24, b"second", b),
+                    ("LINK.;1", 0, b"", link.clone()),
+                ],
+                &[("a.txt", 23, b"first"), ("b.txt", 24, b"second")],
+                true,
+            )
+        };
+
+        let (opened, path, _dir) = open_iso(&image(false))?;
+        let why = opened.format.refuses_in_place().expect("mixed names");
+        assert!(why.contains("only some"), "{why}");
+        let names = |o: &Opened| -> Vec<PathBuf> {
+            let mut n: Vec<_> = o
+                .units
+                .iter()
+                .flat_map(|u| &u.items)
+                .map(|i| i.path.clone())
+                .collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(&opened), [Path::new("a.txt"), Path::new("b.txt")]);
+        // What a restore at B's data would have left lists the link.
+        let keep = 24 * SECTOR;
+        let (append, patches) = rebuild(&Storage::open(&path, false)?, keep)?;
+        let mut cut = std::fs::read(&path)?[..keep as usize].to_vec();
+        for (at, patch) in patches {
+            cut[at as usize..at as usize + patch.len()].copy_from_slice(&patch);
+        }
+        cut.extend_from_slice(&append);
+        let (restored, _path, _dir) = open_iso(&cut)?;
+        assert_eq!(names(&restored), [Path::new("a.txt"), Path::new("link")]);
+
+        let (opened, _path, _dir) = open_iso(&image(true))?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        Ok(())
+    }
+
+    /// A Rock Ridge link whose record also gives it B's data goes with the
+    /// lowest unit, but restore drops records by the data they give, so a
+    /// cut at B's data took the link out of the image too.
+    #[test]
+    fn a_rock_ridge_link_that_points_at_file_data_is_refused_in_place() -> Result<()> {
+        let link = [rr_nm("link"), b"SL\x0c\x01\x00\x00\x05a.txt".to_vec()].concat();
+        let image = |link_data: &'static [u8]| {
+            two_tree_iso(
+                &[
+                    ("A.TXT;1", 23, b"first", rr_nm("a.txt")),
+                    ("B.TXT;1", 24, b"second", rr_nm("b.txt")),
+                    ("LINK.;1", 24, link_data, link.clone()),
+                ],
+                &[],
+                true,
+            )
+        };
+
+        let (opened, path, _dir) = open_iso(&image(b"second"))?;
+        let why = opened.format.refuses_in_place().expect("link with data");
+        assert!(why.contains("points at file data"), "{why}");
+        let first = opened.units.iter().map(|u| u.start).min();
+        let lowest = opened.units.iter().find(|u| Some(u.start) == first);
+        assert!(
+            lowest.is_some_and(|u| u.items.iter().any(|i| i.path == Path::new("link"))),
+            "the link goes with the lowest unit"
+        );
+        // What a restore at B's data would have left has no link.
+        let keep = 24 * SECTOR;
+        let (append, patches) = rebuild(&Storage::open(&path, false)?, keep)?;
+        let mut cut = std::fs::read(&path)?[..keep as usize].to_vec();
+        for (at, patch) in patches {
+            cut[at as usize..at as usize + patch.len()].copy_from_slice(&patch);
+        }
+        cut.extend_from_slice(&append);
+        let (restored, _path, _dir) = open_iso(&cut)?;
+        let names: Vec<_> = restored
+            .units
+            .iter()
+            .flat_map(|u| &u.items)
+            .map(|i| i.path.clone())
+            .collect();
+        assert_eq!(names, [Path::new("a.txt")]);
+
+        let (opened, _path, _dir) = open_iso(&image(b""))?;
+        assert_eq!(opened.format.refuses_in_place(), None);
+        Ok(())
+    }
+
     #[test]
     fn file_only_in_secondary_tree_is_refused_in_place() -> Result<()> {
         let cases = [
@@ -1888,5 +2079,95 @@ mod tests {
         assert!(!take_links_and_modes_by_extent(&mut shared, &dup_rr));
         assert_eq!(shared[0].kind, Kind::File);
         assert_eq!(shared[0].mode, None);
+
+        // Overlapping symlink and file extents (prefix or multi-extent) skip carry-over.
+        for file_extents in [vec![(51_200, 6)], vec![(51_200, 7), (53_248, 7)]] {
+            let mut j = vec![Found {
+                path: PathBuf::from("game/private"),
+                kind: Kind::File,
+                extents: vec![(51_200, 7)],
+                size: 7,
+                mode: None,
+                mtime: None,
+                target: None,
+                fid: None,
+            }];
+            let rr = [
+                Found {
+                    path: PathBuf::from("GAME/LINK"),
+                    kind: Kind::Symlink,
+                    extents: vec![(51_200, 7)],
+                    size: 7,
+                    mode: Some(0o777),
+                    mtime: None,
+                    target: Some(b"pak.bin".to_vec()),
+                    fid: None,
+                },
+                Found {
+                    path: PathBuf::from("GAME/PRIV"),
+                    kind: Kind::File,
+                    extents: file_extents,
+                    size: 6,
+                    mode: Some(0o600),
+                    mtime: None,
+                    target: None,
+                    fid: None,
+                },
+            ];
+            assert!(!take_links_and_modes_by_extent(&mut j, &rr));
+            assert_eq!(j[0].kind, Kind::File);
+        }
+
+        // Hard-linked regular files sharing the same PX mode keep that mode.
+        let mut hardlinks = vec![
+            Found {
+                path: PathBuf::from("a"),
+                kind: Kind::File,
+                extents: vec![(61_440, 16)],
+                size: 16,
+                mode: None,
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+            Found {
+                path: PathBuf::from("b"),
+                kind: Kind::File,
+                extents: vec![(61_440, 16)],
+                size: 16,
+                mode: None,
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+        ];
+        let rr_hardlinks = [
+            Found {
+                path: PathBuf::from("A"),
+                kind: Kind::File,
+                extents: vec![(61_440, 16)],
+                size: 16,
+                mode: Some(0o600),
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+            Found {
+                path: PathBuf::from("B"),
+                kind: Kind::File,
+                extents: vec![(61_440, 16)],
+                size: 16,
+                mode: Some(0o600),
+                mtime: None,
+                target: None,
+                fid: None,
+            },
+        ];
+        assert!(take_links_and_modes_by_extent(
+            &mut hardlinks,
+            &rr_hardlinks
+        ));
+        assert_eq!(hardlinks[0].mode, Some(0o600));
+        assert_eq!(hardlinks[1].mode, Some(0o600));
     }
 }

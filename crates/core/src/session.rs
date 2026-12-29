@@ -1490,8 +1490,10 @@ pub struct Volumes<'a> {
 }
 
 /// The password in the first line of the file at `path`, without its line
-/// ending. A file every user of the computer may read is refused on Linux
-/// and macOS, as is an empty first line.
+/// ending or a byte order mark, which Windows editors and PowerShell write
+/// and no one types. A file that starts with a UTF-16 one is read as UTF-16,
+/// any other as UTF-8. A file every user of the computer may read is refused
+/// on Linux and macOS, as is an empty first line.
 pub fn password_from_file(path: &Path) -> Result<String> {
     use std::io::{BufRead, BufReader, Read};
     // Longer than any password, and keeps a wrong path to a huge file
@@ -1513,17 +1515,33 @@ pub fn password_from_file(path: &Path) -> Result<String> {
             path.display()
         );
     }
-    let mut line = String::new();
-    BufReader::new(file.take(MAX))
-        .read_line(&mut line)
-        .with_context(|| format!("cannot read '{}' as text", path.display()))?;
-    if !line.ends_with('\n') && line.len() as u64 >= MAX {
+    let unreadable = || format!("cannot read '{}' as text", path.display());
+    let mut reader = BufReader::new(file.take(MAX));
+    let start = reader.fill_buf().with_context(unreadable)?;
+    let utf16 = matches!(start, [0xff, 0xfe, ..] | [0xfe, 0xff, ..]);
+    let mut bytes = Vec::new();
+    // A UTF-16 line ends in two bytes, so it is split after decoding.
+    if utf16 {
+        reader.read_to_end(&mut bytes)
+    } else {
+        reader.read_until(b'\n', &mut bytes)
+    }
+    .with_context(unreadable)?;
+    let read = bytes.len() as u64;
+    let text = if utf16 {
+        fsutil::text_of(&bytes)
+    } else {
+        String::from_utf8(bytes).with_context(unreadable)?
+    };
+    let line = text.split_inclusive('\n').next().unwrap_or_default();
+    if !line.ends_with('\n') && read >= MAX {
         bail!(
             "the first line of '{}' is too long to be a password",
             path.display()
         );
     }
     let password = line.trim_end_matches('\n').trim_end_matches('\r');
+    let password = password.strip_prefix('\u{feff}').unwrap_or(password);
     if password.is_empty() {
         bail!("the first line of '{}' is empty", path.display());
     }

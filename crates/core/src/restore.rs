@@ -50,6 +50,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use crate::archive::names::NameMode;
 use crate::archive::storage::Tail;
 use crate::archive::{self, Kind};
 use crate::engine::{self, Job};
@@ -462,9 +463,10 @@ fn restore_loaded(
         engine::crash_point("restore-appended");
         engine::crash_point("restore-written");
 
+        let names = journal.name_mode();
         let found = match &journal.held {
-            Some(held) => reopen_held(&held.file, &primary, given, &job.renamed),
-            None => reopen(&primary, &job, keep, new_last.as_deref(), given),
+            Some(held) => reopen_held(&held.file, &primary, given, names, &job.renamed),
+            None => reopen(&primary, &job, keep, new_last.as_deref(), given, names),
         };
         if !matches!(&found, Ok(f) if *f == expected) {
             drop(job);
@@ -821,14 +823,16 @@ fn reopen(
     keep: u64,
     new_last: Option<&Path>,
     password: Option<&str>,
+    names: NameMode,
 ) -> Result<Vec<(PathBuf, Kind, u64)>> {
     let job = if original.storage.selected_volumes() {
-        original.reopen_volume_prefix(keep, new_last, password)?
+        original.reopen_volume_prefix(keep, new_last, password, names)?
     } else {
         Job::open_as_is(
             primary,
             false,
             password,
+            names,
             Default::default(),
             &original.renamed,
         )?
@@ -848,9 +852,10 @@ fn reopen_held(
     file: &fs::File,
     name: &Path,
     password: Option<&str>,
+    names: NameMode,
     renamed: &Renames,
 ) -> Result<Vec<(PathBuf, Kind, u64)>> {
-    let job = Job::open_held_as_is(file, name, password, renamed)?;
+    let job = Job::open_held_as_is(file, name, password, names, renamed)?;
     let mut found: Vec<_> = job
         .units
         .iter()

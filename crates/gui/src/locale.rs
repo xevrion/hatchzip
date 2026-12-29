@@ -132,6 +132,8 @@ pub fn style(theme: crate::Theme<'_>) {
     theme.set_font_family(crate::platform::font_family(&language).into());
     theme.set_script_boost(if language == "hi" { 1.0 } else { 0.0 });
     theme.set_menu_edge(crate::platform::IN_WINDOW_MENU);
+    theme.set_macos(crate::platform::MAC_LOOK);
+    theme.set_linux(crate::platform::LINUX_LOOK);
     theme.set_rtl(is_rtl(&language));
 }
 

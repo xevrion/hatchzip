@@ -11,11 +11,13 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::SystemTime;
 
 pub struct Entry {
     path: Box<str>,
     size: u64,
     kind: Kind,
+    mtime: Option<SystemTime>,
 }
 
 pub fn collect(job: &Job) -> Vec<Entry> {
@@ -27,6 +29,7 @@ pub fn collect(job: &Job) -> Vec<Entry> {
             path: item.path.to_string_lossy().into(),
             size: item.size,
             kind: item.kind.clone(),
+            mtime: item.mtime,
         })
         .collect()
 }
@@ -36,6 +39,8 @@ struct Node {
     name: String,
     parent: usize,
     size: u64,
+    /// The entry's own date; none for a folder the archive only implies.
+    mtime: Option<SystemTime>,
     dir: bool,
     link: bool,
     expanded: bool,
@@ -112,6 +117,9 @@ impl Entries {
                     }
                     child
                 };
+                if i + 1 == parts.len() {
+                    tree.nodes[child].mtime = entry.mtime;
+                }
                 parent = child;
                 if dir {
                     ancestors.push(child);
@@ -411,6 +419,10 @@ impl Entries {
         } else {
             self.cover(|i| i == node)
         };
+        Some(self.drag_rows(picked, chosen))
+    }
+
+    fn drag_rows(&self, picked: Vec<usize>, chosen: bool) -> DragRows {
         let size = picked
             .iter()
             .fold(0u64, |sum, &i| sum.saturating_add(self.nodes[i].size));
@@ -418,7 +430,7 @@ impl Entries {
             .iter()
             .map(|&i| (self.path(i), self.nodes[i].dir))
             .collect();
-        Some((paths, size, chosen))
+        (paths, size, chosen)
     }
 
     fn inside_chosen(&self, mut node: usize) -> bool {
@@ -462,10 +474,27 @@ impl Entries {
                     expanded: n.expanded,
                     depth,
                     selected: n.selected,
+                    modified: modified(n.mtime).into(),
                 }
             })
             .collect()
     }
+}
+
+/// An entry's date in the Modified column, in this computer's time zone.
+/// Year first, as the systems' short forms are in most languages, so it
+/// needs no translation and sorts as it reads.
+fn modified(mtime: Option<SystemTime>) -> String {
+    let secs = mtime.and_then(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).ok(),
+        Err(e) => {
+            let d = e.duration();
+            let s = d.as_secs().checked_add(u64::from(d.subsec_nanos() != 0))?;
+            i64::try_from(s).ok()?.checked_neg()
+        }
+    });
+    secs.and_then(|s| chrono::TimeZone::timestamp_opt(&chrono::Local, s, 0).single())
+        .map_or_else(String::new, |dt| dt.format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// Natural order: `part2` before `part10`. Digit runs compare by value, any
@@ -586,6 +615,18 @@ impl EntriesModel {
         self.tree.borrow().dragged(row)
     }
 
+    /// The shortcut takes the selection even if the cursor moved away.
+    /// With no selection it copies just the cursor, even under a filter.
+    pub fn copied(&self, cursor: usize) -> Option<DragRows> {
+        let tree = self.tree.borrow();
+        let picked = tree.picked();
+        if picked.is_empty() {
+            tree.dragged(cursor)
+        } else {
+            Some(tree.drag_rows(picked, true))
+        }
+    }
+
     pub(crate) fn open_plan(&self, row: usize) -> Option<Plan> {
         let tree = self.tree.borrow();
         let &(node, _) = tree.visible.get(row)?;
@@ -635,6 +676,7 @@ impl Model for EntriesModel {
             expanded: n.expanded,
             depth,
             selected: n.selected,
+            modified: modified(n.mtime).into(),
         })
     }
 
@@ -652,6 +694,7 @@ mod tests {
             path: path.into(),
             size,
             kind: Kind::File,
+            mtime: None,
         }
     }
 
@@ -666,6 +709,7 @@ mod tests {
                 path: "e.pdf".into(),
                 size: 1,
                 kind: Kind::Symlink,
+                mtime: None,
             },
         ]));
         assert!(model.open_plan(0).is_some());
@@ -681,6 +725,7 @@ mod tests {
                 path: "empty".into(),
                 size: 0,
                 kind: Kind::Dir,
+                mtime: None,
             },
             file("sibling", 1),
         ]));
@@ -720,6 +765,7 @@ mod tests {
                 path: "folder".into(),
                 size: 0,
                 kind: Kind::Dir,
+                mtime: None,
             },
         ]);
         assert_eq!(
@@ -838,6 +884,7 @@ mod tests {
                 path: "root/link".into(),
                 size: 5,
                 kind: Kind::HardLink("root/file".into()),
+                mtime: None,
             },
         ]);
         assert_eq!(tree.rows()[0].size.as_str(), human(10));
@@ -898,6 +945,7 @@ mod tests {
             file("d/e.txt", 4),
         ]));
         // d, a.txt, b.txt; nothing chosen drags the row under the pointer.
+        assert_eq!(model.copied(0), model.dragged(0));
         assert_eq!(
             model.dragged(1),
             Some((vec![("a.txt".to_string(), false)], 1, false))
@@ -908,6 +956,7 @@ mod tests {
         );
         model.choose(0, 1);
         model.choose(2, 1);
+        assert_eq!(model.copied(1), model.dragged(2));
         let (mut paths, size, chosen) = model.dragged(2).unwrap();
         paths.sort();
         assert_eq!(
@@ -994,6 +1043,7 @@ mod tests {
         model.choose(3, 1);
         assert_eq!(model.filter("docs"), 2, "top.txt is hidden now");
         assert_eq!(model.chosen(), ["Docs", "docs2"], "so all shown are taken");
+        assert_eq!(model.copied(0).unwrap().0, [("Docs".to_string(), true)]);
         // Docs, docs2: choose docs2 among the shown rows.
         assert_eq!(model.choose(1, 1), 1);
         assert_eq!(model.chosen(), ["docs2"]);
@@ -1067,5 +1117,32 @@ mod tests {
         assert_eq!(tree.visible.len(), 100_001);
         assert_eq!(tree.nodes[1].size, 100_000);
         assert!(tree.rows().iter().all(|r| r.name != "file"));
+    }
+
+    #[test]
+    fn modified_returns_empty_for_out_of_range_timestamps() {
+        assert_eq!(modified(None), "");
+        if let Some(far) =
+            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(10_000_000_000_000))
+        {
+            assert_eq!(modified(Some(far)), "");
+        }
+        let sample = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        assert_eq!(
+            modified(Some(sample)),
+            chrono::DateTime::<chrono::Local>::from(sample)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        );
+        if let Some(before) =
+            std::time::UNIX_EPOCH.checked_sub(std::time::Duration::from_millis(1_500))
+        {
+            assert_eq!(
+                modified(Some(before)),
+                chrono::DateTime::<chrono::Local>::from(before)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            );
+        }
     }
 }

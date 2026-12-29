@@ -225,8 +225,8 @@ impl Block {
         };
         let mut prev_low = from_out;
         for q in self.points.iter().filter(|q| q.output > start.output) {
-            let low = (q.output + done).min(total);
-            let high = (q.output + targets).min(total).max(low);
+            let low = q.output.saturating_add(done).min(total);
+            let high = q.output.saturating_add(targets).min(total).max(low);
             let consumed = q.packed - start.packed;
             p.lead = p.lead.max(disk(high) as i128 - consumed as i128);
             let maybe_passed = inside_links.iter().any(|&(b, e)| low < e && high > b);
@@ -1768,5 +1768,13 @@ mod tests {
         let (_, _, block) = sample();
         let mut walker = Walker::new(Cursor::new(&file), block, None).unwrap();
         assert!(run(&mut walker).is_err());
+    }
+
+    #[test]
+    fn profile_bound_saturates_large_target_sizes() {
+        let (_, _, block) = sample();
+        let profile = block.profile_bound(None, u64::MAX);
+        assert_eq!(profile.files, block.profile_bound(None, 0).files);
+        assert_eq!(profile.gap, profile.files);
     }
 }

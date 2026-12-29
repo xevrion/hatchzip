@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::archive::bound_volume::VolumeBinding;
-use crate::archive::names::NameEncoding;
+use crate::archive::names::{NameEncoding, NameMode};
 use crate::archive::storage::{self, Storage, Tail};
 pub use crate::archive::targz::{StreamPoint, TarAt};
 use crate::fsutil;
@@ -1777,6 +1777,18 @@ impl Journal {
         self.skip_damaged = true;
         self.version = self.version_now();
         self.save(paths)
+    }
+
+    /// How a resumed run reads unflagged ZIP names: as the run that began
+    /// did, explicit or detected. A journal without a record read them as
+    /// CP437.
+    pub(crate) fn name_mode(&self) -> NameMode {
+        let recorded = self.names.unwrap_or(NameEncoding::Cp437);
+        if self.names_explicit {
+            NameMode::Explicit(recorded)
+        } else {
+            NameMode::Detected(recorded)
+        }
     }
 
     /// The version a journal with these fields is written as, for any but

@@ -126,6 +126,10 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_PLACEHOLDER=<file name>` | Have `cleanup` take files and folders of that name for ones whose data is only in the cloud |
 | `HATCHZIP_TOUCH_AFTER_COMPARE=<path>` | Add a byte to that file, absolute or relative to the folder compared with, after `cleanup` compared an archive and before it checks that nothing changed |
 | `HATCHZIP_TEST_STDERR_IS_TERMINAL=1` | Let the CLI treat standard error as a terminal for the support line |
+| `HATCHZIP_INPLACE_LAB=<dir>` | Allow `pack <file> --format zst --remove-sources --yes` on a file in that folder, with `HATCHZIP_STATE_DIR` set to its `state` folder. The folder must hold a file named `hatchzip-inplace-lab`. **It destroys the file.** See [the lab](docs/design/single-file-zstd-lab.md) |
+| `HATCHZIP_INPLACE_FRAME=<bytes>` | Input bytes per frame there, instead of 32 MiB |
+| `HATCHZIP_INPLACE_CRASH=<step>:<frame>` or `HATCHZIP_INPLACE_FAIL=<step>:<frame>` | Abort, or fail with an I/O error, at that step of the lab run |
+| `HATCHZIP_STEP_CRASH=<step>@<file name>@<n>` | Abort after the `n`th flush or rename of that kind in an atomic save, such as `rename@inplace.json@3` |
 
 `HATCHZIP_NO_READ_BACK=1` is the one switch release builds honour. It turns off the read back of extracted files before the archive is cut, leaving only a check that each file is there with its length, and the CLI warns on every run while it is set. It is for finding out whether the read back is what stops or slows a run, not an option, so no front end offers it. When a file changes on disk after it was written and cannot be put back, the engine's error names it as the way to finish the entry with the changed bytes left in it. [docs/how-it-works.md](docs/how-it-works.md) describes the read back.
 

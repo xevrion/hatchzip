@@ -1,0 +1,51 @@
+import { Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Prompts keep their own focus scopes and Escape handling.
+export component Sheet inherits Rectangle {
+    background: Theme.macos ? Theme.canvas : Theme.surface;
+    border-radius: Theme.card-radius;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.shadow;
+}
+
+// The translated answers can take a second line in a narrow dialog.
+export component DialogActions inherits FlexboxLayout {
+    flex-direction: Theme.flow;
+    flex-wrap: wrap;
+    cross-axis-alignment: center;
+    vertical-stretch: 0;
+    alignment: end;
+    spacing: 8px;
+}
+
+export component DialogButton inherits Button {
+    min-width: Theme.macos ? 70px : 88px;
+    min-height: Theme.macos ? 22px : 32px;
+}
+
+// Put the app icon beside the question, leaving the full width for actions.
+export component AlertBody inherits GridLayout {
+    spacing: 12px;
+    VerticalLayout {
+        row: 0;
+        col: Theme.rtl ? 1 : 0;
+        alignment: start;
+        Image {
+            source: @image-url("../../../assets/icon/hatchzip.svg");
+            width: 44px;
+            height: 44px;
+            accessible-role: none;
+        }
+    }
+    VerticalLayout {
+        row: 0;
+        col: Theme.rtl ? 0 : 1;
+        horizontal-stretch: 1;
+        spacing: 8px;
+        @children
+    }
+}

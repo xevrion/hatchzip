@@ -225,6 +225,19 @@ pub const HAS_CONSOLE: bool = cfg!(debug_assertions);
 /// The menu bar is a native Win32 menu, with its own edge.
 pub const IN_WINDOW_MENU: bool = false;
 
+/// The windows follow Windows' Fluent layout, type sizes and colors.
+pub const MAC_LOOK: bool = false;
+
+/// Winit asks DWM for Mica when it creates the HWND. Older Windows
+/// versions ignore the attribute. Keep the software surface opaque so the
+/// content stays readable with or without composition.
+pub(crate) fn window_attributes(
+    attrs: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    use slint::winit_030::winit::platform::windows::{BackdropType, WindowAttributesExtWindows};
+    attrs.with_system_backdrop(BackdropType::MainWindow)
+}
+
 /// The Slint renderer name to select when SLINT_BACKEND is unset. FemtoVG
 /// (OpenGL) leaves an empty black window on machines where the driver cannot
 /// present the swapchain, so Windows defaults to the software renderer.
@@ -339,7 +352,8 @@ pub fn font_family(language: &str) -> &'static str {
         "zh_CN" => "Microsoft YaHei UI",
         "hi" => "Nirmala UI",
         "ko" => "Malgun Gothic",
-        _ => "Segoe UI",
+        _ => super::installed_family(&["Segoe UI Variable Text", "Segoe UI Variable"])
+            .unwrap_or("Segoe UI"),
     }
 }
 
@@ -461,11 +475,7 @@ unsafe extern "system" fn start_pending(_window: HWND, _message: u32, id: usize,
 
 fn drag_files(drag: Drag) -> Result<()> {
     let work = crate::drag::new_work()?;
-    let files: Vec<PathBuf> = drag
-        .entries
-        .iter()
-        .map(|e| crate::drag::extracted(&work, &e.path))
-        .collect();
+    let files = drag.paths(&work);
     // SAFETY: on the UI thread, where winit already initialized OLE for its
     // own drop target, in the same apartment; this only counts up, and is
     // matched below.
@@ -566,19 +576,114 @@ fn drag_with_ole(drag: Drag, work: PathBuf, files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+fn hwnd(window: &slint::Window) -> Option<HWND> {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    window.with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+        _ => None,
+    })?
+}
+
+pub fn copy_files(window: &slint::Window, files: &[PathBuf]) -> Result<()> {
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+
+    // The clipboard takes ownership of each movable block only on success.
+    struct Block(HGLOBAL);
+    impl Drop for Block {
+        fn drop(&mut self) {
+            // SAFETY: only blocks still owned by this process reach Drop.
+            let _ = unsafe { GlobalFree(Some(self.0)) };
+        }
+    }
+    let owner = hwnd(window).context("finding the clipboard owner window")?;
+    let names = Block(file_list(files)?);
+    let effect = Block(global_bytes(&DROPEFFECT_COPY.0.to_le_bytes())?);
+    // SAFETY: a static, nul-terminated format name and the live window on
+    // its UI thread. A null owner would prevent SetClipboardData.
+    let preferred =
+        unsafe { RegisterClipboardFormatW(windows_sys::core::w!("Preferred DropEffect")) };
+    if preferred == 0 {
+        return Err(io::Error::last_os_error()).context("registering the clipboard format");
+    }
+    // A clipboard monitor can hold it briefly while reading the last copy.
+    for attempt in 0..=5 {
+        // SAFETY: the window is live on its UI thread.
+        if unsafe { OpenClipboard(owner.0) } != 0 {
+            break;
+        }
+        if attempt == 5 {
+            return Err(io::Error::last_os_error()).context("opening the clipboard");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let publish = || -> Result<()> {
+        // SAFETY: the clipboard is open here, until CloseClipboard below.
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(io::Error::last_os_error()).context("emptying the clipboard");
+        }
+        for (format, block) in [(preferred, effect), (u32::from(CF_HDROP.0), names)] {
+            // SAFETY: each block is unlocked and contains its format's data.
+            if unsafe { SetClipboardData(format, block.0.0) }.is_null() {
+                return Err(io::Error::last_os_error()).context("copying files to the clipboard");
+            }
+            std::mem::forget(block);
+        }
+        Ok(())
+    };
+    let result = publish();
+    // SAFETY: matches the successful OpenClipboard on this thread.
+    unsafe { CloseClipboard() };
+    result
+}
+
 /// The paths as CF_HDROP has them: a DROPFILES header, then each path in
 /// UTF-16 ending in a zero, then one more zero.
 fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
-    let mut wide: Vec<u16> = Vec::new();
-    for f in files {
-        wide.extend(f.as_os_str().encode_wide());
-        wide.push(0);
-    }
-    wide.push(0);
+    global_bytes(&drop_files(files))
+}
+
+fn drop_files(files: &[PathBuf]) -> Vec<u8> {
     let header = std::mem::size_of::<DROPFILES>();
-    let size = header + wide.len() * 2;
+    let mut bytes = vec![0; header];
+    let head = DROPFILES {
+        pFiles: header as u32,
+        fWide: true.into(),
+        ..Default::default()
+    };
+    // SAFETY: the first header bytes are reserved for this packed struct.
+    unsafe { std::ptr::write_unaligned(bytes.as_mut_ptr().cast::<DROPFILES>(), head) };
+    for f in files {
+        bytes.extend(
+            f.as_os_str()
+                .encode_wide()
+                .chain([0])
+                .flat_map(u16::to_le_bytes),
+        );
+    }
+    bytes.extend([0, 0]);
+    bytes
+}
+
+#[test]
+fn clipboard_drop_files_has_a_wide_header_and_double_terminator() {
+    let bytes = drop_files(&[r"C:\one two".into(), r"D:\日本".into()]);
+    assert_eq!(&bytes[..4], &20u32.to_le_bytes());
+    assert_eq!(&bytes[4..16], &[0; 12]);
+    assert_eq!(&bytes[16..20], &1u32.to_le_bytes());
+    let expected: Vec<_> = "C:\\one two\0D:\\日本\0\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(&bytes[20..], expected);
+}
+
+fn global_bytes(bytes: &[u8]) -> Result<HGLOBAL> {
     // SAFETY: a plain allocation, zeroed by GHND.
-    let block = unsafe { GlobalAlloc(GHND, size) }.context("allocating the file list")?;
+    let block = unsafe { GlobalAlloc(GHND, bytes.len()) }.context("allocating clipboard data")?;
     // SAFETY: `block` is the movable block just allocated.
     let p = unsafe { GlobalLock(block) }.cast::<u8>();
     if p.is_null() {
@@ -586,16 +691,9 @@ fn file_list(files: &[PathBuf]) -> Result<HGLOBAL> {
         let _ = unsafe { GlobalFree(Some(block)) };
         bail!("locking the file list");
     }
-    let head = DROPFILES {
-        pFiles: header as u32,
-        fWide: true.into(),
-        ..Default::default()
-    };
-    // SAFETY: the block holds `size` bytes, the header and then the names;
-    // DROPFILES is packed, so it is written unaligned.
+    // SAFETY: the locked block holds exactly the bytes being copied.
     unsafe {
-        std::ptr::write_unaligned(p.cast::<DROPFILES>(), head);
-        std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), p.add(header), wide.len() * 2);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
         let _ = GlobalUnlock(block);
     }
     Ok(block)
@@ -612,14 +710,7 @@ thread_local! {
 /// while it pauses or waits for space, a moving bar while it checks, red
 /// once it fails, and nothing once it stops otherwise.
 pub fn show_progress(window: &slint::Window, shown: crate::progress::Indicator) {
-    use slint::winit_030::WinitWindowAccessor;
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    let hwnd = window.with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
-        _ => None,
-    });
-    let Some(Some(hwnd)) = hwnd else {
+    let Some(hwnd) = hwnd(window) else {
         return;
     };
     TASKBAR.with(|t| {

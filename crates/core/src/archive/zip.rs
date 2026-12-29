@@ -38,6 +38,9 @@ struct Zip {
     /// Whether an explicit `--name-encoding` decoded unflagged non-ASCII names
     /// whose bytes were valid UTF-8.
     names_explicit: bool,
+    /// Whether `names` was detected rather than given, so a resume reads
+    /// only names that are not UTF-8 with it.
+    names_auto: bool,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -187,6 +190,7 @@ fn listing<R: Read + Seek>(
     refusals: Refusals,
     names: NameMode,
 ) -> Result<Opened> {
+    let auto = matches!(names, NameMode::Auto | NameMode::Detected(_));
     let (units, names, names_explicit) = units(&mut zip, names)?;
     Ok(Opened {
         name,
@@ -199,6 +203,7 @@ fn listing<R: Read + Seek>(
             duplicate: refusals.duplicate,
             names,
             names_explicit,
+            names_auto: auto && names.is_some(),
         }),
         units,
         tail_start,
@@ -584,6 +589,10 @@ impl Format for Zip {
 
     fn names_explicit(&self) -> bool {
         self.names_explicit
+    }
+
+    fn names_auto(&self) -> bool {
+        self.names_auto
     }
 
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
@@ -2073,6 +2082,7 @@ mod tests {
             duplicate: None,
             names: None,
             names_explicit: false,
+            names_auto: false,
         };
         (tmp, format, unit)
     }
@@ -3138,6 +3148,85 @@ mod tests {
         assert_eq!(cp437_enc, Some(NameEncoding::Cp437));
         assert!(cp437_exp);
         assert_eq!(cp437_units[0].items[0].path, PathBuf::from("─┐┬╝/a.txt"));
+    }
+
+    /// A ZIP of stored entries whose names are given as raw bytes, none of
+    /// them flagged as UTF-8.
+    fn unflagged_zip(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut records = Vec::new();
+        for (name, data) in entries {
+            let at = buf.len() as u32;
+            let mut fields = Vec::new();
+            fields.extend_from_slice(&0u16.to_le_bytes()); // flags (no UTF-8 bit)
+            fields.extend_from_slice(&0u16.to_le_bytes()); // stored
+            fields.extend_from_slice(&[0u8; 4]); // time + date
+            fields.extend_from_slice(&crc32fast::hash(data).to_le_bytes());
+            fields.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            fields.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            fields.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            fields.extend_from_slice(&0u16.to_le_bytes()); // extra length
+            buf.extend_from_slice(&LOCAL.to_le_bytes());
+            buf.extend_from_slice(&20u16.to_le_bytes());
+            buf.extend_from_slice(&fields);
+            buf.extend_from_slice(name);
+            buf.extend_from_slice(data);
+            records.extend_from_slice(&CDFH.to_le_bytes());
+            records.extend_from_slice(&20u16.to_le_bytes());
+            records.extend_from_slice(&20u16.to_le_bytes());
+            records.extend_from_slice(&fields);
+            records.extend_from_slice(&[0u8; 10]); // comment, disk, attributes
+            records.extend_from_slice(&at.to_le_bytes());
+            records.extend_from_slice(name);
+        }
+        let cd_at = buf.len() as u32;
+        buf.extend_from_slice(&records);
+        buf.extend_from_slice(&EOCD.to_le_bytes());
+        buf.extend_from_slice(&[0u8; 4]);
+        buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&(records.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&cd_at.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf
+    }
+
+    /// The names left below a cut can be detected as another encoding than
+    /// the whole archive's: here GBK with both names, CP437 with the first
+    /// alone. Restore reads the restored archive as the run did, so it lists
+    /// the entries under the names they had.
+    #[test]
+    fn a_restored_archive_keeps_the_encoding_the_run_detected() {
+        let bytes = unflagged_zip(&[(b"_\xd3\xdf V", b"one"), (b"\xa3\xd0", b"two")]);
+        let tmp = tempfile::tempdir().unwrap();
+        let open_at = |name: &str, bytes: &[u8]| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            Arc::new(Storage::open(&path, false).unwrap())
+        };
+        let first = |opened: &super::super::Opened| opened.units[0].items[0].path.clone();
+
+        let whole = super::super::open(&open_at("whole.zip", &bytes), None, None, None).unwrap();
+        let detected = whole.format.name_encoding();
+        assert_eq!(detected, Some(NameEncoding::Gbk));
+        assert_eq!(first(&whole), PathBuf::from("_舆 V"));
+
+        let keep = whole.units[1].start;
+        let tail = Tail {
+            start: 0,
+            bytes: bytes.clone(),
+        };
+        let mut restored = bytes[..keep as usize].to_vec();
+        restored.extend(rebuild_index(&tail, keep).unwrap());
+        let storage = open_at("restored.zip", &restored);
+
+        let again = super::super::open(&storage, None, None, None).unwrap();
+        assert_eq!(again.format.name_encoding(), Some(NameEncoding::Cp437));
+        assert_eq!(first(&again), PathBuf::from("_╙▀ V"));
+
+        let as_run = super::super::open_as_detected(&storage, None, detected).unwrap();
+        assert_eq!(as_run.units.len(), 1);
+        assert_eq!(first(&as_run), first(&whole));
     }
 
     #[test]

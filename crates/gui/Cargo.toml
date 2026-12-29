@@ -14,6 +14,9 @@ publish = false
 hatchzip-core = { workspace = true, features = ["keychain"] }
 hatchzip-shell = { path = "../shell" }
 anyhow.workspace = true
+# The dates in the contents list, in the computer's time zone; already in
+# the tree through Slint, with the same features.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 open = "5.4.5"
 # Decodes the window icon; already in the tree through Slint's build.
@@ -39,6 +42,8 @@ slint = { version = "~1.19.1", default-features = false, features = [
     "software-renderer-path",
     "raw-window-handle-06",
     "unstable-winit-030",
+    # Look up desktop fonts in the collection the renderer actually uses.
+    "unstable-fontique-012",
 ] }
 
 # Receives the files Finder opens with HatchZip, drags entries out of the
@@ -63,6 +68,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSFilePromiseProvider",
     "NSImage",
     "NSPasteboard",
+    "NSPasteboardItem",
     "NSResponder",
     "NSView",
     "NSWorkspace",
@@ -100,6 +106,8 @@ windows = { version = "0.101.0", features = [
 ] }
 # The `implement` macro for the drop source names this crate directly.
 windows-core = "0.101.0"
+# Publish the same CF_HDROP block as drag-out. Already used by core.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_DataExchange"] }
 
 # Drags entries out of the contents tree: over XDND on an X connection of
 # its own (x11rb), after taking the pointer back from winit's (x11-dl), and

@@ -1044,7 +1044,13 @@ impl Job {
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
-        let mut job = Self::open_storage(storage, password, names, reads, None)?;
+        let mut job = Self::open_storage(
+            storage,
+            password,
+            NameMode::from_explicit(names),
+            reads,
+            None,
+        )?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1060,7 +1066,13 @@ impl Job {
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let storage = Storage::open_held(file, name, writable)?;
-        let mut job = Self::open_storage(storage, password, names, reads, None)?;
+        let mut job = Self::open_storage(
+            storage,
+            password,
+            NameMode::from_explicit(names),
+            reads,
+            None,
+        )?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1075,11 +1087,12 @@ impl Job {
         path: &Path,
         writable: bool,
         password: Option<&str>,
+        names: NameMode,
         reads: Arc<Reads>,
         renamed: &Renames,
     ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
-        Self::open_storage(storage, password, None, reads, Some(renamed.clone()))
+        Self::open_storage(storage, password, names, reads, Some(renamed.clone()))
     }
 
     /// [`Job::open_held`] for a split set handed over open: see
@@ -1099,22 +1112,23 @@ impl Job {
         // A set that ends early reads as a damaged archive; the likely
         // cause is a part that is not there.
         let after = storage.volume_after_last();
-        let mut job = Self::open_storage(storage, password, None, reads, None).map_err(|e| {
-            match after.as_deref().and_then(Path::file_name) {
-                Some(next)
-                    if !e.is::<archive::PasswordNeeded>()
-                        && !e.is::<archive::WrongPassword>()
-                        && !e.is::<archive::StrayVolume>() =>
-                {
-                    e.context(format!(
-                        "{} was not found next to the first part. If the archive has more \
+        let mut job =
+            Self::open_storage(storage, password, NameMode::Auto, reads, None).map_err(|e| {
+                match after.as_deref().and_then(Path::file_name) {
+                    Some(next)
+                        if !e.is::<archive::PasswordNeeded>()
+                            && !e.is::<archive::WrongPassword>()
+                            && !e.is::<archive::StrayVolume>() =>
+                    {
+                        e.context(format!(
+                            "{} was not found next to the first part. If the archive has more \
                          parts, put them in one folder. Nothing was modified",
-                        next.to_string_lossy()
-                    ))
+                            next.to_string_lossy()
+                        ))
+                    }
+                    _ => e,
                 }
-                _ => e,
-            }
-        })?;
+            })?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1124,13 +1138,14 @@ impl Job {
         file: &fs::File,
         name: &Path,
         password: Option<&str>,
+        names: NameMode,
         renamed: &Renames,
     ) -> Result<Self> {
         let storage = Storage::open_held(file, name, false)?;
         Self::open_storage(
             storage,
             password,
-            None,
+            names,
             Arc::default(),
             Some(renamed.clone()),
         )
@@ -1159,7 +1174,13 @@ impl Job {
         // is a later part that is somewhere else. A set that runs on past its
         // end is whole already, and that advice would be wrong.
         let after = storage.volume_after_last();
-        let opened = Self::open_storage(storage, password, names, reads, None);
+        let opened = Self::open_storage(
+            storage,
+            password,
+            NameMode::from_explicit(names),
+            reads,
+            None,
+        );
         let mut job = opened.map_err(|e| match after {
             Some(next) if archive::reads_cut_short(&e) => {
                 e.context(archive::PartsEndEarly { next })
@@ -1178,6 +1199,7 @@ impl Job {
         committed: u64,
         new_last: Option<&Path>,
         password: Option<&str>,
+        names: NameMode,
     ) -> Result<Self> {
         let paths = self
             .storage
@@ -1189,20 +1211,19 @@ impl Job {
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_volume_selection();
         let renamed = Some(self.renamed.clone());
-        Self::open_storage(storage, password, None, Default::default(), renamed)
+        Self::open_storage(storage, password, names, Default::default(), renamed)
     }
 
     fn open_storage(
         mut storage: Storage,
         password: Option<&str>,
-        names: Option<NameEncoding>,
+        names: NameMode,
         reads: Arc<Reads>,
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let opened =
-            archive::open_with_names(&storage, None, password, NameMode::from_explicit(names))?;
+        let opened = archive::open_with_names(&storage, None, password, names)?;
         let top = storage.original_len();
         // The tail is read into memory when the extraction begins and stays
         // there until it ends. An index is nowhere near this big. A run
@@ -1322,12 +1343,7 @@ impl Job {
         // wrote but never committed, must be the ones it used. A journal
         // without a record read them as CP437, which every build before
         // detection did.
-        let recorded = journal.names.unwrap_or(NameEncoding::Cp437);
-        let names = if journal.names_explicit {
-            NameMode::Explicit(recorded)
-        } else {
-            NameMode::Detected(recorded)
-        };
+        let names = journal.name_mode();
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
             archive::open_with_names(&storage, None, password, names)?
@@ -2023,6 +2039,10 @@ impl Job {
 
     pub(crate) fn names_explicit(&self) -> bool {
         self.format.names_explicit()
+    }
+
+    pub(crate) fn names_auto(&self) -> bool {
+        self.format.names_auto()
     }
 
     /// Why the archive can't be extracted at all, if it can't, though it

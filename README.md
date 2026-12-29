@@ -51,6 +51,8 @@ HatchZip is free. If it saves you space, you can [support it](https://hatchzip.d
 
 HatchZip shows whether the files will fit before it changes anything. The archive is used up as the files come out, so when it finishes, only the extracted files are left.
 
+The app's start screen lists the three most recent extractions with the space each gave back. **Open folder** shows the output; for a run that stopped, **Continue** opens the archive again, once it is checked to be the same file, so the extraction can be resumed.
+
 **Extract here** puts an archive with one folder or one file at its top next to the archive. An archive with several files or folders at its top goes into a new folder named after it, so its files never mix with what is already there. The progress window closes when the extraction completes; to keep it open, clear **Close the progress window when extraction completes** in the app's [settings](#settings).
 
 With several archives selected, one progress window extracts them one after another, checking the space for each just before it starts, so they never compete for the disk. An archive that fails or does not fit makes way for the next, and the window names the archives that did not complete once the others are done.
@@ -62,6 +64,8 @@ To take only some files or folders out, select them in the app's contents list (
 The **Filter by name** box above the contents list (Ctrl+F, or Cmd+F on macOS) shows only the rows whose name or path contains what you type, with the folders that hold them; Escape clears it. While the box has text, the main button reads **Extract selected…** and extracts the chosen rows that are shown, or every shown row if none is chosen, into a folder you pick, keeping the archive. Chosen rows the filter hides are left out until it is cleared.
 
 Double-click a supported document, image, audio or video file in the contents list to open a read-only temporary copy in the system's default app. **Enter** or **Open from archive…** does the same for the row under the cursor. HatchZip extracts only that file and never writes changes back to the archive. This does not restrict what the default app can do. HatchZip reuses the temporary copy when you reopen the same entry. When you open another archive or start an extraction, it keeps the three newest copies, since a viewer may still have them open, and tries to remove the older ones; while the kept copies add up to more than 2 GiB, older ones go too, but the newest always stays. It tries to remove the rest when it quits, and again at startup for copies more than a day old. Use **Extract selected…** to keep a permanent copy.
+
+To copy files or folders from the contents list, select them and press **Ctrl+C** (**Cmd+C** on macOS), or right-click a row and choose **Copy**. Wait for HatchZip to finish preparing the files, then paste them into Explorer, Finder or a Linux file manager. The archive stays unchanged. HatchZip removes the temporary files when it copies another selection or closes.
 
 Rows can also be dragged from the contents list into a folder in Explorer, the Finder or a Linux file manager (Linux from 0.2.1, on X11 and Wayland). Dragging a selected row takes the whole selection; any other row goes alone. The archive is kept, as with **Extract selected…**. On Windows and Linux the entries are extracted when they are dropped, into a temporary folder that the file manager copies from and that is removed when HatchZip closes; up to 1 GB can be dragged at once. On macOS the Finder has each entry written straight into the folder it was dropped in.
 
@@ -79,7 +83,9 @@ The app is in English, Arabic, Spanish, Hindi, Indonesian, Korean, Russian, Simp
 |---|---|---|
 | General | **Language**: the system's, or English, Arabic, Spanish, Hindi, Indonesian, Korean, Russian, Simplified Chinese, Swedish or Turkish | The system language |
 | General | **Appearance**: System, Light or Dark | System |
+| General | **Reduce motion**: no animated transitions. The system's own setting on macOS, Windows and GNOME does the same | Off |
 | General | **After extracting**: do nothing, or open the destination folder | Do nothing |
+| General | **Remember recent extractions on this device**, listed on the start screen. Turning it off or **Clear history** forgets the list; extracted files and progress files stay | On |
 | General | **Close the progress window when extraction completes**, for the window the right-click menu opens | On |
 | General | **Show what's new after an update** | On |
 | General | **Check for updates automatically**, only in the setup, the MSI, the portable zip, the dmg and the AppImage; see [Updating](#updating) | Asked once; off unless you say yes |

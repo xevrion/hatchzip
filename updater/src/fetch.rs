@@ -119,20 +119,14 @@ impl Client {
         mut progress: impl FnMut(u64, u64),
     ) -> Result<(), Error> {
         let partial = to.with_extension("partial");
-        let result = self.download_to(release, asset, keys, &partial, &mut progress);
-        match result {
-            Ok(()) => fs::rename(&partial, to).map_err(|e| {
-                let _ = fs::remove_file(&partial);
-                Error::Io(format!(
-                    "could not move the download to {}: {e}",
-                    to.display()
-                ))
-            }),
-            Err(e) => {
-                let _ = fs::remove_file(&partial);
-                Err(e)
-            }
-        }
+        self.download_to(release, asset, keys, &partial, &mut progress)?;
+        fs::rename(&partial, to).map_err(|e| {
+            let _ = fs::remove_file(&partial);
+            Error::Io(format!(
+                "could not move the download to {}: {e}",
+                to.display()
+            ))
+        })
     }
 
     fn download_to(
@@ -167,12 +161,23 @@ impl Client {
             .limit(asset.size)
             .reader();
         // A new file only: never one that is already there, or a link
-        // someone put in its place.
+        // someone put in its place. Declared before `file` so `file` closes
+        // before Drop removes `path` on error (required on Windows).
+        struct Partial<'a>(Option<&'a Path>);
+        impl Drop for Partial<'_> {
+            fn drop(&mut self) {
+                if let Some(path) = self.0 {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let mut cleanup = Partial(None);
         let mut file = File::options()
             .write(true)
             .create_new(true)
             .open(path)
             .map_err(|e| Error::Io(format!("could not create {}: {e}", path.display())))?;
+        cleanup.0 = Some(path);
         let mut sha = Sha256::new();
         let mut done = 0u64;
         let mut buf = vec![0u8; 64 * 1024];
@@ -212,6 +217,7 @@ impl Client {
         })?;
         file.sync_all()
             .map_err(|e| Error::Io(format!("could not save {}: {e}", path.display())))?;
+        cleanup.0 = None;
         Ok(())
     }
 }

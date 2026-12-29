@@ -75,10 +75,6 @@ pub(crate) fn remove_preview_file(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-pub(crate) fn remove_preview_dir(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
-}
-
 pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
 
@@ -112,6 +108,9 @@ pub const HAS_CONSOLE: bool = true;
 /// The menu bar is drawn inside the window here, so the content gets an
 /// edge under it.
 pub const IN_WINDOW_MENU: bool = true;
+
+/// Adwaita colors and spacing sit on top of the Fluent widgets.
+pub const MAC_LOOK: bool = false;
 
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
@@ -196,6 +195,15 @@ fn update_url_for(appimage: bool, x86_64: bool) -> String {
 pub fn font_family(language: &str) -> &'static str {
     match language {
         "hi" => "Noto Sans Devanagari",
+        // Keep fontconfig's preferred sans face on KDE and other desktops.
+        _ if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("gnome"))
+        }) =>
+        {
+            super::installed_family(&["Adwaita Sans", "Cantarell"]).unwrap_or("")
+        }
         _ => "",
     }
 }
@@ -289,6 +297,42 @@ pub fn prepare_drag_out(window: &slint::winit_030::winit::window::Window) {
     }
 }
 
+struct Clipboard {
+    uris: Vec<u8>,
+    gnome: Vec<u8>,
+}
+
+impl Clipboard {
+    fn new(files: &[PathBuf]) -> Self {
+        let mut uris = Vec::new();
+        let mut gnome = b"copy".to_vec();
+        for path in files {
+            let start = uris.len();
+            append_uri(&mut uris, path);
+            // GNOME wants the operation first, LF separators and no final LF.
+            gnome.push(b'\n');
+            gnome.extend_from_slice(&uris[start..]);
+            uris.extend_from_slice(b"\r\n");
+        }
+        Self { uris, gnome }
+    }
+}
+
+pub fn copy_files(window: &slint::Window, files: &[PathBuf]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+
+    let data = Clipboard::new(files);
+    window
+        .with_winit_window(|w| match w.display_handle()?.as_raw() {
+            RawDisplayHandle::Wayland(_) => drag_wayland::copy(data),
+            RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => drag_x11::copy(data),
+            _ => anyhow::bail!("unsupported clipboard display"),
+        })
+        .context("finding the clipboard display")?
+}
+
 /// Starts dragging `drag` out of the window, from the press it is handling.
 /// False when this display can't start one; the press is then given back.
 pub fn drag_out(window: &slint::Window, drag: crate::drag::Drag) -> bool {
@@ -343,11 +387,7 @@ fn drag_on_x11(
     std::thread::spawn(move || {
         let result = (|| {
             let work = crate::drag::new_work()?;
-            let list = uri_list(
-                drag.entries
-                    .iter()
-                    .map(|e| crate::drag::extracted(&work, &e.path)),
-            );
+            let list = uri_list(drag.paths(&work));
             let ended = session.run(|| {
                 crate::drag::extract_all(&drag, &work)?;
                 Ok(list)
@@ -370,21 +410,26 @@ fn drag_on_x11(
 /// byte but the unreserved ones and `/` percent-encoded (RFC 8089), so any
 /// name, in any encoding, reads back as the same bytes.
 fn uri_list(paths: impl IntoIterator<Item = PathBuf>) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
     let mut list = Vec::new();
     for path in paths {
-        let path = std::path::absolute(&path).unwrap_or(path);
-        list.extend_from_slice(b"file://");
-        for &b in path.as_os_str().as_bytes() {
-            if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
-                list.push(b);
-            } else {
-                list.extend_from_slice(format!("%{b:02X}").as_bytes());
-            }
-        }
+        append_uri(&mut list, &path);
         list.extend_from_slice(b"\r\n");
     }
     list
+}
+
+fn append_uri(list: &mut Vec<u8>, path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let absolute = std::path::absolute(path);
+    let path = absolute.as_deref().unwrap_or(path);
+    list.extend_from_slice(b"file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            list.push(b);
+        } else {
+            list.extend_from_slice(format!("%{b:02X}").as_bytes());
+        }
+    }
 }
 
 /// No progress on the launcher here: the desktops that show one each want
@@ -457,6 +502,19 @@ mod tests {
         assert_eq!(
             config_dir_from(Some("/srv/conf".into()), None),
             Some(PathBuf::from("/srv/conf/hatchzip"))
+        );
+    }
+
+    #[test]
+    fn clipboard_names_the_same_files_for_gnome_and_uri_list() {
+        let data = Clipboard::new(&["/tmp/a #1".into(), "/tmp/ä\n%".into()]);
+        assert_eq!(
+            data.uris,
+            b"file:///tmp/a%20%231\r\nfile:///tmp/%C3%A4%0A%25\r\n"
+        );
+        assert_eq!(
+            data.gnome,
+            b"copy\nfile:///tmp/a%20%231\nfile:///tmp/%C3%A4%0A%25"
         );
     }
 

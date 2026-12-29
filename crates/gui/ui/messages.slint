@@ -4,9 +4,6 @@ import { Phase } from "parts.slint";
 
 export global Messages {
     public function recent-missing() -> string { return @tr("This run is no longer available."); }
-    public function shell-explorer() -> string { return @tr("Show in the Explorer context menu"); }
-    public function shell-files() -> string { return @tr("Show in the file manager's context menu"); }
-    public function shell-finder() -> string { return @tr("Show in the Finder context menu"); }
     // n is the build's age in whole months, at least two.
     public function old-version(n: int) -> string { return @tr("This version is {} month old. Newer versions may have fixes." | "This version is {} months old. Newer versions may have fixes." % n, n); }
     // The update window's line while the helper downloads, 0 to 100.
@@ -69,6 +66,9 @@ export global Messages {
     public function drag-busy() -> string { return @tr("Entries dragged out of the archive are still being extracted. Try again when they are done."); }
     public function open-entry-failed() -> string { return @tr("Could not open a temporary copy. The archive was not changed."); }
     public pure function open-entry-preparing() -> string { return @tr("Preparing a temporary copy…"); }
+    public function copy-ready() -> string { return @tr("Paste the files before closing HatchZip."); }
+    public function copy-failed() -> string { return @tr("Could not copy the selected entries to the clipboard."); }
+    public function copy-focus-lost() -> string { return @tr("Click HatchZip and copy again without switching windows."); }
 
     public function reading-archive(percent: int) -> string { return @tr("Reading archive… {}%", percent); }
     public function archive-kind(name: string) -> string { return @tr("{} archive", name); }

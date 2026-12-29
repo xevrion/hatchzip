@@ -8,8 +8,8 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, NSObjectProtocol, Proto
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEventType, NSFilePromiseProvider, NSFilePromiseProviderDelegate, NSView,
-    NSWorkspace,
+    NSDraggingSource, NSEventType, NSFilePromiseProvider, NSFilePromiseProviderDelegate,
+    NSPasteboard, NSPasteboardWriting, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSCocoaErrorDomain, NSError, NSOperationQueue, NSPoint, NSRect,
@@ -71,10 +71,6 @@ pub(crate) fn remove_preview_file(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-pub(crate) fn remove_preview_dir(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
-}
-
 pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
 
@@ -130,6 +126,10 @@ pub const HAS_CONSOLE: bool = true;
 
 /// The menu bar is the system's, at the top of the screen.
 pub const IN_WINDOW_MENU: bool = false;
+
+/// The windows follow the Mac's layout, type sizes and colors, as the
+/// Cupertino style they are built with does.
+pub const MAC_LOOK: bool = true;
 
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
@@ -268,6 +268,29 @@ extern "C-unwind" fn open_urls(
             });
         }
     }
+}
+
+pub fn copy_files(_window: &slint::Window, paths: &[PathBuf]) -> anyhow::Result<()> {
+    write_files(&NSPasteboard::generalPasteboard(), paths)
+}
+
+fn write_files(board: &NSPasteboard, paths: &[PathBuf]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let urls = paths
+        .iter()
+        .map(|path| {
+            NSURL::from_path(path, path.is_dir(), None)
+                .map(ProtocolObject::<dyn NSPasteboardWriting>::from_retained)
+                .context("creating the file URL")
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let objects = NSArray::from_retained_slice(&urls);
+    board.clearContents();
+    anyhow::ensure!(
+        board.writeObjects(&objects),
+        "writing file URLs to the pasteboard"
+    );
+    Ok(())
 }
 
 /// Rows dragged out go to the Finder as file promises.
@@ -525,6 +548,26 @@ pub fn hide_console(_command: &mut std::process::Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_has_one_file_url_per_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("a #1.txt"), dir.path().join("日本")];
+        std::fs::write(&paths[0], b"hello").unwrap();
+        std::fs::create_dir(&paths[1]).unwrap();
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        write_files(&board, &paths).unwrap();
+        let items = board.pasteboardItems().unwrap();
+        assert_eq!(items.len(), paths.len());
+        for (item, path) in items.iter().zip(paths) {
+            // SAFETY: AppKit's constant names the file URL representation.
+            let kind = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+            let value = item.stringForType(kind).unwrap();
+            let url = NSURL::URLWithString(&value).unwrap();
+            assert_eq!(url.to_file_path().unwrap(), path);
+        }
+        board.clearContents();
+    }
 
     #[test]
     fn finder_opens_folders_but_only_reveals_packages() {

@@ -353,12 +353,27 @@ fn bundled_hindi_and_english_fallback() {
                     std::path::Path::new(&dir).join(format!("{language}-settings-{section}.png")),
                 );
             }
+            settings.set_section(0);
+            settings
+                .global::<hatchzip_gui::Palette>()
+                .set_color_scheme(slint::language::ColorScheme::Dark);
+            snapshot(
+                settings.window(),
+                std::path::Path::new(&dir).join(format!("{language}-settings-dark.png")),
+            );
             settings.hide().unwrap();
             preview.invoke_about();
             let about = main_window::about_window().expect("About opens");
             snapshot(
                 about.window(),
                 std::path::Path::new(&dir).join(format!("{language}-about.png")),
+            );
+            about
+                .global::<hatchzip_gui::Palette>()
+                .set_color_scheme(slint::language::ColorScheme::Dark);
+            snapshot(
+                about.window(),
+                std::path::Path::new(&dir).join(format!("{language}-about-dark.png")),
             );
             about.hide().unwrap();
             // The pack screen for a small folder, then with removing chosen
@@ -526,5 +541,5 @@ fn bundled_hindi_and_english_fallback() {
         ui.global::<Messages>().invoke_entry_count("35".into(), 35),
         "35 entries"
     );
-    assert!(ui.get_formats().starts_with("Or drag an archive"));
+    assert!(ui.get_formats().starts_with("Supported formats"));
 }

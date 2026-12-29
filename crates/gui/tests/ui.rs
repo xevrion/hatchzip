@@ -969,9 +969,98 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     inside_window(&ui, "Extract all");
     shot(ui.window(), &format!("{tag}-21-selection"));
 
+    // Moving the cursor to bin does not change the selection. Exercise the
+    // shortcut and the real extraction, replacing only the native clipboard.
+    key(Key::UpArrow);
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
+    key(Key::Control);
+    type_text(&ui, "c");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the clipboard copy", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let mut files = copied.take();
+    files.sort();
+    assert_eq!(files.len(), 2);
+    assert!(files[0].ends_with("Northwind/README.txt"));
+    assert_eq!(
+        std::fs::read(&files[0]).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    assert!(files[1].ends_with("Northwind/data"));
+    assert_eq!(
+        std::fs::read(files[1].join("level00.pak")).unwrap(),
+        vec![0; 40_000]
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    assert_eq!(ui.get_selection_count(), 2);
+    let first = files[0].parent().unwrap().to_path_buf();
+
+    // A failed write must discard only the new copy. Simulate the physical
+    // C key that winit reports for Cyrillic с on a Russian keyboard.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        anyhow::bail!("clipboard unavailable")
+    });
+    key(Key::Control);
+    drops.on_copy_key.borrow().as_ref().unwrap()(true);
+    type_text(&ui, "с");
+    drops.on_copy_key.borrow().as_ref().unwrap()(false);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the failed clipboard write", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let failed = copied.take();
+    assert_eq!(failed.len(), 2);
+    wait_until("discarding the failed copy", move || {
+        !failed[0].parent().unwrap().exists()
+    });
+    assert!(first.join("README.txt").is_file());
+
+    // The menu on a row outside the selection copies only that row.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
+    let row = inside_window(&ui, "Northwind/bin");
+    let (p, s) = (row.absolute_position(), row.size());
+    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Right,
+    });
+    key(Key::DownArrow);
+    key(Key::Return);
+    let w = ui.as_weak();
+    wait_until("the context menu copy", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let files = copied.take();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("Northwind/bin"));
+    assert!(files[0].join("northwind").is_file());
+    assert_eq!(ui.get_selection_count(), 2);
+    wait_until("discarding the replaced copy", move || !first.exists());
+
     // Dragging a chosen row out takes the whole selection, and any other
-    // row goes alone. The system's drag can't run here, and Linux has none,
-    // so the window is told it has one and the paths are watched instead.
+    // row goes alone. Watch the paths in place of the system drag.
     let dragged = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
     let d = dragged.clone();
     main_window::watch_drags(move |mut paths| {
@@ -1615,35 +1704,42 @@ fn give_back_on_screen_flow(scheme: ColorScheme, tag: &str) {
 
 /// Only where the menu entries are plain files under `$XDG_DATA_HOME`, which
 /// the test points at a temporary folder; elsewhere it would touch the real
-/// registry.
+/// registry. The switch lives in Settings, and the main window keeps its
+/// state for the next time Settings opens.
 fn shell_switch_flow(scheme: ColorScheme, tag: &str, data: &Path) {
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     assert!(ui.get_shell_menu_available());
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    assert!(settings.get_shell_menu_available());
+    settings.set_section(2);
 
-    ui.set_shell_menu_on(true);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(true);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be added", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() != ""
     });
-    assert_eq!(ui.get_notice(), "Context menu entries added.");
-    assert!(!ui.get_notice_bad());
+    assert_eq!(settings.get_shell_notice(), "Context menu entries added.");
+    assert!(!settings.get_shell_notice_bad());
     // The startup check, answering late, didn't flip the switch back.
+    assert!(settings.get_shell_menu_on());
     assert!(ui.get_shell_menu_on());
     assert!(data.join("kio/servicemenus/hatchzip.desktop").exists());
-    shot(ui.window(), &format!("{tag}-13-right-click-menu"));
+    shot(settings.window(), &format!("{tag}-13-right-click-menu"));
 
-    ui.set_notice("".into());
-    ui.set_shell_menu_on(false);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(false);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be removed", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() == "Context menu entries removed."
     });
+    assert!(!ui.get_shell_menu_on());
     assert!(!data.join("kio/servicemenus/hatchzip.desktop").exists());
+    settings.hide().unwrap();
     ui.hide().unwrap();
 }
 
@@ -2097,7 +2193,12 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
         PackPhase::Idle,
         "a wrong name starts nothing"
     );
-    click_control(&ui, "Cancel");
+    // The form behind the confirmation also has a Cancel button.
+    let cancel = ElementHandle::find_by_element_id(&ui, "PackConfirm::cancel-button")
+        .next()
+        .expect("the confirmation has a Cancel button");
+    assert_eq!(cancel.accessible_label().unwrap(), "Cancel");
+    click_element(&ui, cancel);
     assert!(!ui.get_pack_confirm_shown());
     assert_eq!(pack_phase(&ui), PackPhase::Idle);
     assert!(manifest(&folder) == before, "cancelling changed the folder");
@@ -2469,7 +2570,10 @@ fn drag_row(ui: &MainWindow, label: &str) {
 }
 
 fn click_control(ui: &MainWindow, label: &str) {
-    let button = inside_window(ui, label);
+    click_element(ui, inside_window(ui, label));
+}
+
+fn click_element(ui: &MainWindow, button: ElementHandle) {
     let p = button.absolute_position();
     let s = button.size();
     click_at(
@@ -3073,6 +3177,13 @@ fn saved_password_flow(data: &Path) {
     assert!(ui.get_password_can_remember());
     ui.show().unwrap();
     shot(ui.window(), "saved-11-password-remember");
+    if std::env::var_os("HATCHZIP_GUI_SHOTS").is_some() {
+        let palette = ui.global::<Palette>();
+        let original = palette.get_color_scheme();
+        palette.set_color_scheme(ColorScheme::Dark);
+        shot(ui.window(), "saved-11-password-dark");
+        palette.set_color_scheme(original);
+    }
     ui.invoke_password_ok("not it".into(), true);
     let w = ui.as_weak();
     wait_until("the prompt to come back", move || {
@@ -3269,10 +3380,11 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Reserved space",
             "Remove the archive during extraction",
             "Verify archive before extracting",
-            "Test",
             "Extract",
-            "Settings",
+            "Open archive…",
+            "Test",
             "Filter by name",
+            "Settings",
         ],
         "every Tab stop has a name, and Extract is one"
     );
