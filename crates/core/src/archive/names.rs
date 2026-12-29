@@ -374,9 +374,13 @@ fn cp866(name: &[u8], tally: &mut Tally) {
 ///
 /// The letters that differ settle it. `ş` and `ğ` are `ƒ` and `º` in CP437,
 /// which no word holds. Other systems do write words with those bytes, such
-/// as `č` and `ž` in CP852, but not next to `ı`, `ö` or `ü` as well, so
-/// Turkish takes one of each. All letters also have to stand where Turkish
-/// has them: within a word, in its case, and `ğ` only after a vowel.
+/// as `č` and `ž` in CP852, so Turkish usually needs one of those next to
+/// `ı`, `ö` or `ü`. Some positions are enough on their own: uppercase `Ş` is
+/// not a letter in CP852, uppercase `Ğ` only follows a vowel, lowercase `ı`
+/// between lowercase letters is not its uppercase Ź, uppercase `İ` starts a
+/// word, and word-final `ğ` after a vowel is Turkish. All letters also have
+/// to stand where Turkish has them: within a word, in its case, and `ğ`
+/// only after a vowel.
 fn turkish(names: &[&[u8]]) -> bool {
     // ü â ç î ı ö û ş ğ, then Ç İ Ö Ü Ş Ğ.
     let lower = |b: u8| {
@@ -396,7 +400,7 @@ fn turkish(names: &[&[u8]]) -> bool {
             )
     };
     let mut tally = Tally::default();
-    let (mut consonant, mut own_vowel) = (false, false);
+    let (mut consonant, mut own_vowel, mut strong) = (false, false, false);
     for name in names {
         for (i, &b) in name.iter().enumerate().filter(|(_, b)| !b.is_ascii()) {
             let prev = i.checked_sub(1).map_or(0, |j| name[j]);
@@ -411,11 +415,26 @@ fn turkish(names: &[&[u8]]) -> bool {
             if fits {
                 consonant |= matches!(b, 0x9E | 0x9F | 0xA6 | 0xA7);
                 own_vowel |= matches!(b, 0x81 | 0x8D | 0x94 | 0x98 | 0x99 | 0x9A);
+                strong |= match b {
+                    // Uppercase Ş is not a letter in CP852, where it is ×.
+                    0x9E => true,
+                    // Lowercase ı is uppercase Ź in CP852, so this position in
+                    // a lowercase word is Turkish; Italian ì ends a word.
+                    0x8D => lower(prev) && lower(next),
+                    // Uppercase İ starts a word, where CP852 has lowercase ś.
+                    0x98 => !lower(prev) && !upper(prev),
+                    // A word-final ğ after a vowel needs no other letter:
+                    // CP852's ž in the middle of a word still needs a vowel.
+                    0xA7 => !lower(next) && !upper(next),
+                    // Uppercase Ğ only follows a vowel.
+                    0xA6 => true,
+                    _ => false,
+                };
             }
             tally.add(if fits { Fit::Common } else { Fit::Unlikely });
         }
     }
-    consonant && own_vowel && tally.score() >= LEAST_TURKISH
+    (consonant && own_vowel || strong) && tally.score() >= LEAST_TURKISH
 }
 
 /// Shift-JIS, already known to be valid: a lead byte and a trail byte, or
@@ -704,6 +723,12 @@ mod tests {
             &["fotoğraflar/düğün.jpg"],
             &["İş planı.docx", "Yeni klasör/bütçe.xlsx"],
             &["DAĞ YÜRÜYÜŞÜ.TXT"],
+            // Names with a letter from only one of the two groups.
+            &["Şehir.txt"],
+            &["dağ.txt"],
+            &["sıcak.txt"],
+            &["İstanbul.txt"],
+            &["kadın.txt"],
         ] {
             let raw: Vec<Vec<u8>> = names.iter().map(|n| cp857(n)).collect();
             assert_eq!(detect_all(&raw), Cp857, "{names:?}");
