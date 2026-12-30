@@ -61,8 +61,10 @@ jobs:
   #          and the nightly run.
   # core     the core, the workspace manifests and the toolchain: clippy on
   #          the core alone without default features, so each 7z coder
-  #          feature still builds without the others.
-  # site     the website's own check.
+  #          feature still builds without the others. Also the tests on
+  #          Linux ARM64: a second architecture, where C's `char` is
+  #          unsigned (UnRAR's C++) and memory ordering is weaker.
+  # site    the website's own check.
   # updater  updater/, the update helper: a workspace of its own, so a
   #          change there runs only its own job, on all three systems.
   #
@@ -133,6 +135,7 @@ jobs:
             tests="$tests"',{"os":"windows-2025","features":"rar","shard":"2/2"}'
           fi
           if [ "$macos" = true ]; then tests="$tests"',{"os":"macos-15","features":"rar"}'; fi
+          if [ "$core" = true ]; then tests="$tests"',{"os":"ubuntu-24.04-arm","features":"rar"}'; fi
           {
             echo "rust=$rust"
             echo "bridge=$bridge"
@@ -220,7 +223,7 @@ jobs:
       # longer leaves the other cores idle; on Linux and macOS that took
       # 2 to 3 minutes off. Each test runs in its own process, so
       # environment variables a test sets stay with it.
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-nextest@0.9.151
       # The Wayland clipboard test needs the client library but no compositor.

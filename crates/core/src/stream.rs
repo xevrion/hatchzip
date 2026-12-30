@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -120,6 +120,9 @@ struct Unnamed {
     written: HashMap<PathBuf, Written>,
 }
 
+/// Each folder this run made and its last header, if one arrived.
+type Made = HashMap<PathBuf, Option<folders::Folder>>;
+
 /// Reads one tar, compressed or not, from `input` and writes its entries
 /// into `out`, leaving everything already there as it is. `keep_free` is the
 /// space left free on the output's disk. An error after the first file names
@@ -133,20 +136,30 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
         .context("reading standard input")?;
     let packing = sniff(&head)?;
     session::check_destination(out, false)?;
-    fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     // Decided once, before the first entry, whatever the stream holds.
     let mut unnamed = platform::PipeTree::open(out)
-        .with_context(|| format!("opening {}", out.display()))?
+        .with_context(|| format!("opening or creating {}", out.display()))?
         .map(|tree| Unnamed {
             tree,
             written: HashMap::new(),
         });
+    if unnamed.is_none() {
+        fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    }
 
     let joined = io::Cursor::new(head).chain(input);
     let decoded: Box<dyn Read> = match packing {
         Packing::Tar => Box::new(joined),
-        Packing::Gzip => Box::new(flate2::read::MultiGzDecoder::new(joined)),
-        Packing::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(joined)),
+        Packing::Gzip => Box::new(Members::new(
+            BufReader::new(joined),
+            flate2::bufread::GzDecoder::new,
+            flate2::bufread::GzDecoder::into_inner,
+        )),
+        Packing::Bzip2 => Box::new(Members::new(
+            BufReader::new(joined),
+            bzip2::bufread::BzDecoder::new,
+            bzip2::bufread::BzDecoder::into_inner,
+        )),
         Packing::Xz => Box::new(lzma_rust2::XzReader::new(joined, true)),
         Packing::Zstd => {
             Box::new(zstd::stream::read::Decoder::new(joined).context("starting the zstd decoder")?)
@@ -189,7 +202,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     };
     let links = engine::as_made(&links);
     if let Some(unnamed) = &mut unnamed {
-        finish_unnamed(unnamed, &links, &made, out, &mut done).map_err(|e| stopped(e, &done))?;
+        finish_unnamed(unnamed, &links, made, out, &mut done).map_err(|e| stopped(e, &done))?;
         return Ok(done);
     }
     let mut allowed = Vec::with_capacity(links.len());
@@ -202,7 +215,8 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     }
     engine::make_links(&allowed, out).map_err(|e| stopped(e, &done))?;
     done.links = allowed.len() as u64;
-    folders::apply(&made, out).map_err(|e| stopped(e, &done))?;
+    let archived: Vec<_> = made.into_values().flatten().collect();
+    folders::apply(&archived, out).map_err(|e| stopped(e, &done))?;
     Ok(done)
 }
 
@@ -289,6 +303,70 @@ impl<R: Read> Read for Ended<R> {
     }
 }
 
+/// The members of a gzip or bzip2 stream, decoded one after another. Zero
+/// bytes from the end of a member to the end of the input are padding, as
+/// `gzip -d` and `bzip2 -d` take them: a tape, or a tool that writes whole
+/// blocks, leaves them.
+struct Members<D, R> {
+    member: Option<D>,
+    start: fn(R) -> D,
+    finish: fn(D) -> R,
+}
+
+impl<D: Read, R: BufRead> Members<D, R> {
+    fn new(input: R, start: fn(R) -> D, finish: fn(D) -> R) -> Self {
+        Members {
+            member: Some(start(input)),
+            start,
+            finish,
+        }
+    }
+}
+
+impl<D: Read, R: BufRead> Read for Members<D, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(member) = self.member.as_mut() {
+            let n = member.read(buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            let mut input = (self.finish)(self.member.take().expect("just read"));
+            let first = loop {
+                match input.fill_buf() {
+                    Ok(b) => break b.first().copied(),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            };
+            match first {
+                None => {}
+                Some(0) => skip_padding(input)?,
+                Some(_) => self.member = Some((self.start)(input)),
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// Reads `input` to its end, which must hold nothing but zeros.
+fn skip_padding(mut input: impl BufRead) -> io::Result<()> {
+    loop {
+        let n = match input.fill_buf() {
+            Ok([]) => return Ok(()),
+            Ok(b) if b.iter().all(|&c| c == 0) => b.len(),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "data after the zero padding",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => 0,
+            Err(e) => return Err(e),
+        };
+        input.consume(n);
+    }
+}
+
 /// Writes every entry, and returns the links to make and the folders to
 /// set at the end, once nothing more is written inside them.
 fn read_entries(
@@ -297,7 +375,7 @@ fn read_entries(
     keep_free: u64,
     done: &mut Streamed,
     unnamed: &mut Option<Unnamed>,
-) -> Result<(Vec<Link>, Vec<folders::Folder>, HashSet<PathBuf>)> {
+) -> Result<(Vec<Link>, Made, HashSet<PathBuf>)> {
     let mut links = Vec::new();
     let mut made = HashMap::new();
     let mut written = HashSet::new();
@@ -355,7 +433,7 @@ fn read_entries(
         let read = counted.read;
         skip_rest(input, size, read)?;
     }
-    Ok((links, made.into_values().flatten().collect(), written))
+    Ok((links, made, written))
 }
 
 fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
@@ -501,7 +579,7 @@ struct Run<'a> {
     keep_free: u64,
     done: &'a mut Streamed,
     links: &'a mut Vec<Link>,
-    made: &'a mut HashMap<PathBuf, Option<folders::Folder>>,
+    made: &'a mut Made,
     written: &'a mut HashSet<PathBuf>,
     seen: &'a mut Seen,
     unnamed: Option<&'a mut Unnamed>,
@@ -740,11 +818,7 @@ fn pipe_part(dest: &Path) -> PathBuf {
 }
 
 /// Records each folder created here so a later header can supply its metadata.
-fn create_folders(
-    out: &Path,
-    path: &Path,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<()> {
+fn create_folders(out: &Path, path: &Path, made: &mut Made) -> Result<()> {
     let mut missing = Vec::new();
     for rel in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
         let dest = out.join(rel);
@@ -772,12 +846,7 @@ fn create_folders(
 
 /// Writes one file under its part name, flushes it, and gives it its name
 /// without replacing anything. Whatever fails leaves no part file behind.
-fn write_file(
-    data: &mut impl Read,
-    item: &Item,
-    out: &Path,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<()> {
+fn write_file(data: &mut impl Read, item: &Item, out: &Path, made: &mut Made) -> Result<()> {
     if let Some(parent) = item.path.parent() {
         create_folders(out, parent, made)?;
     }
@@ -823,7 +892,7 @@ fn write_unnamed(
     item: &Item,
     out: &Path,
     unnamed: &mut Unnamed,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
+    made: &mut Made,
     done: &mut Streamed,
 ) -> Result<()> {
     let parent = item.path.parent().unwrap_or(Path::new(""));
@@ -861,12 +930,7 @@ fn write_unnamed(
 
 /// Makes the folders of `rel` that are missing through the tree, noting
 /// each one made, as [`create_folders`] does.
-fn make_folders(
-    unnamed: &mut Unnamed,
-    out: &Path,
-    rel: &Path,
-    made: &mut HashMap<PathBuf, Option<folders::Folder>>,
-) -> Result<()> {
+fn make_folders(unnamed: &mut Unnamed, out: &Path, rel: &Path, made: &mut Made) -> Result<()> {
     if rel.as_os_str().is_empty() {
         return Ok(());
     }
@@ -953,11 +1017,10 @@ fn working_name(path: &Path) -> bool {
 fn finish_unnamed(
     unnamed: &mut Unnamed,
     links: &[Link],
-    made: &[folders::Folder],
+    mut made: Made,
     out: &Path,
     done: &mut Streamed,
 ) -> Result<()> {
-    let mut no_made = HashMap::new();
     let mut by_source: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
     for link in links {
         if link.hard {
@@ -965,7 +1028,7 @@ fn finish_unnamed(
             continue;
         }
         let parent = link.path.parent().unwrap_or(Path::new(""));
-        make_folders(unnamed, out, parent, &mut no_made)?;
+        make_folders(unnamed, out, parent, &mut made)?;
         match unnamed.tree.symlink(&link.target, &link.path) {
             Ok(()) => done.links += 1,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -993,7 +1056,7 @@ fn finish_unnamed(
         };
         for alias in aliases {
             let parent = alias.parent().unwrap_or(Path::new(""));
-            make_folders(unnamed, out, parent, &mut no_made)?;
+            make_folders(unnamed, out, parent, &mut made)?;
             match unnamed.tree.hard_link(&checked, alias) {
                 Ok(true) => done.links += 1,
                 Ok(false) => copy_source(unnamed, &checked, source, alias, out, done)?,
@@ -1007,26 +1070,36 @@ fn finish_unnamed(
             }
         }
     }
-    // Deepest first, so setting one never touches its parent's time again.
-    let mut order: Vec<&folders::Folder> = made.iter().collect();
-    order.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
-    for f in order {
-        match unnamed
+    // Set archived folders first, then implicit ones, deepest first in
+    // each pass. A mode that takes away search permission must wait too:
+    // an evicted child may still need to be opened through that parent.
+    let default = unnamed.tree.default_mode();
+    let mut order: Vec<_> = made
+        .into_iter()
+        .filter(|(_, header)| header.is_some() || default.is_some())
+        .collect();
+    order.sort_by_key(|(path, header)| {
+        let mode = header.as_ref().and_then(|f| f.mode);
+        let late = default.is_some() && mode.is_none_or(|m| m & 0o100 == 0);
+        (late, std::cmp::Reverse(path.components().count()))
+    });
+    for (path, header) in order {
+        let mode = header.as_ref().and_then(|f| f.mode);
+        let mtime = header.as_ref().and_then(|f| f.mtime);
+        let result = unnamed
             .tree
-            .set_folder(&f.path, f.mode, f.mtime)
+            .set_folder(&path, mode, mtime)
             .with_context(|| {
-                format!(
-                    "setting the mode and time of {}",
-                    out.join(&f.path).display()
-                )
-            })? {
-            platform::FolderMeta::Set => {}
-            platform::FolderMeta::NotOwned | platform::FolderMeta::Changed => {
-                done.folders_unset.push(f.path.clone());
-            }
+                format!("setting the mode and time of {}", out.join(&path).display())
+            })?;
+        if header.is_some() && result != platform::FolderMeta::Set {
+            done.folders_unset.push(path);
         }
     }
-    Ok(())
+    unnamed
+        .tree
+        .restore_root()
+        .with_context(|| format!("restoring the permissions of {}", out.display()))
 }
 
 /// Copies the checked file `source` to `alias`, where the volume could not

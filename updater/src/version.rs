@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Version {
     core: [u64; 3],
     pre: Option<String>,
@@ -46,7 +46,11 @@ impl Version {
             part.parse::<u64>().ok()
         };
         let core = [number()?, number()?, number()?];
-        if parts.next().is_some() || pre.is_some_and(|p| !identifiers(p)) {
+        let leading_zero =
+            |i: &str| i.len() > 1 && i.starts_with('0') && i.bytes().all(|b| b.is_ascii_digit());
+        if parts.next().is_some()
+            || pre.is_some_and(|p| !identifiers(p) || p.split('.').any(leading_zero))
+        {
             return None;
         }
         Some(Self {
@@ -58,6 +62,10 @@ impl Version {
 
     pub fn is_pre_release(&self) -> bool {
         self.pre.is_some()
+    }
+
+    pub fn same_text(&self, other: &Self) -> bool {
+        self.text == other.text
     }
 }
 
@@ -80,6 +88,14 @@ impl Ord for Version {
             })
     }
 }
+
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Version {}
 
 impl PartialOrd for Version {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -135,6 +151,8 @@ mod tests {
             assert!(v(pair[0]) < v(pair[1]), "{} < {}", pair[0], pair[1]);
         }
         assert_eq!(v("0.2.0+abc").cmp(&v("0.2.0")), std::cmp::Ordering::Equal);
+        assert_eq!(v("0.2.0+abc"), v("0.2.0"));
+        assert!(Version::parse("0.2.0-01a").is_some());
     }
 
     #[test]
@@ -146,6 +164,7 @@ mod tests {
             "v0.2.0",
             "0.2.0-",
             "0.02.0",
+            "0.2.0-rc.01",
             "0.2.0/../x",
             "0.2.0?x",
             "0.2.0 ",

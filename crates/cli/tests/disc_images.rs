@@ -1431,7 +1431,11 @@ fn both_trees_of_a_bridge_image_are_restored() {
 #[cfg(unix)]
 #[test]
 fn hdiutil_links_are_made() {
-    for (how, keep) in [(&["-iso", "-udf"][..], false), (&["-iso"][..], true)] {
+    for (how, keep) in [
+        (&["-iso", "-udf"][..], false),
+        (&["-iso", "-joliet"][..], true),
+        (&["-iso"][..], true),
+    ] {
         let tmp = TempDir::new().unwrap();
         let src = tmp.path().join("src");
         fs::create_dir_all(src.join("game")).unwrap();

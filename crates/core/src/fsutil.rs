@@ -386,12 +386,19 @@ fn crash_for_test(step: &str, path: &Path) {
 /// builds: turning in-place freeing off silently was exactly what made the
 /// macOS punch flake in the TODO undiagnosable.
 pub fn can_punch(dir: &Path) -> bool {
-    let probe = dir.join(format!(".hatchzip-probe-{}", std::process::id()));
-    let verdict = punch_probe(&probe);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".hatchzip-probe-{}-{seq}", std::process::id()));
+    can_punch_at(&probe)
+}
+
+fn can_punch_at(probe: &Path) -> bool {
+    let verdict = punch_probe(probe);
     if cfg!(debug_assertions) {
         eprintln!(
             "hatchzip: punch probe in {}: {}",
-            dir.display(),
+            probe.parent().unwrap_or(probe).display(),
             verdict.describe()
         );
     }
@@ -842,7 +849,7 @@ mod tests {
             .path()
             .join(format!(".hatchzip-probe-{}", std::process::id()));
         fs::write(&there, b"keep me").unwrap();
-        assert!(!can_punch(dir.path()));
+        assert!(!can_punch_at(&there));
         assert_eq!(fs::read(&there).unwrap(), b"keep me");
     }
 

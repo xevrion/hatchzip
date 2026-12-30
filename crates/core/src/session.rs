@@ -95,6 +95,7 @@ pub fn inspect_volumes(
         true,
         password,
         names,
+        false,
         reads.clone(),
     )
     .map(VolumeInspection)
@@ -372,6 +373,18 @@ pub fn case_sensitive(dir: &Path) -> bool {
     crate::platform::case_sensitive(dir)
 }
 
+/// Options that control how entry names are decoded or renamed when opening
+/// an archive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// How a ZIP's names that are not marked as UTF-8 are read; detected when
+    /// `None`.
+    pub names: Option<NameEncoding>,
+    /// Replace trailing spaces and dots in each path component with `_`,
+    /// refusing any clash before the archive is touched.
+    pub rename_trailing: bool,
+}
+
 /// `writable` is false for anything that only looks, so it works on
 /// read-only media and never takes the lock. For a fresh extraction the
 /// output folder may already hold other files, but no folder where the
@@ -394,6 +407,30 @@ pub fn open(
     password: Option<&str>,
     reads: &Arc<Reads>,
 ) -> Result<State> {
+    open_with(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        OpenOptions::default(),
+        reads,
+    )
+}
+
+/// [`open`] with explicit [`OpenOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn open_with(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    options: OpenOptions,
+    reads: &Arc<Reads>,
+) -> Result<State> {
     open_any(
         primary,
         paths,
@@ -401,7 +438,7 @@ pub fn open(
         only,
         writable,
         password,
-        None,
+        options,
         Volumes::default(),
         reads,
         false,
@@ -837,16 +874,17 @@ pub(crate) fn open_shared(
         None,
         true,
         password,
-        None,
+        OpenOptions::default(),
         Volumes::default(),
         reads,
         true,
     )
 }
 
-/// `names` is how a ZIP's names that are not UTF-8 are read in a fresh
-/// run, detected when `None`. A half-extracted archive goes on reading them
-/// as its journal records, and one given here must be the same.
+/// `options.names` is how a ZIP's names that are not UTF-8 are read in a
+/// fresh run, detected when `None`; `options.rename_trailing` replaces
+/// trailing spaces and dots with `_`. A half-extracted archive goes on with
+/// what its journal records.
 #[allow(clippy::too_many_arguments)]
 fn open_any(
     primary: &Path,
@@ -855,7 +893,7 @@ fn open_any(
     only: Option<&[PathBuf]>,
     writable: bool,
     password: Option<&str>,
-    names: Option<NameEncoding>,
+    options: OpenOptions,
     volumes: Volumes,
     reads: &Arc<Reads>,
     shared: bool,
@@ -906,6 +944,18 @@ fn open_any(
             check_recorded_case(&journal)?;
             check_output_still_there(&journal)?;
         }
+        // Refused before restore recovery, orphan finish, or pending
+        // truncation, so passing `--rename-trailing` against a run that began
+        // without it leaves the archive and journal untouched and never
+        // succeeds silently even when remaining entries need no rename.
+        if options.rename_trailing && !journal.rename_trailing {
+            bail!(
+                "the extraction of {} began without renaming trailing spaces or dots. Run it \
+                 again without --rename-trailing to continue it, or run restore first. Nothing \
+                 was modified",
+                primary.display()
+            );
+        }
         if journal.restoring.is_some() {
             if !writable {
                 bail!(
@@ -953,14 +1003,21 @@ fn open_any(
             check_same_selection(&journal, given)?;
         }
         let job = Job::resume(&journal, tail, writable, password, reads.clone())?;
-        if let Some(given) = names {
+        if let Some(given) = options.names {
             check_same_names(&job, given)?;
         }
         check_no_links_on_the_way(&job, &journal.output)?;
         return Ok(State::Resume(job, journal));
     }
     if volumes.given.is_empty() {
-        let job = Job::open_names(primary, writable, password, names, reads.clone())?;
+        let job = Job::open_with(
+            primary,
+            writable,
+            password,
+            options.names,
+            options.rename_trailing,
+            reads.clone(),
+        )?;
         return open_fresh(job, paths, output, only, writable);
     }
     // Only a run whose journal is next to the first volume is recorded,
@@ -977,7 +1034,8 @@ fn open_any(
         writable,
         volumes.keep,
         password,
-        names,
+        options.names,
+        options.rename_trailing,
         reads.clone(),
     )?;
     open_fresh(job, paths, output, only, writable)
@@ -1205,6 +1263,7 @@ fn open_selected_volumes(
         mode == VolumeOpenMode::Keep,
         password,
         names,
+        false,
         reads.clone(),
     )?;
     if mode == VolumeOpenMode::InPlace {
@@ -1490,8 +1549,10 @@ pub struct Volumes<'a> {
 }
 
 /// The password in the first line of the file at `path`, without its line
-/// ending. A file every user of the computer may read is refused on Linux
-/// and macOS, as is an empty first line.
+/// ending or a byte order mark, which Windows editors and PowerShell write
+/// and no one types. A file that starts with a UTF-16 one is read as UTF-16,
+/// any other as UTF-8. A file every user of the computer may read is refused
+/// on Linux and macOS, as is an empty first line.
 pub fn password_from_file(path: &Path) -> Result<String> {
     use std::io::{BufRead, BufReader, Read};
     // Longer than any password, and keeps a wrong path to a huge file
@@ -1513,17 +1574,33 @@ pub fn password_from_file(path: &Path) -> Result<String> {
             path.display()
         );
     }
-    let mut line = String::new();
-    BufReader::new(file.take(MAX))
-        .read_line(&mut line)
-        .with_context(|| format!("cannot read '{}' as text", path.display()))?;
-    if !line.ends_with('\n') && line.len() as u64 >= MAX {
+    let unreadable = || format!("cannot read '{}' as text", path.display());
+    let mut reader = BufReader::new(file.take(MAX));
+    let start = reader.fill_buf().with_context(unreadable)?;
+    let utf16 = matches!(start, [0xff, 0xfe, ..] | [0xfe, 0xff, ..]);
+    let mut bytes = Vec::new();
+    // A UTF-16 line ends in two bytes, so it is split after decoding.
+    if utf16 {
+        reader.read_to_end(&mut bytes)
+    } else {
+        reader.read_until(b'\n', &mut bytes)
+    }
+    .with_context(unreadable)?;
+    let read = bytes.len() as u64;
+    let text = if utf16 {
+        fsutil::text_of(&bytes)
+    } else {
+        String::from_utf8(bytes).with_context(unreadable)?
+    };
+    let line = text.split_inclusive('\n').next().unwrap_or_default();
+    if !line.ends_with('\n') && read >= MAX {
         bail!(
             "the first line of '{}' is too long to be a password",
             path.display()
         );
     }
     let password = line.trim_end_matches('\n').trim_end_matches('\r');
+    let password = password.strip_prefix('\u{feff}').unwrap_or(password);
     if password.is_empty() {
         bail!("the first line of '{}' is empty", path.display());
     }
@@ -1541,8 +1618,41 @@ pub fn open_encrypted_noting(
     output: Output,
     only: Option<&[PathBuf]>,
     writable: bool,
-    mut password: Option<String>,
+    password: Option<String>,
     names: Option<NameEncoding>,
+    volumes: Volumes,
+    reads: &Arc<Reads>,
+    ask: impl FnMut(bool) -> Option<String>,
+    slow: impl FnMut(&Path, u64),
+) -> Result<(State, Option<String>)> {
+    open_encrypted_with(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password,
+        OpenOptions {
+            names,
+            rename_trailing: false,
+        },
+        volumes,
+        reads,
+        ask,
+        slow,
+    )
+}
+
+/// [`open_encrypted_noting`] with explicit [`OpenOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn open_encrypted_with(
+    primary: &Path,
+    paths: &Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    mut password: Option<String>,
+    options: OpenOptions,
     volumes: Volumes,
     reads: &Arc<Reads>,
     mut ask: impl FnMut(bool) -> Option<String>,
@@ -1557,7 +1667,7 @@ pub fn open_encrypted_noting(
             only,
             writable,
             password.as_deref(),
-            names,
+            options,
             volumes,
             reads,
             false,
@@ -2528,6 +2638,7 @@ fn begin_with(
         names_explicit: job.names_explicit(),
         leave_archive,
         renamed: job.renamed.pairs(),
+        rename_trailing: job.rename_trailing,
         made,
     };
     // Before the journal, while the archive is whole: a resume is handed

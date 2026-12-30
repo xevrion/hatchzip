@@ -484,6 +484,15 @@ fn empty_leftover_partial_is_reused() {
 }
 
 #[test]
+fn empty_leftover_partial_stays_when_run_is_refused() {
+    let lab = Lab::new(noise(FRAME + 1, 13));
+    fs::write(&lab.part, []).unwrap();
+    fs::write(&lab.final_path, b"existing").unwrap();
+    refused_unchanged(&lab, false, "0");
+    assert!(lab.part.exists());
+}
+
+#[test]
 fn hard_link_and_held_lock_are_refused() {
     let lab = Lab::new(noise(FRAME + 1, 12));
     let twin = lab.dir.join("twin");
