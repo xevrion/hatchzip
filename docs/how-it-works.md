@@ -81,6 +81,7 @@ From then on the archive is parsed through `storage::Reader`, which serves the l
 | `watch_id` | Only for a download started by `watch`. Identifies the same job across journal replacements so the watcher never resumes an unrelated extraction at that path. |
 | `committed_len` | The archive length after the latest commit. Every unit starting at or past it is done. |
 | `links` | Symlinks and hard links to create at the very end |
+| `links_made` | For ordinary Skip and Keep both runs, false until the links and their folders are durable. Saved as true before the first file goes back. A resume then leaves the links in place and keeps their records for the warning about renamed symbolic link targets. Older journals omit this field. |
 | `resume` | While a large file is streamed: its unit, how many bytes of it are flushed, the bit of the archive decoding restarts at, and the CRC-32 so far. For a compressed tar, also `stream`, the decoder's and the tar parser's state, tagged `gzip`, `bzip2` or `xz`. See below. |
 | `done` | Present and true once the final commit is journaled: every unit is extracted, and only the archive's removal and the links are left. A compressed stream's start may already be punched away by then, so a resume finishes without reading it. |
 | `keep` | Present and true when the extraction keeps the archive; see [Keeping the archive](#keeping-the-archive) |

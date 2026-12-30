@@ -794,6 +794,128 @@ fn a_skipped_file_at_a_link_path_resumes() {
     assert_consumed(&archive);
 }
 
+fn linked_tar() -> (TempDir, PathBuf, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("links.tar");
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut file = tar::Header::new_gnu();
+    file.set_size(7);
+    file.set_mode(0o644);
+    tar.append_data(&mut file, "a", &b"archive"[..]).unwrap();
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Link);
+    link.set_size(0);
+    link.set_mode(0o644);
+    tar.append_link(&mut link, "b", "a").unwrap();
+    fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("a"), b"mine").unwrap();
+
+    (tmp, archive, out)
+}
+
+#[test]
+fn a_missing_original_during_set_aside_does_not_skip_a_hard_link() {
+    let (tmp, archive, out) = linked_tar();
+    fs::write(out.join("b"), b"old b").unwrap();
+    let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "set-aside")]);
+    assert!(!first.status.success());
+    let remaining = if out.join("a").exists() { "a" } else { "b" };
+    fs::rename(out.join(remaining), tmp.path().join("moved")).unwrap();
+    assert_ok(&keep_both(&archive, &out, &[]));
+    for name in ["a", "b"] {
+        let extracted = if name == remaining {
+            name.to_owned()
+        } else {
+            format!("{name} (2)")
+        };
+        assert_eq!(fs::read(out.join(extracted)).unwrap(), b"archive");
+    }
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_legacy_run_resumes_between_the_keep_both_renames() {
+    let (_tmp, archive, out) = linked_tar();
+    fs::write(out.join("a (2)"), b"occupied").unwrap();
+    let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")]);
+    assert!(!first.status.success());
+    fs::rename(out.join("a"), out.join(ASIDE).join("a")).unwrap();
+    legacy_links(&archive);
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"occupied");
+    assert_eq!(fs::read(out.join("a (3)")).unwrap(), b"archive");
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_legacy_run_refuses_an_unrelated_file_at_the_hard_link() {
+    let (_tmp, archive, out) = linked_tar();
+    let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")]);
+    assert!(!first.status.success());
+    legacy_links(&archive);
+    fs::remove_file(out.join("b")).unwrap();
+    fs::write(out.join("b"), b"unrelated").unwrap();
+    let resumed = keep_both(&archive, &out, &[]);
+    assert!(!resumed.status.success());
+    assert!(stderr(&resumed).contains("a file of yours is already there"));
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"unrelated");
+    assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"archive");
+    assert!(side_files(&archive)[0].exists());
+}
+
+fn legacy_links(archive: &Path) {
+    let path = &side_files(archive)[0];
+    let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    journal.as_object_mut().unwrap().remove("links_made");
+    journal["links"] = serde_json::json!([{"path":"b", "target":"a", "hard":true}]);
+    fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
+}
+
+#[test]
+fn keep_both_reports_a_zip_symlink_to_a_renamed_target() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    for point in ["", "settle"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("links.zip");
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default();
+        z.start_file("a ", opts).unwrap();
+        z.write_all(b"archive").unwrap();
+        z.add_symlink("b", "a ", opts).unwrap();
+        fs::write(&archive, z.finish().unwrap().into_inner()).unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("a_"), b"mine").unwrap();
+        let args = [
+            "extract",
+            "--keep-both",
+            "--rename-trailing",
+            "--yes",
+            "--keep-free",
+            "0",
+        ];
+        if !point.is_empty() {
+            let first = run(&args, &archive, &out, &[("HATCHZIP_CRASH_AT", point)]);
+            assert!(!first.status.success());
+        }
+        let done = run(&args, &archive, &out, &[]);
+        assert_ok(&done);
+        let text = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            text.contains("1 symbolic link still points to a path that was renamed"),
+            "{text}"
+        );
+        assert_eq!(fs::read(out.join("a_")).unwrap(), b"mine");
+        assert_eq!(fs::read(out.join("a_ (2)")).unwrap(), b"archive");
+        assert_consumed(&archive);
+    }
+}
+
 #[test]
 fn a_hard_link_survives_putting_its_target_back() {
     for (choice, point, legacy) in [
@@ -803,23 +925,7 @@ fn a_hard_link_survives_putting_its_target_back() {
         ("--skip-existing", "settle", false),
         ("--replace", "settle", false),
     ] {
-        let tmp = TempDir::new().unwrap();
-        let archive = tmp.path().join("links.tar");
-        let mut tar = tar::Builder::new(Vec::new());
-        let mut file = tar::Header::new_gnu();
-        file.set_size(7);
-        file.set_mode(0o644);
-        tar.append_data(&mut file, "a", &b"archive"[..]).unwrap();
-        let mut link = tar::Header::new_gnu();
-        link.set_entry_type(tar::EntryType::Link);
-        link.set_size(0);
-        link.set_mode(0o644);
-        tar.append_link(&mut link, "b", "a").unwrap();
-        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
-        let out = tmp.path().join("out");
-        fs::create_dir(&out).unwrap();
-        fs::write(out.join("a"), b"mine").unwrap();
-
+        let (_tmp, archive, out) = linked_tar();
         let args = ["extract", choice, "--yes", "--keep-free", "0"];
         let first = run(
             &args,
@@ -843,14 +949,8 @@ fn a_hard_link_survives_putting_its_target_back() {
             };
             assert_eq!(fs::read(original).unwrap(), b"mine");
             assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
-            let path = &side_files(&archive)[0];
-            let mut journal: serde_json::Value =
-                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-            assert_eq!(journal["links"], serde_json::json!([]));
             if legacy {
-                // 0.2.1 kept the original target in the journal until cleanup.
-                journal["links"] = serde_json::json!([{"path":"b", "target":"a", "hard":true}]);
-                fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
+                legacy_links(&archive);
             }
             assert_ok(&run(&args, &archive, &out, &[]));
             assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");

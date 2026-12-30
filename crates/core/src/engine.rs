@@ -7434,6 +7434,38 @@ pub(crate) fn as_made(links: &[Link]) -> Vec<Link> {
         .collect()
 }
 
+/// Older journals don't say whether settlement started. A missing backup
+/// alone proves nothing: the original could have moved during set-aside.
+fn legacy_link_settled(out: &Path, r: &crate::journal::Replace, link: &Link) -> Result<bool> {
+    let path = out.join(&link.path);
+    if link_on_the_way(out, &link.path).is_some() {
+        return Ok(false);
+    }
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return Ok(false);
+    };
+    if (r.keep.contains(&link.path) || r.both.contains(&link.path))
+        && !replace::set_aside_holds(out, &link.path)
+    {
+        // The person's file went back over the link itself.
+        return Ok(true);
+    }
+    if !link.hard || !meta.is_file() || link_on_the_way(out, &link.target).is_some() {
+        return Ok(false);
+    }
+    let target = out.join(&link.target);
+    if r.both.contains(&link.target)
+        && (!replace::set_aside_holds(out, &link.target)
+            || fs::symlink_metadata(&target).is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+    {
+        // Includes the interval between moving the extracted target beside
+        // the original and putting the original back.
+        return replace::linked_beside(&target, &path);
+    }
+    // Skip removed the extracted target's name. The link is its surviving copy.
+    Ok(r.keep.contains(&link.target) && !replace::set_aside_holds(out, &link.target))
+}
+
 /// Makes the links and puts the replaced files back, unless an earlier run
 /// got past them. With folders still to set, the journal then says only
 /// they are left, so a resume never makes a link again inside a folder
@@ -7473,21 +7505,18 @@ fn make_links_and_settle(
                 }
                 journal.save(paths)?;
             }
-        } else {
-            // A file the person chose to keep goes back after the links are made,
-            // and over them. One a crashed run already put back, whose copy in the
-            // folder is gone, is not in the way: its link is left out, or the pass
-            // would ask for the person's own file to be moved.
-            let put_back = |rel: &Path| {
-                journal.replace.as_ref().is_some_and(|r| {
-                    (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
-                        && !replace::set_aside_holds(out, rel)
-                })
-            };
-            // Older journals still list links after settlement starts.
-            // A hard link survives the target's rename or removal. Its old
-            // target now names the person's file, so leave the link alone.
-            links.retain(|l| !(put_back(&l.path) || l.hard && put_back(&l.target)));
+        } else if journal.links_made != Some(true) {
+            if journal.links_made.is_none()
+                && let Some(r) = &journal.replace
+            {
+                let mut pending = Vec::new();
+                for link in links {
+                    if !legacy_link_settled(out, r, &link)? {
+                        pending.push(link);
+                    }
+                }
+                links = pending;
+            }
             make_final_links(&links, out, false)?;
         }
     }
@@ -7500,12 +7529,13 @@ fn make_links_and_settle(
     {
         if !journal.shared
             && !r.merge
+            && journal.links_made != Some(true)
             && !journal.links.is_empty()
             && (!r.keep.is_empty() || !r.both.is_empty())
         {
             // All links and their folders are durable. Retire them before
             // the first rename, while their targets still have archive names.
-            journal.links.clear();
+            journal.links_made = Some(true);
             journal.save(paths)?;
             crash_point("before-settle");
         }

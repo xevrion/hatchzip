@@ -300,6 +300,10 @@ pub struct Journal {
     /// Links are made last, so nothing extracted can be written through one
     /// and every hard link's target already exists.
     pub links: Vec<Link>,
+    /// Ordinary replacements keep the links for reporting after publication.
+    /// Older journals have no checkpoint before the first file goes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links_made: Option<bool>,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -1591,6 +1595,11 @@ impl Journal {
             } else {
                 None
             },
+            links_made: plan
+                .replace
+                .as_ref()
+                .filter(|r| !plan.shared && !r.merge && r.chose())
+                .map(|_| false),
             replace: plan.replace,
             owned: Default::default(),
             staging: Default::default(),
@@ -1762,6 +1771,9 @@ impl Journal {
             || (!any_names && !renamed_v && journal.shared != shares)
             || (journal.shared && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
+            || (journal.links_made == Some(true)
+                && (!journal.done || journal.shared || !journal.replace.as_ref()
+                    .is_some_and(|r| r.moved && !r.merge && r.chose())))
             || (!skips
                 && !selected_volumes
                 && !any_names

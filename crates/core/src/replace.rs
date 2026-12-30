@@ -884,16 +884,36 @@ fn trim_to_units(s: &str, max: usize) -> &str {
 
 /// [`free_name`], also passing over the names `avoid` holds.
 fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
+    find_beside(path, |candidate, meta| meta.is_none() && !avoid(candidate))
+}
+
+/// Before the link checkpoint, a crash could leave the target under its
+/// numbered name. Only names before the first free one could have been used.
+pub(crate) fn linked_beside(target: &Path, link: &Path) -> Result<bool> {
+    let mut matched = false;
+    find_beside(target, |candidate, meta| {
+        let Some(meta) = meta else { return true };
+        matched = meta.is_file()
+            && (platform::same_file(link, candidate) || engine::same_content(link, candidate));
+        matched
+    })?;
+    Ok(matched)
+}
+
+fn find_beside(
+    path: &Path,
+    choose: impl FnMut(&Path, Option<&fs::Metadata>) -> bool,
+) -> Result<PathBuf> {
     let base_len = platform::path_len(path)
         .saturating_sub(platform::name_len(path.file_name().unwrap_or_default()));
     let max_name = 255usize.min(platform::MAX_PATH_LEN.saturating_sub(base_len));
-    free_name_with_limit(path, max_name, avoid)
+    find_beside_with_limit(path, max_name, choose)
 }
 
-fn free_name_with_limit(
+fn find_beside_with_limit(
     path: &Path,
     max_name: usize,
-    avoid: impl Fn(&Path) -> bool,
+    mut choose: impl FnMut(&Path, Option<&fs::Metadata>) -> bool,
 ) -> Result<PathBuf> {
     let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
     let stem_units = platform::name_len(stem);
@@ -927,17 +947,16 @@ fn free_name_with_limit(
             name.push(&ext);
         }
         let candidate = path.with_file_name(name);
-        match fs::symlink_metadata(&candidate) {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if !avoid(&candidate) {
-                    return Ok(candidate);
-                }
-            }
+        let meta = match fs::symlink_metadata(&candidate) {
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 return Err(e)
                     .with_context(|| format!("checking {}", platform::shown_path(&candidate)));
             }
+        };
+        if choose(&candidate, meta.as_ref()) {
+            return Ok(candidate);
         }
         n += 1;
     }
@@ -1514,7 +1533,7 @@ mod tests {
         fs::write(&path, b"orig").unwrap();
         fs::write(dir.path().join("a (2)"), b"existing").unwrap();
 
-        let cand = free_name_with_limit(&path, 2, |_| false).unwrap();
+        let cand = find_beside_with_limit(&path, 2, |_, meta| meta.is_none()).unwrap();
         assert_eq!(cand, dir.path().join("a (3)"));
 
         // A non-NotFound lookup error (embedded NUL -> InvalidInput) must fail instead of spinning.
