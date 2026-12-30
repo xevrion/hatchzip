@@ -943,6 +943,16 @@ pub fn shown_path(path: &Path) -> String {
 /// `FlushFileBuffers` per file is the only durable flush Windows offers.
 pub const SYNC_EACH_FILE: bool = true;
 
+pub(crate) fn available_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: status is writable and advertises its full size.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+}
+
 /// How much memory a compressed tar's walk may give to blocks decoded ahead
 /// on other threads: their output, their decoders' dictionaries and the
 /// block being handed out, all counted. A 32-bit build gets half.

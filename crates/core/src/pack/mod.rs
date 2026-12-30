@@ -30,6 +30,7 @@ mod journal;
 pub mod remove;
 mod sevenz;
 mod threads;
+pub use threads::with_thread_limit;
 mod writer;
 mod zst;
 

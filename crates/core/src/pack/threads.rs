@@ -26,9 +26,25 @@ const MAX_THREADS: usize = 16;
 /// that folders and empty files can't pile up behind a slow one.
 const SLOT: u64 = 1024;
 
+thread_local! {
+    static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_THREADS) };
+}
+
+/// Limit compression for packs started on this thread during `run`.
+pub fn with_thread_limit<T>(limit: usize, run: impl FnOnce() -> T) -> T {
+    struct Reset(usize);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LIMIT.set(self.0);
+        }
+    }
+    let _reset = Reset(LIMIT.replace(limit.clamp(1, LIMIT.get())));
+    run()
+}
+
 /// How many threads a pack compresses on.
 pub(super) fn threads() -> usize {
-    crate::engine::cores().clamp(1, MAX_THREADS)
+    crate::engine::cores().clamp(1, LIMIT.get())
 }
 
 type Job<'a> = Box<dyn FnOnce() + Send + 'a>;
@@ -264,6 +280,16 @@ mod tests {
             assert_eq!(work.taken.len(), 7);
             assert!(work.next < 1000);
         }
+    }
+
+    #[test]
+    fn a_thread_limit_only_applies_to_the_current_pack() {
+        let before = threads();
+        with_thread_limit(1, || {
+            assert_eq!(threads(), 1);
+            with_thread_limit(8, || assert_eq!(threads(), 1));
+        });
+        assert_eq!(threads(), before);
     }
 
     struct Panics(bool);

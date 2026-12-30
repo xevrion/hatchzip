@@ -47,11 +47,20 @@ const DICTIONARY: u64 = 8 << 20;
 /// must not depend on the machine.
 const CHUNK: u64 = 2 * DICTIONARY;
 
-/// The most memory compression takes, give or take one file. An encoder
-/// with the largest dictionary holds over 90 MiB, so only a few files large
-/// enough for one are compressed at once, or four chunks of a longer file,
-/// on however many cores. Smaller ones are compressed on all of them.
-const MEMORY: u64 = 640 << 20;
+/// Leave room for other applications and never plan more than 640 MiB.
+/// If the system cannot report available memory, allow one full encoder.
+const MAX_MEMORY: u64 = 640 << 20;
+
+fn budget(threads: usize, available: Option<u64>) -> u64 {
+    let one = held(CHUNK) + 2 * CHUNK;
+    (available.unwrap_or(0) / 4).clamp(one, MAX_MEMORY.min(one * threads as u64))
+}
+
+fn chunk_threads(threads: usize, room: u64) -> u32 {
+    // The producer can be filling one chunk while another waits.
+    let fit = room.saturating_sub(2 * CHUNK) / held(CHUNK);
+    (threads as u64).min(fit).max(1) as u32
+}
 
 /// What compressing `size` bytes holds until the result is written: the
 /// data, what becomes of it, and an encoder.
@@ -189,6 +198,7 @@ struct Adding<'a, 'r> {
     entries: std::slice::Iter<'a, Entry>,
     sealer: Option<Sealer>,
     threads: usize,
+    room: u64,
     stop: &'a AtomicBool,
     read: &'r mut dyn FnMut(u64),
     begun: usize,
@@ -246,7 +256,7 @@ impl<'a> Adding<'a, '_> {
         }
         if size > CHUNK {
             // It takes all the room there is, so nothing is read ahead.
-            queue.ready_holding(MEMORY, Step::Large(e, entry, file, id));
+            queue.ready_holding(self.room, Step::Large(e, entry, file, id));
             return Ok(());
         }
         let mut data = Vec::with_capacity(size as usize);
@@ -287,12 +297,15 @@ impl<'a> Adding<'a, '_> {
         file: File,
         id: Option<Identity>,
     ) -> Result<()> {
-        // Besides the chunks being compressed, one waits and one is being
-        // read. Always at least two threads: the crate's encoder for one
-        // thread cuts chunks its own way.
-        let fit = (MEMORY - 2 * CHUNK) / held(CHUNK);
-        let threads = (self.threads as u64).min(fit).max(2) as u32;
-        let mut options = Lzma2Options::from_level_mt(6, threads, CHUNK);
+        let threads = chunk_threads(self.threads, self.room);
+        // Only the workspace's patched encoder cuts the single-thread
+        // stream at exactly the same offsets as the parallel encoder.
+        // With crates.io's copy use one stream on every machine.
+        let mut options = if cfg!(lzma_snapshot) {
+            Lzma2Options::from_level_mt(6, threads, CHUNK)
+        } else {
+            Lzma2Options::from_level(6)
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         options.set_cancellation(cancel.clone());
         let methods = self.methods(options)?;
@@ -378,11 +391,14 @@ pub(super) fn write(
     stop: &AtomicBool,
     read: &mut dyn FnMut(u64),
 ) -> Result<File> {
-    write_on(threads::threads(), plan, file, password, stop, read)
+    let threads = threads::threads();
+    let room = budget(threads, platform::available_memory());
+    write_on(threads, room, plan, file, password, stop, read)
 }
 
 fn write_on(
     threads: usize,
+    room: u64,
     plan: &Plan,
     file: File,
     password: Option<&Password>,
@@ -399,11 +415,15 @@ fn write_on(
         entries: plan.entries.iter(),
         sealer: password.map(Sealer::new).transpose()?,
         threads,
+        room,
         stop,
         read,
         begun: 0,
     };
-    threads::in_order(threads, MEMORY, &mut adding)?;
+    // The queue checks its threshold before reading the next file. Reserve
+    // space for that file even when it needs the largest dictionary.
+    let ahead = if threads == 1 { 0 } else { room - held(CHUNK) };
+    threads::in_order(threads, ahead, &mut adding)?;
     let Adding {
         mut writer, sealer, ..
     } = adding;
@@ -936,6 +956,21 @@ mod tests {
         assert!(verify(&file, &plan, None, &stop).is_err());
     }
 
+    #[test]
+    fn large_files_respect_both_limits() {
+        for (cores, available, expected) in [
+            (1, Some(16 << 30), 1),
+            (2, Some(16 << 30), 2),
+            (16, Some(16 << 30), 4),
+            (16, Some(1 << 30), 1),
+            (16, None, 1),
+        ] {
+            let room = budget(cores, available);
+            assert!(room <= MAX_MEMORY);
+            assert_eq!(chunk_threads(cores, room), expected);
+        }
+    }
+
     /// Words picked by a small generator, one phrase of them over and over
     /// so that LZMA is quick with it.
     fn text(len: usize, seed: u32) -> Vec<u8> {
@@ -981,9 +1016,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         fs::create_dir_all(src.join("folder/empty")).unwrap();
-        let long = CHUNK as usize + 4567;
+        // Start the next chunk with stored data, then compressible text.
+        // The first compressed packet must keep the preceding dictionary.
+        let mut long = text(CHUNK as usize, 1);
+        let mut x = 42u32;
+        long.extend((0..160_000).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        }));
+        long.extend(text(300_000, 3));
         let files = [
-            ("a-long", text(long, 1)),
+            ("a-long", long),
             ("b-empty", Vec::new()),
             ("c-dictionary", text(DICTIONARY as usize + 1, 2)),
             ("folder/one", b"1".to_vec()),
@@ -1004,7 +1049,10 @@ mod tests {
                 .create_new(true)
                 .open(&path)
                 .unwrap();
-            let file = write_on(threads, &plan, file, None, &stop, &mut |n| read += n).unwrap();
+            let file = write_on(threads, MAX_MEMORY, &plan, file, None, &stop, &mut |n| {
+                read += n
+            })
+            .unwrap();
             assert_eq!(read, plan.bytes);
             verify(&file, &plan, None, &stop).unwrap();
             fs::read(path).unwrap()
@@ -1023,7 +1071,11 @@ mod tests {
         for (i, (name, data)) in files.iter().filter(|(_, d)| !d.is_empty()).enumerate() {
             let (resets, len) = resets(&one[base + offsets[i] as usize..]);
             assert_eq!(len, data.len() as u64, "{name}");
-            let want: Vec<u64> = (0..len).step_by(CHUNK as usize).collect();
+            let want: Vec<u64> = if cfg!(lzma_snapshot) {
+                (0..len).step_by(CHUNK as usize).collect()
+            } else {
+                vec![0]
+            };
             assert_eq!(resets, want, "{name}");
         }
     }
