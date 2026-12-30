@@ -168,8 +168,7 @@ fn resolve(secret: &mut Secret) -> Result<()> {
             .lock()
             .read_line(&mut line)
             .context("cannot read the password from standard input")?;
-        let password = line.trim_end_matches('\n').trim_end_matches('\r');
-        let password = password.strip_prefix('\u{feff}').unwrap_or(password);
+        let password = password_line(&line);
         if password.is_empty() {
             bail!("--password-stdin found no password on standard input");
         }
@@ -946,12 +945,19 @@ fn read_secret() -> Result<String> {
             .lock()
             .read_line(&mut line)
             .context("cannot read the password from standard input")?;
-        line.trim_end_matches(['\r', '\n']).to_string()
+        password_line(&line).to_string()
     };
     if password.is_empty() {
         bail!("no password was given. Nothing was changed");
     }
     Ok(password)
+}
+
+/// The password on a line of standard input: without the line ending, and
+/// without the byte order mark that PowerShell and some editors write first.
+fn password_line(line: &str) -> &str {
+    let line = line.trim_end_matches(['\r', '\n']);
+    line.strip_prefix('\u{feff}').unwrap_or(line)
 }
 
 /// With `--parts`, the first part as the one archive, and the other parts

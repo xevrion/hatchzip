@@ -32,12 +32,16 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Native split ZIP (`.z01`, ...) (see Formats)
 - [x] Check the volumes against an `.sfv` file next to the archive before starting, and stop if one doesn't match
 - [x] Extract several archives one after another from one command or one right-click, checking the space for each: `extract`, `check`, `test` and `list` take several archives, `extract` stops at the first that does not complete with a summary and its exit code; the right-click task window queues several, in one window on every system: Dolphin, GNOME Files, Nemo and Finder hand over the whole selection, and Explorer's one process per file hands its archive to the first one's window
+- [ ] A separate helper to watch a folder, wait for downloads to finish, run `hatchzip extract` and save a receipt for each run (keep the archive by default)
 - [ ] Android app (the engine is a library; Android's storage access rules are the open question)
+- [ ] Android: publish device compatibility results with the model, Android version, storage location and what worked
 - [ ] Compress one huge file in place when there is no room for a copy. Free its start with hole punching as it is compressed, with resume points like extraction has. Folder packing is available in the desktop app and on the command line. `hatchzip pack --keep-source` writes a new ZIP with HatchZip's own writer, stored or deflate, ZIP64 where needed. `hatchzip pack --remove-sources` removes each file once it is compared with the archive and journaled. An interrupted pack can resume or put the files back (`pack --restore`). Zstd, a from-disk verify and a power cut test are still to do
 - [x] Keep the archive when there is room: an option (CLI, GUI, right-click) to extract normally without removing anything, and say so in the space check: `--keep-archive` on `extract` and `check`, "Remove the archive during extraction" in the app, "Extract here (keep archive)" in every right-click menu; resumable, journal version 4; tested for ZIP, 7z, tar, `.tar.gz` and split sets, with crashes
 - [x] Opening a huge archive must never sit silent: show progress while it is read and checked (a user saw "checking disk space" for 20 minutes). The CLI has a progress bar and the GUI shows "Reading archive… N%" while opening reads the archive. The GUI decodes a compressed tar once before extracting: the run reuses what listing it measured, unless the file changed since
 - [x] Nested archives: offer to extract the archives found inside, in place too (CLI `--nested`, and the app offers it)
+- [ ] List nested archives recursively without changing anything, with limits on depth, entry count and bytes decoded
 - [x] Extract while downloading: read the archive from a URL and never store it (for formats that can be read front to back). Done as `curl URL | hatchzip extract -` for tar and compressed tar; HatchZip itself stays off the network
+- [ ] HatchZip Link: list a remote ZIP and download selected files with HTTP Range requests, keeping network access out of the extractor
 - [x] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish). The read back is in, and Defender refusing a file (error 225) was run for real. A file it removes in the middle of a run was run for real on 2026-12-12 with `.github/workflows/defender-midrun.yml` (https://github.com/xevrion/hatchzip/actions/runs/48948471381): with the run suspended at the EICAR entry, real-time protection left the file in place for 600 s, a Defender scan of the output folder then removed it, and the resumed run stopped with "'eicar\eicar.com' disappeared while it was extracted ... nothing more was cut". The archive still held the entry byte for byte (journal prefix compared, `hatchzip list`, `hatchzip restore`), and all 1023 other files were intact on disk or in the restored archive
 - [ ] Package for the AUR, Gentoo GURU and Flatpak. Add Steam Deck notes (the AppImage runs in desktop mode). The Homebrew tap, Scoop bucket, PyPI, winget and Chocolatey are live
 - [ ] File-manager menus: Windows 11 top-level menu, COSMIC Files (Thunar done)
@@ -85,6 +89,7 @@ Ticked when it is merged and tested, not when it is started.
 ## Formats
 
 - [x] ZIP, ZIP64, self-extracting `.exe` ZIPs
+- [ ] ZIP only: append, remove and rename entries in place, keeping the original until the new ZIP is verified (never solid 7z or RAR)
 - [x] ZIP names without the UTF-8 flag in CP932, GBK, Big5, EUC-KR or CP866, detected per archive, CP437 when unsure, `--name-encoding` to choose; recorded in the journal (version 14) so a resume reads them the same way
 - [x] The app: show the encoding ZIP names were read as in the contents view, and let it be changed
 - [x] 7z, freed one solid block at a time
@@ -121,8 +126,10 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Show a `--skip-damaged` extraction in the app with its list, in every language, so it can be completed there: a run that stops at a damaged entry offers to go past it (confirmed first when the archive is removed as it is extracted), and the finished run lists the entries and where the list is saved; "Restore archive" for such an extraction is still refused in the app
 - [x] `--skip-damaged` for RAR (UnRAR reports damaged data apart from a failed read) and for encrypted RAR 5, whose headers prove the password for every file; solid RAR and encrypted RAR 4 stay refused
 - [x] Read each file back before cutting its bytes from the archive, to catch antivirus quarantine and bad writes: by path, against a CRC-32 of what was written, at every commit and every resume point of a streamed file ([How it works](docs/how-it-works.md#reading-files-back))
+- [ ] Show "Does this fit?" wherever extraction starts, with output size, space freed, space kept in reserve and why in-place extraction is unavailable when refused
 - [x] Windows: reserved names (`CON`, `NUL`, ...), trailing dots and spaces, and forbidden characters are refused before anything is touched
 - [x] Paths over 260 characters extract and resume (test runs on Windows CI too)
 - [x] Refuse links where other entries need a folder or that others would be written through (#10), and duplicate ZIP names (#11), before anything is touched; a run already stuck making its links says which and why, and finishes once the way is clear
 - [ ] Benchmarks on more hardware, including a hard drive and a USB stick
+- [ ] Publish a reproducible benchmark including slow cases such as 100,000 tiny files, comparing HDD and SSD results
 - [x] macOS CI flake: once in a few runs, `archives_from_tar_gzip_and_pigz_extract_and_resume` found nothing freed after a punch on a fresh `tar -czf` archive. Neither a refusal nor space reported late: macOS `tar` often leaves blocks allocated past the end of the archive it writes, so the test measures against what the archive occupied before the run. Debug builds log the punch probe's verdict and the error of every `F_PUNCHHOLE` that is refused
