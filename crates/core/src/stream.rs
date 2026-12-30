@@ -636,6 +636,9 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
                     }
                 }
             }
+            if let Some(u) = run.unnamed.as_deref_mut() {
+                u.tree.folder_header(path);
+            }
             if let Some(pending) = made.get_mut(path)
                 && let Some(folder) = folders::Folder::from_item(&item)
             {

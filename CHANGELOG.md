@@ -11,6 +11,7 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Added
 
 - **Extraction progress shows the current operation** in the desktop app, the terminal and the optional `activity` field of `--progress-json`, including disk flushes, read-back checks and final folder updates.
+- **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)
@@ -163,6 +164,10 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Android: the queue recognises a run that finished before cancellation took effect** and no longer waits indefinitely for a cancelled run to stop. (#721)
 - **Android: the licence list in About matches the Rust libraries the app ships.** (#759, #929)
 - **Arch Linux: software centres no longer list RAR support for the AUR source package.** The binary package still supports RAR. (#768, thanks @garvrao80)
+
+### Docs
+
+- Added a [local benchmark script](docs/benchmarks.md#local-fixture-benchmark) that generates archives, checks extracted file hashes and writes a CSV with time, memory, disk writes and free space.
 
 ### Security
 
