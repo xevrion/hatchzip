@@ -4031,14 +4031,10 @@ fn rar5_restore_preserves_a_pending_reference_to_an_unextracted_file() {
 }
 
 fn reference_set(dir: &Path, kind: u64, source_mode: u32) -> PathBuf {
-    reference_with_modes(dir, kind, source_mode, 0o700)
-}
-
-fn reference_with_modes(dir: &Path, kind: u64, source_mode: u32, copy_mode: u32) -> PathBuf {
     let mut source = entry("source", noise(4096, 3));
     source.unix = Some((source_mode, 1_500_000_000));
     let mut reference = link_entry(Version::Five, "reference", kind, b"source");
-    reference.unix = Some((copy_mode, 1_600_000_000));
+    reference.unix = Some((0o700, 1_600_000_000));
     write_rar(
         dir,
         Version::Five,
@@ -4157,30 +4153,63 @@ fn rar5_unreadable_reference_source_is_refused_untouched() {
 }
 
 #[cfg(unix)]
-#[test]
-fn rar5_write_only_copy_is_refused_before_link_flush() {
-    let tmp = TempDir::new().unwrap();
-    let archive = reference_with_modes(tmp.path(), 5, 0o644, 0o200);
-    let out = tmp.path().join("out");
-    let before = snapshot_dir(tmp.path());
-    let run = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
-    assert!(
-        stderr(&run).contains("owner read permission"),
-        "{}",
-        text(&run)
-    );
-    assert_unchanged(&before);
-    refused_untouched(tmp.path(), &run);
+fn restricted_copies(dir: &Path) -> PathBuf {
+    let mut source = entry("source", noise(4096, 3));
+    source.unix = Some((0o644, 1_500_000_000));
+    let mut other = entry("other", noise(512, 4));
+    other.unix = Some((0o640, 1_500_000_000));
+    let mut copy = link_entry(Version::Five, "reference", 5, b"source");
+    copy.unix = Some((0o200, 1_600_000_000));
+    let mut second = link_entry(Version::Five, "ref-other", 5, b"other");
+    second.unix = Some((0, 1_600_000_000));
+    write_rar(
+        dir,
+        Version::Five,
+        &[entry("left", vec![1]), other, source, copy, second],
+        None,
+        Naming::Old,
+    )
+}
+
+#[cfg(unix)]
+fn check_restricted_copies(out: &Path) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    for (name, mode, bytes) in [
+        ("reference", 0o200, noise(4096, 3)),
+        ("ref-other", 0, noise(512, 4)),
+    ] {
+        let path = out.join(name);
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.mode() & 0o777, mode);
+        assert_eq!(meta.mtime(), 1_600_000_000);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
 }
 
 #[cfg(unix)]
 #[test]
-fn rar5_write_only_copy_is_refused_before_merge_link_copy() {
+fn rar5_write_only_copies_resume_after_link_flush_failure() {
     let tmp = TempDir::new().unwrap();
-    let archive = reference_with_modes(tmp.path(), 5, 0o644, 0o200);
+    let archive = restricted_copies(tmp.path());
+    let out = tmp.path().join("out");
+    let run = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+    assert!(
+        stderr(&run).contains("simulated link flush failure"),
+        "{}",
+        text(&run)
+    );
+    assert_ok(&extract(&archive, &out, &[]));
+    check_restricted_copies(&out);
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_write_only_copies_resume_after_merge_link_copy() {
+    let tmp = TempDir::new().unwrap();
+    let archive = restricted_copies(tmp.path());
     let next = zip_of(tmp.path(), "next.zip", &sample_files());
     let out = tmp.path().join("out");
-    let before = snapshot_dir(tmp.path());
     let run = hatchzip(
         &[
             "extract",
@@ -4194,13 +4223,49 @@ fn rar5_write_only_copy_is_refused_before_merge_link_copy() {
         ],
         &[("HATCHZIP_CRASH_AT", "merge-link-copy")],
     );
+    assert!(aborted(&run), "{}", text(&run));
+    let run = extract(
+        &archive,
+        &out,
+        &[("HATCHZIP_CRASH_AT", "after-final-links")],
+    );
+    assert!(aborted(&run), "{}", text(&run));
+    assert_ok(&extract(&archive, &out, &[]));
+    check_restricted_copies(&out);
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_write_only_copies_resume_after_final_links() {
+    let tmp = TempDir::new().unwrap();
+    let archive = restricted_copies(tmp.path());
+    let out = tmp.path().join("out");
+    for _ in 0..2 {
+        let run = extract(
+            &archive,
+            &out,
+            &[("HATCHZIP_CRASH_AT", "after-final-links")],
+        );
+        assert!(aborted(&run), "{}", text(&run));
+    }
+    assert_ok(&extract(&archive, &out, &[]));
+    check_restricted_copies(&out);
+}
+
+#[test]
+fn rar5_missing_copy_source_explains_how_to_resume() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_set(tmp.path(), 5, 0o644);
+    let out = tmp.path().join("out");
+    stop_after_source(&archive, &out, false);
+    fs::remove_file(out.join("source")).unwrap();
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success());
     assert!(
-        stderr(&run).contains("owner read permission"),
+        text(&run).contains("Put back the original file"),
         "{}",
         text(&run)
     );
-    assert_unchanged(&before);
-    assert!(!out.join("reference.hatchzip-part").exists());
 }
 
 #[test]

@@ -7735,7 +7735,9 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     if fs::symlink_metadata(&path).is_ok() {
         let record = recorded.ok_or_else(conflict)?;
         record.at(&path)?;
-        let matches = if link.kind != LinkKind::Symbolic {
+        let matches = if restricted_copy(link) {
+            checked_copy(link, out).is_ok()
+        } else if link.kind != LinkKind::Symbolic {
             platform::same_file(&path, &target) || same_content(&path, &target)
         } else {
             platform::symlink_is_ours(&path, &link.target)
@@ -7942,7 +7944,6 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
 }
 
 fn reference_hash(out: &Path, target: &Path) -> Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
     if let Some(via) = link_on_the_way(out, target) {
         bail!(
             "cannot read '{}' through the link '{}'",
@@ -7951,8 +7952,18 @@ fn reference_hash(out: &Path, target: &Path) -> Result<[u8; 32]> {
         );
     }
     let path = out.join(target);
-    let mut file = platform::open_read_no_follow(&path)
-        .with_context(|| format!("opening the extracted target {}", path.display()))?;
+    let mut file = platform::open_read_no_follow(&path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            anyhow!("the extracted target '{}' is missing. Put back the original file and resume extraction", target.display())
+        } else {
+            anyhow!(e).context(format!("opening the extracted target {}", path.display()))
+        }
+    })?;
+    hash_reference_file(&mut file, &path)
+}
+
+fn hash_reference_file(file: &mut File, path: &Path) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut buf = vec![0; BUF_SIZE];
     loop {
@@ -7983,7 +7994,44 @@ fn copy_metadata(link: &Link, file: &File) -> io::Result<()> {
     if let Some(time) = link.copy_mtime {
         file.set_modified(time)?;
     }
+    // A part may need to be read back after a crash in either copy path.
+    // Keep it readable until every link and its folder have been flushed.
+    if platform::mode_hides(link.copy_mode) {
+        return Ok(());
+    }
     platform::apply_mode(file, link.copy_mode)
+}
+
+fn restricted_copy(link: &Link) -> bool {
+    link.kind == LinkKind::Copy && platform::mode_hides(link.copy_mode)
+}
+
+// A previous run may already have set the final mode. As in comparison,
+// reopen temporarily, but only for a single name. Verify the bytes on
+// the handle that will get the final permissions.
+fn checked_copy(link: &Link, out: &Path) -> Result<File> {
+    let path = out.join(&link.path);
+    let conflict = || {
+        anyhow!(
+            "{} is not the expected copy. Move it away and resume extraction",
+            path.display()
+        )
+    };
+    if link_on_the_way(out, &link.path).is_some() {
+        return Err(conflict());
+    }
+    let meta =
+        fs::symlink_metadata(&path).with_context(|| format!("checking {}", path.display()))?;
+    if !meta.is_file() || platform::names(&path, &meta)? != 1 {
+        return Err(conflict());
+    }
+    let mut file = open_compared(&path, false).0.ok_or_else(conflict)?;
+    if platform::names(&path, &file.metadata()?)? != 1
+        || Some(hash_reference_file(&mut file, &path)?) != link.target_hash
+    {
+        return Err(conflict());
+    }
+    Ok(file)
 }
 
 fn make_each(
@@ -8007,6 +8055,15 @@ fn make_each(
         .collect();
     if failed.is_empty() {
         flush_link_folders(links, out)?;
+        for link in links.iter().filter(|l| restricted_copy(l)) {
+            let file = checked_copy(link, out)?;
+            platform::apply_mode(&file, link.copy_mode)
+                .and_then(|()| platform::flush_link_copy(&file))
+                .with_context(|| format!("setting permissions on {}", link.path.display()))?;
+        }
+        if !links.is_empty() {
+            crash_point("after-final-links");
+        }
         return Ok(copied);
     }
     let mut msg = match failed.len() {
@@ -8268,7 +8325,9 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
                 bail!("a file of yours is already there. Move it away, then run again");
             }
         } else {
-            let ours = if link.kind != LinkKind::Symbolic {
+            let ours = if restricted_copy(link) {
+                checked_copy(link, out).is_ok()
+            } else if link.kind != LinkKind::Symbolic {
                 meta.is_file()
                     && if platform::same_file(&path, &target) {
                         link.kind == LinkKind::Hard

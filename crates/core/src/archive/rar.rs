@@ -779,14 +779,6 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                         crate::one_line(&target)
                     );
                 }
-                // Recovery reads a finished copy or its part to tell it
-                // from an unrelated file before publishing it again.
-                if kind == 5 && platform::mode_hides(item.mode) {
-                    bail!(
-                        "file copy '{}' needs owner read permission for recovery. The archive was not modified",
-                        crate::one_line(&f.name)
-                    );
-                }
                 item.size = size;
                 item.kind = if kind == 4 {
                     Kind::HardLink(target)
