@@ -8,6 +8,8 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
 ### Added
 
 - **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
