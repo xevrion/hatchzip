@@ -46,6 +46,8 @@ pub fn has_state_dir() -> bool {
     crate::chosen::state_dir().is_some()
 }
 
+pub use crate::chosen::MergeProblem;
+
 /// Check the complete selection before saving any new identities. A journal
 /// supersedes the initial file size and timestamps as soon as extraction
 /// starts. The return value lets a repeated glob resume with one member left.
@@ -66,9 +68,8 @@ pub fn prepare_merge_set(archives: &[PathBuf], output: &Output) -> Result<bool> 
             }
             continue;
         }
-        let member = crate::chosen::MergeMember::new(&primary, out)
-            .with_context(|| format!("identifying {}", primary.display()))?;
-        if member.matches()? {
+        let member = crate::chosen::MergeMember::new(&primary, out)?;
+        if member.matches(&primary)? {
             continuing = true;
         } else if several {
             pending.push(member);

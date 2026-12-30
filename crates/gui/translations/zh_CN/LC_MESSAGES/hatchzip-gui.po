@@ -1320,3 +1320,12 @@ msgstr "未命名条目"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "另有 {} 项。"
+
+msgid "{} is missing."
+msgstr "找不到 {}。"
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} 与 {} 中的合并记录不符。请将原压缩包放回原处，或移走该记录后重新运行相同的命令。"
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} 的合并记录（位于 {}）已损坏。请从备份恢复该记录，或移走该记录后重新运行相同的命令。"

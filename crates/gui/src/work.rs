@@ -285,6 +285,7 @@ pub struct Failure {
     /// Files appeared at paths the archive writes after they were listed,
     /// so no choice covers them. The window has its own translated sentence.
     pub appeared: bool,
+    pub merge_problem: Option<hatchzip_core::session::MergeProblem>,
     /// Recovery can start from the original ZIP without a journal.
     pub recoverable: bool,
     /// The run stopped at an entry whose data does not decode, and going
@@ -428,9 +429,9 @@ pub fn run_queued(
         let resumable = matches!(request, Request::Extract { .. })
             && session::locate(request.archive()).is_ok_and(|(_, paths)| paths.exists());
         let cancelled = e.is::<PasswordNeeded>() || e.is::<WrongPassword>();
-        let message = if cancelled {
-            // Only reached when the person closed the password prompt. The
-            // window replaces this with its own translated sentence.
+        let merge_problem = e.downcast_ref::<session::MergeProblem>().cloned();
+        let message = if cancelled || merge_problem.is_some() {
+            // The window supplies the translated message.
             String::new()
         } else {
             // The window says where the damage is in a sentence of its own.
@@ -449,7 +450,9 @@ pub fn run_queued(
             resumable,
             cancelled,
             appeared: false,
+            merge_problem,
             recoverable: !resumable
+                && !e.is::<session::MergeProblem>()
                 && match request {
                     Request::Test { .. } => true,
                     Request::Extract {
@@ -723,6 +726,7 @@ fn extract(
                                 appeared: false,
                                 damaged: false,
                                 recoverable: false,
+                                merge_problem: None,
                                 damaged_part: None,
                             }));
                             return Ok(Ran::Ended);
@@ -783,6 +787,7 @@ fn extract(
                     appeared: true,
                     damaged: false,
                     recoverable: false,
+                    merge_problem: None,
                     damaged_part: None,
                 }));
                 return Ok(Ran::Ended);
@@ -2344,7 +2349,15 @@ mod tests {
             &request,
             &set,
             &Arc::new(Counters::default()),
-            &|u| seen.lock().unwrap().push(matches!(u, Update::Failed(_))),
+            &|u| {
+                seen.lock().unwrap().push(matches!(
+                    u,
+                    Update::Failed(Failure {
+                        merge_problem: Some(session::MergeProblem::Changed { archive, .. }),
+                        ..
+                    }) if archive == b
+                ))
+            },
             &mut |_| None,
             &mut |_, _, _| None,
         );

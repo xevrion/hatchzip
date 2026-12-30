@@ -790,6 +790,7 @@ mod tests {
                 appeared: false,
                 damaged: false,
                 recoverable: false,
+                merge_problem: None,
                 damaged_part: None,
             }),
         ] {

@@ -96,6 +96,7 @@ pub struct Task {
     /// run refused instead of replacing one nobody chose for. The window has
     /// its own translated sentence.
     pub appeared: bool,
+    pub merge_problem: Option<hatchzip_core::session::MergeProblem>,
     /// The part of a split set that holds the damaged data the run stopped
     /// at, where it lies in one part.
     pub damaged_part: Option<String>,
@@ -207,6 +208,7 @@ impl Task {
             cancelled: false,
             appeared: false,
             recovery: None,
+            merge_problem: None,
             damaged_part: None,
             lower_reserve: None,
             queue: Queue::Single,
@@ -349,6 +351,7 @@ impl Task {
                 // A retry starts over: the refusal belongs to the run that
                 // stopped, not to this one or its result.
                 self.appeared = false;
+                self.merge_problem = None;
                 self.damaged_part = None;
                 self.checked_first = false;
                 v.fraction = 0.0;
@@ -535,6 +538,7 @@ impl Task {
             Update::Failed(f) => {
                 self.cancelled = f.cancelled;
                 self.appeared = f.appeared;
+                self.merge_problem = f.merge_problem;
                 self.damaged_part = f.damaged_part.clone();
                 v.damaged_offer = f.damaged;
                 v.recoverable = f.recoverable;
@@ -773,6 +777,7 @@ mod tests {
             appeared: false,
             damaged: false,
             recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert!(!t.view.can_give_back);
@@ -1051,6 +1056,7 @@ mod tests {
             appeared: true,
             damaged: false,
             recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert!(t.appeared);
@@ -1089,6 +1095,7 @@ mod tests {
             appeared: false,
             damaged: false,
             recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert_eq!(t.view.phase, Phase::Failed);
@@ -1107,6 +1114,7 @@ mod tests {
             appeared: false,
             damaged: false,
             recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert!(!t.view.can_retry);

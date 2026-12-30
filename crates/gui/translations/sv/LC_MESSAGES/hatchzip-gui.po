@@ -1351,3 +1351,12 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Och ytterligare {} post."
 msgstr[1] "Och ytterligare {} poster."
+
+msgid "{} is missing."
+msgstr "{} saknas."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} stämmer inte med sammanslagningsposten i {}. Lägg tillbaka originalarkivet eller flytta posten åt sidan och kör samma kommando igen."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Sammanslagningsposten för {} i {} är skadad. Återställ posten från en säkerhetskopia eller flytta den åt sidan och kör samma kommando igen."

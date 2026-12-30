@@ -1315,3 +1315,12 @@ msgstr "이름 없는 항목"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "그 외 {}개 항목."
+
+msgid "{} is missing."
+msgstr "{} 파일이 없습니다."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} 파일이 {}의 병합 기록과 일치하지 않습니다. 원본 압축 파일을 제자리에 놓거나 기록을 다른 곳으로 옮긴 후 같은 명령을 다시 실행하세요."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} 파일의 병합 기록({})이 손상되었습니다. 백업에서 기록을 복원하거나 기록을 다른 곳으로 옮긴 후 같은 명령을 다시 실행하세요."

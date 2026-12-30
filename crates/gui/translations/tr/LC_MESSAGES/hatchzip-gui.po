@@ -1351,3 +1351,12 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Ve {} öğe daha."
 msgstr[1] "Ve {} öğe daha."
+
+msgid "{} is missing."
+msgstr "{} eksik."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} ile {} konumundaki birleştirme kaydı eşleşmiyor. Özgün arşivi geri koyun veya kaydı başka bir yere taşıyıp aynı komutu yeniden çalıştırın."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} için {} konumundaki birleştirme kaydı hasarlı. Kaydı yedekten geri yükleyin veya başka bir yere taşıyıp aynı komutu yeniden çalıştırın."

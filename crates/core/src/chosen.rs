@@ -443,6 +443,35 @@ pub(crate) fn forget_convert(id: &str) {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum MergeProblem {
+    Missing(PathBuf),
+    Changed { archive: PathBuf, record: PathBuf },
+    Damaged { archive: PathBuf, record: PathBuf },
+}
+
+impl std::fmt::Display for MergeProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(path) => write!(f, "{} is missing", path.display()),
+            Self::Changed { archive, record } => write!(
+                f,
+                "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again",
+                archive.display(),
+                record.display()
+            ),
+            Self::Damaged { archive, record } => write!(
+                f,
+                "the merge record for {} at {} is damaged. To continue, restore the record from a backup, or move the record aside and run the same command again",
+                archive.display(),
+                record.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MergeProblem {}
+
 /// Each unstarted archive in a merge has its own profile record.
 /// This profile record only enables comparison for the same input and explicit
 /// output. It never supplies a destination or grants permission to overwrite.
@@ -451,14 +480,27 @@ pub(crate) struct MergeMember {
     archive: Vec<u8>,
     output: Vec<u8>,
     identity: platform::Identity,
+    sample: [u8; 32],
 }
 
 impl MergeMember {
     pub fn new(archive: &Path, output: &Path) -> Result<Self> {
+        let file = match platform::open_read_no_follow(archive) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(MergeProblem::Missing(archive.to_owned()).into());
+            }
+            Err(e) => return Err(e).with_context(|| format!("opening {}", archive.display())),
+        };
+        let identity = platform::file_identity(&file)
+            .with_context(|| format!("identifying {}", archive.display()))?;
+        let sample = crate::archive::bound_volume::kept_sample(&file, identity.size)
+            .with_context(|| format!("reading {}", archive.display()))?;
         Ok(Self {
             archive: platform::path_key(archive),
             output: platform::path_key(output),
-            identity: platform::path_identity(archive)?,
+            identity,
+            sample,
         })
     }
 
@@ -478,7 +520,7 @@ impl MergeMember {
             .with_context(|| format!("saving the merge record at {}", path.display()))
     }
 
-    pub fn matches(&self) -> Result<bool> {
+    pub fn matches(&self, archive: &Path) -> Result<bool> {
         let Some(path) = Self::path(&self.archive) else {
             return Ok(false);
         };
@@ -493,18 +535,26 @@ impl MergeMember {
                     )
                 }),
             };
-        let saved: Self = serde_json::from_slice(&bytes).with_context(|| format!(
-            "damaged merge record at {}. To continue the merge, restore this record from a backup and retry. To start a separate extraction, move the record aside and choose an empty output folder",
-            path.display()
-        ))?;
+        let saved: Self =
+            serde_json::from_slice(&bytes).with_context(|| MergeProblem::Damaged {
+                archive: archive.to_owned(),
+                record: path.clone(),
+            })?;
         if saved.archive != self.archive || saved.output != self.output {
             return Ok(false);
         }
-        if saved.identity != self.identity {
-            anyhow::bail!(
-                "the archive does not match the merge record at {}. Put the original archive and record back before retrying, or move the record aside and extract separately into an empty folder",
-                path.display()
-            );
+        // Finder tags, permission changes and moving the original back can
+        // all change timestamps without changing the file or its contents.
+        if saved.identity.volume != self.identity.volume
+            || saved.identity.file != self.identity.file
+            || saved.identity.size != self.identity.size
+            || saved.sample != self.sample
+        {
+            return Err(MergeProblem::Changed {
+                archive: archive.to_owned(),
+                record: path,
+            }
+            .into());
         }
         Ok(true)
     }

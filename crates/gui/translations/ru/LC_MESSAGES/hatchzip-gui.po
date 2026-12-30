@@ -1382,3 +1382,12 @@ msgid_plural "And {} more items."
 msgstr[0] "И ещё {} элемент."
 msgstr[1] "И ещё {} элемента."
 msgstr[2] "И ещё {} элементов."
+
+msgid "{} is missing."
+msgstr "Файл {} отсутствует."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} не соответствует записи об объединении в {}. Верните исходный архив на место или переместите запись в другое место и повторите ту же команду."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Запись об объединении для {} в {} повреждена. Восстановите запись из резервной копии или переместите её в другое место и повторите ту же команду."

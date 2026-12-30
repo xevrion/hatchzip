@@ -1315,3 +1315,12 @@ msgstr "Entri tanpa nama"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Dan {} item lainnya."
+
+msgid "{} is missing."
+msgstr "{} tidak ditemukan."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} tidak cocok dengan catatan penggabungan di {}. Kembalikan arsip asli atau pindahkan catatan ke tempat lain dan jalankan kembali perintah yang sama."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Catatan penggabungan untuk {} di {} rusak. Pulihkan catatan dari cadangan atau pindahkan catatan ke tempat lain dan jalankan kembali perintah yang sama."

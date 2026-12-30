@@ -1160,3 +1160,78 @@ fn merge_preflight_checks_every_unstarted_member() {
         }
     }
 }
+
+#[test]
+fn a_pending_member_can_be_moved_back_and_retagged() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let a = export_zip(dir, "a", b"first");
+    let b = export_zip(dir, "b", b"first");
+    let c = export_zip(dir, "c", b"first");
+    let out = dir.join("out");
+    let state = dir.join("state");
+    let env = ("HATCHZIP_STATE_DIR", arg(&state));
+    let mut args = vec![
+        "extract",
+        arg(&a),
+        arg(&b),
+        arg(&c),
+        "-o",
+        arg(&out),
+        "-y",
+        "--keep-free",
+        "0",
+    ];
+    assert!(aborted(&hatchzip(
+        &args,
+        &[env, ("HATCHZIP_CRASH_AT", "set-aside")]
+    )));
+    args.remove(1);
+    let saved = dir.join("original");
+    fs::rename(&c, &saved).unwrap();
+    let missing = hatchzip(&["extract", arg(&c), "-o", arg(&out), "-y"], &[env]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        text(&missing).contains("c.zip is missing"),
+        "{}",
+        text(&missing)
+    );
+    fs::rename(&saved, &c).unwrap();
+    let original = fs::read(&c).unwrap();
+    let mut changed = original.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(&c, &changed).unwrap();
+    let refused = hatchzip(&args, &[env]);
+    assert_eq!(refused.status.code(), Some(1));
+    let message = text(&refused);
+    assert!(
+        message.contains("c.zip does not match")
+            && message.contains("move the record aside and run the same command again"),
+        "{message}"
+    );
+    assert_eq!(fs::read(&c).unwrap(), changed);
+    fs::write(&c, original).unwrap();
+    let permissions = fs::metadata(&c).unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&c, readonly).unwrap();
+    fs::set_permissions(&c, permissions).unwrap();
+    set_mtime(&c, 1_700_000_000);
+    assert_ok(&hatchzip(&args, &[env]));
+    for name in ["a", "b", "c"] {
+        assert_eq!(
+            fs::read(out.join(ALBUM).join(format!("{name}.txt"))).unwrap(),
+            name.as_bytes()
+        );
+    }
+    assert_eq!(
+        fs::read(out.join(ALBUM).join("photo.jpg")).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        fs::read(out.join(ALBUM).join("metadata.json")).unwrap(),
+        b"same"
+    );
+    assert_consumed(&b);
+    assert_consumed(&c);
+}

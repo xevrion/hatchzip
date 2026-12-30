@@ -1475,3 +1475,12 @@ msgstr[2] "وعنصران آخران."
 msgstr[3] "و{} عناصر أخرى."
 msgstr[4] "و{} عنصرًا آخر."
 msgstr[5] "و{} عنصر آخر."
+
+msgid "{} is missing."
+msgstr "الملف {} مفقود."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "لا يتطابق {} مع سجل الدمج في {}. أعد الأرشيف الأصلي إلى مكانه، أو انقل السجل إلى مكان آخر وشغّل الأمر نفسه مرة أخرى."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "سجل دمج {} في {} تالف. استعد السجل من نسخة احتياطية، أو انقله إلى مكان آخر وشغّل الأمر نفسه مرة أخرى."
