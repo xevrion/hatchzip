@@ -85,6 +85,9 @@ pub struct Storage {
     reads: Arc<Reads>,
     sfv_checked: AtomicBool,
     selected_volumes: bool,
+    // A kept set skips identification. Missing bindings alone do not tell
+    // us whether a separate attempt to extract in place would fail.
+    identification_attempted: bool,
     volume_bindings: Option<Vec<VolumeBinding>>,
     /// The file as it was when this opened it, for an archive of one file.
     /// A scan made from it can be reused only by an open that finds the
@@ -884,7 +887,12 @@ impl Storage {
         self
     }
 
+    pub(crate) fn identification_failed(&self) -> bool {
+        self.identification_attempted && self.volume_bindings.is_none()
+    }
+
     pub(crate) fn identify_volumes(&mut self) -> Result<()> {
+        self.identification_attempted = true;
         let ids = self
             .parts
             .iter()
@@ -1056,6 +1064,7 @@ impl Storage {
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
             selected_volumes: false,
+            identification_attempted: false,
             volume_bindings: None,
             identity,
             held,

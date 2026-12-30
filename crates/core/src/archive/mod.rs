@@ -824,6 +824,11 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// Most formats have a single reason to require keeping the archive.
+    fn in_place_cause(&self, name: &'static str) -> crate::engine::InPlaceLimit {
+        crate::engine::InPlaceLimit::Format(name)
+    }
+
     /// Why the archive can't be extracted at all, kept or not, though it
     /// can still be listed.
     fn refuses_extraction(&self) -> Option<String> {

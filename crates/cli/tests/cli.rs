@@ -88,6 +88,59 @@ fn not_enough_space_exits_with_3() {
 }
 
 #[test]
+fn fit_preview_names_the_mode_and_shortfall() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, _) = small_zip(tmp.path());
+    let path = archive.to_str().unwrap();
+    let run = hatchzip(&["check", path, "--keep-free", "0"], &[]);
+    assert_ok(&run);
+    let text = stdout(&run);
+    for label in [
+        "Does this fit?",
+        "Fits in place",
+        "freed on destination",
+        "reserved",
+    ] {
+        assert!(text.contains(label), "{text}");
+    }
+    let run = hatchzip(&["check", path, "--keep-free", "900TB"], &[]);
+    assert_eq!(run.status.code(), Some(3));
+    assert!(stdout(&run).contains("Does not fit ("));
+    fs::hard_link(&archive, tmp.path().join("other")).unwrap();
+    let run = hatchzip(&["check", path, "--keep-free", "0"], &[]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(stdout(&run).contains("Fits with a copy"));
+    let out = tmp.path().join("out");
+    fs::create_dir_all(out.join("game/data")).unwrap();
+    fs::write(out.join("game/data/big.pak"), b"existing").unwrap();
+    let collision = hatchzip(
+        &["extract", path, "--yes", "-o", out.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(collision.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("hard link"));
+    assert_eq!(
+        fs::read(out.join("game/data/big.pak")).unwrap(),
+        b"existing"
+    );
+    let run = hatchzip(&["check", path, "--keep-free", "0", "--json"], &[]);
+    assert_eq!(run.status.code(), Some(1));
+    let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let plan = &doc["archives"][0]["space_plan"];
+    let fit = &plan["fit"];
+    assert_eq!(fit["verdict"], "fits_with_copy");
+    assert_eq!(fit["freed_bytes"], 0);
+    assert_eq!(fit["peak_bytes"], plan["archive_kept_needed_bytes"]);
+    assert!(
+        fit["in_place_refusal_reason"]
+            .as_str()
+            .unwrap()
+            .contains("hard link")
+    );
+    assert!(plan["fits_in_place"].is_null());
+}
+
+#[test]
 fn check_json_reports_space_plan() {
     let tmp = TempDir::new().unwrap();
     let (archive, _) = small_zip(tmp.path());
@@ -122,6 +175,16 @@ fn check_json_reports_space_plan() {
     assert!(plan["available_bytes"].as_u64().is_some());
     assert_eq!(plan["reserved_bytes"], 0);
 
+    let fit = &plan["fit"];
+    assert_eq!(fit["verdict"], "fits_in_place");
+    assert_eq!(fit["shortfall_bytes"], 0);
+    assert!(fit["available_after_bytes"].is_u64());
+    assert_eq!(fit["peak_bytes"], plan["needed_bytes"]);
+    assert_eq!(
+        fit["output_bytes"],
+        result["remaining_uncompressed_size_bytes"]
+    );
+    assert_eq!(fit["freed_bytes"], result["archive_size_bytes"]);
     assert!(plan["fits_in_place"].is_boolean());
     assert!(plan["fits_with_archive_kept"].is_boolean());
     assert!(plan["in_place_refusal_reason"].is_null());
@@ -157,6 +220,17 @@ fn check_json_reports_insufficient_space_with_exit_code_3() {
 
     assert!(result["error"].is_null());
     assert_eq!(plan["reserved_bytes"], 900_000_000_000_000_u64);
+    let fit = &plan["fit"];
+    assert_eq!(fit["verdict"], "does_not_fit");
+    assert_eq!(
+        fit.get("available_after_bytes"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        fit["shortfall_bytes"],
+        plan["needed_bytes"].as_u64().unwrap() + plan["reserved_bytes"].as_u64().unwrap()
+            - plan["available_bytes"].as_u64().unwrap()
+    );
     assert_eq!(plan["fits_in_place"], false);
     assert_eq!(plan["fits_with_archive_kept"], false);
 }
@@ -764,7 +838,7 @@ fn paths_are_printed_without_the_verbatim_prefix() {
 #[test]
 fn check_json_reports_resumed_in_place_plan() {
     let tmp = TempDir::new().unwrap();
-    let (archive, _) = small_zip(tmp.path());
+    let (archive, files) = small_zip(tmp.path());
     let out = tmp.path().join("out");
 
     let crashed = hatchzip(
@@ -813,6 +887,8 @@ fn check_json_reports_resumed_in_place_plan() {
     assert_eq!(result["state"], "resuming");
     assert!(result["archive_size_bytes"].is_null());
     assert!(result["error"].is_null());
+    let total: u64 = files.values().map(|file| file.len() as u64).sum();
+    assert_eq!(plan["fit"]["output_bytes"], total);
 
     assert!(plan["fits_in_place"].is_boolean());
     assert!(plan["fits_with_archive_kept"].is_null());
@@ -822,7 +898,7 @@ fn check_json_reports_resumed_in_place_plan() {
 #[test]
 fn check_json_reports_resumed_keep_archive_plan() {
     let tmp = TempDir::new().unwrap();
-    let (archive, _) = small_zip(tmp.path());
+    let (archive, files) = small_zip(tmp.path());
     let out = tmp.path().join("out");
 
     let crashed = hatchzip(
@@ -872,7 +948,10 @@ fn check_json_reports_resumed_keep_archive_plan() {
     assert_eq!(result["state"], "resuming");
     assert!(result["archive_size_bytes"].is_null());
     assert!(result["error"].is_null());
+    let total: u64 = files.values().map(|file| file.len() as u64).sum();
+    assert_eq!(plan["fit"]["output_bytes"], total);
 
+    assert_eq!(plan["fit"]["freed_bytes"], 0);
     assert!(plan["fits_in_place"].is_null());
     assert!(plan["fits_with_archive_kept"].is_boolean());
     assert!(plan["in_place_refusal_reason"].is_null());

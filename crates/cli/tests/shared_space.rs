@@ -70,6 +70,8 @@ fn a_cloned_archive_is_refused_before_anything_is_touched() {
         return;
     }
     let with_copy = space_plan(&archive);
+    assert_eq!(alone["fit"]["freed_bytes"], len);
+    assert_eq!(with_copy["fit"]["freed_bytes"], 0);
     let shared = bytes(&with_copy, "archive_shared_bytes");
     assert!(shared >= len, "{shared} of {len}");
     let kept = bytes(&with_copy, "archive_kept_needed_bytes");

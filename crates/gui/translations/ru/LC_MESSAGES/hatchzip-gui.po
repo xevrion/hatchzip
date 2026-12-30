@@ -292,11 +292,8 @@ msgstr "Введите пароль для {}."
 msgid "Available"
 msgstr "Доступно"
 
-msgid "Required, archive removed"
-msgstr "Нужно (архив удаляется)"
-
-msgid "Required, archive kept"
-msgstr "Нужно (архив сохраняется)"
+msgid "Peak space needed"
+msgstr "Пиковая потребность"
 
 msgid "Reserved"
 msgstr "Резерв"
@@ -1382,6 +1379,48 @@ msgid_plural "And {} more items."
 msgstr[0] "И ещё {} элемент."
 msgstr[1] "И ещё {} элемента."
 msgstr[2] "И ещё {} элементов."
+
+msgid "Does this fit?"
+msgstr "Хватит ли места?"
+
+msgid "Fits in place"
+msgstr "Можно распаковать на месте"
+
+msgid "Fits with a copy"
+msgstr "Можно сохранить архив"
+
+msgid "Output size"
+msgstr "Размер после распаковки"
+
+msgid "Freed on destination"
+msgstr "Освободится на диске назначения"
+
+msgid "The parts cannot be identified reliably"
+msgstr "Нельзя надёжно определить части архива"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "При удалении данных архива опустеет и другая жёсткая ссылка"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Этот непрерывный архив RAR нужно распаковать за один проход"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Удаление tar уничтожит другой архив за меткой конца"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Все файлы RPM хранятся в одном сжатом потоке"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "Структура образа диска не позволяет безопасно удалять файлы по одному"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "При удалении ZIP потеряются записи вне списка"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Этот сжатый поток нельзя проверять и освобождать по частям"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "В ZIP несколько читаемых индексов, и определить верный невозможно"
 
 msgid "{} is missing."
 msgstr "Файл {} отсутствует."
