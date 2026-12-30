@@ -216,31 +216,3 @@ Use `--work DIR` to select an existing directory on the disk to measure. Allow r
 HatchZip can be slower than a conventional extractor. Before releasing archive bytes it flushes output, reads it back to check the data and saves a durable journal update. On macOS this includes `fsync` calls and a drive flush. A final batch can spend time on these steps while the output byte count barely moves. Keeping the archive skips the destructive path's read-back check.
 
 Tiny files require many opens, renames and metadata updates per MiB. A solid 7z block shares decoder history across files, so the last files may depend on earlier ones. A block without usable restart points must finish before its space can be released. The single-threaded 7z pack command exercises this case. A whole-run average cannot confirm an instantaneous rate at the end of a particular extraction.
-
-### Local results on 30 December 2026
-
-Wall seconds on an Apple M6, macOS 27.0, internal APFS SSD, release build of [546a1983](https://github.com/xevrion/hatchzip/commit/546a1983d53bac5a440c9b6fa6319469e6d1d927). Other builds ran at the same time, so both timing and volume-wide free space include noise. Each cell is one run. Empty cells are combinations outside the comparison. The [small CSV](../bench/results/2026-12-30-small.csv) and [medium CSV](../bench/results/2026-12-30-medium.csv) include all counters, commands and versions. Only the solid 7z photo case ran at medium size. The full suite was not run.
-
-| Size | Fixture | Format | In place | Keep | bsdtar | unzip | ditto | 7zz |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| small | random | deflate | 0.117 | 0.128 | 0.086 | 0.575 | 0.074 | 0.084 |
-| small | random | store | 0.121 | 0.149 | 0.083 | 0.482 | 0.032 | 0.062 |
-| small | random | 7z | 0.163 | 0.146 | 0.089 |  |  | 0.154 |
-| small | random | tar.zst | 0.190 | 0.151 | 0.128 |  |  |  |
-| small | random | tar.xz | 0.241 | 0.239 | 0.159 |  |  |  |
-| small | text | deflate | 0.106 | 0.108 | 0.083 | 0.509 | 0.055 | 0.134 |
-| small | text | store | 0.117 | 0.105 | 0.106 | 0.648 | 0.038 | 0.052 |
-| small | text | 7z | 0.157 | 0.142 | 0.100 |  |  | 0.080 |
-| small | text | tar.zst | 0.192 | 0.148 | 0.110 |  |  |  |
-| small | text | tar.xz | 0.194 | 0.182 | 0.193 |  |  |  |
-| small | tiny | deflate | 0.545 | 0.301 | 0.244 | 0.232 | 0.508 | 0.304 |
-| small | tiny | store | 0.391 | 0.261 | 0.280 | 0.350 | 0.636 | 0.247 |
-| small | tiny | 7z | 0.641 | 0.473 | 0.242 |  |  | 0.189 |
-| small | tiny | tar.zst | 0.748 | 0.573 | 0.273 |  |  |  |
-| small | tiny | tar.xz | 0.764 | 0.662 | 0.240 |  |  |  |
-| small | photos | deflate | 0.129 | 0.141 | 0.119 | 0.586 | 0.093 | 0.125 |
-| small | photos | store | 0.117 | 0.163 | 0.107 | 0.566 | 0.051 | 0.109 |
-| small | photos | 7z | 0.121 | 0.150 | 0.104 |  |  | 0.080 |
-| small | photos | tar.zst | 0.243 | 0.221 | 0.151 |  |  |  |
-| small | photos | tar.xz | 1.223 | 1.041 | 1.314 |  |  |  |
-| medium | photos | 7z | 1.616 | 2.027 | 1.155 |  |  | 1.105 |

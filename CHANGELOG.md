@@ -165,7 +165,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Docs
 
-- [Run the extraction benchmark locally](docs/benchmarks.md#local-fixture-benchmark) on generated archives, including tiny files and solid 7z blocks. Each run checks file hashes and records time, memory, disk writes and free space.
+- Added a [local benchmark script](docs/benchmarks.md#local-fixture-benchmark) that generates archives, checks extracted file hashes and writes a CSV with time, memory, disk writes and free space.
 
 ### Security
 
