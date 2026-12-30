@@ -546,7 +546,7 @@ pub fn cleanup(path: &Path) -> Result<()> {
         owner.file != 0
             && owner.file == id.file
             && owner.volume == id.volume
-            && owner.created == file.metadata().ok().and_then(|m| m.created().ok())
+            && platform::edit_creation_matches(file, owner.created)
     };
     match platform::open_read_no_follow(&temp) {
         Ok(file) => {

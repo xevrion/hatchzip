@@ -26,6 +26,15 @@ pub(crate) fn create_edit_file(path: &Path) -> std::io::Result<fs::File> {
 #[cfg(windows)]
 pub(crate) use windows::create_new_no_follow as create_edit_file;
 
+/// NTFS tunneling can give a renamed file the prior occupant's creation
+/// time. On Windows, rely on the volume, file ID and edit token or digest.
+pub(crate) fn edit_creation_matches(
+    file: &fs::File,
+    recorded: Option<std::time::SystemTime>,
+) -> bool {
+    cfg!(windows) || recorded == file.metadata().ok().and_then(|m| m.created().ok())
+}
+
 pub(crate) const TEXT_LINKS: bool = cfg!(windows);
 
 /// Unix advisory locks alone miss downloaders that never take a lock.

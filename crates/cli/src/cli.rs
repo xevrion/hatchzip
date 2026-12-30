@@ -147,6 +147,15 @@ prompt, each checked the same way.";
 // Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
 // the command, then what it does from column 40, or on the next line when
 // the command is longer.
+const EDIT_EXAMPLES: &str = "\
+Examples:
+  hatchzip edit photos.zip --add cover.jpg=album/cover.jpg
+                                       Add cover.jpg inside the album folder
+  hatchzip edit photos.zip --remove old.jpg --dry-run
+                                       Preview the removal without changing the ZIP
+  hatchzip edit photos.zip --rename draft.jpg=final.jpg
+                                       Rename an entry and verify the new ZIP before replacement";
+
 const WATCH_EXAMPLES: &str = "\
 Examples:
   hatchzip watch Downloads             Extract completed downloads and keep the archives
@@ -264,6 +273,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Edit a single ZIP, replacing it only after verifying the new copy
+    #[command(after_long_help = EDIT_EXAMPLES)]
     Edit(Edit),
     /// Extract completed downloads in a folder, always keeping archives
     #[command(after_long_help = WATCH_EXAMPLES)]

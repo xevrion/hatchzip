@@ -297,6 +297,11 @@ fn cleanup_requires_a_matching_edit_record() {
     assert!(!cleanup().status.success());
     assert_eq!(fs::read(&temp).unwrap(), fs::read(&path).unwrap());
     fs::remove_file(&temp).unwrap();
+    // A byte-for-byte copy includes the token but has a different file ID.
+    fs::copy(&saved, &temp).unwrap();
+    assert!(!cleanup().status.success());
+    assert_eq!(fs::read(&temp).unwrap(), actual);
+    fs::remove_file(&temp).unwrap();
     fs::rename(saved, &temp).unwrap();
     assert_ok(&cleanup());
     assert!(!temp.exists());
