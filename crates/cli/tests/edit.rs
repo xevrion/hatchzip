@@ -489,7 +489,7 @@ fn every_edit_preparation_crash_is_cleanable() {
 }
 
 #[test]
-fn cleanup_handles_both_links_during_publication() {
+fn cleanup_handles_both_links_before_and_during_copy() {
     let d = tempdir().unwrap();
     let path = zip_of_stored(d.path(), "game.zip", &[("keep".into(), vec![1])].into());
     let before = fs::read(&path).unwrap();
@@ -504,10 +504,20 @@ fn cleanup_handles_both_links_during_publication() {
         .map(|entry| entry.unwrap().path())
         .find(|path| path.extension().is_some_and(|ext| ext == "init"))
         .unwrap();
-    fs::hard_link(stage, &temp).unwrap();
+    fs::hard_link(&stage, &temp).unwrap();
     assert_ok(&hatchzip(&["edit", s(&path), "--cleanup", "--yes"], &[]));
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+
+    // If unlink failed, both names see ZIP bytes instead of the stage header.
+    let retry = ["edit", s(&path), "--rename", "keep=new", "--yes"];
+    let stopped = hatchzip(&retry, &[("HATCHZIP_CRASH_AT", "edit-copy")]);
+    assert!(common::aborted(&stopped));
+    fs::hard_link(&temp, &stage).unwrap();
+    assert_ok(&hatchzip(&["edit", s(&path), "--cleanup", "--yes"], &[]));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    assert_ok(&hatchzip(&retry, &[]));
 }
 
 #[test]

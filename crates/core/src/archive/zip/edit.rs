@@ -474,6 +474,13 @@ fn cleanup_staging(
         Err(e) => return Err(e).context("opening interrupted edit preparation"),
     };
     let id = platform::file_identity(&file)?;
+    // A failed unlink can leave both names pointing to the ZIP even
+    // after copying overwrote the stage header. Normal cleanup verifies
+    // the published copy against its ownership record.
+    if id.file != 0 && platform::path_identity(temp).is_ok_and(|other| other == id) {
+        remove_record(stage, id)?;
+        return Ok(false);
+    }
     let header = read_at(&file, 0, id.size.min(HEADER as u64) as usize)?;
     let why = "unrecognized edit preparation. Move it aside before editing";
     ensure!(header.starts_with(MAGIC) || MAGIC.starts_with(&header), why);
@@ -488,13 +495,6 @@ fn cleanup_staging(
                         && read_at(&file, size - TOKEN_LEN as u64, TOKEN_LEN)? == token),
             why
         );
-        // The no-replace fallback links the new name before unlinking the
-        // old one. Retire just the old link and let normal cleanup verify
-        // the published copy, leaving its ownership record intact.
-        if id.file != 0 && platform::path_identity(temp).is_ok_and(|other| other == id) {
-            remove_record(stage, id)?;
-            return Ok(false);
-        }
         let expected = serde_json::to_vec(&owner)?;
         // A crash can leave a prefix of the record at its private name.
         // The public name is only ever installed with the whole record.
@@ -770,6 +770,13 @@ pub fn edit(
         engine::crash_point("edit-owned");
         platform::rename_no_replace(&stage, &temp).context("publishing temporary ZIP")?;
         copy_path = &temp;
+        // The hard-link fallback can publish the new name but leave the
+        // old one behind. Keep the preparation header intact in that case.
+        ensure!(
+            matches!(stage.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound),
+            "cannot confirm removal of {}. Use edit --cleanup before retrying",
+            stage.display()
+        );
         fsutil::sync_dir(folder)?;
         engine::crash_point("edit-ready");
         platform::edit_metadata(path, &file, &out).context("preserving original ZIP metadata")?;
