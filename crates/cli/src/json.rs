@@ -69,6 +69,7 @@ pub struct ListEntry {
 #[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum EntryKind {
+    Unknown,
     File,
     Directory,
     Symlink,

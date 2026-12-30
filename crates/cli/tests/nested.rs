@@ -950,3 +950,62 @@ fn list_nested_skips_a_seekable_member_over_the_memory_cap() {
     drop(file);
     assert!(listed(&path, &["--nested"]).contains("too large to look inside without extracting"));
 }
+
+#[test]
+fn list_nested_zip_continues_past_the_root_directory() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("outer.zip");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.add_directory("./", SimpleFileOptions::default())
+        .unwrap();
+    zip.start_file("./file.txt", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"ok").unwrap();
+    let inner = zip.finish().unwrap().into_inner();
+    fs::write(&path, zip_bytes(&[("inner.zip", &inner)])).unwrap();
+    let output = listed(&path, &["--nested"]);
+    assert!(output.contains("inner.zip!/file.txt"), "{output}");
+    assert!(!output.contains("skipped"), "{output}");
+}
+
+#[test]
+fn list_nested_zip_uses_central_attributes_for_symlinks() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("outer.zip");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.add_symlink("link.zip", "target", SimpleFileOptions::default())
+        .unwrap();
+    let inner = zip.finish().unwrap().into_inner();
+    fs::write(&path, zip_bytes(&[("inner.zip", &inner)])).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&listed(&path, &["--nested", "--json"])).unwrap();
+    let link = &doc["archives"][0]["entries"][1];
+    assert_eq!(link["kind"], "symlink");
+    assert!(link.get("nested_skip").is_none());
+    assert!(listed(&path, &["--nested"]).contains("link.zip (symlink)"));
+}
+
+#[test]
+fn list_nested_tar_sizes_hard_links_even_when_the_target_follows() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("outer.zip");
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Link);
+    header.set_size(0);
+    header.set_mode(0o644);
+    tar.append_link(&mut header, "link", "target").unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o644);
+    header.set_size(5);
+    tar.append_data(&mut header, "target", &b"hello"[..])
+        .unwrap();
+    let inner = tar.into_inner().unwrap();
+    fs::write(&path, zip_bytes(&[("inner.tar", &inner)])).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&listed(&path, &["--nested", "--json"])).unwrap();
+    let link = &doc["archives"][0]["entries"][1];
+    assert_eq!(link["kind"], "hard_link");
+    assert_eq!(link["size_bytes"], 5);
+    assert_eq!(link["hard_link_target"], "target");
+}

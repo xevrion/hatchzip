@@ -13,16 +13,17 @@ use crate::archive::{Item, Kind, Sink};
 
 const MIB: u64 = 1024 * 1024;
 const ENTRIES: usize = 100_000;
-const BYTES: u64 = 512 * MIB;
+const BYTES: u64 = 4096 * MIB;
 const TIME: Duration = Duration::from_secs(30);
 const BUFFER: u64 = 64 * MIB;
-const TOO_LARGE: &str = "too large to look inside without extracting";
+const TOO_LARGE: &str = "too large to look inside without extracting (64 MiB buffer limit)";
 const RATIO: u64 = 200;
 const EXPANSION: &str = "expansion ratio limit reached";
 
 pub struct Entry {
     pub item: Item,
     pub encrypted: bool,
+    pub unknown_kind: bool,
     pub depth: u8,
     pub skipped: Option<String>,
 }
@@ -97,7 +98,9 @@ impl Read for Meter<'_> {
             return Ok(0);
         }
         if Instant::now() >= self.budget.deadline {
-            return Err(io::Error::other("nested listing time limit reached"));
+            return Err(io::Error::other(
+                "nested listing time limit reached (30 seconds)",
+            ));
         }
         if self.left == 0 {
             return Err(io::Error::other(EXPANSION));
@@ -107,7 +110,9 @@ impl Read for Meter<'_> {
             .min(self.budget.bytes.get())
             .min(65536) as usize;
         if n == 0 {
-            return Err(io::Error::other("nested listing byte limit reached"));
+            return Err(io::Error::other(
+                "nested listing byte limit reached (4 GiB)",
+            ));
         }
         let count = self.input.read(&mut buf[..n])?;
         self.left -= count as u64;
@@ -116,7 +121,7 @@ impl Read for Meter<'_> {
             .bytes
             .get()
             .checked_sub(count as u64)
-            .ok_or_else(|| io::Error::other("nested listing byte limit reached"))?;
+            .ok_or_else(|| io::Error::other("nested listing byte limit reached (4 GiB)"))?;
         self.budget.bytes.set(remaining);
         Ok(count)
     }
@@ -134,11 +139,11 @@ impl Walk<'_> {
     fn push(&mut self, prefix: &str, mut item: Item, encrypted: bool, depth: u8) -> Result<usize> {
         ensure!(
             self.entries.len() < ENTRIES,
-            "nested listing entry limit reached"
+            "nested listing entry limit reached (100000)"
         );
         ensure!(
             Instant::now() < self.budget.deadline,
-            "nested listing time limit reached"
+            "nested listing time limit reached (30 seconds)"
         );
         let name = item
             .path
@@ -148,7 +153,7 @@ impl Walk<'_> {
         self.names += path.len();
         ensure!(
             self.names <= 16 * MIB as usize,
-            "nested listing path limit reached"
+            "nested listing path limit reached (16 MiB)"
         );
         item.path = path.into();
         let index = self.entries.len();
@@ -157,6 +162,7 @@ impl Walk<'_> {
             encrypted,
             depth,
             skipped: None,
+            unknown_kind: false,
         });
         Ok(index)
     }
@@ -172,47 +178,107 @@ impl Walk<'_> {
         let size = row.item.size;
         let depth = row.depth + 1;
         let prefix = row.item.path.to_string_lossy().into_owned();
-        let mut data = Meter {
-            budget: self.budget,
-            input,
-            left: packed.saturating_mul(RATIO).saturating_add(1),
-        };
         let result = if format == Format::Seven && size > BUFFER - self.buffered {
             Err(anyhow::anyhow!(TOO_LARGE))
         } else if size > packed.saturating_mul(RATIO) {
             Err(anyhow::anyhow!(EXPANSION))
+        } else if matches!(format, Format::Zip | Format::Seven) && size <= BUFFER - self.buffered {
+            // External attributes (notably Unix symlinks) live in the ZIP
+            // central directory. Share the seek buffer allowance with 7z.
+            self.buffered += size;
+            let result = self.buffered_archive(&prefix, depth, input, size, format);
+            self.buffered -= size;
+            result
+        } else if format == Format::Zip {
+            self.stream_zip(&prefix, depth, input)
         } else {
-            match format {
-                Format::Zip => self.zip(&prefix, depth, &mut data),
-                Format::Seven => self.seven(&prefix, depth, &mut data, size),
-                _ => self.tar(&prefix, depth, &mut data, format, size),
-            }
+            self.tar(&prefix, depth, input, format, size)
         };
         if let Err(error) = result {
             self.entries[index].skipped = Some(format!("{error:#}"));
         }
     }
 
-    fn zip(&mut self, prefix: &str, depth: u8, mut data: &mut dyn Read) -> Result<()> {
-        // Dropping a streaming ZipFile skips the remaining compressed bytes
-        // without inflating them. Only archive candidates need decoding.
-        while let Some(mut file) = zip::read::read_zipfile_from_stream(&mut data)? {
-            let item = Item {
-                path: crate::archive::safe_path(&file.name()?).context("unsafe ZIP member path")?,
-                size: file.size(),
-                kind: if file.is_dir() {
-                    Kind::Dir
-                } else if file.is_symlink() {
-                    Kind::Symlink
-                } else {
-                    Kind::File
-                },
-                mode: file.unix_mode(),
-                mtime: None,
+    fn buffered_archive(
+        &mut self,
+        prefix: &str,
+        depth: u8,
+        data: &mut dyn Read,
+        size: u64,
+        format: Format,
+    ) -> Result<()> {
+        let mut bytes = vec![0; size as usize];
+        data.read_exact(&mut bytes)?;
+        let source = Cursor::new(bytes);
+        if format == Format::Seven {
+            return self.seven(prefix, depth, source);
+        }
+        let mut zip = zip::ZipArchive::new(source)?;
+        for i in 0..zip.len() {
+            let file = zip.by_index_raw(i)?;
+            let Some(index) = self.zip_entry(prefix, depth, &file, false)? else {
+                continue;
             };
-            let index = self.push(prefix, item, file.encrypted(), depth)?;
             let packed = file.compressed_size();
-            self.inspect(index, &mut file, packed);
+            drop(file);
+            if depth < self.options.depth
+                && self.options.format(&self.entries[index].item).is_some()
+            {
+                match zip.by_index(i) {
+                    Ok(mut reader) => self.zip_member(index, &mut reader, packed),
+                    Err(error) => self.entries[index].skipped = Some(error.to_string()),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn zip_entry<R: Read>(
+        &mut self,
+        prefix: &str,
+        depth: u8,
+        file: &zip::read::ZipFile<'_, R>,
+        streamed: bool,
+    ) -> Result<Option<usize>> {
+        let name = file.name()?;
+        if file.is_dir() && name.split(['/', '\\']).all(|part| matches!(part, "" | ".")) {
+            return Ok(None);
+        }
+        let item = Item {
+            path: crate::archive::safe_path(&name).context("unsafe ZIP member path")?,
+            size: file.size(),
+            kind: if file.is_dir() {
+                Kind::Dir
+            } else if file.is_symlink() {
+                Kind::Symlink
+            } else {
+                Kind::File
+            },
+            mode: file.unix_mode(),
+            mtime: None,
+        };
+        let unknown = streamed && item.kind == Kind::File && item.mode.is_none();
+        let index = self.push(prefix, item, file.encrypted(), depth)?;
+        self.entries[index].unknown_kind = unknown;
+        Ok(Some(index))
+    }
+
+    fn zip_member(&mut self, index: usize, input: &mut dyn Read, packed: u64) {
+        let mut reader = Meter {
+            budget: self.budget,
+            input,
+            left: packed.saturating_mul(RATIO).saturating_add(1),
+        };
+        self.inspect(index, &mut reader, packed);
+    }
+
+    fn stream_zip(&mut self, prefix: &str, depth: u8, mut data: &mut dyn Read) -> Result<()> {
+        // Dropping a streaming ZipFile skips the remaining compressed bytes.
+        while let Some(mut file) = zip::read::read_zipfile_from_stream(&mut data)? {
+            if let Some(index) = self.zip_entry(prefix, depth, &file, true)? {
+                let packed = file.compressed_size();
+                self.zip_member(index, &mut file, packed);
+            }
         }
         Ok(())
     }
@@ -225,8 +291,10 @@ impl Walk<'_> {
         format: Format,
         size: u64,
     ) -> Result<()> {
+        if format == Format::Tar {
+            return self.tar_entries(prefix, depth, data);
+        }
         let mut decoded: Box<dyn Read + '_> = match format {
-            Format::Tar => Box::new(data),
             Format::Gzip => Box::new(flate2::read::MultiGzDecoder::new(data)),
             Format::Bzip => Box::new(bzip2::read::MultiBzDecoder::new(data)),
             Format::Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(data, true, 65536)),
@@ -242,21 +310,36 @@ impl Walk<'_> {
             input: &mut decoded,
             left: size.saturating_mul(RATIO),
         };
+        self.tar_entries(prefix, depth, &mut reader)
+    }
+
+    fn tar_entries(&mut self, prefix: &str, depth: u8, mut reader: &mut dyn Read) -> Result<()> {
+        // Targets may follow the links. Keep names relative to this tar so
+        // identical names in a child or sibling cannot supply a link size.
+        let mut files = std::collections::HashMap::new();
+        let mut links = Vec::new();
         crate::stream::visit_tar(&mut reader, |file| {
             if let Some((item, _)) = crate::archive::tar::describe(file)? {
+                match &item.kind {
+                    Kind::File => {
+                        files.insert(item.path.clone(), item.size);
+                    }
+                    Kind::HardLink(target) => links.push((self.entries.len(), target.clone())),
+                    _ => {}
+                }
                 let size = item.size;
                 let index = self.push(prefix, item, false, depth)?;
                 self.inspect(index, file, size);
             }
             Ok(())
-        })
+        })?;
+        for (index, target) in links {
+            self.entries[index].item.size = files.get(&target).copied().unwrap_or(0);
+        }
+        Ok(())
     }
 
-    fn seven(&mut self, prefix: &str, depth: u8, data: &mut dyn Read, size: u64) -> Result<()> {
-        let mut bytes = Vec::with_capacity(size as usize);
-        data.take(size).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 == size, "truncated 7z archive");
-        let mut source = Cursor::new(bytes);
+    fn seven(&mut self, prefix: &str, depth: u8, mut source: Cursor<Vec<u8>>) -> Result<()> {
         let password = Password::empty();
         let archive = Archive::read_with_memory_limit(&mut source, &password, 65536)?;
         let start = self.entries.len();
@@ -288,9 +371,7 @@ impl Walk<'_> {
                     input,
                     left,
                 };
-                self.buffered += size;
                 self.inspect(index, &mut reader, file.size());
-                self.buffered -= size;
                 io::copy(&mut reader, &mut io::sink())?;
                 left = reader.left;
                 index += 1;
@@ -397,6 +478,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn streamed_zip_without_attributes_reports_unknown_and_charges_each_byte_once() {
+        use zip::write::SimpleFileOptions;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.add_directory("./", SimpleFileOptions::default())
+            .unwrap();
+        zip.add_symlink("link", "target", SimpleFileOptions::default())
+            .unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let budget = Budget {
+            bytes: Cell::new(bytes.len() as u64),
+            deadline: Instant::now() + TIME,
+        };
+        let mut walk = Walk {
+            options: Options {
+                depth: 3,
+                all: false,
+            },
+            budget: &budget,
+            entries: Vec::new(),
+            names: 0,
+            buffered: BUFFER,
+        };
+        let mut reader = Meter {
+            budget: &budget,
+            input: &mut bytes.as_slice(),
+            left: u64::MAX,
+        };
+        let item = Item {
+            path: "inner.zip".into(),
+            size: bytes.len() as u64,
+            kind: Kind::File,
+            mode: None,
+            mtime: None,
+        };
+        let index = walk.push("outer.tar", item, false, 0).unwrap();
+        walk.inspect(index, &mut reader, bytes.len() as u64);
+        assert!(walk.entries[index].skipped.is_none());
+        assert_eq!(walk.entries.len(), 2);
+        assert!(walk.entries[1].unknown_kind);
+        assert_eq!(
+            budget.bytes.get(),
+            reader.input.read_to_end(&mut Vec::new()).unwrap() as u64
+        );
+    }
+
+    #[test]
+    fn scan_limits_report_the_cap_that_stopped_the_scan() {
+        let mut limits = scan_budget();
+        assert!(limits.check(100, 3 * 1024 * MIB).is_ok());
+        for (entries, bytes, reason) in [(ENTRIES + 1, 0, "entry"), (0, BYTES + 1, "byte")] {
+            let error = limits.check(entries, bytes).unwrap_err();
+            assert!(error.is::<crate::archive::OverBudget>());
+            assert!(error.to_string().contains(reason));
+        }
+        limits.until = Some(Instant::now());
+        assert!(limits.check(0, 0).unwrap_err().to_string().contains("time"));
+    }
+
+    #[test]
     fn readers_share_the_byte_budget_and_check_time_before_reading() {
         let mut budget = Budget {
             bytes: Cell::new(5),
@@ -411,7 +551,8 @@ mod tests {
                 left: 3,
             };
             assert_eq!(meter.read(&mut buf).unwrap(), expected);
-            assert!(meter.read(&mut buf).is_err());
+            let reason = meter.read(&mut buf).unwrap_err().to_string();
+            assert!(reason.contains(if expected == 3 { "ratio" } else { "byte limit" }));
         }
         budget.bytes.set(5);
         budget.deadline = Instant::now();

@@ -1789,7 +1789,15 @@ fn list(
     };
     if let Some(options) = nested {
         for entry in job.list_nested(archive, options)? {
-            print_item(&entry.item);
+            if entry.unknown_kind {
+                println!(
+                    "{:>10}  {} {DIM}(unknown kind){DIM:#}",
+                    human(entry.item.size),
+                    one_line(&entry.item.path)
+                );
+            } else {
+                print_item(&entry.item);
+            }
             if let Some(reason) = entry.skipped {
                 println!("            (skipped: {})", one_line(reason));
             }
@@ -1931,6 +1939,9 @@ fn list_json_job(
                 rows.into_iter()
                     .map(|row| {
                         let mut entry = json::ListEntry::from_item(&row.item, row.encrypted);
+                        if row.unknown_kind {
+                            entry.kind = json::EntryKind::Unknown;
+                        }
                         entry.depth = Some(row.depth);
                         entry.nested_skip = row.skipped;
                         entry
