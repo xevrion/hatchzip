@@ -111,7 +111,12 @@ impl Scan {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if let Some(stem) = temporary(&name) {
+            let path = entry.path();
+            // A name that ends as an archive is a download's own, even with
+            // "Part" or "tmp" in its title, as in "Movie.Part.1.zip".
+            if archive::named_format(&path).is_none()
+                && let Some(stem) = temporary(&name)
+            {
                 scan.blocked.insert(stem.to_ascii_lowercase());
                 scan.blocked.insert(
                     session::default_output(Path::new(stem))
@@ -120,7 +125,6 @@ impl Scan {
                 );
                 continue;
             }
-            let path = entry.path();
             if name.starts_with("._")
                 || (archive::named_format(&path).is_none() && !storage::names_a_volume(&path))
             {
