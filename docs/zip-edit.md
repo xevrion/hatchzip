@@ -7,7 +7,7 @@ hatchzip edit photos.zip --rename cover.jpg=album/cover.jpg --remove 'drafts/**'
 hatchzip edit photos.zip --rename cover.jpg=album/cover.jpg --remove 'drafts/**' --add index.txt
 ```
 
-Removal and rename rules refer to the original names. A folder rename changes only its explicit directory entry. To move a tree, rename each file. A missing match or conflicting edit stops the command. To replace a file, remove its old entry and add the new file under that name in the same command. Names must be unique even after case folding and Unicode normalization.
+Removal and rename rules refer to the original names. A folder rename changes only its explicit directory entry. To move a tree, rename each file. Names and paths may hold `=`: `--rename` splits where the left side is an entry, and `--add` where it is a file. A missing match or conflicting edit stops the command. To replace a file, remove its old entry and add the new file under that name in the same command. Names must be unique even after case folding and Unicode normalization.
 
 ## Verification and replacement
 
