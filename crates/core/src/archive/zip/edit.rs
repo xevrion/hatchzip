@@ -384,6 +384,100 @@ fn owner_path(temp: &Path) -> PathBuf {
     name.into()
 }
 
+// Before either public name exists, the very first create must be
+// recognizable even if the process dies before its first write. Bind that
+// private name to this version of the original, including its change time.
+fn staging_path(path: &Path, original: platform::Identity) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&original)?);
+    hash.update(
+        path.file_name()
+            .context("missing archive name")?
+            .as_encoded_bytes(),
+    );
+    let digest = hash.finalize();
+    let key = u128::from_le_bytes(digest[..16].try_into().unwrap());
+    Ok(path.with_file_name(format!(".hatchzip-edit-{key:032x}.init")))
+}
+
+const MAGIC: &[u8; 8] = b"HZEDIT01";
+const HEADER: usize = MAGIC.len() + TOKEN_LEN + 8;
+
+impl EditOwner {
+    fn new(
+        original: platform::Identity,
+        file: &File,
+        token: [u8; TOKEN_LEN],
+        size: u64,
+    ) -> Result<Self> {
+        let id = platform::file_identity(file)?;
+        Ok(Self {
+            original,
+            token,
+            size,
+            volume: id.volume,
+            file: id.file,
+            created: file.metadata()?.created().ok(),
+        })
+    }
+
+    fn pending(&self, stage: &Path) -> PathBuf {
+        stage.with_file_name(format!(
+            ".hatchzip-edit-{:032x}.pending",
+            u128::from_le_bytes(self.token)
+        ))
+    }
+
+    fn header(&self) -> Vec<u8> {
+        [MAGIC.as_slice(), &self.token, &self.size.to_le_bytes()].concat()
+    }
+}
+
+fn cleanup_staging(stage: &Path, record: &Path, original: platform::Identity) -> Result<bool> {
+    let file = match platform::open_read_no_follow(stage) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).context("opening interrupted edit preparation"),
+    };
+    let id = platform::file_identity(&file)?;
+    let header = read_at(&file, 0, id.size.min(HEADER as u64) as usize)?;
+    let why = "unrecognized edit preparation. Move it aside before editing";
+    ensure!(header.starts_with(MAGIC) || MAGIC.starts_with(&header), why);
+    if header.len() == HEADER {
+        let token = header[8..24].try_into().unwrap();
+        let size = u64::from_le_bytes(header[24..].try_into().unwrap());
+        let owner = EditOwner::new(original, &file, token, size)?;
+        ensure!(
+            size >= HEADER as u64 + TOKEN_LEN as u64
+                && (id.size == HEADER as u64
+                    || id.size == size
+                        && read_at(&file, size - TOKEN_LEN as u64, TOKEN_LEN)? == token),
+            why
+        );
+        let expected = serde_json::to_vec(&owner)?;
+        // A crash can leave a prefix of the record at its private name.
+        // The public name is only ever installed with the whole record.
+        for name in [owner.pending(stage), record.to_owned()] {
+            let marker = match platform::open_read_no_follow(&name) {
+                Ok(marker) => marker,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).context("opening edit ownership record"),
+            };
+            let mid = platform::file_identity(&marker)?;
+            ensure!(
+                mid.size <= expected.len() as u64
+                    && (name != record || mid.size == expected.len() as u64)
+                    && expected.starts_with(&read_at(&marker, 0, mid.size as usize)?),
+                why
+            );
+            remove_record(&name, mid)?;
+        }
+    }
+    remove_record(stage, id)?;
+    Ok(true)
+}
+
 fn remove_record(path: &Path, id: platform::Identity) -> Result<()> {
     ensure!(
         platform::path_identity(path)? == id,
@@ -398,11 +492,14 @@ pub fn cleanup(path: &Path) -> Result<()> {
     let record = owner_path(&temp);
     let why =
         "cannot confirm HatchZip created this temporary file. Leave it in place or move it aside";
+    let original = platform::file_identity(&lock)?;
+    if cleanup_staging(&staging_path(path, original)?, &record, original)? {
+        return Ok(());
+    }
     let marker = platform::open_read_no_follow(&record).context(why)?;
     let marker_id = platform::file_identity(&marker)?;
     ensure!(marker_id.size <= 4096, why);
     let owner: EditOwner = serde_json::from_reader(marker.take(4096)).context(why)?;
-    let original = platform::file_identity(&lock)?;
     let matches = |id: platform::Identity, file: &File| {
         owner.file != 0
             && owner.file == id.file
@@ -447,11 +544,14 @@ pub fn edit(
     plan: impl FnOnce(&[&str]) -> Result<Changes>,
     confirm: impl FnOnce() -> Result<bool>,
 ) -> Result<()> {
+    // A pack can have removed source files without publishing its ZIP yet.
+    let (primary, progress) = crate::session::locate(path)?;
+    pack::remove::refuse_if_packing(path)?;
+    pack::remove::refuse_if_packing(&primary)?;
     ensure!(
         path.symlink_metadata()?.is_file(),
         "edit requires a regular ZIP file"
     );
-    let (primary, progress) = crate::session::locate(path)?;
     let lower = path
         .file_name()
         .context("missing ZIP file name")?
@@ -572,39 +672,60 @@ pub fn edit(
     getrandom::fill(&mut token)
         .map_err(|e| anyhow::anyhow!("creating edit ownership token: {e}"))?;
     let temp = temporary(path);
-    let mut out = platform::create_new_no_follow(&temp).with_context(|| {
+    let record = owner_path(&temp);
+    for name in [&temp, &record] {
+        ensure!(
+            matches!(name.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound),
+            "{} already exists. Use edit --cleanup after an interrupted edit",
+            name.display()
+        );
+    }
+    let stage = staging_path(path, original)?;
+    let mut out = platform::create_new_no_follow(&stage).with_context(|| {
         format!(
-            "creating {}. Use edit --cleanup for an interrupted edit",
+            "preparing {}. Use edit --cleanup for an interrupted edit",
             temp.display()
         )
     })?;
+    engine::crash_point("edit-created");
     // Keep this handle alive even if the writer consumes its file on error.
     // That prevents reuse of its file number during failure cleanup.
     let held = out.try_clone().context("holding edit copy open")?;
-    let created = platform::file_identity(&held)?;
-    let record = owner_path(&temp);
+    let owner = EditOwner::new(original, &out, token, size)?;
+    let pending = owner.pending(&stage);
     let mut ownership = None;
+    let mut copy_path = &stage;
+    let mut marker_path = &pending;
     let result = (|| -> Result<()> {
-        let marker = ownership.insert(platform::create_new_no_follow(&record).context(
-            "creating edit ownership record. Use edit --cleanup after an interrupted edit",
-        )?);
-        let owner = EditOwner {
-            original,
-            token,
-            size,
-            volume: created.volume,
-            file: created.file,
-            created: out.metadata()?.created().ok(),
-        };
-        platform::edit_metadata(path, &file, &out).context("preserving original ZIP metadata")?;
+        out.write_all(&owner.header())
+            .context("writing edit preparation")?;
+        out.sync_all().context("flushing edit preparation")?;
+        engine::crash_point("edit-header");
         platform::write_all_at(&out, &token, bytes).context("writing ownership trailer")?;
         out.rewind()?;
         out.sync_all().context("flushing ownership trailer")?;
-        serde_json::to_writer(&mut *marker, &owner).context("writing edit ownership record")?;
+        engine::crash_point("edit-trailer");
+        let marker = ownership.insert(
+            platform::create_new_no_follow(&pending).context("creating edit ownership record")?,
+        );
+        engine::crash_point("edit-marker");
+        marker
+            .write_all(&serde_json::to_vec(&owner)?)
+            .context("writing edit ownership record")?;
         marker
             .sync_all()
             .context("flushing edit ownership record")?;
-        fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
+        engine::crash_point("edit-record");
+        platform::rename_no_replace(&pending, &record)
+            .context("publishing edit ownership record")?;
+        marker_path = &record;
+        fsutil::sync_dir(folder)?;
+        engine::crash_point("edit-owned");
+        platform::rename_no_replace(&stage, &temp).context("publishing temporary ZIP")?;
+        copy_path = &temp;
+        fsutil::sync_dir(folder)?;
+        engine::crash_point("edit-ready");
+        platform::edit_metadata(path, &file, &out).context("preserving original ZIP metadata")?;
         let mut records = Vec::new();
         let mut count = 0;
         let mut input = &*file;
@@ -704,11 +825,11 @@ pub fn edit(
     })();
     if result.is_err()
         && platform::file_identity(&held)
-            .is_ok_and(|id| platform::path_identity(&temp).is_ok_and(|now| now == id))
-        && fs::remove_file(&temp).is_ok()
+            .is_ok_and(|id| platform::path_identity(copy_path).is_ok_and(|now| now == id))
+        && fs::remove_file(copy_path).is_ok()
         && let Some(marker) = &ownership
     {
-        remove_record(&record, platform::file_identity(marker)?)?;
+        remove_record(marker_path, platform::file_identity(marker)?)?;
     }
     if let Err(e) = result {
         if e.chain()

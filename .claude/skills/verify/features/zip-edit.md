@@ -2,7 +2,9 @@
 
 Run `hatchzip-ctl drive zip-edit` after launch. Check that a space refusal,
 a preview and a crash during raw copy preserve every original byte. Clean
-up the interrupted copy and its ownership record. On POSIX, decline the
+up the interrupted copy and its ownership record. Stop at each preparation
+step from creating the first file through publishing the temporary ZIP. Check
+that cleanup restores the original folder after each stop. On POSIX, decline the
 terminal prompt and interrupt it, then send SIGINT during a write. Check
 exit 130, the unchanged original and removal of both side files.
 

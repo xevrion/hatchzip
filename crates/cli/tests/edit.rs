@@ -358,6 +358,17 @@ fn pending_pack_blocks_edits_until_resumed() {
     ];
     assert!(common::aborted(&hatchzip(
         &pack,
+        &[("HATCHZIP_CRASH_AT", "pack-after-remove")]
+    )));
+    assert!(!path.exists());
+    let out = hatchzip(&["edit", s(&path), "--remove", "only", "--yes"], &[]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("pack --restore"),
+        "{out:?}"
+    );
+    assert!(common::aborted(&hatchzip(
+        &pack,
         &[("HATCHZIP_CRASH_AT", "pack-after-done")]
     )));
     let work = d.path().join("pending.zip.hatchzip-packing");
@@ -430,4 +441,37 @@ fn space_includes_retained_data_additions_and_reserve_before_creation() {
         ],
         &[("HATCHZIP_FREE", "131072")],
     ));
+}
+
+#[test]
+fn every_edit_preparation_crash_is_cleanable() {
+    let d = tempdir().unwrap();
+    let path = zip_of_stored(d.path(), "game.zip", &[("keep".into(), vec![1])].into());
+    let before = fs::read(&path).unwrap();
+    let temp = hatchzip_core::archive::edit::temporary(&path);
+    for point in [
+        "edit-created",
+        "edit-header",
+        "edit-trailer",
+        "edit-marker",
+        "edit-record",
+        "edit-owned",
+        "edit-ready",
+        "edit-copy",
+    ] {
+        let stopped = hatchzip(
+            &["edit", s(&path), "--rename", "keep=new", "--yes"],
+            &[("HATCHZIP_CRASH_AT", point)],
+        );
+        assert!(common::aborted(&stopped), "{point}: {stopped:?}");
+        assert_eq!(
+            temp.exists(),
+            matches!(point, "edit-ready" | "edit-copy"),
+            "{point}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_ok(&hatchzip(&["edit", s(&path), "--cleanup", "--yes"], &[]));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "{point}");
+    }
 }
