@@ -47,11 +47,14 @@ jobs:
           docker buildx create --driver docker-container --use
           docker buildx build --load -f packaging/docker/Dockerfile -t hatchzip:test .
           work=$(mktemp -d)
-          cd "$work"
+          mkdir "$work/data" "$work/state"
+          cd "$work/data"
           printf 'NAS extraction test\n' > original
           zip big.zip original
           docker run --rm --network none --user "$(id -u):$(id -g)" \
-            -v "$work:/data" hatchzip:test extract /data/big.zip -o /data/out --yes
+            -v "$work/data:/data" -v "$work/state:/tmp/state" \
+            hatchzip:test extract /data/big.zip -o /data/out --yes
+          test -d "$work/state/hatchzip/outputs"
           cmp original out/original
           test ! -e big.zip
       - name: Push the tested image by digest

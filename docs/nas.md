@@ -20,14 +20,18 @@ The image includes the release CLI's RAR decoder. [UnRAR's license](../LICENSE-U
 
 ## Check space and extract
 
-Run these commands on the NAS as a non-root account that can write to the downloads folder and the archive. The image defaults to UID and GID 65534. Override them with the account's numeric IDs so it can create files and remove the archive.
+Run these commands on the NAS as a non-root account that can write to the downloads folder and the archive. Mount a private folder at `/tmp/state` for the record of which output folder you chose. Keep it outside the downloads folder so anyone supplying an archive cannot also supply that record. Without this mount the record disappears when the container is removed.
+
+The image defaults to UID and GID 65534. Override them with the account's numeric IDs so it can create files and remove the archive.
 
 ```sh
+mkdir -p -m 700 "$HOME/.hatchzip-nas"
+
 docker run --rm --network none -v /volume1/downloads:/data --user "$(id -u):$(id -g)" \
-  ghcr.io/xevrion/hatchzip check /data/big.zip -o /data/out
+  -v "$HOME/.hatchzip-nas:/tmp/state" ghcr.io/xevrion/hatchzip check /data/big.zip -o /data/out
 
 docker run --rm -it --network none -v /volume1/downloads:/data --user "$(id -u):$(id -g)" \
-  ghcr.io/xevrion/hatchzip extract /data/big.zip -o /data/out
+  -v "$HOME/.hatchzip-nas:/tmp/state" ghcr.io/xevrion/hatchzip extract /data/big.zip -o /data/out
 ```
 
 `check` changes nothing. It includes a default reserve of 2 GB. To leave more room for other NAS jobs, add the same option, such as `--keep-free 10GB`, to both commands after the image name.
@@ -36,7 +40,7 @@ docker run --rm -it --network none -v /volume1/downloads:/data --user "$(id -u):
 
 ## Set up a one-time job
 
-Use the same image, user IDs and mount as above. Leave the entrypoint alone, disable automatic restarts and run `check /data/big.zip -o /data/out` first. Review the log. For a job without a terminal, use `extract /data/big.zip -o /data/out --yes` only when ready to delete the archive. The container exits when the command finishes.
+Use the same image, user IDs and both mounts as above. Leave the entrypoint alone, disable automatic restarts and run `check /data/big.zip -o /data/out` first. Review the log. For a job without a terminal, use `extract /data/big.zip -o /data/out --yes` only when ready to delete the archive. The container exits when the command finishes.
 
 - **Synology Container Manager**. In a project, bind the shared folder's local path, such as `/volume1/downloads`, to `/data`. Set the Compose `user` to the account's numeric `UID:GID` and put the arguments in `command`.
 - **Unraid**. In the Docker template, add a read-write path to `/data`. Use the actual disk or pool directory, such as `/mnt/disk1/downloads`, avoiding the pooled FUSE view at `/mnt/user`. Set `--user UID:GID` in Extra Parameters and the arguments in Post Arguments.
@@ -44,4 +48,4 @@ Use the same image, user IDs and mount as above. Leave the entrypoint alone, dis
 
 ## Resume after a reboot
 
-Wait for the original volume to mount. Leave the partial archive, the output and all `.hatchzip*` progress files beside the archive in place. Run the same extraction again with the same image, user, mount and paths. HatchZip reads the journal and continues. The container can be removed between runs because the progress is on the NAS.
+Wait for the original volume to mount. Leave the partial archive, the output and all `.hatchzip*` progress files beside the archive in place. Run the same extraction again with the same image, user, private state folder and data paths. HatchZip reads the journal and continues. The container can be removed between runs because the progress is on the NAS.
