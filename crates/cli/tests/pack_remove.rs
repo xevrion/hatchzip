@@ -4294,3 +4294,69 @@ fn recovery_stops_at_the_writers_provisional_header() {
         assert_eq!(actual, data);
     }
 }
+
+fn verified_tail(encrypted: bool) -> Tree {
+    let t = recovery_pair();
+    fs::remove_file(t.src.join("b")).unwrap();
+    fs::write(t.src.join("0"), b"zero").unwrap();
+    fs::write(t.src.join("1"), b"one").unwrap();
+    fs::write(t.src.join("photo"), [b'P'; 20]).unwrap();
+    let args: &[&str] = if encrypted {
+        &["--store", "--password", "test"]
+    } else {
+        &["--store"]
+    };
+    let killed = pack(
+        &t,
+        args,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "2"),
+            ("HATCHZIP_CRASH_AT", "pack-after-verify"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!killed.status.success());
+    assert!(!t.src.join("1").exists());
+    t
+}
+
+fn assert_tail_preserved(t: &Tree, encrypted: bool) {
+    let work = fs::read(&t.work).unwrap();
+    let journal = fs::read(&t.journal).unwrap();
+    let password: &[(&str, &str)] = if encrypted {
+        &[("HATCHZIP_PASSWORD", "test")]
+    } else {
+        &[]
+    };
+    for op in ["resume", "finish", "restore"] {
+        let out = match op {
+            "resume" => pack(t, &["--store"], password),
+            "finish" => finish(t),
+            _ => restore(t, password),
+        };
+        assert!(!out.status.success(), "{op}");
+        assert_eq!(fs::read(&t.work).unwrap(), work);
+        assert_eq!(fs::read(&t.journal).unwrap(), journal);
+    }
+}
+
+#[test]
+fn recovery_compares_encrypted_tail_contents() {
+    for replacement in [&b""[..], &[b'X'; 20]] {
+        let t = verified_tail(true);
+        fs::write(t.src.join("photo"), replacement).unwrap();
+        assert_tail_preserved(&t, true);
+    }
+}
+
+#[test]
+fn recovery_checks_the_entire_extra_field() {
+    let t = verified_tail(false);
+    let mut work = fs::read(&t.work).unwrap();
+    let at = journal_of(&t.journal).0["committed_len"].as_u64().unwrap() as usize;
+    assert_eq!(&work[at + 28..at + 31], &[9, 0, b'a']);
+    work[at + 28] ^= 64;
+    fs::write(&t.work, work).unwrap();
+    fs::remove_file(t.src.join("photo")).unwrap();
+    assert_tail_preserved(&t, false);
+}

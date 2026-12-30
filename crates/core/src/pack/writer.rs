@@ -539,6 +539,75 @@ impl Writer {
         Ok(r.offset + h.len() as u64)
     }
 
+    /// Uncommitted entries have no central directory. Parse only the
+    /// fields this writer emits, then reproduce the complete local header.
+    pub(super) fn tail_record(
+        fixed: &[u8; LOCAL_FIXED as usize],
+        name: &str,
+        mut extra: &[u8],
+        offset: u64,
+        checkpoint: Option<super::continuity::Head>,
+    ) -> Option<Record> {
+        let encoded = extra;
+        let word = |at: usize| u16::from_le_bytes([fixed[at], fixed[at + 1]]);
+        let long = |at: usize| u32::from_le_bytes(fixed[at..at + 4].try_into().unwrap());
+        let zip64_sizes = long(18) == u32::MAX || long(22) == u32::MAX;
+        let (size, compressed) = if zip64_sizes {
+            let field = extra.get(..20)?;
+            extra = &extra[20..];
+            (
+                u64::from_le_bytes(field[4..12].try_into().ok()?),
+                u64::from_le_bytes(field[12..20].try_into().ok()?),
+            )
+        } else {
+            (u64::from(long(22)), u64::from(long(18)))
+        };
+        let mut unix_time = None;
+        let mut ntfs_time = None;
+        if extra.starts_with(&TIME_TAG.to_le_bytes()) {
+            unix_time = Some(u32::from_le_bytes(extra.get(5..9)?.try_into().ok()?));
+            extra = &extra[9..];
+        } else if extra.starts_with(&NTFS_TAG.to_le_bytes()) {
+            ntfs_time = Some(u64::from_le_bytes(extra.get(12..20)?.try_into().ok()?));
+            extra = extra.get(36..)?;
+        }
+        let aes = word(6) & 1 != 0;
+        let method = if aes {
+            u16::from_le_bytes(extra.get(9..11)?.try_into().ok()?)
+        } else {
+            word(8)
+        };
+        if !matches!(method, STORED | DEFLATED) {
+            return None;
+        }
+        let record = Record {
+            name: name.as_bytes().to_vec(),
+            method,
+            dos_time: word(10),
+            dos_date: word(12),
+            unix_time,
+            ntfs_time,
+            crc: long(14),
+            compressed,
+            size,
+            offset,
+            external: 0,
+            zip64_sizes,
+            aes,
+        };
+        let header = Self::local_header(&record, checkpoint).ok()?;
+        let variable = if offset == 0 && checkpoint.is_some() {
+            super::continuity::WIDTH
+        } else {
+            0
+        };
+        // The changing checkpoint slots have already been checked by the journal.
+        let end = encoded.len().checked_sub(variable)?;
+        (header[..30] == fixed[..]
+            && header[30 + name.len()..header.len() - variable] == encoded[..end])
+            .then_some(record)
+    }
+
     pub(super) fn local_header(
         r: &Record,
         checkpoint: Option<super::continuity::Head>,

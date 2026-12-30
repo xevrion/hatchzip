@@ -401,9 +401,8 @@ fn every_crash_point_resumes_with_the_password() {
     }
 }
 
-/// Until an encrypted file is committed, nothing can tell a mistyped
-/// password from the one the pack began with, so it is asked for twice. One
-/// given another way is taken, and the output says every file gets it.
+/// A new password is chosen only until the first encrypted entry is written.
+/// Even before the first commit, a written entry needs the original password.
 #[test]
 fn a_typo_before_the_first_commit_does_not_encrypt_the_pack() {
     let ask = [("HATCHZIP_ASK_ANYWAY", "1")];
@@ -440,7 +439,11 @@ fn a_typo_before_the_first_commit_does_not_encrypt_the_pack() {
         for typed in [format!("{OTHER}\n"), format!("{OTHER}\n{PW}\n")] {
             let out = hatchzip_input(&args, &ask, &typed);
             assert!(!out.status.success(), "{point}: {out:?}");
-            assert!(!text(&out.stderr).contains("it began with"), "{out:?}");
+            assert_eq!(
+                text(&out.stderr).contains("it began with"),
+                point != "pack-after-start",
+                "{out:?}"
+            );
             assert_eq!(state(&t), halfway, "{point}: {typed:?}");
         }
         assert_ok(&hatchzip_input(&args, &ask, &format!("{PW}\n{PW}\n")));
@@ -449,18 +452,30 @@ fn a_typo_before_the_first_commit_does_not_encrypt_the_pack() {
         assert_eq!(manifest(&t.src), before, "{point}");
 
         let t = begun();
+        let saved = state(&t);
         let out = remove(&t, &[], &pw(&OTHER));
-        assert_ok(&out);
-        assert!(
-            text(&out.stderr).contains("every file gets the password given now"),
-            "{out:?}"
-        );
-        assert_ok(&extract(&t.archive, &t.src, &pw(&OTHER)));
+        if point == "pack-after-start" {
+            assert_ok(&out);
+            assert!(
+                text(&out.stderr).contains("every file gets the password given now"),
+                "{out:?}"
+            );
+            assert_ok(&extract(&t.archive, &t.src, &pw(&OTHER)));
+        } else {
+            assert!(!out.status.success());
+            assert_eq!(state(&t), saved);
+        }
         assert_eq!(manifest(&t.src), before, "{point}");
 
-        // Nothing is encrypted, so putting the files back needs none.
         let t = begun();
-        assert_ok(&restore(&t, &[]));
+        if point == "pack-after-start" {
+            assert_ok(&restore(&t, &[]));
+        } else {
+            let saved = state(&t);
+            assert_status(&restore(&t, &[]), 5, "no password");
+            assert_eq!(state(&t), saved);
+            assert_ok(&restore(&t, &pw(&PW)));
+        }
         assert_eq!(manifest(&t.src), before, "{point}");
         assert!(!t.work.exists() && !t.journal.exists());
     }

@@ -356,6 +356,12 @@ fn fail_after_save(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn snapshot_suffix(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    let tag = u128::from_le_bytes(digest[..16].try_into().unwrap());
+    format!(".{tag:032x}.tmp")
+}
+
 /// A new id for a pack: 128 bits from the system's random source, by way of
 /// the keys the standard library seeds its hashers with.
 pub(crate) fn new_id() -> String {
@@ -517,7 +523,30 @@ impl Journal {
         let hash = Sha256::new().chain_update(&bytes);
         let (next, pending) = self.prepare(file, &hash, bytes.len() as u64)?;
         if self.paired || self.work_inode.is_some() {
-            fsutil::write_atomic_with_suffix(path, &bytes, &format!(".{}.tmp", new_id()))?;
+            // Reuse a private name for this run. The id can come from an
+            // external journal, so never put its text in a path.
+            let suffix = snapshot_suffix(&self.id);
+            let mut tmp = path.as_os_str().to_owned();
+            tmp.push(&suffix);
+            let tmp = PathBuf::from(tmp);
+            if self.continuity.get().is_some() && tmp.try_exists()? {
+                // A crash can leave a partial snapshot. Check the prefix
+                // through the run id before reclaiming its temporary name.
+                let source = b",\"source\":";
+                let end = bytes
+                    .windows(source.len())
+                    .position(|w| w == source)
+                    .context("missing journal source")?;
+                let mut prefix = Vec::new();
+                platform::open_read_no_follow(&tmp)?
+                    .take(end as u64)
+                    .read_to_end(&mut prefix)?;
+                if bytes.starts_with(&prefix) {
+                    std::fs::remove_file(&tmp)
+                        .with_context(|| format!("removing {}", tmp.display()))?;
+                }
+            }
+            fsutil::write_atomic_with_suffix(path, &bytes, &suffix)?;
             let mut file = platform::open_read_no_follow(path)?;
             let stamp = journal_stamp(&mut file)?;
             if stamp.0.size != bytes.len() as u64
@@ -913,6 +942,25 @@ mod tests {
         j.entries.push(entry("docs/b.txt", 100, 20));
         j.committed_len = 200;
         j
+    }
+
+    #[test]
+    fn a_retried_snapshot_reuses_only_its_own_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip.hatchzip-pack");
+        let mut j = journal();
+        j.paired = true;
+        j.save(&path).unwrap();
+        let tmp = dir
+            .path()
+            .join(format!("a.zip.hatchzip-pack{}", snapshot_suffix(&j.id)));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&tmp, &bytes[..bytes.len() / 2]).unwrap();
+        j.save(&path).unwrap();
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, b"unrelated").unwrap();
+        assert!(j.save(&path).is_err());
+        assert_eq!(std::fs::read(tmp).unwrap(), b"unrelated");
     }
 
     #[test]

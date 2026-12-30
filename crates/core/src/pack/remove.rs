@@ -233,21 +233,20 @@ impl Plan {
         self.encrypted && !self.resume.as_ref().is_some_and(|j| j.done)
     }
 
-    /// [`run`] encrypts the first file with whatever password it is given:
-    /// a new pack, or one stopped before it committed an encrypted file, so
-    /// nothing can tell a mistyped password from the one it began with. A
-    /// front end asks for it as for a new pack.
+    /// Whether to ask for a new password twice.
+    /// Even an uncommitted encrypted batch needs its original password.
     pub fn password_is_new(&self) -> bool {
-        self.needs_password() && !self.resume.as_ref().is_some_and(any_encrypted)
+        self.needs_password()
+            && !self
+                .resume
+                .as_ref()
+                .is_some_and(|j| needs_original_password(j, &self.work))
     }
 
     /// Checks `password` is the one an interrupted pack began with, by
     /// decrypting the smallest file it already committed and checking that
     /// entry's authentication code. Reads the archive and changes nothing.
-    /// A pack with nothing encrypted committed yet takes any password (see
-    /// [`Plan::password_is_new`]): what a crashed batch wrote past the
-    /// committed length is cut off, and nothing was encrypted with the old
-    /// one that stays.
+    /// Uncommitted entries are checked against the source before cutting.
     pub fn check_password(&self, password: &Password) -> Result<()> {
         self.pin_password(password).map(drop)
     }
@@ -274,6 +273,11 @@ impl Plan {
         };
         check_password_in(file, &journal.entries, password)
     }
+}
+
+fn needs_original_password(j: &Journal, work: &Path) -> bool {
+    any_encrypted(j)
+        || (j.encrypted && !j.done && fs::metadata(work).is_ok_and(|m| m.len() > j.committed_len))
 }
 
 fn any_encrypted(journal: &Journal) -> bool {
@@ -1210,7 +1214,7 @@ fn lock(file: &File, work: &Path) -> Result<()> {
 /// Opens the archive being packed, locked for this run, and cuts off what a
 /// crashed batch wrote past the journal's committed length: the sources of
 /// that batch were never touched.
-fn open_work(places: &Places, journal: &Journal) -> Result<File> {
+fn open_work(places: &Places, journal: &Journal, password: Option<&Password>) -> Result<File> {
     let file = match platform::open_existing_no_follow(&places.work) {
         Ok(file) => file,
         // Removed by hand before anything was in it.
@@ -1245,7 +1249,7 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
             journal.committed_len
         );
     }
-    refuse_stale(&file, places, journal, len)?;
+    refuse_stale(&file, places, journal, len, password)?;
     cut(&file, &places.work, journal.committed_len)
         .with_context(|| format!("cutting {} back", platform::shown_path(&places.work)))?;
     Ok(file)
@@ -1259,13 +1263,19 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
 /// cutting the archive back to it would cut away the only copy of files
 /// already removed. So before anything is cut, every entry found there is
 /// looked up in the folder, and one that is missing stops the run.
-fn refuse_stale(archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
+fn refuse_stale(
+    archive: &File,
+    places: &Places,
+    journal: &Journal,
+    len: u64,
+    password: Option<&Password>,
+) -> Result<()> {
     held::verify_prefix(archive, journal)?;
-    check_tail(archive, places, journal, len, Tail::Folder)
+    check_tail(archive, places, journal, len, Tail::Folder(password))
 }
 
 enum Tail<'a> {
-    Folder,
+    Folder(Option<&'a Password>),
     List(&'a mut Vec<String>),
     Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
 }
@@ -1301,6 +1311,8 @@ fn check_tail(
 ) -> Result<()> {
     let mut at = journal.committed_len;
     let mut missing = Vec::new();
+    let mut folders = journal.folders.iter();
+    let mut writing_folders = false;
     if journal.paired {
         journal.check_continuity(&places.journal)?;
         journal.verify(archive)?;
@@ -1341,28 +1353,15 @@ fn check_tail(
         archive
             .read_exact(&mut rest)
             .context("reading the unfinished ZIP name")?;
-        let (name, mut extra) = rest.split_at(name_len as usize);
+        let (name, extra) = rest.split_at(name_len as usize);
         let name = std::str::from_utf8(name).context("reading the unfinished ZIP name")?;
-        let (mut compressed, mut size) = (u32_at(18), u32_at(22));
-        if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
-            let mut found = false;
-            while extra.len() >= 4 {
-                let tag = u16::from_le_bytes([extra[0], extra[1]]);
-                let field_len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
-                let Some(field) = extra.get(4..4 + field_len) else {
-                    break;
-                };
-                if tag == 0x0001 && field_len >= 16 {
-                    size = u64::from_le_bytes(field[..8].try_into().expect("8 bytes"));
-                    compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
-                    found = true;
-                    break;
-                }
-                extra = &extra[4 + field_len..];
-            }
-            if !found {
-                bail!("Missing ZIP64 sizes. Nothing was cut");
-            }
+        let entry = Writer::tail_record(&fixed, name, extra, at, journal.checkpoint())
+            .context("Invalid unfinished ZIP header. Nothing was cut")?;
+        let (compressed, size) = (entry.compressed, entry.size);
+        if entry.aes && !journal.encrypted
+            || entry.method == DEFLATED && journal.method() == Method::Store
+        {
+            bail!("The unfinished ZIP entry does not match the pack options. Nothing was cut");
         }
         let Some(next) = at
             .checked_add(writer::LOCAL_FIXED + name_len + extra_len)
@@ -1373,8 +1372,10 @@ fn check_tail(
         if name.is_empty() || !journal::inside(name.strip_suffix('/').unwrap_or(name)) {
             bail!("Invalid ZIP entry name. Nothing was cut");
         }
-        if name.ends_with('/') {
-            if size != 0
+        if let Some(folder) = name.strip_suffix('/') {
+            writing_folders = true;
+            if folders.next().map(|f| f.name.as_str()) != Some(folder)
+                || size != 0
                 || compressed != 0
                 || u32_at(14) != 0
                 || u16_at(8) != u64::from(STORED)
@@ -1387,6 +1388,9 @@ fn check_tail(
             // writer's provisional header marks the last, unfinished one.
             let unpatched =
                 journal.paired && compressed == 0 && u32_at(14) == u64::from(writer::WRITING);
+            if writing_folders || (entry.aes && !unpatched && entry.crc != 0) {
+                bail!("Invalid ZIP file header. Nothing was cut");
+            }
             let source = match &mut listing {
                 Tail::List(names) => {
                     names.push(name.to_owned());
@@ -1410,25 +1414,34 @@ fn check_tail(
                             .with_context(|| format!("Reopen {name} before continuing"))?,
                     ),
                 },
-                Tail::Folder => {
+                Tail::Folder(password) => {
                     let path = places.source.join(name_path(name));
                     match fs::symlink_metadata(&path) {
                         Ok(m) if unpatched && m.is_file() && m.len() == size => {
                             at = len;
                             break;
                         }
-                        Ok(m)
-                            if (m.is_file() || m.is_symlink())
-                                && u16_at(6) & 1 != 0
-                                && journal.paired
-                                && journal.encrypted
-                                && u16_at(8) == u64::from(aes::METHOD) =>
-                        {
+                        Ok(m) if m.is_file() => {
+                            if entry.aes && password.is_none() {
+                                bail!(
+                                    "An unfinished encrypted entry needs its password. Resume or restore the pack with the original password. Nothing was cut"
+                                );
+                            }
+                            let mut source = platform::open_read_no_follow(&path)?;
+                            if decode_record(
+                                archive,
+                                &entry,
+                                next - compressed,
+                                Some(&mut source),
+                                *password,
+                            )?
+                            .is_some()
+                            {
+                                bail!("{name} differs from the archive. Nothing was cut");
+                            }
                             None
                         }
-                        Ok(m) if m.is_file() => {
-                            Some(content_hash(platform::open_read_no_follow(&path)?, None)?)
-                        }
+                        Ok(_) if entry.aes => bail!("Cannot verify {name}. Nothing was cut"),
                         Ok(m) if m.is_symlink() => {
                             let target = platform::zip_link_target(&fs::read_link(path)?)
                                 .context("reading link target")?;
@@ -1449,10 +1462,15 @@ fn check_tail(
                 let expected = Some((size, u32_at(14)));
                 let stored = match u16_at(8) {
                     0 => content_hash(raw, expected)?,
-                    8 => content_hash(
-                        flate2::read::DeflateDecoder::new(raw).take(size.saturating_add(1)),
-                        expected,
-                    )?,
+                    8 => {
+                        let mut decoder = flate2::read::DeflateDecoder::new(raw);
+                        let hash =
+                            content_hash((&mut decoder).take(size.saturating_add(1)), expected)?;
+                        if decoder.total_in() != compressed {
+                            bail!("Invalid compressed length for {name}. Nothing was cut");
+                        }
+                        hash
+                    }
                     _ => bail!("Cannot verify {name}. Nothing was cut"),
                 };
                 if stored != source {
@@ -1705,14 +1723,24 @@ fn fill(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 /// [`WrongPassword`]. Meanwhile compares the bytes with `source`, read from
 /// where it is to its end, and returns why they differ if they do.
 fn decode_and_compare(
-    mut archive: &File,
+    archive: &File,
     e: &journal::Entry,
+    data_at: u64,
+    source: Option<&mut dyn Read>,
+    password: Option<&Password>,
+) -> Result<Option<String>> {
+    decode_record(archive, &record(e), data_at, source, password)
+}
+
+fn decode_record(
+    mut archive: &File,
+    e: &Record,
     data_at: u64,
     mut source: Option<&mut dyn Read>,
     password: Option<&Password>,
 ) -> Result<Option<String>> {
     archive.seek(SeekFrom::Start(data_at))?;
-    let (raw, data_len) = if e.encrypted {
+    let (raw, data_len) = if e.aes {
         let Some(password) = password else {
             return Err(PasswordNeeded.into());
         };
@@ -2891,7 +2919,7 @@ pub fn run(
             return Ok(Outcome::Finished(report));
         }
         Some(journal) => {
-            let file = open_work(&places, &journal)?;
+            let file = open_work(&places, &journal, password.as_ref())?;
             (journal, file)
         }
         None => {
@@ -3067,7 +3095,7 @@ fn named(archive: &Path) -> Result<Places> {
 /// Ends a pack that committed nothing. Nothing was removed then, and
 /// whatever the archive holds is a batch that never finished, unless the
 /// journal is older than the archive, which [`refuse_stale`] tells.
-fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
+fn discard_empty(places: &Places, journal: &Journal, password: Option<&Password>) -> Result<()> {
     match platform::open_existing_no_follow(&places.work) {
         Ok(file) => {
             lock(&file, &places.work)?;
@@ -3075,7 +3103,7 @@ fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
                 .metadata()
                 .with_context(|| format!("reading {}", platform::shown_path(&places.work)))?
                 .len();
-            refuse_stale(&file, places, journal, len)?;
+            refuse_stale(&file, places, journal, len, password)?;
             fs::remove_file(&places.work)
                 .with_context(|| format!("removing {}", platform::shown_path(&places.work)))?;
         }
@@ -3103,7 +3131,7 @@ fn finish_as_it_is(
     stop: &AtomicBool,
     point: &str,
 ) -> Result<Journal> {
-    let file = open_work(places, &journal)?;
+    let file = open_work(places, &journal, password)?;
     let records = journal.entries.iter().map(record).collect();
     let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
         .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
@@ -3198,10 +3226,10 @@ pub fn check_restore_password(archive: &Path, password: &Password) -> Result<()>
 /// Whether the pack into `archive` holds encrypted files, so that putting
 /// them back with [`restore`] needs the password.
 pub fn protected(archive: &Path) -> bool {
-    named(archive)
-        .ok()
-        .and_then(|places| Journal::load(&places.journal).ok())
-        .is_some_and(|j| any_encrypted(&j) && !j.extracted)
+    named(archive).ok().is_some_and(|places| {
+        Journal::load(&places.journal)
+            .is_ok_and(|j| needs_original_password(&j, &places.work) && !j.extracted)
+    })
 }
 
 /// Whether a restore of the pack into `archive` was started and has not
@@ -3321,7 +3349,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
     };
     let packed = journal.entries.len() as u64;
     if journal.entries.is_empty() && !journal.done {
-        discard_empty(&places, &journal)?;
+        discard_empty(&places, &journal, None)?;
         return Ok(Finished {
             archive: places.archive,
             size: 0,
@@ -3535,7 +3563,7 @@ fn put_back(
         && let Ok(file) = platform::open_existing_no_follow(&places.work)
         && let Ok(meta) = file.metadata()
     {
-        refuse_stale(&file, places, &journal, meta.len())?;
+        refuse_stale(&file, places, &journal, meta.len(), password)?;
     }
     if !journal.restoring || !recorded {
         let path = if present(&places.work)? {
@@ -3561,7 +3589,7 @@ fn put_back(
     crash_point("pack-restore-marked");
 
     if journal.entries.is_empty() && !journal.done {
-        discard_empty(places, &journal)?;
+        discard_empty(places, &journal, password)?;
         return Ok((journal, Back::Empty));
     }
     if recorded {
@@ -3734,7 +3762,8 @@ mod tests {
         let mut h = Vec::new();
         h.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         h.extend_from_slice(&45u16.to_le_bytes());
-        h.extend_from_slice(&[0u8; 12]);
+        h.extend_from_slice(&writer::FLAGS.to_le_bytes());
+        h.extend_from_slice(&[0u8; 10]);
         h.extend_from_slice(&u32::MAX.to_le_bytes());
         h.extend_from_slice(&u32::MAX.to_le_bytes());
         h.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -3790,12 +3819,12 @@ mod tests {
         work.extend_from_slice(&zip64_local(b"inner/only-inside.txt", 4, 4));
         fs::write(&places.work, &work).unwrap();
         let file = File::open(&places.work).unwrap();
-        refuse_stale(&file, &places, &journal, work.len() as u64).unwrap();
+        refuse_stale(&file, &places, &journal, work.len() as u64, None).unwrap();
 
         let overflow = first(u64::MAX, 1);
         fs::write(&places.work, &overflow).unwrap();
         let file = File::open(&places.work).unwrap();
-        let err = refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap_err();
+        let err = refuse_stale(&file, &places, &journal, overflow.len() as u64, None).unwrap_err();
         assert!(
             err.to_string().contains("Invalid ZIP entry size"),
             "{err:#}"
@@ -3809,9 +3838,9 @@ mod tests {
             &places,
             &journal,
             overflow.len() as u64,
-            Tail::Folder,
+            Tail::Folder(None),
         )
         .unwrap();
-        assert!(refuse_stale(&file, &places, &journal, overflow.len() as u64).is_err());
+        assert!(refuse_stale(&file, &places, &journal, overflow.len() as u64, None).is_err());
     }
 }
