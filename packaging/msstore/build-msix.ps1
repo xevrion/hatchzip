@@ -34,7 +34,7 @@ $storeVersion = ($parts + 0) -join '.'
 
 # What goes in the package. The PowerShell completion script stays out: the
 # package folder isn't a place anyone sources scripts from.
-$files = 'hatchzip.exe', 'hatchzip-gui.exe', 'README.md',
+$files = 'hatchzip.exe', 'hatchzip-gui.exe', 'hatchzip_explorer.dll', 'README.md',
     'LICENSE-MIT.txt', 'LICENSE-APACHE.txt', 'LICENSE-UNRAR.txt'
 $missing = $files | Where-Object { -not (Test-Path (Join-Path $Payload $_)) }
 if ($missing) { throw "missing from ${Payload}: $($missing -join ', ')" }
@@ -112,7 +112,9 @@ if ($TestCertificate) {
         Export-Certificate -Cert $cert -FilePath (Join-Path $dist 'HatchZip-x64-test.cer') | Out-Null
         $signed = Join-Path $dist 'HatchZip-x64-test.msix'
         Copy-Item -Force $msix $signed
-        & $signtool sign /fd SHA256 /f $pfx /p $password $signed | Out-Host
+        $menu = Join-Path $dist 'HatchZip.Menu-test.msix'
+        & "$PSScriptRoot\..\windows\build-menu.ps1" $Version $identity.Publisher $menu
+        & $signtool sign /fd SHA256 /f $pfx /p $password $signed $menu | Out-Host
         if ($LASTEXITCODE) { throw "signtool exited with $LASTEXITCODE" }
         Write-Host "signed $signed with a throwaway certificate"
     } finally {

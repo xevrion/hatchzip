@@ -23,6 +23,18 @@ function Check([bool] $ok, [string] $problem) {
 $name = ([xml](Get-Content -Raw (Join-Path $PSScriptRoot 'AppxManifest.xml'))).Package.Identity.Name
 $trusted = Import-Certificate -FilePath $Certificate -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 try {
+    # Exercise both identities separately. They share the same COM classes.
+    $menu = Join-Path $root 'dist\HatchZip.Menu-test.msix'
+    if ((Test-Path $menu) -and [Environment]::OSVersion.Version.Build -ge 22000) {
+        if (Get-AppxPackage -Name Xevrion.HatchZip.Menu) { throw 'Explorer package already installed' }
+        try {
+            Add-AppxPackage -Path $menu -ExternalLocation (Join-Path $root 'dist\payload')
+            Check ([bool](Get-AppxPackage -Name Xevrion.HatchZip.Menu)) 'sparse registration failed'
+        } finally {
+            Get-AppxPackage -Name Xevrion.HatchZip.Menu | Remove-AppxPackage
+        }
+        Check (-not (Get-AppxPackage -Name Xevrion.HatchZip.Menu)) 'sparse removal failed'
+    }
     Add-AppxPackage -Path $Msix
     $package = Get-AppxPackage -Name $name
     if (-not $package) { throw "$name is not installed" }
@@ -48,6 +60,10 @@ try {
     Check ($LASTEXITCODE -eq 0) "the smoke test through the alias exited with $LASTEXITCODE"
 
     Check (Test-Path (Join-Path $package.InstallLocation 'hatchzip-gui.exe')) 'hatchzip-gui.exe is not in the package'
+    Check (Test-Path (Join-Path $package.InstallLocation 'hatchzip_explorer.dll')) 'missing Explorer DLL'
+    foreach ($category in 'windows.comServer', 'windows.fileExplorerContextMenus') {
+        Check ($category -in $apps[0].Extensions.Extension.Category) "missing $category"
+    }
     Check (Test-Path (Join-Path $package.InstallLocation 'resources.pri')) 'resources.pri is not in the package'
 
     # Windows registers the association as a per-package ProgID, listed under

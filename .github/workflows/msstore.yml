@@ -25,6 +25,9 @@ on:
   pull_request:
     paths:
       - 'packaging/msstore/**'
+      - 'packaging/windows/build-menu.ps1'
+      - 'packaging/windows/MenuManifest.xml'
+      - 'crates/explorer/**'
       - '.github/workflows/msstore.yml'
 
 env:
@@ -65,10 +68,14 @@ jobs:
       - name: build
         working-directory: release
         run: cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+      # The handler ships with the manifest, even for tags predating it.
+      - name: build the Explorer DLL
+        run: cargo build --release --locked -p hatchzip-explorer --features rar
       - name: stage the payload
         run: |
           echo "HATCHZIP_VERSION=$(release/target/release/hatchzip.exe --version | awk '{print $2}')" >> "$GITHUB_ENV"
           mkdir -p dist/payload
+          cp target/release/hatchzip_explorer.dll dist/payload/
           cp release/target/release/hatchzip.exe release/target/release/hatchzip-gui.exe release/README.md dist/payload/
           cp release/LICENSE-MIT dist/payload/LICENSE-MIT.txt
           cp release/LICENSE-APACHE dist/payload/LICENSE-APACHE.txt

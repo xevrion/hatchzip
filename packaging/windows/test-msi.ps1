@@ -95,6 +95,10 @@ foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.e
 }
 # A signed build installs only signed programs.
 if ($env:SIGNER) {
+    Assert-Signed (Join-Path $dir 'hatchzip_explorer.dll')
+    Assert-Signed (Join-Path $dir 'HatchZip.Menu.msix')
+    if ($env:TEST_CERTIFICATE -ne 'true' -and [Environment]::OSVersion.Version.Build -ge 22000 -and
+        -not (Get-AppxPackage -Name Xevrion.HatchZip.Menu)) { throw 'Explorer identity missing' }
     foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe') {
         try { Assert-Signed (Join-Path $dir $f) } catch { Check $false "$_" }
     }
@@ -166,6 +170,7 @@ Check (@(Products).Count -eq 0) 'it is still installed'
 Check ((UserPath) -notcontains $dir) "$dir is still on the user PATH"
 Check ((PathKind) -eq $kindBefore) "the user PATH changed from $kindBefore to $(PathKind)"
 Check (-not (Test-Path $menuKey)) 'the right-click menu is still there'
+if (Get-AppxPackage -Name Xevrion.HatchZip.Menu) { throw 'Explorer identity left behind' }
 foreach ($ext in $extensions) {
     Check (-not (OpenWithHas $ext)) "HatchZip is still in Open with for .$ext"
 }
