@@ -588,7 +588,15 @@ fn discard(
         restored.entries = job.item_count();
         // Committed files are flushed, so a power cut left nothing short of
         // them: only the entry's very bytes may be written over.
-        let (same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        let (mut same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        if job.merging {
+            same.retain(|rel, id| {
+                journal
+                    .owned
+                    .get(rel)
+                    .is_some_and(|record| record.check(&out.join(rel), id).is_ok())
+            });
+        }
         restored.changed = left.changed;
         restored.unchecked = left.unchecked;
         restored.unchecked.extend(occupied);

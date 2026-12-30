@@ -657,7 +657,10 @@ fn extract(
             cleared?;
             (job, journal)
         }
-        State::Fresh(job, out) => {
+        State::Fresh(mut job, out) => {
+            if merge {
+                job.plan_merge();
+            }
             let out = match out.parent() {
                 Some(next_to) if here && session::single_root(&job) => {
                     session::retarget(&job, next_to)?

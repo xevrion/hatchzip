@@ -2923,15 +2923,32 @@ fn clear_output(
             _ => true,
         });
     }
-    // A suffix alone cannot identify a merge's temporary files. A
-    // journaled open stream is already excluded by uncommitted_files.
-    if job.merging
-        && let Some((path, _)) = found.first()
-    {
-        bail!(
-            "{} cannot be identified as a file this extraction created. Move it away and run the same command again. Nothing was removed",
-            path.display()
-        );
+    // The same file number follows a part to its final name. Only use
+    // paths from the archive, never a removal path supplied by a journal.
+    let mut parts = HashMap::new();
+    if job.merging {
+        let mut candidates = HashMap::new();
+        for item in job.units.iter().flat_map(|u| &u.items) {
+            if let Some(record) = job.owned.get(&item.path) {
+                let dest = out.join(&item.path);
+                candidates.insert(crate::engine::part_path(&dest), record);
+                candidates.insert(dest, record);
+            }
+        }
+        for (path, _) in &found {
+            let Some(record) = candidates.get(path) else {
+                bail!(
+                    "{} was not recorded by this extraction. Move it away and run the same command again. Nothing was removed",
+                    path.display()
+                );
+            };
+            parts.insert(path.clone(), record.at(path)?);
+        }
+        for rel in &named {
+            if let Some(record) = job.created(rel)? {
+                record.at(&out.join(rel))?;
+            }
+        }
     }
     let checker = compare.unwrap_or(job);
     let (same, unchecked) = if compare.is_some() || !discard {
@@ -3004,7 +3021,26 @@ fn clear_output(
             );
         }
     }
+    if job.merging {
+        for (rel, id) in &same {
+            if let Some(record) = job.created(rel)? {
+                record.check(&out.join(rel), id)?;
+            }
+        }
+    }
     for (p, _) in found {
+        if job.merging {
+            let rel = p.strip_prefix(out)?;
+            if !removed_if_same(out, rel, &parts[&p])
+                .with_context(|| format!("removing stale {}", p.display()))?
+            {
+                bail!(
+                    "{} changed. Move it away and resume extraction",
+                    p.display()
+                );
+            }
+            continue;
+        }
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
     let mut left = Left::default();

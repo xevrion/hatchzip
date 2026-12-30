@@ -623,6 +623,7 @@ fn merge_entry(
     from: &Path,
     entry: &Path,
     to: &Path,
+    record: Option<crate::ownership::Created>,
     before_publish: impl FnOnce(&Path),
 ) -> Result<Option<PathBuf>> {
     let dir = from.parent().context("missing folder for the saved file")?;
@@ -630,6 +631,11 @@ fn merge_entry(
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("choosing a temporary name: {e}"))?;
     let name = format!(".hatchzip-{:032x}", u128::from_le_bytes(bytes));
     let copy = dir.join(&name);
+    if let Some(record) = record
+        && fs::symlink_metadata(entry).is_ok()
+    {
+        record.at(entry)?;
+    }
     let claimed = match platform::rename_no_replace(entry, &copy) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -655,7 +661,8 @@ fn merge_entry(
     }
     // Compare after publication so a change to either file while stopped
     // or during the moves always gets a separate copy.
-    if let Ok(id) = platform::path_identity(&copy)
+    if let Some(record) = record
+        && let Ok(id) = record.at(&copy)
         && same_bytes(to, &copy).unwrap_or(false)
         && platform::remove_same(dir, &name, &id).unwrap_or(false)
     {
@@ -673,14 +680,20 @@ fn merge_entry(
 ///
 /// Returns the archive's copies it renamed. One renamed by an earlier run
 /// that stopped before finishing is not among them.
-pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside>> {
-    settle_with(out, r, shared, |_| {})
+pub(crate) fn settle(
+    out: &Path,
+    r: &Replace,
+    shared: bool,
+    owned: &crate::ownership::Files,
+) -> Result<Vec<Beside>> {
+    settle_with(out, r, shared, owned, |_| {})
 }
 
 fn settle_with(
     out: &Path,
     r: &Replace,
     shared: bool,
+    owned: &crate::ownership::Files,
     before_publish: impl Fn(&Path),
 ) -> Result<Vec<Beside>> {
     if shared {
@@ -716,7 +729,9 @@ fn settle_with(
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if r.merge {
-            if let Some(beside) = merge_entry(&from, &entry, &to, &before_publish)? {
+            if let Some(beside) =
+                merge_entry(&from, &entry, &to, owned.get(rel).copied(), &before_publish)?
+            {
                 moved.push(beside_of(out, rel, &beside));
             }
             engine::crash_point("settle");
@@ -1156,7 +1171,7 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("d/b.txt")],
         };
-        settle(out, &r, false).unwrap();
+        settle(out, &r, false, &Default::default()).unwrap();
         assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
         assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
     }
@@ -1177,7 +1192,7 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("b.txt")],
         };
-        let moved = settle(out, &r, false).unwrap();
+        let moved = settle(out, &r, false, &Default::default()).unwrap();
         assert_eq!(
             moved,
             vec![Beside {
@@ -1187,7 +1202,10 @@ mod tests {
         );
         assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
         // Run again after it finished, nothing is left to rename.
-        assert_eq!(settle(out, &r, false).unwrap(), Vec::new());
+        assert_eq!(
+            settle(out, &r, false, &Default::default()).unwrap(),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -1225,7 +1243,7 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("photo.jpg")],
         };
-        let result = settle_with(out, &r, false, |to| {
+        let result = settle_with(out, &r, false, &Default::default(), |to| {
             if to.exists() {
                 fs::rename(to, out.join("previous.jpg")).unwrap();
             }
@@ -1235,7 +1253,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&saved).unwrap(), b"first");
         assert_eq!(fs::read(out.join("photo (2).jpg")).unwrap(), b"first");
-        let moved = settle(out, &r, false).unwrap();
+        let moved = settle(out, &r, false, &Default::default()).unwrap();
         assert_eq!(fs::read(&entry).unwrap(), b"first");
         assert_eq!(fs::read(out.join(&moved[0].beside)).unwrap(), b"later");
         remove_emptied(out).unwrap();
@@ -1436,6 +1454,7 @@ mod tests {
                 both: vec![PathBuf::from(&name)],
             },
             false,
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(moved.len(), 1);

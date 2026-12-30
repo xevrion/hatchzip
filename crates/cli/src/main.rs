@@ -3993,6 +3993,9 @@ fn extract(
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
                 job.plan_skipping_damaged();
             }
+            if merge {
+                job.plan_merge();
+            }
             let plan = report_short(&job, &out, None, keep_free, opts.keep)?;
             if !plan.fits {
                 return no_space;

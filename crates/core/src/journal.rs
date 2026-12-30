@@ -322,6 +322,9 @@ pub struct Journal {
     /// it started; see [`crate::replace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<Replace>,
+    /// Creation records do not claim that file contents are durable.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) owned: crate::ownership::Files,
     /// The folders, inside the output, where entries' names differ only in
     /// case. A resume and a restore ask about them again, not trusting the
     /// answer from when the run began; see [`crate::session::check_recorded_case`].
@@ -1500,6 +1503,7 @@ impl Journal {
             restoring: None,
             keep: plan.keep,
             replace: plan.replace,
+            owned: Default::default(),
             case_folders: plan.case_folders,
             case_beyond_ascii: plan.case_beyond_ascii,
             folders,

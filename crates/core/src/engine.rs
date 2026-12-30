@@ -339,6 +339,7 @@ pub struct Job {
     shared: bool,
     /// An export set can share the destination even before its first collision.
     pub(crate) merging: bool,
+    pub(crate) owned: crate::ownership::Files,
     /// This run may save a damaged entry as far as it decoded and go on,
     /// instead of stopping at it: see [`Job::allow_skip`].
     skip: bool,
@@ -1466,6 +1467,7 @@ impl Job {
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
         job.merging = journal.replace.as_ref().is_some_and(|r| r.merge);
+        job.owned.clone_from(&journal.owned);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
@@ -1570,6 +1572,7 @@ impl Job {
             only: None,
             shared: false,
             merging: false,
+            owned: Default::default(),
             skip: false,
             skipped: false,
             found: Mutex::default(),
@@ -1692,6 +1695,12 @@ impl Job {
     /// and the run keeps to the plan.
     pub fn plan_skipping_damaged(&mut self) {
         self.skip_planned = true;
+    }
+
+    /// Include creation records in the space check before starting a merge.
+    pub fn plan_merge(&mut self) {
+        self.merging = true;
+        self.journal_bound.take();
     }
 
     /// Lets this run save damaged entries and go on. Only
@@ -2045,7 +2054,20 @@ impl Job {
             // Room for a resume point whatever the units: whether a 7z
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
-            let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            let mut growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            if self.merging {
+                // Four u64s, field names and punctuation, plus the key.
+                for file in self
+                    .units
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| i.kind == Kind::File)
+                {
+                    growth = growth
+                        .saturating_add(json_len(&file.path))
+                        .saturating_add(144);
+                }
+            }
             if let Some(len) = self.journal_len {
                 // A resumed run's journal holds the lists of files set aside
                 // and folders made already, and the files it extracted are
@@ -3672,6 +3694,7 @@ pub(crate) fn create_part(part: &Path) -> Result<File> {
 /// What a streamed file's resume point, and in a shared folder its entry,
 /// say the file must hold before a run takes it back and writes on.
 struct Taken<'a> {
+    owned: Option<crate::ownership::Created>,
     /// How much of the file the point covers.
     written: u64,
     /// The point lies inside this file, so the run that journaled it had
@@ -3698,7 +3721,10 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     let nothing_there =
         || fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_err();
     if written == 0 && (!at.resumed || nothing_there()) {
-        return create_part(part);
+        return match at.owned {
+            Some(record) => record.open(part),
+            None => create_part(part),
+        };
     }
     let mut checked = false;
     if fs::symlink_metadata(part).is_err()
@@ -3707,6 +3733,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         // The previous run finished the file and renamed it, then stopped
         // before committing. The point it journaled still holds, if what is
         // there now is that file.
+        if let Some(record) = at.owned {
+            record.at(dest)?;
+        }
         let mut compared = None;
         // The mode to put back if the file is not taken back after all.
         let mut had = None;
@@ -3731,7 +3760,13 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
             }
         }
         swap_before_take(dest);
-        if let Err(e) = fs::rename(dest, part) {
+        let moved = if let Some(record) = at.owned {
+            record.at(dest)?;
+            platform::rename_no_replace(dest, part)
+        } else {
+            fs::rename(dest, part)
+        };
+        if let Err(e) = moved {
             let e = anyhow::Error::from(e).context(format!("reopening {}", dest.display()));
             return Err(relock(dest, had, e));
         }
@@ -3742,6 +3777,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     // A file that was finished, or failed its read back at the commit,
     // already has its mode from the archive, which may not let its owner
     // write. Finishing it sets the mode again.
+    if let Some(record) = at.owned {
+        record.at(part)?;
+    }
     if fs::symlink_metadata(part).is_ok_and(|m| m.is_file()) {
         platform::unlock_file(part).with_context(|| format!("reopening {}", part.display()))?;
     }
@@ -3754,6 +3792,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         ),
         Err(e) => return Err(e).with_context(|| format!("reopening {}", part.display())),
     };
+    if let Some(record) = at.owned {
+        record.check(part, &platform::file_identity(&file)?)?;
+    }
     if file.metadata()?.len() < written {
         bail!(
             "{} is shorter than when its progress was saved; the extraction cannot continue",
@@ -4009,6 +4050,7 @@ impl OpenFile {
         drop(self.file);
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
+        job.check_created(&self.item, &self.part)?;
         place(&self.part, &self.dest, job.shared, flush && !defer)?;
         if defer {
             job.defer_flush(&self.item, &self.dest);
@@ -4458,6 +4500,7 @@ impl Run<'_> {
         // from taking back names that someone else may now own.
         if self.journal.replace.as_ref().is_some_and(|r| r.merge) {
             self.job.share();
+            self.job.plan_merge();
         }
         let mut next = 0;
         let mut one_at_a_time = false;
@@ -4547,6 +4590,18 @@ impl Run<'_> {
             // so after a batch of several fills it the run goes on as
             // planned instead of stopping at the same batch on every run.
             let end = if one_at_a_time { next + 1 } else { end };
+            if self.job.merging {
+                let files = self.job.units[next..end]
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| {
+                        i.kind == Kind::File
+                            && self.job.selection().is_none_or(|only| picks(only, &i.path))
+                    })
+                    .map(|i| (i.path.clone(), i.size))
+                    .collect::<Vec<_>>();
+                self.prepare_merge(files.into_iter())?;
+            }
             let batch = &self.job.units[next..end];
             let what = describe(batch);
 
@@ -4910,6 +4965,11 @@ impl Run<'_> {
             done => done?,
         }
 
+        if self.job.merging {
+            for item in files() {
+                self.job.check_created(item, &out.join(&item.path))?;
+            }
+        }
         let before = Before {
             committed_len: self.journal.committed_len,
             links: self.journal.links.len(),
@@ -5191,7 +5251,11 @@ impl Run<'_> {
         }
         // Opened before anything below may delete it: if something is in the
         // way of a new part file, it is not ours to remove.
+        if self.job.merging && started_here {
+            self.prepare_merge(std::iter::once((item.path.clone(), item.size)))?;
+        }
         let taken = Taken {
+            owned: self.job.created(&item.path)?,
             written: at.written,
             resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
@@ -5211,7 +5275,12 @@ impl Run<'_> {
             .stream_file(&item, stream, at, file, &dest, &part, out, stretch)
             .with_context(what);
         let kept = keep && result.as_ref().is_err_and(is_damage);
-        if result.is_err() && started_here && self.journal.resume.is_none() && !kept {
+        if !self.job.merging
+            && result.is_err()
+            && started_here
+            && self.journal.resume.is_none()
+            && !kept
+        {
             // Nothing was punched yet, so the next run starts this file over.
             let _ = fs::remove_file(&part);
         }
@@ -5294,6 +5363,7 @@ impl Run<'_> {
                     };
                     let since = std::mem::replace(stretch, Stretch::after(&point));
                     let since = reads_back.then(|| since.written(item, At::Part, false));
+                    self.checkpoint_merge(&item.path, part, &file, written)?;
                     punching =
                         match self.save_point(&file, part, out, point, stream, punching, since) {
                             Ok(punching) => punching,
@@ -5358,6 +5428,7 @@ impl Run<'_> {
         // From here a crash leaves the finished file under its real name
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
+        self.job.check_created(item, part)?;
         place(part, dest, self.job.shared, flush_names)?;
         let written = reads_back.then(|| stretch.written(item, At::Final, owner_cannot_read(item)));
         Ok(Some(Extracted {
@@ -5573,6 +5644,7 @@ impl Run<'_> {
                             // back here, by `open_part`, even with none of it
                             // written: its part file is this extraction's.
                             if let Some(pool) = pool
+                                && !self.job.merging
                                 && !resumed
                                 && item.size >= writers::MIN_SIZE
                             {
@@ -5621,7 +5693,14 @@ impl Run<'_> {
                                         })
                                 })
                                 .map(|r| r.crc);
+                            if self.job.merging && !resumed {
+                                self.prepare_merge(std::iter::once((
+                                    item.path.clone(),
+                                    item.size,
+                                )))?;
+                            }
                             let taken = Taken {
+                                owned: self.job.created(&item.path)?,
                                 written: done,
                                 resumed,
                                 head,
@@ -5895,6 +5974,7 @@ impl Run<'_> {
         unit_end: u64,
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
+            self.checkpoint_merge(&f.item.path, &f.part, &f.file, f.written)?;
             flush_so_far(&f.file).context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
@@ -5926,6 +6006,13 @@ impl Run<'_> {
         meddle_written(out, written);
         // One thread wrote these files, one after the other.
         read_back(written, self.checking(out), false)?;
+        if self.job.merging {
+            for w in written {
+                if let Some(record) = self.job.created(&w.path)? {
+                    record.at(&w.at(out))?;
+                }
+            }
+        }
 
         let byte = point.bit / 8;
         // Where the unit's punches may start: its start, or further in.
@@ -6138,6 +6225,11 @@ impl Run<'_> {
     /// only gets writers while fewer of its units than writers hold large
     /// files.
     fn writers_for(&self, batch: &[Unit], out: &Path) -> usize {
+        // The pool owns its own creation and cleanup. Merges use the
+        // recorded handles on the decoder threads instead.
+        if self.job.merging {
+            return 0;
+        }
         let width = self.job.writers.width(out);
         if width < 2 {
             return 0;
@@ -7296,7 +7388,7 @@ fn make_links_and_settle(
     if let Some(r) = &journal.replace
         && !(r.merge && r.both.is_empty())
     {
-        beside = replace::settle(out, r, journal.shared)?;
+        beside = replace::settle(out, r, journal.shared, &journal.owned)?;
         if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {
@@ -8091,7 +8183,10 @@ impl DiskSink<'_> {
             fs::create_dir_all(parent)?;
         }
         // Only a part file this call created is removed on failure.
-        let dst = create_part(&part)?;
+        let dst = match job.created(&item.path)? {
+            Some(record) => record.open(&part)?,
+            None => create_part(&part)?,
+        };
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &part, &mut tally) {
             return self.failed(index, item, e, &tally, &dest, &part);
@@ -8100,8 +8195,11 @@ impl DiskSink<'_> {
         // that name as well.
         let defer = platform::defers_flush(item.mode);
         let flush = self.flush_names && !defer;
+        job.check_created(item, &part)?;
         if let Err(e) = place(&part, &dest, self.shared, flush) {
-            let _ = fs::remove_file(&part);
+            if !job.merging {
+                let _ = fs::remove_file(&part);
+            }
             return Err(e);
         }
         if defer {
@@ -8172,7 +8270,7 @@ impl DiskSink<'_> {
             Ok(())
         });
         match (saved, &mut self.written) {
-            (None, _) => {
+            (None, _) if !job.merging => {
                 let _ = fs::remove_file(part);
             }
             // The read back holds the file against what was counted
@@ -10598,6 +10696,7 @@ mod tests {
             fs::set_permissions(at, fs::Permissions::from_mode(0o444)).unwrap();
             let stop = AtomicBool::new(false);
             let taken = Taken {
+                owned: None,
                 written: 5,
                 resumed: true,
                 head: Some(crc32fast::hash(b"hello")),

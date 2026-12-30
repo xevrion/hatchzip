@@ -645,3 +645,141 @@ fn merge_arrival_at_set_aside() {
 fn merge_arrival_before_resume() {
     merge_with_arrival("photo.jpg.hatchzip-part");
 }
+
+fn interrupted_merge(case: &str, both: bool) {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let out = dir.join("out");
+    let photo = if both { b"other" } else { b"first" };
+    let data = vec![23; 8 << 20];
+    let a = zip_of_stored(
+        dir,
+        "a.zip",
+        &Files::from([("photo".into(), b"first".to_vec())]),
+    );
+    let b = zip_of_stored(
+        dir,
+        "b.zip",
+        &Files::from([
+            ("photo".into(), photo.to_vec()),
+            ("video".into(), data.clone()),
+        ]),
+    );
+    let mut args = vec![
+        "extract",
+        arg(&a),
+        arg(&b),
+        "-o",
+        arg(&out),
+        "-y",
+        "--keep-free",
+        "0",
+    ];
+    if both {
+        args.push("--keep-both");
+    }
+    let part = out.join("video.hatchzip-part");
+    let resume = || extract(&b, &out, &[]);
+    match case {
+        "stream" => {
+            let run = hatchzip(
+                &args,
+                &[
+                    ("HATCHZIP_STREAM_STEP", "2097152"),
+                    ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+                ],
+            );
+            assert!(aborted(&run), "{}", text(&run));
+            let saved = dir.join("saved");
+            fs::rename(&part, &saved).unwrap();
+            let mut foreign = fs::read(&saved).unwrap();
+            foreign.extend_from_slice(b"foreign suffix");
+            fs::write(&part, &foreign).unwrap();
+            let witness = dir.join("witness");
+            fs::hard_link(&part, &witness).unwrap();
+            let run = resume();
+            assert!(fs::read(witness).unwrap() == foreign);
+            assert!(!run.status.success());
+            fs::rename(&part, dir.join("foreign")).unwrap();
+            fs::rename(saved, &part).unwrap();
+        }
+        "same" => {
+            let run = hatchzip(&args, &[("HATCHZIP_CRASH_AT", "after-set-aside")]);
+            assert!(aborted(&run));
+            let path = out.join("photo");
+            fs::write(&path, photo).unwrap();
+            let witness = dir.join("witness");
+            fs::hard_link(&path, &witness).unwrap();
+            let run = resume();
+            fs::write(witness, b"changed").unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"changed");
+            assert!(!run.status.success());
+            fs::rename(path, dir.join("foreign")).unwrap();
+        }
+        _ => {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+                .args(args)
+                .env("HATCHZIP_STATE_DIR", state_dir())
+                .env("HATCHZIP_SLOW_DISK", "80")
+                .env("HATCHZIP_BATCH_ENTRIES", "1")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            while !fs::metadata(&part).is_ok_and(|m| m.len() > 0) {
+                assert!(child.try_wait().unwrap().is_none());
+                if start.elapsed() > Duration::from_secs(30) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("write did not start");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if case == "swap" {
+                fs::rename(&part, dir.join("saved")).unwrap();
+                fs::write(&part, b"foreign").unwrap();
+                fs::write(out.join("video"), b"late").unwrap();
+                assert!(!child.wait().unwrap().success());
+                assert_eq!(fs::read(&part).unwrap(), b"foreign");
+                fs::rename(&part, dir.join("foreign")).unwrap();
+                fs::rename(out.join("video"), dir.join("late")).unwrap();
+            } else {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        }
+    }
+    assert_consumed(&a);
+    assert_ok(&resume());
+    assert_consumed(&b);
+    assert!(fs::read(out.join("video")).unwrap() == data);
+    assert_eq!(fs::read(out.join("photo")).unwrap(), b"first");
+    if both {
+        assert_eq!(fs::read(out.join("photo (2)")).unwrap(), photo);
+    }
+}
+
+#[test]
+fn ownership_kill_mid_write() {
+    for both in [false, true] {
+        interrupted_merge("kill", both);
+    }
+}
+
+#[test]
+fn ownership_swapped_part() {
+    interrupted_merge("swap", false);
+}
+
+#[test]
+fn ownership_stream_checkpoint() {
+    interrupted_merge("stream", false);
+}
+
+#[test]
+fn ownership_identical_newcomer() {
+    interrupted_merge("same", false);
+}
