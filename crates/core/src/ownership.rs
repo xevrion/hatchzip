@@ -16,7 +16,20 @@ use crate::platform;
 pub(crate) type Files = BTreeMap<PathBuf, Created>;
 pub(crate) type Staging = BTreeMap<PathBuf, [u8; 16]>;
 
-fn stage_path(dest: &Path, nonce: [u8; 16]) -> PathBuf {
+pub(crate) fn reserve(path: &Path) -> Result<[u8; 16]> {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("choosing a temporary name: {e}"))?;
+    let stage = stage_path(path, nonce);
+    if fs::symlink_metadata(&stage).is_ok() {
+        bail!(
+            "{} already exists. Resume extraction to choose another name",
+            stage.display()
+        );
+    }
+    Ok(nonce)
+}
+
+pub(crate) fn stage_path(dest: &Path, nonce: [u8; 16]) -> PathBuf {
     dest.with_file_name(format!(".hatchzip-{:032x}", u128::from_le_bytes(nonce)))
 }
 
@@ -111,16 +124,8 @@ impl Run<'_> {
             let part = part_path(&self.journal.output.join(&rel));
             let parent = part.parent().context("missing output folder")?;
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-            let mut nonce = [0; 16];
-            getrandom::fill(&mut nonce)
-                .map_err(|e| anyhow::anyhow!("choosing a temporary name: {e}"))?;
+            let nonce = reserve(&part)?;
             let stage = stage_path(&part, nonce);
-            if fs::symlink_metadata(&stage).is_ok() {
-                bail!(
-                    "{} already exists. Resume extraction to choose another name",
-                    stage.display()
-                );
-            }
             self.journal.staging.insert(rel.clone(), nonce);
             self.journal.owned.remove(&rel);
             staged.push((rel, size, stage, part));

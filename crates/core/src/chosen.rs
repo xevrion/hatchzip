@@ -438,6 +438,61 @@ pub(crate) fn forget_convert(id: &str) {
     }
 }
 
+/// A glob can shrink to its final archive before that archive has a journal.
+/// This profile record only enables comparison for the same input and explicit
+/// output. It never supplies a destination or grants permission to overwrite.
+#[derive(Serialize, Deserialize, PartialEq)]
+pub struct MergeTail {
+    archive: Vec<u8>,
+    output: Vec<u8>,
+    identity: platform::Identity,
+}
+
+impl MergeTail {
+    pub fn new(archive: &Path, output: &Path) -> Option<Self> {
+        Some(Self {
+            archive: platform::path_key(archive),
+            output: platform::path_key(output),
+            identity: platform::path_identity(archive).ok()?,
+        })
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        let hash = crc32fast::hash(&self.archive);
+        Some(
+            state_dir()?
+                .join("merge-tails")
+                .join(format!("{hash:08x}.json")),
+        )
+    }
+
+    pub fn remember(&self) -> Result<()> {
+        let Some(path) = self.path() else {
+            return Ok(());
+        };
+        fs::create_dir_all(path.parent().unwrap())
+            .with_context(|| format!("creating the merge record folder for {}", path.display()))?;
+        fsutil::write_atomic(&path, &serde_json::to_vec(self)?)
+            .with_context(|| format!("saving the merge record at {}", path.display()))
+    }
+
+    pub fn matches(&self) -> bool {
+        self.path()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .as_ref()
+            == Some(self)
+    }
+
+    pub fn forget(&self) {
+        if self.matches()
+            && let Some(path) = self.path()
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -618,57 +618,70 @@ pub(crate) fn put_back_chosen(
 
 /// Claim the extracted file under a fresh name before comparing it. Never
 /// unlink or replace the public name, even for an exact match. If interrupted,
-/// the copy stays in the aside folder and remove_emptied reports it.
+/// the journal identifies the copy before and after the original goes back.
 fn merge_entry(
     from: &Path,
     entry: &Path,
     to: &Path,
     record: Option<crate::ownership::Created>,
+    copy: &Path,
     before_publish: impl FnOnce(&Path),
 ) -> Result<Option<PathBuf>> {
     let dir = from.parent().context("missing folder for the saved file")?;
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("choosing a temporary name: {e}"))?;
-    let name = format!(".hatchzip-{:032x}", u128::from_le_bytes(bytes));
-    let copy = dir.join(&name);
-    if let Some(record) = record
-        && fs::symlink_metadata(entry).is_ok()
-    {
-        record.at(entry)?;
+    let name = copy
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("missing temporary name")?;
+    let staged = fs::symlink_metadata(copy).is_ok();
+    if staged {
+        record
+            .context("missing extraction record for the staged file")?
+            .at(copy)?;
     }
-    let claimed = match platform::rename_no_replace(entry, &copy) {
-        Ok(()) => true,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => {
-            return Err(e).with_context(|| format!("moving {} aside", platform::shown_path(entry)));
+    if !staged && fs::symlink_metadata(from).is_ok() {
+        if let Some(record) = record
+            && fs::symlink_metadata(entry).is_ok()
+        {
+            record.at(entry)?;
         }
-    };
-    before_publish(to);
-    if let Err(e) = platform::rename_no_replace(from, to) {
-        if claimed {
-            move_beside(&copy, entry)?;
+        let claimed = match platform::rename_no_replace(entry, copy) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("moving {} aside", platform::shown_path(entry)));
+            }
+        };
+        if !claimed {
+            platform::rename_no_replace(from, to)?;
+            return Ok(None);
         }
-        return Err(e).with_context(|| {
-            format!(
-                "putting {} back at {}. Check the destination and resume extraction",
-                platform::shown_path(from),
-                platform::shown_path(to)
-            )
-        });
     }
-    if !claimed {
-        return Ok(None);
+    engine::crash_point("merge-claimed");
+    if fs::symlink_metadata(from).is_ok() {
+        before_publish(to);
+        if let Err(e) = platform::rename_no_replace(from, to) {
+            move_beside(copy, entry)?;
+            return Err(e).with_context(|| {
+                format!(
+                    "putting {} back at {}. Check the destination and resume extraction",
+                    platform::shown_path(from),
+                    platform::shown_path(to)
+                )
+            });
+        }
     }
+    engine::crash_point("merge-published");
     // Compare after publication so a change to either file while stopped
     // or during the moves always gets a separate copy.
     if let Some(record) = record
-        && let Ok(id) = record.at(&copy)
-        && same_bytes(to, &copy).unwrap_or(false)
-        && platform::remove_same(dir, &name, &id).unwrap_or(false)
+        && let Ok(id) = record.at(copy)
+        && same_bytes(to, copy).unwrap_or(false)
+        && platform::remove_same(dir, name, &id).unwrap_or(false)
     {
         return Ok(None);
     }
-    move_beside(&copy, entry).map(Some)
+    move_beside(copy, entry).map(Some)
 }
 
 /// Once every entry is extracted, puts back the existing files the person
@@ -685,8 +698,9 @@ pub(crate) fn settle(
     r: &Replace,
     shared: bool,
     owned: &crate::ownership::Files,
+    settling: &crate::ownership::Staging,
 ) -> Result<Vec<Beside>> {
-    settle_with(out, r, shared, owned, |_| {})
+    settle_with(out, r, shared, owned, settling, |_| {})
 }
 
 fn settle_with(
@@ -694,6 +708,7 @@ fn settle_with(
     r: &Replace,
     shared: bool,
     owned: &crate::ownership::Files,
+    settling: &crate::ownership::Staging,
     before_publish: impl Fn(&Path),
 ) -> Result<Vec<Beside>> {
     if shared {
@@ -706,7 +721,14 @@ fn settle_with(
     let mut moved = Vec::new();
     for (rel, both) in chosen.chain(r.both.iter().map(|p| (p, true))) {
         let from = aside.join(rel);
-        if fs::symlink_metadata(&from).is_err() {
+        let copy = settling
+            .get(rel)
+            .map(|&nonce| crate::ownership::stage_path(&from, nonce));
+        if fs::symlink_metadata(&from).is_err()
+            && copy
+                .as_ref()
+                .is_none_or(|p| fs::symlink_metadata(p).is_err())
+        {
             // Put back by an earlier run that stopped before finishing.
             continue;
         }
@@ -729,9 +751,14 @@ fn settle_with(
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
         if r.merge {
-            if let Some(beside) =
-                merge_entry(&from, &entry, &to, owned.get(rel).copied(), &before_publish)?
-            {
+            if let Some(beside) = merge_entry(
+                &from,
+                &entry,
+                &to,
+                owned.get(rel).copied(),
+                copy.as_deref().context("missing merge reservation")?,
+                &before_publish,
+            )? {
                 moved.push(beside_of(out, rel, &beside));
             }
             engine::crash_point("settle");
@@ -1171,7 +1198,7 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("d/b.txt")],
         };
-        settle(out, &r, false, &Default::default()).unwrap();
+        settle(out, &r, false, &Default::default(), &Default::default()).unwrap();
         assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
         assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
     }
@@ -1192,7 +1219,7 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("b.txt")],
         };
-        let moved = settle(out, &r, false, &Default::default()).unwrap();
+        let moved = settle(out, &r, false, &Default::default(), &Default::default()).unwrap();
         assert_eq!(
             moved,
             vec![Beside {
@@ -1203,7 +1230,7 @@ mod tests {
         assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
         // Run again after it finished, nothing is left to rename.
         assert_eq!(
-            settle(out, &r, false, &Default::default()).unwrap(),
+            settle(out, &r, false, &Default::default(), &Default::default()).unwrap(),
             Vec::new()
         );
     }
@@ -1243,7 +1270,10 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("photo.jpg")],
         };
-        let result = settle_with(out, &r, false, &Default::default(), |to| {
+        let stages = [(PathBuf::from("photo.jpg"), [1; 16])]
+            .into_iter()
+            .collect();
+        let result = settle_with(out, &r, false, &Default::default(), &stages, |to| {
             if to.exists() {
                 fs::rename(to, out.join("previous.jpg")).unwrap();
             }
@@ -1253,7 +1283,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read(&saved).unwrap(), b"first");
         assert_eq!(fs::read(out.join("photo (2).jpg")).unwrap(), b"first");
-        let moved = settle(out, &r, false, &Default::default()).unwrap();
+        let moved = settle(out, &r, false, &Default::default(), &stages).unwrap();
         assert_eq!(fs::read(&entry).unwrap(), b"first");
         assert_eq!(fs::read(out.join(&moved[0].beside)).unwrap(), b"later");
         remove_emptied(out).unwrap();
@@ -1454,6 +1484,7 @@ mod tests {
                 both: vec![PathBuf::from(&name)],
             },
             false,
+            &Default::default(),
             &Default::default(),
         )
         .unwrap();

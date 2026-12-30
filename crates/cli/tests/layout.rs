@@ -2030,3 +2030,24 @@ fn merge_links_resume_a_recorded_copy_and_refuse_a_substitute() {
     assert_ok(&extract(&archive, &out, &[]));
     assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
 }
+
+#[test]
+fn merge_links_resume_before_identity_save() {
+    for (soft, fallback) in [(false, "0"), (true, "0"), (false, "1")] {
+        let tmp = TempDir::new().unwrap();
+        let (archive, out) = pending_merge_link(tmp.path(), soft);
+        let mut env = vec![("HATCHZIP_CRASH_AT", "merge-link-created")];
+        if fallback == "1" {
+            env.push(("HATCHZIP_NO_HARD_LINKS", fallback));
+        }
+        let crashed = extract(&archive, &out, &env);
+        assert!(aborted(&crashed), "{crashed:?}");
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+        if soft && cfg!(not(unix)) {
+            assert_eq!(fs::read(out.join("h")).unwrap(), b"a.bin");
+        } else {
+            assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+        }
+    }
+}

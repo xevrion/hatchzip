@@ -7468,8 +7468,20 @@ fn make_links_and_settle(
         let mut links = as_made(&journal.links);
         links.retain(|l| !put_back(&l.path));
         if journal.replace.as_ref().is_some_and(|r| r.merge) {
-            make_merge_links(&links, journal, paths, out)
-                .context("finishing links. Check the destination and resume extraction")?;
+            if journal.settling.is_empty() {
+                make_merge_links(&links, journal, paths, out)
+                    .context("finishing links. Check the destination and resume extraction")?;
+                // Every link is durable now. Once settlement starts its target
+                // may be back under the original name, so never redo links.
+                journal.link_stages.clear();
+                for rel in &journal.replace.as_ref().unwrap().both {
+                    let from = replace::folder(out).join(rel);
+                    journal
+                        .settling
+                        .insert(rel.clone(), crate::ownership::reserve(&from)?);
+                }
+                journal.save(paths)?;
+            }
         } else {
             make_final_links(&links, out, false)?;
         }
@@ -7481,7 +7493,7 @@ fn make_links_and_settle(
     if let Some(r) = &journal.replace
         && !(r.merge && r.both.is_empty())
     {
-        beside = replace::settle(out, r, journal.shared, &journal.owned)?;
+        beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
         if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {
@@ -7655,37 +7667,83 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
 
-    // Native links are created exclusively and never removed on a retry.
-    // Windows represents a symlink by a text file, staged like a copy.
+    // The link target is already in journal.links. Reserve a private name
+    // before creating anything, so the public name is never visible until
+    // its identity is durable. A fallback copy uses the same reservation.
     let text = !link.hard && platform::TEXT_LINKS;
-    if !pending {
-        if link.hard {
+    let stage = if !pending {
+        let nonce = match journal.link_stages.get(&link.path) {
+            Some(&nonce) => nonce,
+            None => {
+                let nonce = crate::ownership::reserve(&path)?;
+                journal.link_stages.insert(link.path.clone(), nonce);
+                journal.save(paths)?;
+                nonce
+            }
+        };
+        let stage = crate::ownership::stage_path(&path, nonce);
+        let exists = fs::symlink_metadata(&stage).is_ok();
+        if exists && let Some(record) = recorded {
+            record.at(&stage)?;
+        }
+        let native = if link.hard {
             let source = journal
                 .owned
                 .get(&link.target)
                 .context("hard link target was not recorded")?;
             source.at(&target)?;
-            match hard_link(out, link) {
-                Ok(()) => {
-                    source.at(&path)?;
-                    journal.owned.insert(link.path.clone(), *source);
-                    return journal.save(paths);
+            if exists {
+                let native = platform::same_file(&stage, &target);
+                if native {
+                    source.at(&stage)?;
                 }
-                Err(e)
-                    if platform::no_hard_links(&e)
-                        || test_knob("HATCHZIP_NO_HARD_LINKS").is_some() => {}
-                Err(e) => return Err(e).context("creating a hard link"),
+                native
+            } else {
+                let staged = Link {
+                    path: link.path.with_file_name(stage.file_name().unwrap()),
+                    ..link.clone()
+                };
+                match hard_link(out, &staged) {
+                    Ok(()) => {
+                        source.at(&stage)?;
+                        true
+                    }
+                    Err(e)
+                        if platform::no_hard_links(&e)
+                            || test_knob("HATCHZIP_NO_HARD_LINKS").is_some() =>
+                    {
+                        false
+                    }
+                    Err(e) => return Err(e).context("creating a hard link"),
+                }
             }
         } else if !text {
-            platform::create_symlink_new(&path, &link.target)?;
-            let id = platform::path_identity(&path)?;
-            journal
-                .owned
-                .insert(link.path.clone(), Created::new(id, id.size));
-            return journal.save(paths);
+            if exists {
+                if !platform::symlink_is_ours(&stage, &link.target) {
+                    return Err(conflict());
+                }
+            } else {
+                platform::create_symlink_new(&stage, &link.target)?;
+            }
+            true
+        } else {
+            false
+        };
+        if native {
+            crash_point("merge-link-created");
+            let id = platform::path_identity(&stage)?;
+            let record = Created::new(id, id.size);
+            journal.owned.insert(link.path.clone(), record);
+            journal.save(paths)?;
+            record.at(&stage)?;
+            platform::rename_no_replace(&stage, &path)?;
+            record.at(&path)?;
+            return Ok(());
         }
-    }
-
+        Some((stage, exists))
+    } else {
+        None
+    };
     let mut source = if link.hard {
         let file = platform::open_read_no_follow(&target)?;
         journal
@@ -7730,11 +7788,25 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         file.seek(SeekFrom::Start(id.size))?;
         (file, record)
     } else {
-        let file = create_part(&part)?;
+        let (stage, exists) = stage.context("missing link reservation")?;
+        let file = if exists {
+            let file = platform::open_existing_no_follow(&stage)?;
+            let meta = file.metadata()?;
+            if meta.len() != 0 || platform::names(&stage, &meta)? != 1 {
+                return Err(conflict());
+            }
+            file
+        } else {
+            create_part(&stage)?
+        };
+        crash_point("merge-link-created");
         let record = Created::new(platform::file_identity(&file)?, size);
         journal.owned.insert(link.path.clone(), record);
         journal.save(paths)?;
-        (file, record)
+        drop(file);
+        record.at(&stage)?;
+        platform::rename_no_replace(&stage, &part)?;
+        (record.open(&part)?, record)
     };
     if let Some(from) = &mut source {
         copy_in_chunks(from, &mut file)?;

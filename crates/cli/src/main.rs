@@ -586,6 +586,7 @@ fn run(mut command: Command) -> Result<u8> {
                 keep_free: space.keep_free,
                 yes,
                 several: false,
+                merge_tail: false,
                 nested,
                 skip_damaged,
                 rename_trailing,
@@ -3421,6 +3422,7 @@ struct Options {
     yes: bool,
     /// Several archives: the summary says how to continue, not each one.
     several: bool,
+    merge_tail: bool,
     /// After extracting, find the archives inside and extract them too.
     nested: bool,
     /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
@@ -3480,6 +3482,25 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     })
     .context("installing Ctrl+C handler")?;
 
+    // The last member may be the only one a repeated shell glob still finds.
+    let tail = target
+        .output
+        .as_deref()
+        .filter(|_| {
+            !opts.replace
+                && !opts.skip_existing
+                && !opts.skip_damaged
+                && opts.only.is_none()
+                && opts.exclude.is_empty()
+        })
+        .and_then(|out| session::MergeTail::new(archives.last()?, out));
+    if let Some(tail) = &tail {
+        if opts.several {
+            tail.remember()?;
+        } else {
+            opts.merge_tail = tail.matches();
+        }
+    }
     let mut done = 0;
     let mut freed = 0;
     // Completed, but not with everything: the status says so at the end.
@@ -3513,6 +3534,17 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 damaged,
                 freed: f,
             } => {
+                if cfg!(debug_assertions)
+                    && std::env::var("HATCHZIP_CRASH_AT").as_deref() == Ok("between-archives")
+                    && opts.several
+                {
+                    std::process::abort();
+                }
+                if i + 1 == archives.len()
+                    && let Some(tail) = &tail
+                {
+                    tail.forget();
+                }
                 done += 1;
                 freed += f;
                 any_damaged |= damaged;
@@ -3839,7 +3871,7 @@ fn extract(
     opts: &Options,
 ) -> Result<Ended> {
     events::archive(archive);
-    let merge = opts.several
+    let merge = (opts.several || opts.merge_tail)
         && output.is_some()
         && !opts.replace
         && !opts.skip_existing

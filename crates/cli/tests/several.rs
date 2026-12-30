@@ -449,7 +449,7 @@ fn merged_sets_only_collapse_exact_matches() {
 
 #[test]
 fn merged_set_resumes_after_the_previous_zip_is_gone() {
-    for point in ["set-aside", "settle"] {
+    for point in ["set-aside", "settle", "merge-claimed", "merge-published"] {
         let tmp = TempDir::new().unwrap();
         let dir = tmp.path();
         let a = export_zip(dir, "a", b"first");
@@ -822,4 +822,92 @@ fn merge_staging_recovers_after_a_crash() {
             );
         }
     }
+}
+
+#[test]
+fn merge_resumes_between_archives() {
+    for both in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let a = export_zip(dir, "a", b"first");
+        let b = export_zip(dir, "b", b"first");
+        let out = dir.join("out");
+        let mut args = vec![
+            "extract",
+            arg(&a),
+            arg(&b),
+            "-o",
+            arg(&out),
+            "-y",
+            "--keep-free",
+            "0",
+        ];
+        if both {
+            args.push("--keep-both");
+        }
+        let run = hatchzip(&args, &[("HATCHZIP_CRASH_AT", "between-archives")]);
+        assert!(aborted(&run), "{run:?}");
+        assert_consumed(&a);
+        assert!(b.exists());
+        args.remove(1);
+        assert_ok(&hatchzip(&args, &[]));
+        assert_tree(
+            &out,
+            &Files::from([
+                (format!("{ALBUM}/a.txt"), b"a".to_vec()),
+                (format!("{ALBUM}/b.txt"), b"b".to_vec()),
+                (format!("{ALBUM}/photo.jpg"), b"first".to_vec()),
+                (format!("{ALBUM}/metadata.json"), b"same".to_vec()),
+            ]),
+        );
+        assert_consumed(&b);
+        assert!(!out.join(".hatchzip-replaced").exists());
+    }
+}
+
+#[test]
+fn merge_tail_requires_the_same_archive_and_output() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let a = export_zip(dir, "a", b"first");
+    let b = export_zip(dir, "b", b"first");
+    let out = dir.join("out");
+    let other = dir.join("other");
+    let run = hatchzip(
+        &[
+            "extract",
+            arg(&a),
+            arg(&b),
+            "-o",
+            arg(&out),
+            "-y",
+            "--keep-free",
+            "0",
+        ],
+        &[("HATCHZIP_CRASH_AT", "between-archives")],
+    );
+    assert!(aborted(&run));
+    fs::create_dir_all(other.join(ALBUM)).unwrap();
+    fs::write(other.join(ALBUM).join("photo.jpg"), b"first").unwrap();
+    let refuse = |dest: &Path| {
+        let run = hatchzip(
+            &[
+                "extract",
+                arg(&b),
+                "-o",
+                arg(dest),
+                "-y",
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        );
+        assert!(!run.status.success());
+        assert!(b.exists());
+    };
+    refuse(&other);
+    let saved = dir.join("original.zip");
+    fs::rename(&b, &saved).unwrap();
+    fs::copy(saved, &b).unwrap();
+    refuse(&out);
 }

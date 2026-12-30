@@ -46,6 +46,8 @@ pub fn has_state_dir() -> bool {
     crate::chosen::state_dir().is_some()
 }
 
+pub use crate::chosen::MergeTail;
+
 /// A complete split set whose parts were located one by one, opened for
 /// listing and testing.
 pub struct VolumeInspection(Job);

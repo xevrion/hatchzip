@@ -331,6 +331,11 @@ pub struct Journal {
     /// Reservations for this batch only, saved before creating any empty files.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) staging: crate::ownership::Staging,
+    /// Reserved names for links and for the final comparison pass.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) link_stages: crate::ownership::Staging,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) settling: crate::ownership::Staging,
     /// The folders, inside the output, where entries' names differ only in
     /// case. A resume and a restore ask about them again, not trusting the
     /// answer from when the run began; see [`crate::session::check_recorded_case`].
@@ -1512,6 +1517,8 @@ impl Journal {
             replace: plan.replace,
             owned: Default::default(),
             staging: Default::default(),
+            link_stages: Default::default(),
+            settling: Default::default(),
             case_folders: plan.case_folders,
             case_beyond_ascii: plan.case_beyond_ascii,
             folders,
