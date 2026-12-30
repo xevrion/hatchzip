@@ -1276,7 +1276,7 @@ fn refuse_stale(
 
 enum Tail<'a> {
     Folder(Option<&'a Password>),
-    List(&'a mut Vec<String>),
+    List(&'a mut Vec<(String, u64, u64)>),
     Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
 }
 
@@ -1302,6 +1302,82 @@ fn content_hash(mut reader: impl Read, expected: Option<(u64, Option<u32>)>) -> 
         }
         hash.update(&buf[..n]);
     }
+}
+
+// A kill can leave only the start of the last payload. Compare every
+// recoverable byte with the same prefix of a full-sized original. A full
+// payload still goes through the usual length and authentication checks.
+fn partial_payload(
+    mut archive: &File,
+    e: &Record,
+    password: Option<&Password>,
+) -> Result<Option<(u64, [u8; 32])>> {
+    let start = archive.stream_position()?;
+    let bytes = e.compressed;
+    if e.method == STORED && bytes >= e.size.saturating_add(if e.aes { aes::OVERHEAD } else { 0 }) {
+        return Ok(None);
+    }
+    let raw = if e.aes {
+        if bytes <= aes::HEAD {
+            return Ok(Some((0, content_hash(io::empty(), None)?)));
+        }
+        let mut head = [0; aes::HEAD as usize];
+        archive.read_exact(&mut head)?;
+        let len = bytes - aes::HEAD;
+        let len = if e.method == STORED {
+            len.min(e.size)
+        } else {
+            len
+        };
+        let password = password.ok_or(PasswordNeeded)?;
+        Raw::Aes(Box::new(
+            Decrypt::new(archive.take(len), password, &head).map_err(|_| WrongPassword)?,
+        ))
+    } else {
+        Raw::Plain(archive.take(bytes))
+    };
+    let mut decoder = if e.method == STORED {
+        Decoder::Stored(raw)
+    } else {
+        Decoder::Deflate(flate2::read::DeflateDecoder::new(raw))
+    };
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 128 * 1024];
+    let mut count = 0u64;
+    let incomplete = loop {
+        match decoder.read(&mut buf) {
+            Ok(0) => break e.method == STORED,
+            Ok(n) => {
+                count += n as u64;
+                if count > e.size {
+                    bail!("The unfinished entry exceeds its original size. Nothing was cut");
+                }
+                hash.update(&buf[..n]);
+            }
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && e.method == DEFLATED => {
+                break true;
+            }
+            Err(err) => return Err(err).context("reading the unfinished entry"),
+        }
+    };
+    let consumed = match decoder {
+        Decoder::Stored(_) => count,
+        Decoder::Deflate(d) => d.total_in(),
+    };
+    archive.seek(SeekFrom::Start(start))?;
+    let data = bytes - if e.aes { aes::HEAD } else { 0 };
+    // Accept an interrupted stream only at physical EOF. If the stream
+    // ended normally, all that can still be missing is part of the MAC.
+    if incomplete && consumed == data
+        || e.aes
+            && count == e.size
+            && data >= consumed
+            && data - consumed < aes::OVERHEAD - aes::HEAD
+    {
+        return Ok(Some((count, hash.finalize().into())));
+    }
+    Ok(None)
 }
 
 fn check_tail(
@@ -1360,7 +1436,7 @@ fn check_tail(
         let mut entry = Writer::tail_record(&fixed, name, extra, at, journal.checkpoint())
             .context("Invalid unfinished ZIP header. Nothing was cut")?;
         // Only the final entry can still be waiting for its sizes. Require
-        // its entire remaining payload to decode and match the source.
+        // the entire available prefix to match the source.
         let provisional = journal.paired && entry.compressed == 0 && entry.crc == writer::WRITING;
         if provisional {
             entry.compressed = len
@@ -1397,15 +1473,27 @@ fn check_tail(
             if writing_folders || (entry.aes && !provisional && entry.crc != 0) {
                 bail!("Invalid ZIP file header. Nothing was cut");
             }
+            let partial = if provisional {
+                let password = match &listing {
+                    Tail::Folder(p) => *p,
+                    _ => None,
+                };
+                partial_payload(archive, &entry, password)?
+            } else {
+                None
+            };
             let source = match &mut listing {
                 Tail::List(names) => {
-                    names.push(name.to_owned());
+                    names.push((name.to_owned(), size, partial.map_or(size, |(n, _)| n)));
                     None
                 }
                 Tail::Documents(files, hashes) => match files.get(name) {
                     None => {
                         missing.push(name.to_owned());
                         None
+                    }
+                    Some(actual) if *actual != size => {
+                        bail!("{name} changed size. Nothing was cut")
                     }
                     Some(_) => Some(
                         *hashes
@@ -1417,12 +1505,19 @@ fn check_tail(
                     let path = places.source.join(name_path(name));
                     match fs::symlink_metadata(&path) {
                         Ok(m) if m.is_file() => {
-                            if entry.aes && password.is_none() {
-                                bail!(
-                                    "An unfinished encrypted entry needs its password. Resume or restore the pack with the original password. Nothing was cut"
-                                );
-                            }
                             let mut source = platform::open_read_no_follow(&path)?;
+                            if let Some((n, hash)) = partial {
+                                if source.metadata()?.len() != size
+                                    || content_hash(source.take(n), Some((n, None)))? != hash
+                                {
+                                    bail!("{name} differs from the archive. Nothing was cut");
+                                }
+                                at = next;
+                                continue;
+                            }
+                            if entry.aes && password.is_none() {
+                                return Err(PasswordNeeded.into());
+                            }
                             if decode_record(
                                 archive,
                                 &entry,
@@ -1453,6 +1548,13 @@ fn check_tail(
             if let Some(source) = source {
                 if next > len {
                     bail!("Incomplete ZIP entry {name}. Nothing was cut");
+                }
+                if let Some((_, hash)) = partial {
+                    if source != hash {
+                        bail!("{name} differs from the archive. Nothing was cut");
+                    }
+                    at = next;
+                    continue;
                 }
                 let raw = archive.take(compressed);
                 let expected = Some((size, (!provisional).then_some(entry.crc)));
@@ -3324,6 +3426,16 @@ pub fn salvage(archive: &Path, output: &Path, stop: &AtomicBool) -> Result<u64> 
 /// for a pack whose folder was moved: it is only looked at, to tell an
 /// unfinished batch from files the journal does not record.
 pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<Finished> {
+    finish_with_password(archive, into, None, stop)
+}
+
+/// Check an interrupted encrypted batch before discarding its uncommitted bytes.
+pub fn finish_with_password(
+    archive: &Path,
+    into: Option<&Path>,
+    password: Option<&Password>,
+    stop: &AtomicBool,
+) -> Result<Finished> {
     let mut places = named(archive)?;
     let Some((mut journal, recorded)) = load_journal(&places)? else {
         bail!(
@@ -3349,7 +3461,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
     };
     let packed = journal.entries.len() as u64;
     if journal.entries.is_empty() && !journal.done {
-        discard_empty(&places, &journal, None)?;
+        discard_empty(&places, &journal, password)?;
         return Ok(Finished {
             archive: places.archive,
             size: 0,
@@ -3358,7 +3470,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
         });
     }
     if !journal.done {
-        journal = finish_as_it_is(&places, journal, false, None, 0, stop, "pack-finish")?;
+        journal = finish_as_it_is(&places, journal, false, password, 0, stop, "pack-finish")?;
     }
     let size = journal
         .final_len
@@ -3660,7 +3772,7 @@ fn put_back(
         // The journal may have been unlinked just before a kill. Finish
         // removing its side files only for the extraction recorded here.
         if recorded && chosen::chose(&primary, &places.source) {
-            paths.remove()?;
+            warning = paths.remove_shared(true)?;
         }
     } else {
         let reads = Arc::default();

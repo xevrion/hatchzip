@@ -4405,3 +4405,118 @@ fn retry_reclaims_the_first_snapshot() {
     assert!(!temp.exists());
     assert_eq!(fs::read(other).unwrap(), b"unrelated");
 }
+
+#[test]
+fn restore_cleanup_leaves_unrelated_files() {
+    for encrypted in [false, true] {
+        let t = recovery_pair();
+        let args: &[&str] = if encrypted {
+            &["--password", "test"]
+        } else {
+            &[]
+        };
+        let killed = pack(
+            &t,
+            args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ],
+        );
+        assert!(!killed.status.success());
+        let killed = restore(
+            &t,
+            &[
+                ("HATCHZIP_PASSWORD", "test"),
+                ("HATCHZIP_CRASH_AT", "removed-journal"),
+            ],
+        );
+        assert!(!killed.status.success());
+        let files = ["folders", "state-0", "state-1"]
+            .map(|suffix| t.tmp.path().join(format!("site.zip.hatchzip-{suffix}")));
+        for p in &files {
+            assert!(!p.exists());
+            fs::write(p, BYSTANDER).unwrap();
+        }
+        let tail = t.tmp.path().join("site.zip.hatchzip-tail");
+        assert!(tail.exists());
+        if encrypted {
+            fs::write(&tail, BYSTANDER).unwrap();
+        }
+        let out = restore(&t, &[("HATCHZIP_PASSWORD", "test")]);
+        assert_ok(&out);
+        for p in files {
+            assert_eq!(fs::read(&p).unwrap(), BYSTANDER);
+            assert!(text(&out.stderr).contains(p.file_name().unwrap().to_str().unwrap()));
+        }
+        if encrypted {
+            assert_eq!(fs::read(tail).unwrap(), BYSTANDER);
+            assert!(text(&out.stderr).contains("site.zip.hatchzip-tail"));
+        } else {
+            assert!(!tail.exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_retries_a_partial_provisional_entry() {
+    for encrypted in [false, true] {
+        for op in ["resume", "restore", "finish"] {
+            let t = interrupted_tail(encrypted, "pack-before-patch", "3");
+            let file = fs::OpenOptions::new().write(true).open(&t.work).unwrap();
+            file.set_len(file.metadata().unwrap().len() - if encrypted { 21 } else { 11 })
+                .unwrap();
+            drop(file);
+            let env: &[(&str, &str)] = if encrypted {
+                &[("HATCHZIP_PASSWORD", "test")]
+            } else {
+                &[]
+            };
+            if encrypted && op == "finish" {
+                let before = fs::read(&t.work).unwrap();
+                let wrong = hatchzip(
+                    &["pack", "--finish", s(&t.archive), "--password", "wrong"],
+                    &[],
+                );
+                assert!(!wrong.status.success());
+                assert_eq!(fs::read(&t.work).unwrap(), before);
+            }
+            let out = match op {
+                "resume" => pack(&t, &["--store"], env),
+                "restore" => restore(&t, env),
+                _ => hatchzip(&["pack", "--finish", s(&t.archive)], env),
+            };
+            assert_ok(&out);
+            if op == "resume" {
+                assert_ok(&hatchzip(&["test", s(&t.archive)], env));
+            } else {
+                assert_eq!(fs::read(t.src.join("photo")).unwrap(), [b'P'; 20]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_partial_deflate_stream_must_match_the_original_prefix() {
+    for encrypted in [false, true] {
+        let t = recovery_pair();
+        fs::remove_file(t.src.join("a")).unwrap();
+        let original = vec![b'P'; 128 * 1024];
+        fs::write(t.src.join("b"), &original).unwrap();
+        let args: &[&str] = if encrypted {
+            &["--password", "test"]
+        } else {
+            &[]
+        };
+        let killed = pack(&t, args, &[("HATCHZIP_CRASH_AT", "pack-before-patch")]);
+        assert!(!killed.status.success());
+        let mut bytes = fs::read(&t.work).unwrap();
+        bytes.truncate(bytes.len() - 60);
+        fs::write(&t.work, &bytes).unwrap();
+        fs::write(t.src.join("b"), vec![b'X'; original.len()]).unwrap();
+        assert!(!pack(&t, args, &[]).status.success());
+        assert_eq!(fs::read(&t.work).unwrap(), bytes);
+        fs::write(t.src.join("b"), &original).unwrap();
+        assert_ok(&pack(&t, args, &[]));
+    }
+}

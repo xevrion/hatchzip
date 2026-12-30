@@ -48,6 +48,9 @@ struct Record {
         skip_serializing_if = "Vec::is_empty"
     )]
     volume_replacements: Vec<(usize, PathBuf)>,
+    // A restore can lose its extraction journal before its side files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    helpers: Option<[Option<platform::Identity>; 2]>,
 }
 
 /// The state folder a front end named, which wins over the system's.
@@ -156,6 +159,7 @@ pub(crate) fn remember(
         volume_bindings: volume_bindings.map(<[VolumeBinding]>::to_vec),
         kept_volume_samples,
         volume_replacements: Vec::new(),
+        helpers: None,
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -250,6 +254,20 @@ pub(crate) fn remember_volume_replacements(
             .with_context(|| format!("recording the new volume locations in {}", path.display()))?;
     }
     Ok(())
+}
+
+pub(crate) fn remember_helpers(
+    archive: &Path,
+    helpers: [Option<platform::Identity>; 2],
+) -> Result<()> {
+    let (path, mut record) = read(archive).context("Cannot find the local restore record")?;
+    record.helpers = Some(helpers);
+    fsutil::write_atomic(&path, &serde_json::to_vec(&record)?)
+        .with_context(|| format!("recording restore files in {}", path.display()))
+}
+
+pub(crate) fn helpers(archive: &Path) -> Option<[Option<platform::Identity>; 2]> {
+    read(archive)?.1.helpers
 }
 
 pub(crate) fn forget(archive: &Path) {
@@ -641,6 +659,7 @@ mod tests {
                 volume_bindings: None,
                 kept_volume_samples: Vec::new(),
                 volume_replacements: Vec::new(),
+                helpers: None,
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();

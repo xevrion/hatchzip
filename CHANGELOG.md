@@ -12,6 +12,10 @@ When a version is tagged, the release workflow publishes its section below as th
 
 - **Android can pack a folder into a ZIP.** Keep the originals or permanently remove each file after its copy has been flushed, compared and journaled. An interrupted pack can continue, finish with the files already packed, or restore them. Starting a pack requires Pro on Google Play. Recovery is always available. (#938)
 
+### Fixed
+
+- **Recover a pack interrupted while writing a file.** Resume, Restore and Finish check the available bytes against the original file. Retrying Restore leaves unrelated files at the extraction helper paths in place and reports them. (#938)
+
 ## [0.2.1] - 2026-12-30
 
 ### Added

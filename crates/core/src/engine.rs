@@ -6264,7 +6264,7 @@ impl Run<'_> {
         // folder's time.
         let warning = set_folders(&self.journal, &self.paths, out)?;
         let warning = download_mark::join(warning, self.job.mark.warning());
-        let done = Finished::of(&self.journal, warning, out, beside);
+        let mut done = Finished::of(&self.journal, warning, out, beside);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
             self.paths.remove()?;
@@ -6311,7 +6311,11 @@ impl Run<'_> {
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
         storage.remove()?;
-        paths.remove()?;
+        if journal.shared && paths.beside_archive() {
+            done.warning = download_mark::join(done.warning, paths.remove_shared(false)?);
+        } else {
+            paths.remove()?;
+        }
         Ok(done)
     }
 }
@@ -7170,7 +7174,7 @@ fn finish_orphaned_with(
     };
     let beside = make_links_and_settle(journal, paths, &out)?;
     let warning = set_folders(journal, paths, &out)?;
-    let done = Finished::of(journal, warning, &out, beside);
+    let mut done = Finished::of(journal, warning, &out, beside);
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
@@ -7213,7 +7217,11 @@ fn finish_orphaned_with(
             }
         }
     }
-    paths.remove()?;
+    if journal.shared && paths.beside_archive() {
+        done.warning = download_mark::join(done.warning, paths.remove_shared(false)?);
+    } else {
+        paths.remove()?;
+    }
     Ok(done)
 }
 

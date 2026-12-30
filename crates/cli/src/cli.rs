@@ -900,7 +900,7 @@ pub enum Command {
             short,
             long,
             value_name = "PASSWORD",
-            conflicts_with_all = ["password_file", "password_stdin", "finish"]
+            conflicts_with_all = ["password_file", "password_stdin"]
         )]
         password: Option<String>,
         /// Read the password from the first line of this file; implies
@@ -910,13 +910,13 @@ pub enum Command {
             long,
             value_name = "PATH",
             value_hint = ValueHint::FilePath,
-            conflicts_with_all = ["password_stdin", "finish"]
+            conflicts_with_all = ["password_stdin"]
         )]
         password_file: Option<PathBuf>,
         /// Read the password from the first line of standard input; implies
         /// --encrypt. HatchZip then never prompts for one, so a wrong
         /// password ends the run with status 5; --remove-sources needs --yes
-        #[arg(long, conflicts_with = "finish")]
+        #[arg(long)]
         password_stdin: bool,
     },
     /// Re-pack an archive into a ZIP, removing the archive as it goes

@@ -200,12 +200,15 @@ pub struct Pack {
     report: Report,
 }
 
-pub fn source_hash(file: &File) -> Result<[u8; 32]> {
-    content_hash(Input { file, offset: 0 }, None)
+pub fn source_hash(file: &File, size: u64, prefix: u64) -> Result<[u8; 32]> {
+    if file.metadata()?.len() != size || prefix > size {
+        bail!("The source changed size. Nothing was cut");
+    }
+    content_hash(Input { file, offset: 0 }.take(prefix), Some((prefix, None)))
 }
 
 impl Request {
-    pub fn tail(&self) -> Result<Vec<String>> {
+    pub fn tail(&self) -> Result<Vec<(String, u64, u64)>> {
         let (p, j, resuming) = self.prepare()?;
         let mut names = vec![];
         if resuming && !j.done {

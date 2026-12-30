@@ -22,8 +22,11 @@ impl Bridge {
         match operation {
             "packTail" => return Ok(json!(serde_json::from_str::<Request>(arg)?.tail()?)),
             "packHash" => {
+                let (_, size, prefix): (String, u64, u64) = serde_json::from_str(arg)?;
                 return Ok(json!(hatchzip_core::pack::remove::held::source_hash(
-                    &file.context("missing source descriptor")?
+                    &file.context("missing source descriptor")?,
+                    size,
+                    prefix
                 )?));
             }
             "packPlan" => return Ok(json!(serde_json::from_str::<Request>(arg)?.plan()?)),
@@ -660,6 +663,7 @@ mod tests {
             panic!("missed the crash point");
         }
         for point in [
+            "partial",
             "pack-before-patch",
             "pack-after-compress",
             "pack-after-flush",
@@ -678,7 +682,14 @@ mod tests {
                 .arg("--exact")
                 .current_dir(dir)
                 .env(CHILD, req.to_string())
-                .env("HATCHZIP_CRASH_AT", point)
+                .env(
+                    "HATCHZIP_CRASH_AT",
+                    if point == "partial" {
+                        "pack-before-patch"
+                    } else {
+                        point
+                    },
+                )
                 .status()
                 .unwrap();
             assert_eq!(status.signal(), Some(libc::SIGABRT), "{point}");
@@ -690,8 +701,19 @@ mod tests {
             req["documents"][0]["confirmed"] = json!(true);
             req["resume"] = json!(true);
             let b = Bridge::new(dir.join("state"));
+            if point == "partial" {
+                let f = File::options()
+                    .write(true)
+                    .open(dir.join("Camera.zip.hatchzip-packing"))
+                    .unwrap();
+                f.set_len(f.metadata().unwrap().len() - 6).unwrap();
+            }
             let tail = b.pack("packTail", &req.to_string(), None).unwrap();
-            if tail == json!(["a.jpg"]) {
+            if point == "partial" {
+                assert_eq!(tail, json!([["a.jpg", 14, 8]]));
+            }
+            if !tail.as_array().unwrap().is_empty() {
+                assert_eq!(tail[0][0], "a.jpg");
                 // A fresh descriptor for the same inode and size still
                 // has to match the data that would be dropped.
                 let work = dir.join("Camera.zip.hatchzip-packing");
@@ -708,13 +730,21 @@ mod tests {
                 };
                 replace(b"different shot");
                 req["hashes"]["a.jpg"] = b
-                    .pack("packHash", "", Some(File::open(&src).unwrap()))
+                    .pack(
+                        "packHash",
+                        &tail[0].to_string(),
+                        Some(File::open(&src).unwrap()),
+                    )
                     .unwrap();
                 assert!(b.pack("packStart", &req.to_string(), None).is_err());
                 assert_eq!(fs::read(work).unwrap(), bytes);
                 replace(b"original photo");
                 req["hashes"]["a.jpg"] = b
-                    .pack("packHash", "", Some(File::open(&src).unwrap()))
+                    .pack(
+                        "packHash",
+                        &tail[0].to_string(),
+                        Some(File::open(&src).unwrap()),
+                    )
                     .unwrap();
             }
             b.pack("packStart", &req.to_string(), None).unwrap();

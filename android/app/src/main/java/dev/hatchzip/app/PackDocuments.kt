@@ -187,8 +187,9 @@ internal class PackDocuments(private val resolver: ContentResolver, private val 
         val selected = job.documents.filter { it.confirmed && !it.directory }.associateBy { it.name }
         val hashes = JSONObject()
         for (i in 0 until names.length()) {
-            val doc = selected[names.getString(i)] ?: continue
-            hashes.put(doc.name, packCall("packHash", "", open(doc.id).detachFd()))
+            val entry = names.getJSONArray(i)
+            val doc = selected[entry.getString(0)] ?: continue
+            hashes.put(doc.name, packCall("packHash", entry.toString(), open(doc.id).detachFd()))
         }
         return JSONObject(request).put("hashes", hashes).toString()
     }
