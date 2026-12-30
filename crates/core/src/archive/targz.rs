@@ -1370,6 +1370,7 @@ mod tests {
                 tar_pos,
                 at: TarAt::Boundary,
                 inside: None,
+                rar: None,
             })),
         };
         assert!(open(&storage, Some(&resume(0))).is_ok());
