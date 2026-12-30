@@ -6,6 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(crate) const TEXT_LINKS: bool = cfg!(windows);
+
 pub(crate) type FileId = [u64; 2];
 
 /// Only whole allocation units of an output file may become holes. On

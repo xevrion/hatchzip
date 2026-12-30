@@ -2389,7 +2389,7 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
 /// there if it is still the file `compared` describes.
-fn removed_if_same(
+pub(crate) fn removed_if_same(
     out: &Path,
     rel: &Path,
     compared: &crate::platform::Identity,
@@ -2927,6 +2927,7 @@ fn clear_output(
     // paths from the archive, never a removal path supplied by a journal.
     let mut parts = HashMap::new();
     if job.merging {
+        job.clear_staging(out)?;
         let mut candidates = HashMap::new();
         for item in job.units.iter().flat_map(|u| &u.items) {
             if let Some(record) = job.owned.get(&item.path) {

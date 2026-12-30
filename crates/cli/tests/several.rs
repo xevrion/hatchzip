@@ -783,3 +783,43 @@ fn ownership_stream_checkpoint() {
 fn ownership_identical_newcomer() {
     interrupted_merge("same", false);
 }
+
+#[test]
+fn merge_staging_recovers_after_a_crash() {
+    for point in ["merge-creating", "merge-staged"] {
+        for both in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let a = export_zip(dir, "a", b"first");
+            let b = export_zip(dir, "b", b"first");
+            let out = dir.join("out");
+            let mut args = vec![
+                "extract",
+                arg(&a),
+                arg(&b),
+                "-o",
+                arg(&out),
+                "-y",
+                "--keep-free",
+                "0",
+            ];
+            if both {
+                args.push("--keep-both");
+            }
+            let run = hatchzip(&args, &[("HATCHZIP_CRASH_AT", point)]);
+            assert!(aborted(&run), "{run:?}");
+            let unrelated = format!("{ALBUM}/.hatchzip-0123456789abcdef0123456789abcdef");
+            fs::write(out.join(&unrelated), b"mine").unwrap();
+            assert_ok(&extract(&a, &out, &[]));
+            assert_tree(
+                &out,
+                &Files::from([
+                    (format!("{ALBUM}/a.txt"), b"a".to_vec()),
+                    (format!("{ALBUM}/photo.jpg"), b"first".to_vec()),
+                    (format!("{ALBUM}/metadata.json"), b"same".to_vec()),
+                    (unrelated, b"mine".to_vec()),
+                ]),
+            );
+        }
+    }
+}

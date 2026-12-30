@@ -340,6 +340,7 @@ pub struct Job {
     /// An export set can share the destination even before its first collision.
     pub(crate) merging: bool,
     pub(crate) owned: crate::ownership::Files,
+    pub(crate) staging: crate::ownership::Staging,
     /// This run may save a damaged entry as far as it decoded and go on,
     /// instead of stopping at it: see [`Job::allow_skip`].
     skip: bool,
@@ -1468,6 +1469,7 @@ impl Job {
         job.shared = journal.shared;
         job.merging = journal.replace.as_ref().is_some_and(|r| r.merge);
         job.owned.clone_from(&journal.owned);
+        job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
@@ -1573,6 +1575,7 @@ impl Job {
             shared: false,
             merging: false,
             owned: Default::default(),
+            staging: Default::default(),
             skip: false,
             skipped: false,
             found: Mutex::default(),
@@ -2061,11 +2064,12 @@ impl Job {
                     .units
                     .iter()
                     .flat_map(|u| &u.items)
-                    .filter(|i| i.kind == Kind::File)
+                    .filter(|i| i.kind != Kind::Dir)
                 {
+                    // The batch also reserves a staging name for each file.
                     growth = growth
-                        .saturating_add(json_len(&file.path))
-                        .saturating_add(144);
+                        .saturating_add(json_len(&file.path).saturating_mul(2))
+                        .saturating_add(224);
                 }
             }
             if let Some(len) = self.journal_len {
@@ -4501,6 +4505,7 @@ impl Run<'_> {
         if self.journal.replace.as_ref().is_some_and(|r| r.merge) {
             self.job.share();
             self.job.plan_merge();
+            self.journal.staging.clear();
         }
         let mut next = 0;
         let mut one_at_a_time = false;
@@ -7380,7 +7385,12 @@ fn make_links_and_settle(
         };
         let mut links = as_made(&journal.links);
         links.retain(|l| !put_back(&l.path));
-        make_final_links(&links, out, false)?;
+        if journal.replace.as_ref().is_some_and(|r| r.merge) {
+            make_merge_links(&links, journal, paths, out)
+                .context("finishing links. Check the destination and resume extraction")?;
+        } else {
+            make_final_links(&links, out, false)?;
+        }
     }
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
@@ -7435,7 +7445,7 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// links so a resumed run can finish them.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
     let made = if shared {
-        make_each(links, out, &|link| make_new_link(link, out))
+        make_each(links, out, |link| make_new_link(link, out))
     } else {
         make_links(links, out)
     };
@@ -7452,7 +7462,7 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, out, &|link| make_link(link, out))
+    make_each(links, out, |link| make_link(link, out))
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -7511,7 +7521,157 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     Ok(todo)
 }
 
-fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
+/// A retry may find a finished link or a copy that stopped before publication.
+/// Neither a matching target nor a matching prefix identifies its creator.
+pub(crate) fn make_merge_links(
+    links: &[Link],
+    journal: &mut Journal,
+    paths: &Paths,
+    out: &Path,
+) -> Result<()> {
+    make_each(links, out, |link| {
+        make_merge_link(link, journal, paths, out)
+    })
+}
+
+fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
+    use crate::ownership::Created;
+    let path = out.join(&link.path);
+    let conflict = || {
+        anyhow!(
+            "{} or its part name is in use. Move the other file away and resume extraction",
+            path.display()
+        )
+    };
+    if link_on_the_way(out, &link.path).is_some()
+        || (link.hard && link_on_the_way(out, &link.target).is_some())
+    {
+        return Err(conflict());
+    }
+    let part = part_path(&path);
+    let recorded = journal.owned.get(&link.path).copied();
+    let pending = fs::symlink_metadata(&part).is_ok();
+    let target = out.join(&link.target);
+    if fs::symlink_metadata(&path).is_ok() {
+        let record = recorded.ok_or_else(conflict)?;
+        record.at(&path)?;
+        let matches = if link.hard {
+            platform::same_file(&path, &target) || same_content(&path, &target)
+        } else {
+            platform::symlink_is_ours(&path, &link.target)
+        };
+        if pending || !matches {
+            return Err(conflict());
+        }
+        return Ok(());
+    }
+    if pending && recorded.is_none() {
+        return Err(conflict());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+
+    // Native links are created exclusively and never removed on a retry.
+    // Windows represents a symlink by a text file, staged like a copy.
+    let text = !link.hard && platform::TEXT_LINKS;
+    if !pending {
+        if link.hard {
+            let source = journal
+                .owned
+                .get(&link.target)
+                .context("hard link target was not recorded")?;
+            source.at(&target)?;
+            match hard_link(out, link) {
+                Ok(()) => {
+                    source.at(&path)?;
+                    journal.owned.insert(link.path.clone(), *source);
+                    return journal.save(paths);
+                }
+                Err(e)
+                    if platform::no_hard_links(&e)
+                        || test_knob("HATCHZIP_NO_HARD_LINKS").is_some() => {}
+                Err(e) => return Err(e).context("creating a hard link"),
+            }
+        } else if !text {
+            platform::create_symlink_new(&path, &link.target)?;
+            let id = platform::path_identity(&path)?;
+            journal
+                .owned
+                .insert(link.path.clone(), Created::new(id, id.size));
+            return journal.save(paths);
+        }
+    }
+
+    let mut source = if link.hard {
+        let file = platform::open_read_no_follow(&target)?;
+        journal
+            .owned
+            .get(&link.target)
+            .context("hard link target was not recorded")?
+            .check(&target, &platform::file_identity(&file)?)?;
+        Some(file)
+    } else {
+        if !text {
+            return Err(conflict());
+        }
+        None
+    };
+    let bytes = link.target.to_string_lossy();
+    let size = match &source {
+        Some(file) => file.metadata()?.len(),
+        None => bytes.len() as u64,
+    };
+    let (mut file, record) = if pending {
+        let record = recorded.ok_or_else(conflict)?;
+        let mut file = platform::open_existing_no_follow(&part)?;
+        let id = platform::file_identity(&file)?;
+        record.check(&part, &id)?;
+        // A native hard link moved to the part name must never become a
+        // writable copy of its own target. Resume only a private prefix.
+        if platform::names(&part, &file.metadata()?)? != 1 || id.size > size {
+            return Err(conflict());
+        }
+        if let Some(from) = &mut source {
+            if platform::same_file(&part, &target) || !holds_start_of(&part, &target, false) {
+                return Err(conflict());
+            }
+            from.seek(SeekFrom::Start(id.size))?;
+        } else {
+            let mut prefix = vec![0; id.size as usize];
+            file.read_exact(&mut prefix)?;
+            if !bytes.as_bytes().starts_with(&prefix) {
+                return Err(conflict());
+            }
+        }
+        file.seek(SeekFrom::Start(id.size))?;
+        (file, record)
+    } else {
+        let file = create_part(&part)?;
+        let record = Created::new(platform::file_identity(&file)?, size);
+        journal.owned.insert(link.path.clone(), record);
+        journal.save(paths)?;
+        (file, record)
+    };
+    if let Some(from) = &mut source {
+        copy_in_chunks(from, &mut file)?;
+        file.set_permissions(from.metadata()?.permissions())?;
+    } else {
+        let offset = file.stream_position()? as usize;
+        file.write_all(&bytes.as_bytes()[offset..])?;
+    }
+    platform::flush_link_copy(&file)?;
+    drop(file);
+    crash_point("merge-link-copy");
+    if record.at(&part)?.size != size {
+        return Err(conflict());
+    }
+    platform::rename_no_replace(&part, &path)?;
+    record.at(&path)?;
+    Ok(())
+}
+
+fn make_each(links: &[Link], out: &Path, mut make: impl FnMut(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {

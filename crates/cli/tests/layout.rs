@@ -1909,3 +1909,124 @@ fn refusals_show_a_newline_in_a_name_escaped() {
         assert!(stderr.lines().any(|l| l.contains(says)), "{name}: {stderr}");
     }
 }
+
+fn pending_merge_link(dir: &Path, soft: bool) -> (PathBuf, PathBuf) {
+    let data = linked_bytes();
+    let link = if soft {
+        Tar::Symlink("h", "a.bin")
+    } else {
+        Tar::HardLink("h", "a.bin")
+    };
+    let archive = write(
+        dir,
+        "links.tar",
+        tar_bytes(&[Tar::File("a.bin", &data), link]),
+    );
+    let next = zip_of(dir, "next.zip", &sample_files());
+    let out = dir.join("out");
+    let run = hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            next.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "-y",
+            "--keep-free",
+            "0",
+        ],
+        &[("HATCHZIP_CRASH_AT", "after-journal")],
+    );
+    assert!(aborted(&run), "{run:?}");
+    assert!(out.join("a.bin").is_file());
+    (archive, out)
+}
+
+#[test]
+fn merge_links_preserve_an_unrelated_copy_prefix() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = pending_merge_link(tmp.path(), false);
+    let part = out.join("h.hatchzip-part");
+    fs::write(&part, &linked_bytes()[..70_000]).unwrap();
+    let witness = tmp.path().join("witness");
+    fs::hard_link(&part, &witness).unwrap();
+    let copy = [("HATCHZIP_NO_HARD_LINKS", "1")];
+    let run = extract(&archive, &out, &copy);
+    assert!(part.exists());
+    assert!(!run.status.success());
+    fs::rename(part, tmp.path().join("kept")).unwrap();
+    assert_ok(&extract(&archive, &out, &copy));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+}
+
+#[test]
+fn merge_links_preserve_an_empty_destination() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = pending_merge_link(tmp.path(), false);
+    let part = out.join("h.hatchzip-part");
+    fs::write(&part, linked_bytes()).unwrap();
+    fs::write(out.join("h"), []).unwrap();
+    let run = extract(&archive, &out, &[("HATCHZIP_NO_HARD_LINKS", "1")]);
+    assert_eq!(fs::metadata(out.join("h")).unwrap().len(), 0);
+    assert!(!run.status.success());
+    assert!(part.exists());
+    fs::rename(part, tmp.path().join("kept")).unwrap();
+    fs::rename(out.join("h"), tmp.path().join("empty")).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn merge_links_preserve_an_independent_matching_symlink() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = pending_merge_link(tmp.path(), true);
+    let path = out.join("h");
+    symlink("a.bin", &path).unwrap();
+    fs::hard_link(&path, tmp.path().join("witness")).unwrap();
+    let before = fs::symlink_metadata(&path).unwrap();
+    let run = extract(&archive, &out, &[]);
+    assert_eq!(fs::symlink_metadata(&path).unwrap().ino(), before.ino());
+    assert!(!run.status.success());
+    fs::rename(&path, tmp.path().join("mine")).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read_link(path).unwrap(), Path::new("a.bin"));
+}
+
+#[test]
+fn merge_links_reuse_only_recorded_links() {
+    for soft in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let (archive, out) = pending_merge_link(tmp.path(), soft);
+        let failed = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+        assert!(!failed.status.success());
+        assert_ok(&extract(&archive, &out, &[]));
+        assert!(fs::symlink_metadata(out.join("h")).is_ok());
+    }
+}
+
+#[test]
+fn merge_links_resume_a_recorded_copy_and_refuse_a_substitute() {
+    let tmp = TempDir::new().unwrap();
+    let (archive, out) = pending_merge_link(tmp.path(), false);
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_NO_HARD_LINKS", "1"),
+            ("HATCHZIP_CRASH_AT", "merge-link-copy"),
+        ],
+    );
+    assert!(aborted(&crashed), "{crashed:?}");
+    let part = out.join("h.hatchzip-part");
+    let saved = tmp.path().join("saved");
+    fs::rename(&part, &saved).unwrap();
+    fs::write(&part, &linked_bytes()[..70000]).unwrap();
+    assert!(!extract(&archive, &out, &[]).status.success());
+    assert_eq!(fs::read(&part).unwrap(), &linked_bytes()[..70000]);
+    fs::rename(&part, tmp.path().join("foreign")).unwrap();
+    fs::rename(saved, part).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+}

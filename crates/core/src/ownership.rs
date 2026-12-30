@@ -14,6 +14,11 @@ use crate::engine::{Job, Run, part_path};
 use crate::platform;
 
 pub(crate) type Files = BTreeMap<PathBuf, Created>;
+pub(crate) type Staging = BTreeMap<PathBuf, [u8; 16]>;
+
+fn stage_path(dest: &Path, nonce: [u8; 16]) -> PathBuf {
+    dest.with_file_name(format!(".hatchzip-{:032x}", u128::from_le_bytes(nonce)))
+}
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Created {
@@ -24,6 +29,15 @@ pub(crate) struct Created {
 }
 
 impl Created {
+    pub(crate) fn new(id: platform::Identity, size: u64) -> Self {
+        Self {
+            volume: id.volume,
+            file: id.file,
+            size,
+            checkpoint: 0,
+        }
+    }
+
     pub fn check(self, path: &Path, id: &platform::Identity) -> Result<()> {
         if (self.volume, self.file) != (id.volume, id.file)
             || !(self.checkpoint..=self.size).contains(&id.size)
@@ -86,7 +100,7 @@ impl Job {
 }
 
 impl Run<'_> {
-    /// One journal write for the batch. A kill as soon as a part name
+    /// Reserve the batch names before creating them. A kill as soon as a part name
     /// appears must already leave enough information to recognise it.
     pub(crate) fn prepare_merge(
         &mut self,
@@ -100,32 +114,42 @@ impl Run<'_> {
             let mut nonce = [0; 16];
             getrandom::fill(&mut nonce)
                 .map_err(|e| anyhow::anyhow!("choosing a temporary name: {e}"))?;
-            let stage = parent.join(format!(".hatchzip-{:032x}", u128::from_le_bytes(nonce)));
-            let file = platform::create_new_no_follow(&stage)
+            let stage = stage_path(&part, nonce);
+            if fs::symlink_metadata(&stage).is_ok() {
+                bail!(
+                    "{} already exists. Resume extraction to choose another name",
+                    stage.display()
+                );
+            }
+            self.journal.staging.insert(rel.clone(), nonce);
+            self.journal.owned.remove(&rel);
+            staged.push((rel, size, stage, part));
+        }
+        if staged.is_empty() {
+            return Ok(());
+        }
+        self.journal.save(&self.paths)?;
+        for (rel, size, stage, _) in &staged {
+            let file = platform::create_new_no_follow(stage)
                 .with_context(|| format!("creating {}", stage.display()))?;
             let id = platform::file_identity(&file)?;
-            let record = Created {
-                volume: id.volume,
-                file: id.file,
-                size,
-                checkpoint: 0,
-            };
+            let record = Created::new(id, *size);
             self.job.owned.insert(rel.clone(), record);
-            self.journal.owned.insert(rel, record);
-            staged.push((stage, part, record));
+            self.journal.owned.insert(rel.clone(), record);
+            crate::engine::crash_point("merge-creating");
         }
-        if !staged.is_empty() {
-            self.journal.save(&self.paths)?;
-            for (stage, part, record) in staged {
-                record.at(&stage)?;
-                platform::rename_no_replace(&stage, &part).with_context(|| {
-                    format!(
-                        "creating {}. Move any existing file away and resume extraction",
-                        part.display()
-                    )
-                })?;
-            }
+        self.journal.save(&self.paths)?;
+        crate::engine::crash_point("merge-staged");
+        for (rel, _, stage, part) in staged {
+            self.journal.owned[&rel].at(&stage)?;
+            platform::rename_no_replace(&stage, &part).with_context(|| {
+                format!(
+                    "creating {}. Move any existing file away and resume extraction",
+                    part.display()
+                )
+            })?;
         }
+        self.journal.staging.clear();
         Ok(())
     }
 
@@ -149,6 +173,44 @@ impl Run<'_> {
                 .get_mut(rel)
                 .context("missing merge record")?
                 .checkpoint = written;
+        }
+        Ok(())
+    }
+}
+
+impl Job {
+    /// Only an entry of this archive can supply the parent. Never walk the
+    /// destination looking for files whose names happen to look temporary.
+    pub(crate) fn clear_staging(&self, out: &Path) -> Result<()> {
+        if self.staging.is_empty() {
+            return Ok(());
+        }
+        for item in self.units.iter().flat_map(|u| &u.items) {
+            let Some(&nonce) = self.staging.get(&item.path) else {
+                continue;
+            };
+            let rel = stage_path(&item.path, nonce);
+            let path = out.join(&rel);
+            let meta = match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                result => result.with_context(|| format!("checking {}", path.display()))?,
+            };
+            let id = platform::meta_identity(&path, &meta)?;
+            // Until the creation records are saved only the reserved,
+            // unguessable name exists. No writer opens it under that name.
+            if let Some(record) = self.owned.get(&item.path) {
+                record.check(&path, &id)?;
+            }
+            if !meta.is_file()
+                || id.size != 0
+                || platform::names(&path, &meta)? != 1
+                || !crate::session::removed_if_same(out, &rel, &id)?
+            {
+                bail!(
+                    "{} changed. Move it away and resume extraction",
+                    path.display()
+                );
+            }
         }
         Ok(())
     }
