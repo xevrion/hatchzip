@@ -717,6 +717,17 @@ fn cosmic_default(dirs: &Dirs) -> Option<PathBuf> {
         .find(|key| key.is_file())
 }
 
+// Distribution presets can start with a comment explaining the list.
+fn cosmic_list(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some(comment) = rest.strip_prefix("//") {
+        rest = comment
+            .split_once('\n')
+            .map_or("", |(_, tail)| tail.trim_start());
+    }
+    rest
+}
+
 fn cosmic_update(dirs: &Dirs, gui: Option<&Path>) -> Result<()> {
     let path = &dirs.config.join(COSMIC_KEY);
     // Distinguish a new file from a user's existing empty list.
@@ -728,9 +739,11 @@ fn cosmic_update(dirs: &Dirs, gui: Option<&Path>) -> Result<()> {
                 return Ok(());
             }
             if let Some(default) = cosmic_default(dirs) {
-                anyhow::bail!("keeping the system actions in {}", default.display());
+                fs::read_to_string(&default)
+                    .with_context(|| format!("reading {}", default.display()))?
+            } else {
+                format!("{CREATED}[]\n")
             }
-            format!("{CREATED}[]\n")
         }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
@@ -743,7 +756,7 @@ fn cosmic_update(dirs: &Dirs, gui: Option<&Path>) -> Result<()> {
             path.display()
         )
     };
-    let trimmed = text.strip_prefix(CREATED).unwrap_or(&text).trim_start();
+    let trimmed = cosmic_list(&text);
     if !trimmed.starts_with('[') || !trimmed.trim_end().ends_with(']') {
         return Err(edited());
     }
@@ -934,12 +947,12 @@ pub fn is_registered(dirs: &Dirs) -> bool {
 fn cosmic_registered(dirs: &Dirs) -> bool {
     match fs::read_to_string(dirs.config.join(COSMIC_KEY)) {
         Ok(text) => {
-            !text.trim_start().starts_with('[')
+            !cosmic_list(&text).starts_with('[')
                 || !text.trim_end().ends_with(']')
                 || text.contains(COSMIC_START)
                 || text.contains(COSMIC_END)
         }
-        Err(e) => e.kind() != io::ErrorKind::NotFound || cosmic_default(dirs).is_some(),
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
     }
 }
 
@@ -1045,12 +1058,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = dirs(tmp.path());
         let default = dirs.data.join(COSMIC_KEY);
-        write(&default, "[(name: \"Default\")]", false).unwrap();
-        register(&dirs, Path::new("/bin/hatchzip-gui")).unwrap();
-        assert!(!dirs.config.join(COSMIC_KEY).exists());
+        let presets = "// System actions\n [\n    (name: \"Default\", steps: [\"viewer %F\"])\n]\n";
+        write(&default, presets, false).unwrap();
+        let path = dirs.config.join(COSMIC_KEY);
+        let gui = Path::new("/bin/hatchzip-gui");
+        register(&dirs, gui).unwrap();
+        let installed = fs::read_to_string(&path).unwrap();
+        assert!(installed.contains("viewer %F"));
+        assert!(installed.contains("--extract-here %F"));
         assert!(is_registered(&dirs));
-        unregister(&dirs).unwrap();
-        assert!(default.exists());
+        register(&dirs, gui).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), installed);
+        assert!(unregister(&dirs).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), presets);
+        assert_eq!(fs::read_to_string(&default).unwrap(), presets);
     }
 
     #[test]

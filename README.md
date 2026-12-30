@@ -152,7 +152,7 @@ The installers also put the `hatchzip` command (and its short name `hz`) on your
 
 In **File > Settings > Integration**, turn on **Show in the file manager's context menu**. This adds per-user actions for Dolphin, GNOME Files (under **Scripts**), Nemo, Thunar, Caja, PCManFM-Qt and COSMIC Files. Keep the AppImage in its final location before turning this on.
 
-COSMIC Files versions with [custom actions](https://github.com/pop-os/cosmic-files/blob/667f8594689b98a51a05e02a57d624f8ad4c6380/src/context_action.rs) show the archive actions on all files and **Pack with HatchZip** on folders. COSMIC Files asks for confirmation before extraction that can remove the archive. HatchZip skips the COSMIC menu if it would hide system actions or overwrite edits inside its own block in `~/.config/cosmic/com.system76.CosmicFiles/v1/context_actions`.
+COSMIC Files versions with [custom actions](https://github.com/pop-os/cosmic-files/blob/667f8594689b98a51a05e02a57d624f8ad4c6380/src/context_action.rs) show the archive actions on all files and **Pack with HatchZip** on folders. COSMIC Files asks for confirmation before extraction that can remove the archive. If you have no personal action list, HatchZip copies any system presets into `~/.config/cosmic/com.system76.CosmicFiles/v1/context_actions` before adding its own actions. Turning the menu off leaves those presets in place.
 
 If the menu is missing, right-click one archive and choose **Open with...**, then **HatchZip**. This also works on older versions with the HatchZip desktop entry installed.
 
