@@ -506,3 +506,62 @@ fn merged_set_resumes_after_the_previous_zip_is_gone() {
         assert!(!aside.exists());
     }
 }
+
+#[test]
+fn merge_resume_keeps_a_backup_left_in_the_aside_folder() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let photo = format!("{ALBUM}/photo.jpg");
+    let files = Files::from([(photo.clone(), b"first".to_vec())]);
+    let a = zip_of(dir, "a.zip", &files);
+    let b = zip_of(dir, "b.zip", &files);
+    let out = dir.join("out");
+    let run = hatchzip(
+        &[
+            "extract",
+            arg(&a),
+            arg(&b),
+            "-o",
+            arg(&out),
+            "-y",
+            "--keep-free",
+            "0",
+        ],
+        &[
+            ("HATCHZIP_CRASH_AT", "set-aside"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!run.status.success());
+    assert_consumed(&a);
+    let saved = out.join(".hatchzip-replaced").join(&photo);
+    let backup = saved.with_extension("bak");
+    fs::rename(&saved, &backup).unwrap();
+    fs::write(&saved, b"edited").unwrap();
+    let resume = || {
+        hatchzip(
+            &[
+                "extract",
+                arg(&b),
+                "-o",
+                arg(&out),
+                "-y",
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        )
+    };
+    let run = resume();
+    assert_eq!(fs::read(&backup).unwrap(), b"first");
+    assert!(!run.status.success());
+    assert!(text(&run).contains(".hatchzip-replaced"));
+    fs::rename(&backup, out.join("photo.bak")).unwrap();
+    assert_ok(&resume());
+    assert_consumed(&b);
+    assert_eq!(fs::read(out.join(photo)).unwrap(), b"edited");
+    assert_eq!(
+        fs::read(out.join(ALBUM).join("photo (2).jpg")).unwrap(),
+        b"first"
+    );
+}

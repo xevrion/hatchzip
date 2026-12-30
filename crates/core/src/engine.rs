@@ -7276,7 +7276,7 @@ fn make_links_and_settle(
     let mut beside = Vec::new();
     if let Some(r) = &journal.replace {
         beside = replace::settle(out, r, journal.shared)?;
-        if journal.shared {
+        if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {
             replace::remove(out)?;

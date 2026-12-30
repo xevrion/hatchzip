@@ -446,8 +446,8 @@ fn beside_of(out: &Path, rel: &Path, beside: &Path) -> Beside {
     }
 }
 
-/// Removes the folder once nothing is left in it, for a run in a shared
-/// folder, which deletes no file it finds there.
+/// Shared runs and merges may find files the run never put aside.
+/// Remove only folders that end empty and report anything left.
 pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     fn prune(dir: &Path) -> io::Result<bool> {
         let mut empty = true;
@@ -610,18 +610,73 @@ pub(crate) fn put_back_chosen(
     Ok(moved)
 }
 
+/// Claim the extracted file under a fresh name before comparing it. Never
+/// unlink or replace the public name, even for an exact match. If interrupted,
+/// the copy stays in the aside folder and remove_emptied reports it.
+fn merge_entry(
+    from: &Path,
+    entry: &Path,
+    to: &Path,
+    before_publish: impl FnOnce(&Path),
+) -> Result<Option<PathBuf>> {
+    let dir = from.parent().context("missing folder for the saved file")?;
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("choosing a temporary name: {e}"))?;
+    let name = format!(".hatchzip-{:032x}", u128::from_le_bytes(bytes));
+    let copy = dir.join(&name);
+    let claimed = match platform::rename_no_replace(entry, &copy) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(e).with_context(|| format!("moving {} aside", platform::shown_path(entry)));
+        }
+    };
+    before_publish(to);
+    if let Err(e) = platform::rename_no_replace(from, to) {
+        if claimed {
+            move_beside(&copy, entry)?;
+        }
+        return Err(e).with_context(|| {
+            format!(
+                "putting {} back at {}. Check the destination and resume extraction",
+                platform::shown_path(from),
+                platform::shown_path(to)
+            )
+        });
+    }
+    if !claimed {
+        return Ok(None);
+    }
+    // Compare after publication so a change to either file while stopped
+    // or during the moves always gets a separate copy.
+    if let Ok(id) = platform::path_identity(&copy)
+        && same_bytes(to, &copy).unwrap_or(false)
+        && platform::remove_same(dir, &name, &id).unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    move_beside(&copy, entry).map(Some)
+}
+
 /// Once every entry is extracted, puts back the existing files the person
 /// chose to keep: over what was extracted at their paths, or beside it with
 /// the extracted copy renamed. Each step is a rename a rerun finds done or
-/// not, so after a crash this runs again until it completes. The only file
-/// deleted here is an extracted copy that "Skip" drops, when the kept file's
-/// name differs from the entry's only in case; no file of the person's is,
-/// and whatever can't go back stays in the folder with an error, before
-/// [`remove`] could take it.
+/// not, so after a crash this runs again until it completes. A merge drops
+/// only a verified duplicate through [`merge_entry`]. Otherwise "Skip" drops
+/// the extracted copy. Whatever cannot go back stays aside with an error.
 ///
 /// Returns the archive's copies it renamed. One renamed by an earlier run
 /// that stopped before finishing is not among them.
 pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside>> {
+    settle_with(out, r, shared, |_| {})
+}
+
+fn settle_with(
+    out: &Path,
+    r: &Replace,
+    shared: bool,
+    before_publish: impl Fn(&Path),
+) -> Result<Vec<Beside>> {
     if shared {
         return settle_shared(out, r);
     }
@@ -654,26 +709,15 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
-        // The saved file may have changed since the preflight, including
-        // while paused. A failed comparison always preserves both copies.
-        if r.merge && !same_bytes(&from, &entry).unwrap_or(false) {
-            if fs::symlink_metadata(&entry).is_ok() {
-                let beside = move_beside(&entry, &entry)?;
+        if r.merge {
+            if let Some(beside) = merge_entry(&from, &entry, &to, &before_publish)? {
                 moved.push(beside_of(out, rel, &beside));
             }
-            // A file arriving after the comparison must not be overwritten.
-            platform::rename_no_replace(&from, &to).with_context(|| {
-                format!(
-                    "putting {} back at {}. Check the destination and resume extraction",
-                    platform::shown_path(&from),
-                    platform::shown_path(&to)
-                )
-            })?;
             engine::crash_point("settle");
             done.push(rel);
             continue;
         }
-        if both && !r.merge && fs::symlink_metadata(&entry).is_ok() {
+        if both && fs::symlink_metadata(&entry).is_ok() {
             let beside = free_name(&entry)?;
             platform::rename_flushed(&entry, &beside, true).with_context(|| {
                 format!(
@@ -683,9 +727,7 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
                 )
             })?;
             moved.push(beside_of(out, rel, &beside));
-        } else if to != entry
-            && (r.merge || fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()))
-        {
+        } else if to != entry && fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()) {
             // A rename over a name that differs only in case keeps the name
             // that was there on APFS, so the extracted copy, which is being
             // dropped, goes first. The person's file is still in the folder
@@ -693,13 +735,7 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
             fs::remove_file(&entry)
                 .with_context(|| format!("removing {}", platform::shown_path(&entry)))?;
         }
-        // After removing a case variant the name must still be free.
-        let renamed = if r.merge && to != entry {
-            platform::rename_no_replace(&from, &to)
-        } else {
-            platform::rename_flushed(&from, &to, true)
-        };
-        renamed.with_context(|| {
+        platform::rename_flushed(&from, &to, true).with_context(|| {
             format!(
                 "moving {} back to {}",
                 platform::shown_path(&from),
@@ -1166,6 +1202,37 @@ mod tests {
             );
             assert_eq!(fs::read(path).unwrap(), b"edit");
         }
+    }
+
+    #[test]
+    fn merge_never_overwrites_a_late_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        fs::create_dir(folder(out)).unwrap();
+        let saved = folder(out).join("photo.jpg");
+        let entry = out.join("photo.jpg");
+        fs::write(&saved, b"first").unwrap();
+        fs::write(&entry, b"first").unwrap();
+        let r = Replace {
+            merge: true,
+            moved: true,
+            keep: vec![],
+            both: vec![PathBuf::from("photo.jpg")],
+        };
+        let result = settle_with(out, &r, false, |to| {
+            if to.exists() {
+                fs::rename(to, out.join("previous.jpg")).unwrap();
+            }
+            fs::write(to, b"later").unwrap();
+        });
+        assert_eq!(fs::read(&entry).unwrap(), b"later");
+        assert!(result.is_err());
+        assert_eq!(fs::read(&saved).unwrap(), b"first");
+        assert_eq!(fs::read(out.join("photo (2).jpg")).unwrap(), b"first");
+        let moved = settle(out, &r, false).unwrap();
+        assert_eq!(fs::read(&entry).unwrap(), b"first");
+        assert_eq!(fs::read(out.join(&moved[0].beside)).unwrap(), b"later");
+        remove_emptied(out).unwrap();
     }
 
     #[test]
