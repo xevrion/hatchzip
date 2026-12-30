@@ -400,7 +400,12 @@ fn restore_loaded(
         session::clear_for_restore(&job, decrypting.as_ref().unwrap_or(&job), &out, false)?;
     drop(decrypting);
     let make: Vec<Link> = make.into_iter().cloned().collect();
-    engine::make_links(&make, &out).map_err(|e| {
+    let made = if job.merging {
+        engine::make_merge_links(&make, &mut journal, paths, &out)
+    } else {
+        engine::make_links(&make, &out)
+    };
+    made.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \
              each link, then run restore again"
@@ -424,6 +429,9 @@ fn restore_loaded(
         if let Some(held) = journal.held.as_mut() {
             held.identity.note_append(keep, &index.append);
             held.identity.save(paths)?;
+        }
+        if let Some(id) = &mut journal.merge_input {
+            id.note_append(keep, &index.append);
         }
         job.storage.note_overwritten(&undo);
         journal.restoring = Some(undo);
@@ -588,7 +596,15 @@ fn discard(
         restored.entries = job.item_count();
         // Committed files are flushed, so a power cut left nothing short of
         // them: only the entry's very bytes may be written over.
-        let (same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        let (mut same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        if job.merging {
+            same.retain(|rel, id| {
+                journal
+                    .owned
+                    .get(rel)
+                    .is_some_and(|record| record.check(&out.join(rel), id).is_ok())
+            });
+        }
         restored.changed = left.changed;
         restored.unchecked = left.unchecked;
         restored.unchecked.extend(occupied);
@@ -655,6 +671,10 @@ fn put_back(
     let Some(r) = journal.replace.as_mut() else {
         return Ok((0, Vec::new()));
     };
+    if r.merge && r.both.is_empty() {
+        // The journal records the merge policy, but no folder was created.
+        return Ok((0, Vec::new()));
+    }
     r.moved = false;
     let r = r.clone();
     journal.save(paths)?;

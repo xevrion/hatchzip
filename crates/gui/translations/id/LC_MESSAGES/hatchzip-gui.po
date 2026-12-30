@@ -1192,6 +1192,19 @@ msgstr "Opsi"
 msgid "You have {}."
 msgstr "Versi Anda {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Ekstrak ke satu folder"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "File berbeda dengan nama yang sama akan disimpan berdampingan."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arsip, satu folder"
+
 msgid "Preparing output"
 msgstr "Menyiapkan keluaran"
 
@@ -1341,3 +1354,12 @@ msgstr "Aliran terkompresi ini tidak dapat diverifikasi dan dibebaskan per bagia
 
 msgid "This ZIP has multiple readable indexes and the correct one is unclear"
 msgstr "ZIP ini memiliki beberapa indeks yang dapat dibaca dan indeks yang benar tidak jelas"
+
+msgid "{} is missing."
+msgstr "{} tidak ditemukan."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} tidak cocok dengan catatan penggabungan di {}. Kembalikan arsip asli atau pindahkan catatan ke tempat lain dan jalankan kembali perintah yang sama."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Catatan penggabungan untuk {} di {} rusak. Pulihkan catatan dari cadangan atau pindahkan catatan ke tempat lain dan jalankan kembali perintah yang sama."

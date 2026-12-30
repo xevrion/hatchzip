@@ -1224,6 +1224,20 @@ msgstr "विकल्प"
 msgid "You have {}."
 msgstr "आपके पास संस्करण {} है।"
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "एक फ़ोल्डर में निकालें"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "एक ही नाम वाली अलग-अलग फ़ाइलें साथ रखी जाती हैं।"
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} आर्काइव, एक फ़ोल्डर"
+msgstr[1] "{} आर्काइव, एक फ़ोल्डर"
+
 msgid "Preparing output"
 msgstr "आउटपुट तैयार किया जा रहा है"
 
@@ -1376,3 +1390,12 @@ msgstr "इस संपीड़ित स्ट्रीम को हिस�
 
 msgid "This ZIP has multiple readable indexes and the correct one is unclear"
 msgstr "इस ZIP में कई पठनीय इंडेक्स हैं और सही इंडेक्स पहचानना संभव नहीं है"
+
+msgid "{} is missing."
+msgstr "{} नहीं मिला।"
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} का मिलान {} में मौजूद मर्ज रिकॉर्ड से नहीं होता। मूल आर्काइव वापस रखें या रिकॉर्ड को दूसरी जगह ले जाकर वही कमांड फिर से चलाएँ।"
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} का मर्ज रिकॉर्ड {} में खराब है। बैकअप से रिकॉर्ड बहाल करें या रिकॉर्ड को दूसरी जगह ले जाकर वही कमांड फिर से चलाएँ।"

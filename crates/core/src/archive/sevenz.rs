@@ -1220,7 +1220,7 @@ fn number(r: &mut impl Read) -> io::Result<u64> {
     Ok(value)
 }
 
-fn item(f: &ArchiveEntry) -> Result<Item> {
+pub(crate) fn item(f: &ArchiveEntry) -> Result<Item> {
     // `bsdtar` writes an entry for the folder it was given, `.`, which names
     // the output folder itself. A ZIP's reads as the empty path too.
     let itself = f.is_directory() && f.name().split(['/', '\\']).all(|p| matches!(p, "" | "."));

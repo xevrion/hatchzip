@@ -1224,6 +1224,20 @@ msgstr "Alternativ"
 msgid "You have {}."
 msgstr "Du har version {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Packa upp i en mapp"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Olika filer med samma namn sparas bredvid varandra."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arkiv, en mapp"
+msgstr[1] "{} arkiv, en mapp"
+
 msgid "Preparing output"
 msgstr "Förbereder utdata"
 
@@ -1376,3 +1390,12 @@ msgstr "Den komprimerade strömmen kan inte kontrolleras och frigöras i delar"
 
 msgid "This ZIP has multiple readable indexes and the correct one is unclear"
 msgstr "ZIP-filen har flera läsbara index och det är oklart vilket som är rätt"
+
+msgid "{} is missing."
+msgstr "{} saknas."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} stämmer inte med sammanslagningsposten i {}. Lägg tillbaka originalarkivet eller flytta posten åt sidan och kör samma kommando igen."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Sammanslagningsposten för {} i {} är skadad. Återställ posten från en säkerhetskopia eller flytta den åt sidan och kör samma kommando igen."
