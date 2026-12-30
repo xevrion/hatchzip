@@ -343,35 +343,54 @@ impl Record {
     }
 
     /// Compares the volumes with what the journal recorded at the point.
-    /// One from the point on that differs refuses the run. One before it
-    /// that is not the run's is left alone from here on: nothing in it is
-    /// needed.
+    /// A missing or shortened earlier volume is no longer needed. A
+    /// same-length one still has to account for every consumed byte.
     fn check(&mut self, storage: &Storage, start: &Start, was: &Volumes) -> Result<()> {
         let now = self.at(start.volume, start.offset);
         for (v, part) in storage.parts().iter().enumerate() {
             let (now, was) = (&now.0[v], &was.0[v]);
-            if v >= start.volume {
-                let same = now.kept == was.kept
-                    && now.kept_sha256 == was.kept_sha256
-                    && now.headers_sha256 == was.headers_sha256;
-                if !same {
+            if part.start < start.at {
+                let file = storage.volume_for_reading(v);
+                if v < start.volume
+                    && (was.left
+                        || file
+                            .as_ref()
+                            .ok()
+                            .and_then(|f| f.metadata().ok())
+                            .is_none_or(|m| m.len() != part.len))
+                {
+                    self.volumes.0[v].left = true;
+                    continue;
+                }
+                let file = file.with_context(|| format!("opening {}", part.path.display()))?;
+                let end = (start.at - part.start).min(part.len);
+                if !was
+                    .consumed_matches(&file, end)
+                    .with_context(|| format!("checking {}", part.path.display()))?
+                {
                     return Err(Damaged(anyhow!(
-                        "{} is not the volume this extraction began with: its headers are not \
+                        "{} does not match the consumed bytes recorded at the RAR resume point. \
+                         Nothing was modified. Put the original volume back and run the same command again",
+                        part.path.display()
+                    )).into());
+                }
+                if v < start.volume {
+                    self.volumes.0[v].left = !was.same_file(&file, part.len).unwrap_or(false);
+                    continue;
+                }
+            }
+            let same = now.kept == was.kept
+                && now.kept_sha256 == was.kept_sha256
+                && now.headers_sha256 == was.headers_sha256;
+            if !same {
+                return Err(Damaged(anyhow!(
+                    "{} is not the volume this extraction began with: its headers are not \
                          the ones it read. Nothing was modified. Put the right volume in its \
                          place and run the same command again",
-                        part.path.display()
-                    ))
-                    .into());
-                }
-                continue;
+                    part.path.display()
+                ))
+                .into());
             }
-            // Deleted, replaced or unreadable: the run needs nothing in it.
-            let own = !was.left
-                && storage
-                    .volume_for_reading(v)
-                    .and_then(|f| was.is(&f, part.len))
-                    .unwrap_or(false);
-            self.volumes.0[v].left = !own;
         }
         Ok(())
     }

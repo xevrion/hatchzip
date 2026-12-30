@@ -45,8 +45,8 @@ pub struct Volume {
     pub id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<u64>,
-    /// The final commit covers every byte outside the recorded pieces,
-    /// including alignment gaps and the last unpunched file.
+    /// At a point, covers every byte before it outside the recorded pieces.
+    /// The final commit extends coverage to the end of the volume.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
     pub remaining_sha256: Vec<u8>,
     /// How long the volume's own first headers are, its signature to its
@@ -110,6 +110,10 @@ impl Volume {
     /// run's own volume: the file number, the length, the kept headers, and
     /// every freed piece.
     pub(crate) fn is(&self, file: &File, len: u64) -> io::Result<bool> {
+        Ok(self.same_file(file, len)? && self.pieces_match(file)?)
+    }
+
+    pub(crate) fn same_file(&self, file: &File, len: u64) -> io::Result<bool> {
         let found = platform::file_identity(file)?;
         if found.size != len
             || self.id.is_some_and(|id| id != found.file)
@@ -117,9 +121,10 @@ impl Volume {
         {
             return Ok(false);
         }
-        if !self.keeps_headers(file)? {
-            return Ok(false);
-        }
+        self.keeps_headers(file)
+    }
+
+    fn pieces_match(&self, file: &File) -> io::Result<bool> {
         let mut buf = vec![0; BUF];
         for (range, sum) in self.pieces() {
             if holds(file, range, sum, &mut buf)? == Holds::Other {
@@ -127,6 +132,16 @@ impl Volume {
             }
         }
         Ok(true)
+    }
+
+    /// A copy may have a new file number. Check the actual consumed bytes
+    /// before accepting its identity, even if no complete block was freed.
+    #[cfg(feature = "rar")]
+    pub(crate) fn consumed_matches(&self, file: &File, end: u64) -> io::Result<bool> {
+        Ok(self.ends.last().is_none_or(|&last| last <= end)
+            && self.remaining_sha256.len() == SUM
+            && self.remaining(file, end)? == self.remaining_sha256
+            && self.pieces_match(file)?)
     }
 
     fn remaining(&self, file: &File, len: u64) -> io::Result<Vec<u8>> {
@@ -287,6 +302,36 @@ impl Volumes {
             }
         }
         Ok(added)
+    }
+
+    /// Bind the alignment gaps as well as the pieces. Once a volume lies
+    /// wholly before the previous point, never replace its original digest.
+    pub(crate) fn record_consumed(
+        &mut self,
+        storage: &Storage,
+        to: u64,
+        before: Option<&Self>,
+    ) -> Result<()> {
+        for (v, (entry, part)) in self.0.iter_mut().zip(storage.parts()).enumerate() {
+            if part.start >= to {
+                break;
+            }
+            if entry.left {
+                continue;
+            }
+            if let Some(was) = before.map(|b| &b.0[v])
+                && was.headers_sha256.is_empty()
+                && was.ends.last() == entry.ends.last()
+            {
+                entry.remaining_sha256.clone_from(&was.remaining_sha256);
+                continue;
+            }
+            let file = volume(storage, v, entry.id)?;
+            entry.remaining_sha256 = entry
+                .remaining(&file, (to - part.start).min(part.len))
+                .with_context(|| format!("checking {}", part.path.display()))?;
+        }
+        Ok(())
     }
 
     /// The recorded pieces that still hold what they did, because a run was

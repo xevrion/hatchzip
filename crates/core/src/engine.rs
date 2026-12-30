@@ -6003,6 +6003,7 @@ impl Run<'_> {
                 }
             }
             free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
+            volumes.record_consumed(storage, byte, self.journal.rar_point())?;
             pieces = Some(free);
         }
         self.journal.links.append(links);

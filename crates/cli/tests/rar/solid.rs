@@ -62,6 +62,11 @@ const BLOCK: usize = 65_536;
 /// third one, so a compressed file needs the decoder from before it. Another
 /// `seed` gives a set of the same names and lengths.
 fn padded(dir: &Path, seed: u64, cut: Cut) -> (Files, PathBuf) {
+    padded_with(dir, seed, cut, false)
+}
+
+// Small sets leave the first stored file entirely before the first hole.
+fn padded_with(dir: &Path, seed: u64, cut: Cut, small: bool) -> (Files, PathBuf) {
     let from = Path::new(env!("CARGO_MANIFEST_DIR"));
     let one = fs::read(from.join("tests/fixtures/rar/rar5-solid-one/set.rar")).unwrap();
     let mut files = solid();
@@ -87,6 +92,9 @@ fn padded(dir: &Path, seed: u64, cut: Cut) -> (Files, PathBuf) {
         if kind != 2 {
             continue;
         }
+        if small && cut == Cut::Across && matches!(seen, 6 | 12) {
+            volumes.push(Vec::new());
+        }
         volumes.last_mut().unwrap().extend(block);
         seen += 1;
         if seen % 3 != 0 {
@@ -94,7 +102,12 @@ fn padded(dir: &Path, seed: u64, cut: Cut) -> (Files, PathBuf) {
         }
         let name = format!("game/pad{}.bin", seen / 3);
         let body = volumes.last_mut().unwrap();
-        let mut pad = entry(&name, noise(150_000, seed + seen));
+        let data = if small {
+            noise(1024, if seen == 3 { seed } else { seen })
+        } else {
+            noise(150_000, seed + seen)
+        };
+        let mut pad = entry(&name, data);
         if cut == Cut::Between {
             // The signature, main and end headers take 8 + 9 + 8 bytes.
             let header = file_piece(Version::Five, &pad, &[], false, false).len() + 2;
@@ -393,8 +406,8 @@ fn another_sets_volume_from_the_point_on_is_refused_untouched() {
 }
 
 /// Someone else's file under the name of a volume whose files are all out,
-/// in its place or written over it, with the same first headers. The run
-/// needs nothing of it, finishes, and neither frees nor deletes it.
+/// in its place or written over it, with the same first headers. A mismatch
+/// stops the run before the next punch, even in an earlier volume.
 #[test]
 fn another_file_at_an_extracted_volumes_name_is_left_in_place() {
     for (v, over) in [(0, false), (0, true), (1, false), (1, true)] {
@@ -407,33 +420,29 @@ fn another_file_at_an_extracted_volumes_name_is_left_in_place() {
         padded(other.path(), 1_000, Cut::Across);
         let path = &before[v].0;
         let theirs = fs::read(other.path().join(path.file_name().unwrap())).unwrap();
+        let own = fs::read(path).unwrap();
+        let aside = tmp.path().join("aside");
         if !over {
-            // A name of its own first, so it can't get the number back.
-            let aside = tmp.path().join("aside");
-            fs::write(&aside, &theirs).unwrap();
-            fs::remove_file(path).unwrap();
-            fs::rename(aside, path).unwrap();
-        } else {
-            fs::write(path, &theirs).unwrap();
+            fs::rename(path, &aside).unwrap();
         }
-        // Killed once more, so the point that is found then says so too.
-        assert!(aborted(&crash(
-            &archive,
-            &out,
-            "stream-after-punch",
-            0,
-            &[]
-        )));
-        assert!(fs::read(path).unwrap() == theirs, "{what}");
-
-        let end = run(&archive, &out, &[]);
-        assert!(end.status.success(), "{what}: {}", stderr(&end));
-        assert_tree(&out, &files);
-        assert_no_side_files(&archive);
-        let name = path.file_name().unwrap().to_str().unwrap().to_string();
-        assert!(stderr(&end).contains(&name), "{what}: {}", stderr(&end));
-        assert_eq!(volumes(tmp.path()), [name], "{what}");
-        assert!(fs::read(path).unwrap() == theirs, "{what}");
+        fs::write(path, &theirs).unwrap();
+        let held = (snapshot_dir(tmp.path()), journal(&archive), manifest(&out));
+        let refused = run(&archive, &out, &[]);
+        assert_eq!(refused.status.code(), Some(4), "{what}");
+        assert!(
+            stderr(&refused).contains("Nothing was modified"),
+            "{what}: {}",
+            stderr(&refused)
+        );
+        assert_unchanged(&held.0);
+        assert_eq!(journal(&archive), held.1);
+        assert_eq!(manifest(&out), held.2);
+        if over {
+            fs::write(path, own).unwrap();
+        } else {
+            fs::rename(aside, path).unwrap();
+        }
+        finished(&archive, &out, &files, &what, &run(&archive, &out, &[]));
     }
 }
 
@@ -949,4 +958,70 @@ fn a_snapshot_with_an_appended_byte_stops_before_punching() {
     assert_unchanged(&before);
     assert!(journal(&archive)["resume"].is_null());
     finished(&archive, &out, &files, "retry", &run(&archive, &out, &[]));
+}
+
+#[test]
+fn a_changed_consumed_prefix_refuses_resume_before_cleanup() {
+    for cut in [Cut::One, Cut::Across] {
+        for rename in [false, true] {
+            let tmp = TempDir::new().unwrap();
+            let other = TempDir::new().unwrap();
+            let (files, archive) = padded_with(tmp.path(), 1, cut, true);
+            let (_, replacement) = padded_with(other.path(), 2, cut, true);
+            let out = tmp.path().join("out");
+            let before = snapshot_dir(tmp.path());
+            let original = fs::read(&archive).unwrap();
+            let changed = fs::read(&replacement).unwrap();
+            assert_eq!(changed.len(), original.len());
+            assert!(changed != original);
+            loop {
+                assert!(aborted(&crash(
+                    &archive,
+                    &out,
+                    "stream-after-journal",
+                    0,
+                    &[]
+                )));
+                let (v, at) = point(&archive, &before).unwrap();
+                if (cut == Cut::One && out.join("game/pad1.bin").exists()) || v > 0 {
+                    let offset = at.min(original.len());
+                    assert!(original[offset..] == changed[offset..]);
+                    break;
+                }
+            }
+            assert!(fs::read(&archive).unwrap() == original);
+            let saved = journal(&archive);
+            let output = manifest(&out);
+            let aside = tmp.path().join("original");
+            if rename {
+                fs::rename(&archive, &aside).unwrap();
+                fs::rename(&replacement, &archive).unwrap();
+            } else {
+                fs::write(&archive, &changed).unwrap();
+            }
+            let held = snapshot_dir(tmp.path());
+            let refused = run(&archive, &out, &[]);
+            assert_eq!(refused.status.code(), Some(4), "{cut:?}, rename {rename}");
+            assert!(
+                stderr(&refused).contains("Nothing was modified"),
+                "{}",
+                stderr(&refused)
+            );
+            assert_unchanged(&held);
+            assert_eq!(saved, journal(&archive));
+            assert_eq!(output, manifest(&out));
+            if rename {
+                fs::rename(&aside, &archive).unwrap();
+            } else {
+                fs::write(&archive, original).unwrap();
+            }
+            finished(
+                &archive,
+                &out,
+                &files,
+                "restored prefix",
+                &run(&archive, &out, &[]),
+            );
+        }
+    }
 }
