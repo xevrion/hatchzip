@@ -1827,6 +1827,11 @@ impl Journal {
             .and_then(|s| s.rar.as_ref())
     }
 
+    /// The recorded checksums and the exact prefix they cover.
+    pub(crate) fn rar_checkpoint(&self) -> Option<(&crate::archive::rar_volumes::Volumes, u64)> {
+        Some((self.rar_point()?, self.resume.as_ref()?.bit / 8))
+    }
+
     /// How many volumes at the front of a solid RAR set lie wholly before
     /// the resume point, so that nothing in them is needed any more.
     pub(crate) fn volumes_spent(&self) -> usize {

@@ -4937,7 +4937,9 @@ impl Run<'_> {
             self.job
                 .solid_of(start)
                 .and_then(|solid| solid.rar_volumes())
-                .map(|volumes| volumes.for_cleanup(&self.job.storage, self.journal.rar_point()))
+                .map(|volumes| {
+                    volumes.for_cleanup(&self.job.storage, self.journal.rar_checkpoint())
+                })
                 .transpose()?
         };
         let before = Before {
@@ -5014,7 +5016,7 @@ impl Run<'_> {
         let storage = &self.job.storage;
         if let Some(volumes) = &self.journal.volumes_out {
             // The first goes last, once the links are made.
-            volumes.remove(&storage.record(), 1)?;
+            volumes.remove(&storage.record(), archive::rar_volumes::Removal::Later)?;
             crash_point("rar-volumes-out");
         } else {
             storage.set_len(new_len).context("shrinking the archive")?;
@@ -6003,7 +6005,7 @@ impl Run<'_> {
                 }
             }
             free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
-            volumes.record_consumed(storage, byte, self.journal.rar_point())?;
+            volumes.record_consumed(storage, byte, self.journal.rar_checkpoint())?;
             pieces = Some(free);
         }
         self.journal.links.append(links);
@@ -6407,8 +6409,11 @@ impl Run<'_> {
         let mut done = done;
         if let Some(volumes) = &journal.volumes_out {
             let parts = storage.record();
+            let first = storage
+                .volume_for_reading(0)
+                .with_context(|| format!("opening {}", storage.primary().display()))?;
             drop(storage);
-            done.leave(&volumes.remove(&parts, 0)?);
+            done.leave(&volumes.remove(&parts, archive::rar_volumes::Removal::Finish(first))?);
         } else {
             storage.remove()?;
         }
@@ -7324,7 +7329,7 @@ fn finish_orphaned_with(
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else if let Some(volumes) = &journal.volumes_out {
-            done.leave(&volumes.remove(&journal.parts, 0)?);
+            done.leave(&volumes.remove(&journal.parts, archive::rar_volumes::Removal::Resume)?);
         } else {
             for (part, _) in &journal.parts {
                 match fs::remove_file(part) {
@@ -9105,6 +9110,11 @@ fn remove_before_flush(out: &Path) {
 /// Lets the test suite kill the process at the two moments that matter for
 /// crash safety: after a batch is on disk, and after it is journaled.
 pub(crate) fn crash_point(name: &str) {
+    // Let a test change a file while the run still holds its handles.
+    if cfg!(debug_assertions) && std::env::var("HATCHZIP_PAUSE_AT").as_deref() == Ok(name) {
+        eprintln!("PAUSED {name}");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
     if crash_due(name) {
         std::process::abort();
     }

@@ -1025,3 +1025,97 @@ fn a_changed_consumed_prefix_refuses_resume_before_cleanup() {
         }
     }
 }
+
+#[test]
+fn a_live_run_refuses_a_rewritten_consumed_prefix() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    for (cut, pause) in [
+        (Cut::One, "stream-after-punch"),
+        (Cut::Across, "stream-after-punch"),
+        (Cut::One, "after-journal"),
+        (Cut::Across, "after-journal"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        let (files, archive) = padded_with(tmp.path(), 1, cut, true);
+        let (_, replacement) = padded_with(other.path(), 2, cut, true);
+        let before = snapshot_dir(tmp.path());
+        let (path, original) = if pause == "after-journal" {
+            before.last().unwrap()
+        } else {
+            &before[0]
+        };
+        let changed = if pause == "after-journal" {
+            let mut bytes = original.clone();
+            let at = bytes.len() - 10;
+            bytes[at] ^= 1;
+            bytes
+        } else {
+            fs::read(replacement).unwrap()
+        };
+        assert_eq!(original.len(), changed.len());
+        assert!(*original != changed);
+        let out = tmp.path().join("out");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hatchzip"))
+            .arg("extract")
+            .arg(&archive)
+            .arg("-o")
+            .arg(&out)
+            .args(["--keep-free", "0", "--yes"])
+            .env("HATCHZIP_STATE_DIR", state_dir())
+            .env(STEP.0, STEP.1)
+            .env("HATCHZIP_PAUSE_AT", pause)
+            .stdout(Stdio::null())
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(child.stderr.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(log.read_line(&mut line).unwrap(), 0, "no checkpoint");
+            if !line.contains("PAUSED ") {
+                continue;
+            }
+            if pause == "after-journal" {
+                break;
+            }
+            let (v, at) = point(&archive, &before).unwrap();
+            if v > 0 || (cut == Cut::One && out.join("game/pad1.bin").exists()) {
+                let end = at.min(original.len());
+                assert!(original[end..] == changed[end..]);
+                break;
+            }
+            writeln!(child.stdin.as_mut().unwrap()).unwrap();
+        }
+        // Windows can deny a second writer while the archive is open.
+        let write = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map(|mut file| {
+                file.write_all(&changed).unwrap();
+            });
+        drop(child.stdin.take());
+        let log = std::io::read_to_string(log).unwrap();
+        let status = child.wait().unwrap();
+        if write.is_err() {
+            assert_eq!(path, &archive);
+            assert!(status.success(), "{log}");
+            assert_tree(&out, &files);
+            continue;
+        }
+        assert_eq!(status.code(), Some(4), "{cut:?}: {log}");
+        assert!(fs::read(path).unwrap() == changed);
+        fs::write(path, original).unwrap();
+        finished(
+            &archive,
+            &out,
+            &files,
+            "restored",
+            &run(&archive, &out, &[]),
+        );
+    }
+}

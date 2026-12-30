@@ -227,7 +227,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 - **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
 - **Pieces are whole units of what the file system frees at once** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
 - **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
-- **The last commit records every volume at version 21**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. A replacement or a volume without that final digest is left in place and named in the warning.
+- **The last commit records every volume at version 21**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. Before extending a checkpoint digest, the run checks the bytes it already covers outside the freed pieces. A live run stops on a checksum mismatch and leaves the file in place. Cleanup after a restart leaves a replacement or a volume without that final digest in place and names it in the warning.
 - **Archives an app hands over open are refused**, until step 3 does the shared descriptors.
 
 ## Decided

@@ -4265,7 +4265,13 @@ fn extract(
                 });
             }
             Ok(Ended::Stopped {
-                code: if wrong { EXIT_PASSWORD } else { EXIT_FAILURE },
+                code: if wrong {
+                    EXIT_PASSWORD
+                } else if e.is::<Damaged>() {
+                    EXIT_DAMAGED
+                } else {
+                    EXIT_FAILURE
+                },
                 saved: true,
             })
         }

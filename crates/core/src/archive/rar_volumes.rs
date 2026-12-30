@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::Damaged;
 use super::storage::Storage;
 use super::targz::hex;
 use crate::platform;
@@ -114,14 +115,14 @@ impl Volume {
     }
 
     pub(crate) fn same_file(&self, file: &File, len: u64) -> io::Result<bool> {
-        let found = platform::file_identity(file)?;
-        if found.size != len
-            || self.id.is_some_and(|id| id != found.file)
-            || self.device.is_some_and(|device| device != found.volume)
-        {
-            return Ok(false);
-        }
-        self.keeps_headers(file)
+        Ok(self.matches_identity(&platform::file_identity(file)?, len)
+            && self.keeps_headers(file)?)
+    }
+
+    fn matches_identity(&self, found: &platform::Identity, len: u64) -> bool {
+        found.size == len
+            && self.id.is_none_or(|id| id == found.file)
+            && self.device.is_none_or(|device| device == found.volume)
     }
 
     fn pieces_match(&self, file: &File) -> io::Result<bool> {
@@ -136,12 +137,24 @@ impl Volume {
 
     /// A copy may have a new file number. Check the actual consumed bytes
     /// before accepting its identity, even if no complete block was freed.
-    #[cfg(feature = "rar")]
     pub(crate) fn consumed_matches(&self, file: &File, end: u64) -> io::Result<bool> {
         Ok(self.ends.last().is_none_or(|&last| last <= end)
             && self.remaining_sha256.len() == SUM
             && self.remaining(file, end)? == self.remaining_sha256
             && self.pieces_match(file)?)
+    }
+
+    // Never extend a checkpoint by trusting whatever is at its offset now.
+    // Its pieces may already be holes, so only reread the alignment gaps.
+    fn check_remaining(&self, file: &File, end: u64, path: &Path) -> Result<()> {
+        if self
+            .remaining(file, end)
+            .with_context(|| format!("checking {}", path.display()))?
+            != self.remaining_sha256
+        {
+            return Err(changed(path));
+        }
+        Ok(())
     }
 
     fn remaining(&self, file: &File, len: u64) -> io::Result<Vec<u8>> {
@@ -310,7 +323,7 @@ impl Volumes {
         &mut self,
         storage: &Storage,
         to: u64,
-        before: Option<&Self>,
+        before: Option<(&Self, u64)>,
     ) -> Result<()> {
         for (v, (entry, part)) in self.0.iter_mut().zip(storage.parts()).enumerate() {
             if part.start >= to {
@@ -319,7 +332,7 @@ impl Volumes {
             if entry.left {
                 continue;
             }
-            if let Some(was) = before.map(|b| &b.0[v])
+            if let Some(was) = before.map(|(b, _)| &b.0[v])
                 && was.headers_sha256.is_empty()
                 && was.ends.last() == entry.ends.last()
             {
@@ -327,6 +340,11 @@ impl Volumes {
                 continue;
             }
             let file = volume(storage, v, entry.id)?;
+            if let Some((before, at)) = before
+                && part.start < at
+            {
+                before.0[v].check_remaining(&file, (at - part.start).min(part.len), &part.path)?;
+            }
             entry.remaining_sha256 = entry
                 .remaining(&file, (to - part.start).min(part.len))
                 .with_context(|| format!("checking {}", part.path.display()))?;
@@ -376,9 +394,13 @@ impl Volumes {
 
     /// Bind the final journal to the files that are about to be removed.
     /// A replacement must never acquire the original volume's identity.
-    pub(crate) fn for_cleanup(&self, storage: &Storage, point: Option<&Self>) -> Result<Self> {
+    pub(crate) fn for_cleanup(
+        &self,
+        storage: &Storage,
+        point: Option<(&Self, u64)>,
+    ) -> Result<Self> {
         let mut records = self.clone();
-        if let Some(point) = point {
+        if let Some((point, _)) = point {
             records.carry(point);
         }
         for (v, (entry, part)) in records.0.iter_mut().zip(storage.parts()).enumerate() {
@@ -388,12 +410,33 @@ impl Volumes {
             let file = storage
                 .volume_for_reading(v)
                 .with_context(|| format!("opening {}", part.path.display()))?;
-            if !entry
-                .is(&file, part.len)
-                .with_context(|| format!("checking {}", part.path.display()))?
-            {
+            let checked = platform::file_identity(&file)
+                .with_context(|| format!("identifying {}", part.path.display()))?;
+            if !entry.matches_identity(&checked, part.len) {
                 entry.left = true;
                 continue;
+            }
+            if !entry
+                .keeps_headers(&file)
+                .with_context(|| format!("checking {}", part.path.display()))?
+            {
+                return Err(changed(&part.path));
+            }
+            if let Some((before, at)) = point
+                && part.start < at
+            {
+                let was = &before.0[v];
+                let end = (at - part.start).min(part.len);
+                if !was
+                    .consumed_matches(&file, end)
+                    .with_context(|| format!("checking {}", part.path.display()))?
+                {
+                    return Err(changed(&part.path));
+                }
+                if end == part.len {
+                    entry.remaining_sha256.clone_from(&was.remaining_sha256);
+                    continue;
+                }
             }
             entry.remaining_sha256 = entry
                 .remaining(&file, part.len)
@@ -402,13 +445,18 @@ impl Volumes {
         Ok(records)
     }
 
-    /// Deletes the volumes from the last to `lowest`, once every file of the
-    /// set is out. Each is looked at right before: one that is not the run's
-    /// is left in place and named in what this returns.
-    pub(crate) fn remove(&self, parts: &[(PathBuf, u64)], lowest: usize) -> Result<Vec<PathBuf>> {
+    /// Check each name immediately before deleting it, last volume first.
+    pub(crate) fn remove(&self, parts: &[(PathBuf, u64)], when: Removal) -> Result<Vec<PathBuf>> {
+        let live = !matches!(when, Removal::Resume);
+        let lowest = usize::from(matches!(when, Removal::Later));
+        let mut first = match when {
+            Removal::Finish(file) => Some(file),
+            _ => None,
+        };
         let mut left = Vec::new();
-        for (entry, (path, len)) in self.0.iter().zip(parts).skip(lowest).rev() {
-            if !entry.left && remove_if_own(entry, path, *len)? {
+        for (v, (entry, (path, len))) in self.0.iter().zip(parts).enumerate().skip(lowest).rev() {
+            let held = if v == 0 { first.take() } else { None };
+            if !entry.left && remove_if_own(entry, path, *len, live, held)? {
                 continue;
             }
             if std::fs::symlink_metadata(path).is_ok() {
@@ -420,11 +468,34 @@ impl Volumes {
     }
 }
 
+pub(crate) enum Removal {
+    /// The first volume stays locked until the links are made.
+    Later,
+    /// Keep reading through the run's handle until the last check.
+    Finish(File),
+    /// After a restart, leave and report files that no longer match.
+    Resume,
+}
+
+fn changed(path: &Path) -> anyhow::Error {
+    Damaged(anyhow::anyhow!(
+        "{} changed during extraction. Put the original volume back and run the same command again",
+        path.display()
+    ))
+    .into()
+}
+
 /// Whether nothing is at `path` any more, after deleting the volume there if
 /// it is the run's own. One that cannot be read is not known to be.
-fn remove_if_own(entry: &Volume, path: &Path, len: u64) -> Result<bool> {
+fn remove_if_own(
+    entry: &Volume,
+    path: &Path,
+    len: u64,
+    live: bool,
+    held: Option<File>,
+) -> Result<bool> {
     let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
-    let file = match platform::open_read_no_follow(path) {
+    let file = match held.map_or_else(|| platform::open_read_no_follow(path), Ok) {
         Ok(file) => file,
         Err(e) if gone(&e) => return Ok(true),
         Err(_) => return Ok(false),
@@ -439,6 +510,10 @@ fn remove_if_own(entry: &Volume, path: &Path, len: u64) -> Result<bool> {
             .remaining(&file, len)
             .is_ok_and(|sum| sum == entry.remaining_sha256)
     {
+        // After a restart an unrelated file may now occupy the name.
+        if live && entry.matches_identity(&checked, len) {
+            return Err(changed(path));
+        }
         return Ok(false);
     }
     drop(file);
@@ -597,18 +672,21 @@ mod tests {
         drop(storage);
         let [one, two] = ["set.part1.rar", "set.part2.rar"].map(|n| dir.path().join(n));
         write_at(&two, 2 * UNIT, b"someone else's");
-        assert_eq!(volumes.remove(&parts, 0).unwrap(), [&*two]);
+        assert_eq!(volumes.remove(&parts, Removal::Resume).unwrap(), [&*two]);
         assert!(!one.exists() && two.exists());
 
         // A copy with the same bytes is another file.
         fs::write(&one, &bytes[0]).unwrap();
         if platform::path_identity(&one).unwrap().file != volumes.0[0].id.unwrap() {
-            assert_eq!(volumes.remove(&parts[..1], 0).unwrap(), [&*one]);
+            assert_eq!(
+                volumes.remove(&parts[..1], Removal::Resume).unwrap(),
+                [&*one]
+            );
         }
         // One that is gone was deleted already.
         fs::remove_file(&one).unwrap();
         write_at(&two, 0, &bytes[1]);
-        assert!(volumes.remove(&parts, 0).unwrap().is_empty());
+        assert!(volumes.remove(&parts, Removal::Resume).unwrap().is_empty());
         assert!(!two.exists());
     }
 
