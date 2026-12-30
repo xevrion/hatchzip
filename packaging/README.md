@@ -187,6 +187,44 @@ Windows Installer. It tries both refusals too.
 lists, since, unlike the setup, the MSI names each file. A file added to the
 zip has to be added there too.
 
+## Windows 11 Explorer menu
+
+With menu signing enabled, the setup and MSI install `hatchzip_explorer.dll` and
+`HatchZip.Menu.msix` beside the GUI. The latter contains only an identity,
+logos and registrations. The [Store manifest](msstore/AppxManifest.xml)
+supplies the same COM classes and verbs to both packages. The Store
+includes the DLL directly and manages registration itself.
+
+The installers already run `hatchzip-gui --register-shell` and
+`--unregister-shell`, as does the MSI rollback sequence. On Windows 11,
+registration uses `Add-AppxPackage -ExternalLocation` with the installation
+directory. Uninstall and switching off Explorer integration remove the
+current user's `Xevrion.HatchZip.Menu` package. The classic registry
+entries still work on Windows 10 and under **Show more options**.
+Portable builds and unsigned dry runs omit the DLL and MSIX. An untrusted
+test certificate or a policy blocking package installation leaves the
+classic entries available.
+
+To enable menu signing, set the Actions variable `WINDOWS_MENU_PUBLISHER`
+to the exact subject of the signing certificate, including the field order.
+Use the test certificate's subject for test signing. For SignPath, keep
+the existing `programs` configuration and add `programs-menu` from
+[programs-menu.xml](../.signpath/artifact-configurations/programs-menu.xml).
+After enabling it for the relevant policy, set `SIGNPATH_MENU_RELEASES`
+or `SIGNPATH_MENU_DRY_RUNS` to `true` for tags or manual runs respectively.
+Without the publisher or the corresponding SignPath opt-in, the workflow
+warns and signs the normal programs and installers with the classic menu.
+The Windows SDK packs the sparse manifest with `/nv` because the programs
+live outside it. Both files go through the programs signing request and
+signature checks before either installer is built.
+
+Windows CI loads the DLL without Explorer and checks the submenu and folder
+command. For a manual check, sign out and back in if Explorer has cached
+the old menu. Select two disposable ZIPs with spaces in their names, choose
+**HatchZip**, then **Extract here (keep archive)**. Compare both outputs
+and check both archives remain. Try **Pack with HatchZip** on a folder and
+on its background, then turn integration off and check both menus disappear.
+
 ## Windows: signing
 
 The release workflow can sign everything Windows runs with Authenticode:

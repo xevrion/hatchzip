@@ -1,5 +1,6 @@
 # Builds the Microsoft Store package from the same folder build-msi.ps1
-# takes: the files of the CLI release zip plus hatchzip-gui.exe.
+# takes: the files of the CLI release zip plus hatchzip-gui.exe and the Explorer
+# DLL (omit the DLL with -ClassicOnly for older releases).
 #
 #   packaging\msstore\build-msix.ps1 dist\payload 0.1.14 [-TestCertificate]
 #
@@ -17,6 +18,7 @@
 param(
     [Parameter(Mandatory)] [string] $Payload,
     [Parameter(Mandatory)] [string] $Version,
+    [switch] $ClassicOnly,
     [switch] $TestCertificate
 )
 
@@ -36,6 +38,7 @@ $storeVersion = ($parts + 0) -join '.'
 # package folder isn't a place anyone sources scripts from.
 $files = 'hatchzip.exe', 'hatchzip-gui.exe', 'README.md',
     'LICENSE-MIT.txt', 'LICENSE-APACHE.txt', 'LICENSE-UNRAR.txt'
+if (-not $ClassicOnly) { $files += 'hatchzip_explorer.dll' }
 $missing = $files | Where-Object { -not (Test-Path (Join-Path $Payload $_)) }
 if ($missing) { throw "missing from ${Payload}: $($missing -join ', ')" }
 
@@ -61,6 +64,12 @@ Copy-Item -Recurse (Join-Path $PSScriptRoot 'Assets') $layout
 
 $manifest = [xml](Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'AppxManifest.xml'))
 $manifest.Package.Identity.Version = $storeVersion
+if ($ClassicOnly) {
+    foreach ($category in 'windows.comServer', 'windows.fileExplorerContextMenus') {
+        $node = $manifest.SelectSingleNode("//*[@Category='$category']")
+        [void]$node.ParentNode.RemoveChild($node)
+    }
+}
 $manifest.Save((Join-Path $layout 'AppxManifest.xml'))
 $identity = $manifest.Package.Identity
 # Partner Center refuses an application with no Start menu entry (a
@@ -112,7 +121,13 @@ if ($TestCertificate) {
         Export-Certificate -Cert $cert -FilePath (Join-Path $dist 'HatchZip-x64-test.cer') | Out-Null
         $signed = Join-Path $dist 'HatchZip-x64-test.msix'
         Copy-Item -Force $msix $signed
-        & $signtool sign /fd SHA256 /f $pfx /p $password $signed | Out-Host
+        $packages = @($signed)
+        if (-not $ClassicOnly) {
+            $menu = Join-Path $dist 'HatchZip.Menu-test.msix'
+            & "$PSScriptRoot\..\windows\build-menu.ps1" $Version $identity.Publisher $menu
+            $packages += $menu
+        }
+        & $signtool sign /fd SHA256 /f $pfx /p $password @packages | Out-Host
         if ($LASTEXITCODE) { throw "signtool exited with $LASTEXITCODE" }
         Write-Host "signed $signed with a throwaway certificate"
     } finally {

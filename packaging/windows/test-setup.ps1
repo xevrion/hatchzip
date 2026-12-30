@@ -41,6 +41,12 @@ foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.e
 }
 # A signed build installs only signed programs, the uninstaller included
 # (SignedUninstaller in hatchzip.iss).
+if ($env:SIGN_MENU -eq 'true') {
+    Assert-Signed (Join-Path $dir 'hatchzip_explorer.dll')
+    Assert-Signed (Join-Path $dir 'HatchZip.Menu.msix')
+    if ($env:TEST_CERTIFICATE -ne 'true' -and [Environment]::OSVersion.Version.Build -ge 22000 -and
+        -not (Get-AppxPackage -Name Xevrion.HatchZip.Menu)) { throw 'Explorer identity missing' }
+}
 if ($env:SIGNER) {
     foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe', 'unins000.exe') {
         Assert-Signed (Join-Path $dir $f)
@@ -75,5 +81,6 @@ if (Test-Path $link) { throw 'the Start menu shortcut is still there' }
 if (Test-Path $uninstallKey) { throw 'it is still in Apps and features' }
 if ((UserPath) -contains $dir) { throw "$dir is still on the user PATH" }
 if (Test-Path $menuKey) { throw 'the right-click menu is still there' }
+if (Get-AppxPackage -Name Xevrion.HatchZip.Menu) { throw 'Explorer identity left behind' }
 if ((Test-Path $openWith) -and ((Get-ItemProperty $openWith).PSObject.Properties.Name -contains 'HatchZip.Archive')) { throw 'HatchZip is still in Open with' }
 Write-Host 'the setup installs and uninstalls cleanly'
