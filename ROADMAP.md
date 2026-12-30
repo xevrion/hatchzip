@@ -2,7 +2,7 @@
 
 What HatchZip is working on and what comes after. This is a plan, not a promise: priorities follow what people run into, and anything that would weaken the crash-safety guarantee waits until it doesn't. Discussion happens in [issues](https://github.com/xevrion/hatchzip/issues); what has shipped is on the [releases page](https://github.com/xevrion/hatchzip/releases).
 
-Updated 2026-12-22.
+Updated 2026-12-30.
 
 ## Done, coming in the next release
 
@@ -13,13 +13,14 @@ Updated 2026-12-22.
 - **A versioned JSON progress stream** for launchers and installers that run HatchZip. (#683)
 - **Quick Look on macOS**: press Space on an archive in Finder to see what is in it and whether it fits. (#802)
 - **Opt-in updates** through a separate signed helper. (#766)
+- **`hatchzip convert`**: turn an archive into a ZIP without room for both. (#796)
+- **Pack several files and folders** into one archive. (#821)
+- **`hatchzip cleanup`**: find archives that are already extracted, compare every file byte for byte, and only then offer to remove the archive. (#824)
+- **Compress one file into a `.zst`** with `hatchzip pack --keep-source --format zst`. (#889)
 
 ## In progress
 
 - **A redesigned desktop app**, starting with the new start screen. (#800)
-- **`hatchzip convert`**: turn an archive into a ZIP without room for both. (#796)
-- **Pack several files and folders** into one archive. (#821)
-- **`hatchzip cleanup`**: find archives that are already extracted, compare every file byte for byte, and only then offer to remove the archive.
 - **Solid RAR in place**, by saving the decoder's state as for xz and zstd.
 - **Pack one huge file in place**, freeing its start as it is compressed.
 - **Signed Windows downloads** through the SignPath Foundation. (#678)
@@ -34,7 +35,6 @@ Updated 2026-12-22.
 
 From [TODO.md](TODO.md) and the format notes:
 
-- **Pack to zstd.**
 - **`.dmg` disk images**, kept while extracting at first ([docs/dmg.md](docs/dmg.md)).
 - **Decide whether `--verify-first` becomes the default.**
 
