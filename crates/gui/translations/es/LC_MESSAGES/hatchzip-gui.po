@@ -424,8 +424,8 @@ msgstr "Esperando al disco"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Esperando espacio libre: libera {} más para continuar. El progreso está guardado."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, quedan {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, quedan aproximadamente {}"
 
 msgid "less than 5 seconds"
 msgstr "menos de 5 segundos"
@@ -1226,6 +1226,42 @@ msgstr "Opciones"
 
 msgid "You have {}."
 msgstr "Tiene la versión {}."
+
+msgid "Preparing output"
+msgstr "Preparando la salida"
+
+msgid "Decoding and writing files"
+msgstr "Decodificando y escribiendo archivos"
+
+msgid "Flushing files to disk"
+msgstr "Guardando los archivos en el disco"
+
+msgid "Checking extracted files"
+msgstr "Comprobando los archivos extraídos"
+
+msgid "Removing uncommitted files"
+msgstr "Eliminando los archivos aún no registrados"
+
+msgid "Reading files back to check them"
+msgstr "Volviendo a leer los archivos para comprobarlos"
+
+msgid "Saving progress to disk"
+msgstr "Guardando el progreso en el disco"
+
+msgid "Freeing archive space"
+msgstr "Liberando el espacio del archivo comprimido"
+
+msgid "Creating links"
+msgstr "Creando enlaces"
+
+msgid "Setting folder times and permissions"
+msgstr "Ajustando las fechas y los permisos de las carpetas"
+
+msgid "Finishing extraction"
+msgstr "Finalizando la extracción"
+
+msgid "Checking archive data"
+msgstr "Comprobando los datos del archivo comprimido"
 
 msgid "Recovery from {}"
 msgstr "Recuperación de {}"

@@ -21,6 +21,7 @@ use crate::settings::Existing;
 
 #[derive(Default)]
 pub struct Counters {
+    pub activity: engine::ActivityMonitor,
     pub done: AtomicU64,
     pub total: AtomicU64,
     /// What is left of the archive on disk; zero while only testing.
@@ -623,7 +624,7 @@ fn extract(
         }
         opened
     }?;
-    let (job, journal) = match opened {
+    let (mut job, journal) = match opened {
         State::Orphan(mut journal) => {
             let done = engine::finish_orphaned(&mut journal, &paths)?;
             send(Update::Extracted {
@@ -806,6 +807,7 @@ fn extract(
             .archive
             .store(journal.committed_len, Ordering::Relaxed);
     }
+    job.monitor(counters.activity.clone());
     send(Update::Working {
         output: output.clone(),
         keep,

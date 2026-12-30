@@ -1897,7 +1897,7 @@ fn task_window_states(scheme: ColorScheme, tag: &str) {
     };
     ui.set_task(TaskView {
         phase: Phase::Working,
-        rate: "182.4 MB/s, 2 minutes remaining".into(),
+        rate: "182.4 MB/s, about 2 minutes remaining".into(),
         ..base.clone()
     });
     shot(ui.window(), &format!("{tag}-8-task-working"));

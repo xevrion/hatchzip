@@ -678,10 +678,6 @@ fn shared_extents(file: &File) -> io::Result<super::Held> {
 ///
 /// The names come from `/proc`, which shows only this user's processes.
 /// Where there is no lease, finding one there still answers yes.
-#[cfg_attr(
-    not(any(test, debug_assertions)),
-    expect(dead_code, reason = "only the debug build's in-place lab asks")
-)]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;
     // Of fcntl.h; the libc crate lacks it here.
@@ -1051,6 +1047,12 @@ mod pipe {
         pin: Option<OwnedFd>,
     }
 
+    enum Created {
+        Unprotected,
+        Implicit,
+        Archived,
+    }
+
     /// The output folder of one `extract -` run on Linux.
     pub struct PipeTree {
         root: OwnedFd,
@@ -1065,7 +1067,7 @@ mod pipe {
         seen: HashMap<PathBuf, Ident>,
         /// Folders this run created, and whether their parent kept anyone
         /// else from putting another folder in their place.
-        created: HashMap<PathBuf, bool>,
+        created: HashMap<PathBuf, Created>,
         /// Volumes below the output already checked to take files with no
         /// name.
         volumes: HashSet<Volume>,
@@ -1088,7 +1090,34 @@ mod pipe {
         direct: bool,
     }
 
+    impl Drop for PipeTree {
+        fn drop(&mut self) {
+            if self.default_mode.is_none() {
+                return;
+            }
+            // A stopped run has no complete metadata to apply. Give back
+            // write access only on implicit folders, keeping the original error.
+            let mut paths: Vec<_> = self
+                .created
+                .iter()
+                .filter(|(_, kind)| matches!(kind, Created::Implicit))
+                .map(|(path, _)| path.clone())
+                .collect();
+            paths.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+            for path in paths {
+                let _ = self.set_folder(&path, None, None);
+            }
+            let _ = self.restore_root();
+        }
+    }
+
     impl PipeTree {
+        pub fn folder_header(&mut self, rel: &Path) {
+            if let Some(kind @ Created::Implicit) = self.created.get_mut(rel) {
+                *kind = Created::Archived;
+            }
+        }
+
         /// Creates `out` if needed, opens it following any link in the path
         /// as given, and decides whether it can use files with no name there.
         /// `None` only when it positively can't: the file system or kernel
@@ -1371,7 +1400,10 @@ mod pipe {
             archived_mode: Option<u32>,
             mtime: Option<(i64, u32)>,
         ) -> io::Result<FolderMeta> {
-            if self.created.get(rel) != Some(&true) {
+            if !matches!(
+                self.created.get(rel),
+                Some(Created::Implicit | Created::Archived)
+            ) {
                 return Ok(FolderMeta::NotOwned);
             }
             let dir = match self.folder(rel, false, &mut Vec::new()) {
@@ -1418,8 +1450,10 @@ mod pipe {
         }
 
         /// Give write access back to the output itself last.
-        pub fn restore_root(&self) -> io::Result<()> {
-            restore_output(self.root.as_raw_fd(), self.created_root, self.default_mode)
+        pub fn restore_root(&mut self) -> io::Result<()> {
+            restore_output(self.root.as_raw_fd(), self.created_root, self.default_mode)?;
+            self.default_mode = None;
+            Ok(())
         }
 
         /// `linkat` from an open file to `rel`, which never replaces.
@@ -1524,7 +1558,12 @@ mod pipe {
                     self.volumes.insert(st.volume);
                 }
                 if fresh {
-                    self.created.insert(at.clone(), protects(parent.0));
+                    let kind = if protects(parent.0) {
+                        Created::Implicit
+                    } else {
+                        Created::Unprotected
+                    };
+                    self.created.insert(at.clone(), kind);
                     made.push(at.clone());
                 }
                 let raw = fd.as_raw_fd();

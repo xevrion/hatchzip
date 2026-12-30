@@ -421,8 +421,8 @@ msgstr "正在等待磁盘"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "正在等待可用空间：再释放 {} 即可继续。进度已保存。"
 
-msgid "{}/s, {} remaining"
-msgstr "{}/秒，剩余 {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/秒，预计还需 {}"
 
 msgid "less than 5 seconds"
 msgstr "不到 5 秒"
@@ -1199,6 +1199,42 @@ msgstr "选项"
 
 msgid "You have {}."
 msgstr "当前版本为 {}。"
+
+msgid "Preparing output"
+msgstr "正在准备输出"
+
+msgid "Decoding and writing files"
+msgstr "正在解码并写入文件"
+
+msgid "Flushing files to disk"
+msgstr "正在将文件刷新到磁盘"
+
+msgid "Checking extracted files"
+msgstr "正在检查已解压的文件"
+
+msgid "Removing uncommitted files"
+msgstr "正在删除尚未记录的文件"
+
+msgid "Reading files back to check them"
+msgstr "正在回读文件以进行校验"
+
+msgid "Saving progress to disk"
+msgstr "正在将进度保存到磁盘"
+
+msgid "Freeing archive space"
+msgstr "正在释放压缩包占用的空间"
+
+msgid "Creating links"
+msgstr "正在创建链接"
+
+msgid "Setting folder times and permissions"
+msgstr "正在设置文件夹时间和权限"
+
+msgid "Finishing extraction"
+msgstr "正在完成解压"
+
+msgid "Checking archive data"
+msgstr "正在校验压缩包数据"
 
 msgid "Recovery from {}"
 msgstr "从 {} 恢复"
