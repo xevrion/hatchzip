@@ -4031,10 +4031,14 @@ fn rar5_restore_preserves_a_pending_reference_to_an_unextracted_file() {
 }
 
 fn reference_set(dir: &Path, kind: u64, source_mode: u32) -> PathBuf {
+    reference_with_modes(dir, kind, source_mode, 0o700)
+}
+
+fn reference_with_modes(dir: &Path, kind: u64, source_mode: u32, copy_mode: u32) -> PathBuf {
     let mut source = entry("source", noise(4096, 3));
     source.unix = Some((source_mode, 1_500_000_000));
     let mut reference = link_entry(Version::Five, "reference", kind, b"source");
-    reference.unix = Some((0o700, 1_600_000_000));
+    reference.unix = Some((copy_mode, 1_600_000_000));
     write_rar(
         dir,
         Version::Five,
@@ -4150,6 +4154,53 @@ fn rar5_unreadable_reference_source_is_refused_untouched() {
         let archive = reference_set(tmp.path(), kind, 0o200);
         refused_as_unsupported(&archive, tmp.path(), "owner read permission");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_write_only_copy_is_refused_before_link_flush() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_with_modes(tmp.path(), 5, 0o644, 0o200);
+    let out = tmp.path().join("out");
+    let before = snapshot_dir(tmp.path());
+    let run = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+    assert!(
+        stderr(&run).contains("owner read permission"),
+        "{}",
+        text(&run)
+    );
+    assert_unchanged(&before);
+    refused_untouched(tmp.path(), &run);
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_write_only_copy_is_refused_before_merge_link_copy() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_with_modes(tmp.path(), 5, 0o644, 0o200);
+    let next = zip_of(tmp.path(), "next.zip", &sample_files());
+    let out = tmp.path().join("out");
+    let before = snapshot_dir(tmp.path());
+    let run = hatchzip(
+        &[
+            "extract",
+            archive.to_str().unwrap(),
+            next.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "-y",
+            "--keep-free",
+            "0",
+        ],
+        &[("HATCHZIP_CRASH_AT", "merge-link-copy")],
+    );
+    assert!(
+        stderr(&run).contains("owner read permission"),
+        "{}",
+        text(&run)
+    );
+    assert_unchanged(&before);
+    assert!(!out.join("reference.hatchzip-part").exists());
 }
 
 #[test]
