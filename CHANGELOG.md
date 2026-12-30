@@ -11,6 +11,7 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Added
 
 - **Extract Google Takeout and other ZIP sets into one folder.** The desktop app detects numbered ZIPs or a shared top folder. With several archives and `-o`, the command line accepts byte-identical files at the same path and stops on differences unless a conflict option is given.
+- **HatchZip on the first Windows 11 right-click menu** for archives and folders when installed from the Microsoft Store or an installer with the signed Explorer extension. The classic menu remains available under **Show more options**.
 - **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.
 - The [Steam Deck guide](https://hatchzip.dev/steam-deck.html) explains where to find downloads and how to extract a game on a microSD card.
 - **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.

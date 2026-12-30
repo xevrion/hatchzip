@@ -16,8 +16,10 @@
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap2 uap3 uap5 desktop4 rescap">
+  IgnorableNamespaces="uap uap2 uap3 uap5 desktop4 desktop5 com rescap">
 
   <!-- From Partner Center. Version is set by build-msix.ps1. -->
   <Identity
@@ -81,6 +83,7 @@
               <uap:FileType>.xz</uap:FileType>
               <uap:FileType>.zst</uap:FileType>
               <uap:FileType>.tzst</uap:FileType>
+              <uap:FileType>.z01</uap:FileType>
               <uap:FileType>.001</uap:FileType>
             </uap:SupportedFileTypes>
             <uap2:SupportedVerbs>
@@ -104,6 +107,27 @@
             <uap5:ExecutionAlias Alias="hz.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="HatchZip">
+              <com:Class Id="427385EB-6B8F-4595-A871-98BDA7D6386E" Path="hatchzip_explorer.dll" ThreadingModel="STA" />
+              <com:Class Id="60B9858F-3836-40AB-9D79-A5C0BF45FE65" Path="hatchzip_explorer.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="HatchZipArchives" Clsid="427385EB-6B8F-4595-A871-98BDA7D6386E" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="HatchZipPack" Clsid="60B9858F-3836-40AB-9D79-A5C0BF45FE65" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="HatchZipPackHere" Clsid="60B9858F-3836-40AB-9D79-A5C0BF45FE65" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
       </Extensions>
     </Application>
   </Applications>

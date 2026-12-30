@@ -105,8 +105,8 @@ Root: HKCU; Subkey: "Software\Classes\.rar\OpenWithProgids"; ValueType: string; 
 Root: HKCU; Subkey: "Software\Classes\.r00\OpenWithProgids"; ValueType: string; ValueName: "HatchZip.Archive"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
-; The right-click menu lives in the user's registry hive and is written by
-; the app itself, so the installer and the app's settings switch agree.
+; The payload wildcard includes the signed Explorer DLL and sparse MSIX
+; when available. The app registers both menus and removes them on uninstall.
 Filename: "{app}\hatchzip-gui.exe"; Parameters: "--register-shell"; StatusMsg: "Adding HatchZip to the right-click menu..."; Flags: runhidden waituntilterminated
 Filename: "{app}\hatchzip-gui.exe"; Description: "Open HatchZip"; Flags: nowait postinstall skipifsilent
 
