@@ -24,6 +24,7 @@ mod folders;
 mod fsutil;
 pub mod journal;
 pub mod listing;
+mod ownership;
 pub mod pack;
 mod platform;
 pub mod renames;

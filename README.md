@@ -517,7 +517,7 @@ A hard link brings its target along, since the link is made from the extracted t
 hatchzip extract patch.zip -o "D:\Games\Foo" --replace
 ```
 
-HatchZip does not overwrite files. When a file the archive contains already exists in the output folder, extraction is refused before anything is changed, unless `--replace`, `--skip-existing` or `--keep-both` is given, as for a game patch or a mod extracted over an installed game. In the desktop app, HatchZip asks about each file instead: **Replace**, **Skip**, which keeps the existing file, or **Keep both**, which adds the archive's copy beside it as `name (2).ext`, with an option to do the same for the rest.
+HatchZip does not overwrite files. For a single archive, when a file already exists in the output folder, extraction is refused before anything is changed, unless `--replace`, `--skip-existing` or `--keep-both` is given, as for a game patch or a mod extracted over an installed game. In the desktop app, HatchZip asks about each file instead: **Replace**, **Skip**, which keeps the existing file, or **Keep both**, which adds the archive's copy beside it as `name (2).ext`, with an option to do the same for the rest.
 
 When the archive is removed during extraction, a skipped file's copy in the archive is not kept: it is extracted, then discarded, and the existing file stays.
 
@@ -536,6 +536,16 @@ hatchzip extract a.zip b.7z c.tar.gz
 ```
 
 The archives are extracted one after another, each into its own folder, or all into the folder given with `-o`. The space for each one is checked just before it starts, so the space one archive frees is available to the next. The first archive that does not complete stops the run, and HatchZip lists which archives were extracted, which one stopped and whether its progress is saved, and which were not started; the exit status is that archive's. `check`, `test` and `list` also take several archives, go through all of them, and exit with the status of the first one that did not succeed. Naming every volume of a split archive, as a shell pattern like `game.7z.*` does, counts as that archive once.
+
+#### Google Takeout and other export sets
+
+For independent ZIPs that share a folder such as `Takeout/Google Photos`, run this in the download folder, adjusting the filename pattern to match only that export.
+
+```sh
+hatchzip extract takeout-20261230T000000Z-*.zip -o out --keep-both
+```
+
+Each ZIP is removed as it extracts. Files at the same path are kept once if their sizes and bytes match. With `--keep-both`, different copies get numbered names. Without it, a difference stops the run before that ZIP is changed. The desktop app offers **Extract into one folder** when **Extract to a folder** detects a set and keeps different copies side by side.
 
 ### Passwords
 

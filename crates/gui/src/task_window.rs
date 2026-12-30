@@ -145,7 +145,9 @@ pub(crate) fn job_for(
     settings: &Settings,
 ) -> (Task, Request) {
     // Only resolves the path; a missing file is reported by the run itself.
-    let primary = session::locate(archive).map_or_else(|_| archive.to_path_buf(), |(p, _)| p);
+    let located = session::locate(archive);
+    let resume = located.as_ref().is_ok_and(|(_, paths)| paths.exists());
+    let primary = located.map_or_else(|_| archive.to_path_buf(), |(p, _)| p);
     let name = primary
         .file_name()
         .unwrap_or_default()
@@ -162,12 +164,17 @@ pub(crate) fn job_for(
                 // journal planted next to it can name just as well.
                 output: match kind {
                     TaskKind::ExtractFiles(_) => Output::Named(out),
+                    // A single ZIP resumed outside its original set has no
+                    // way to infer the set folder. The session checks the
+                    // recorded choice before trusting the journal.
+                    TaskKind::ExtractTo if resume => Output::Default,
                     _ => Output::Computed(out),
                 },
                 keep_free: settings.keep_free,
                 verify_first: settings.verify_first,
                 keep_archive,
                 password: None,
+                merge: false,
                 here: *kind == TaskKind::ExtractHere,
                 existing: settings.existing_files,
                 only: None,
@@ -215,6 +222,7 @@ pub(crate) fn nested_job(
             verify_first,
             keep_archive,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -251,6 +259,62 @@ fn new_archives<'a>(archives: &'a [PathBuf], pending: &[PathBuf]) -> Vec<&'a Pat
         .iter()
         .filter(|a| seen.insert(primary(a)))
         .collect()
+}
+
+fn numbered_stem(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    let prefix = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = prefix.trim_end_matches(['-', '_', ' ']);
+    (prefix != stem && !name.chars().all(|c| c == '.' || c == ' ')).then_some(name)
+}
+
+/// Only inspect indexes when the filenames give no answer. An unreadable
+/// or encrypted index cannot establish a common folder.
+fn top_folder(path: &Path) -> Option<PathBuf> {
+    let (primary, paths) = session::locate(path).ok()?;
+    let session::State::Fresh(job, _) = session::open(
+        &primary,
+        &paths,
+        Output::Default,
+        None,
+        false,
+        None,
+        &Default::default(),
+    )
+    .ok()?
+    else {
+        return None;
+    };
+    let item = job.units.iter().flat_map(|u| &u.items).next()?;
+    if !session::single_root(&job)
+        || (item.kind != archive::Kind::Dir && item.path.components().count() == 1)
+    {
+        return None;
+    }
+    Some(item.path.components().next()?.as_os_str().into())
+}
+
+fn export_set(archives: &[PathBuf]) -> bool {
+    let Some(first) = archives.first() else {
+        return false;
+    };
+    if archives.len() < 2
+        || !archives
+            .iter()
+            .all(|a| a.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
+    {
+        return false;
+    }
+    if let Some(stem) = numbered_stem(first)
+        && archives.iter().all(|a| numbered_stem(a) == Some(stem))
+    {
+        return true;
+    }
+    top_folder(first).is_some_and(|root| {
+        archives[1..]
+            .iter()
+            .all(|a| top_folder(a).as_ref() == Some(&root))
+    })
 }
 
 /// Fills a window made outside, so `run` can reach the picker's title through
@@ -298,7 +362,7 @@ fn build_in(
             icon.show(ui.window(), task);
         }
     });
-    runner.go_on_after_failure();
+
     if let Some(file) = history_file.filter(|_| settings.remember_runs) {
         let history = RefCell::new(settings.clone());
         runner.on_result(move |task, archive| {
@@ -382,6 +446,7 @@ fn build_in(
         }
     });
     let r = runner.clone();
+    let nested_ui = ui.as_weak();
     let keep = args.keep_archive || settings.keep_archive;
     let parent_output = parent_output.clone();
     ui.on_extract_inside(move || {
@@ -416,6 +481,9 @@ fn build_in(
                 (task, request)
             })
             .collect();
+        if let Some(ui) = nested_ui.upgrade() {
+            ui.set_set_count(0);
+        }
         r.start_queue(jobs);
     });
     let r = runner.clone();
@@ -479,13 +547,51 @@ fn build_in(
         }
     });
 
-    ui.show()?;
-    Ok((ui, move || {
+    let archives: Vec<_> = jobs
+        .iter()
+        .map(|(_, req)| req.archive().to_owned())
+        .collect();
+    let detect = args.kind == TaskKind::ExtractTo && jobs.len() > 1;
+    let mut destination = task.output.clone().unwrap_or_default();
+    if let Some(stem) = numbered_stem(&archives[0])
+        && archives.iter().all(|a| numbered_stem(a) == Some(stem))
+    {
+        destination.set_file_name(stem);
+    }
+    ui.set_set_folder(destination.display().to_string().into());
+    let count = jobs.len() as i32;
+    let weak = ui.as_weak();
+    let jobs = RefCell::new(Some(jobs));
+    ui.on_begin_set(move |merge| {
+        let Some(mut jobs) = jobs.borrow_mut().take() else {
+            return;
+        };
+        if merge {
+            for (task, request) in &mut jobs {
+                if let Request::Extract { output, merge, .. } = request {
+                    *merge = true;
+                    *output = Output::Computed(destination.clone());
+                    task.set_output(&destination);
+                }
+            }
+            // A later right-click is not part of the set that was confirmed.
+            queue.borrow_mut().take();
+        } else {
+            runner.go_on_after_failure();
+        }
+        if let Some(ui) = weak.upgrade() {
+            ui.set_choosing_set(false);
+            if !merge {
+                ui.set_set_count(0);
+            }
+        }
         runner.start_queue(jobs);
         if queue.borrow().is_none() {
             return;
         }
         let r = Rc::downgrade(&runner);
+        let queue = queue.clone();
+        let jobs_for = jobs_for.clone();
         taking.start(TimerMode::Repeated, TAKE_EVERY, move || {
             let Some(arrived) = queue.borrow().as_ref().map(Owner::take) else {
                 return;
@@ -493,6 +599,27 @@ fn build_in(
             if let Some(r) = r.upgrade() {
                 r.extend_queue(jobs_for(&arrived, &r.pending_archives()));
             }
+        });
+    });
+    let weak = ui.as_weak();
+    ui.show()?;
+    Ok((ui, move || {
+        if !detect {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_begin_set(false);
+            }
+            return;
+        }
+        std::thread::spawn(move || {
+            let detected = export_set(&archives);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if detected {
+                    ui.set_set_count(count);
+                    ui.set_choosing_set(true);
+                } else {
+                    ui.invoke_begin_set(false);
+                }
+            });
         });
     }))
 }
@@ -508,6 +635,21 @@ fn closes_when_done(close_when_done: bool, task: Option<&Task>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_exports_need_a_shared_name_and_multiple_zips() {
+        let detected =
+            |paths: &[&str]| export_set(&paths.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert!(detected(&[
+            "takeout-20261230T000000Z-001.zip",
+            "takeout-20261230T000000Z-054.ZIP"
+        ]));
+        assert!(!detected(&["takeout-001.zip"]));
+        assert!(!detected(&["takeout-001.zip", "archive-002.zip"]));
+        assert!(!detected(&["game.zip.001", "game.zip.002"]));
+        assert!(!detected(&["..-001.zip", "..-002.zip"]));
+        assert!(!detected(&["...-001.zip", "...-002.zip"]));
+    }
 
     #[test]
     fn each_task_writes_where_its_menu_entry_says() {
