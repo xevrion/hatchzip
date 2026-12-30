@@ -423,6 +423,44 @@ fn build_in(
     let r = runner.clone();
     ui.on_lower_reserve(move || r.lower_reserve());
     let r = runner.clone();
+    let weak = ui.as_weak();
+    ui.on_open_archive(move || {
+        let Some(ui) = weak.upgrade().filter(|ui| ui.get_task().recoverable) else {
+            return;
+        };
+        let dialog = crate::main_window::archive_dialog(ui.window(), &ui.global::<Messages>());
+        // The positional argument opens the normal preview and confirmation.
+        // Never forward the right-click extraction flags.
+        let _ = slint::spawn_local(async move {
+            if let Some(file) = dialog.pick_file().await
+                && let Err(error) = crate::main_window::relaunch_target().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .arg("--")
+                        .arg(file.path())
+                        .spawn()
+                })
+            {
+                crate::report::report(&error.into(), false);
+            }
+        });
+    });
+    let weak = ui.as_weak();
+    let reserve = settings.keep_free;
+    ui.on_recover(move || {
+        if let Some(ui) = weak.upgrade()
+            && ui.get_task().recoverable
+            && let Some(archive) = r.archive()
+        {
+            r.recover(
+                archive,
+                r.keep_free().unwrap_or(reserve),
+                ui.global::<Messages>()
+                    .invoke_recovered_suffix()
+                    .to_string(),
+            );
+        }
+    });
+    let r = runner.clone();
     ui.on_skip_damaged(move || r.skip_damaged());
     crate::password::host_in!(ui);
     crate::replace::host_in!(ui);

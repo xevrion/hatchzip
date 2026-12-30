@@ -276,6 +276,9 @@ pub enum Damage {
 
 #[derive(Serialize, Deserialize)]
 pub struct Journal {
+    /// Stable across atomic journal replacements, unlike the journal inode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_id: Option<String>,
     pub version: u32,
     pub format: String,
     /// Every part of the archive with its original length.
@@ -1536,6 +1539,7 @@ impl Journal {
             )?;
         }
         let journal = Self {
+            watch_id: storage.reads().watch.as_ref().map(|w| w.id.clone()),
             version,
             format: plan.format.to_string(),
             parts,

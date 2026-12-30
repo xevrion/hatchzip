@@ -424,8 +424,8 @@ msgstr "Väntar på disken"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Väntar på ledigt utrymme: frigör ytterligare {} för att fortsätta. Förloppet har sparats."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, {} kvar"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, cirka {} kvar"
 
 msgid "less than 5 seconds"
 msgstr "mindre än 5 sekunder"
@@ -1226,3 +1226,114 @@ msgstr "Alternativ"
 
 msgid "You have {}."
 msgstr "Du har version {}."
+
+msgid "Preparing output"
+msgstr "Förbereder utdata"
+
+msgid "Decoding and writing files"
+msgstr "Avkodar och skriver filer"
+
+msgid "Flushing files to disk"
+msgstr "Skriver buffrade filer till disk"
+
+msgid "Checking extracted files"
+msgstr "Kontrollerar extraherade filer"
+
+msgid "Removing uncommitted files"
+msgstr "Tar bort filer som ännu inte registrerats"
+
+msgid "Reading files back to check them"
+msgstr "Läser filerna igen för kontroll"
+
+msgid "Saving progress to disk"
+msgstr "Sparar förloppet på disk"
+
+msgid "Freeing archive space"
+msgstr "Frigör utrymme från arkivet"
+
+msgid "Creating links"
+msgstr "Skapar länkar"
+
+msgid "Setting folder times and permissions"
+msgstr "Ställer in tider och behörigheter för mappar"
+
+msgid "Finishing extraction"
+msgstr "Slutför uppackningen"
+
+msgid "Checking archive data"
+msgstr "Kontrollerar arkivdata"
+
+msgid "Recovery from {}"
+msgstr "Återställning från {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP-filen är skadad eller ofullständig."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Återställer hela filer till en ny mapp…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "Återställningen avbröts. Arkivet ändrades inte."
+
+msgid "(recovered)"
+msgstr "(återställt)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP-filens index saknas. Fler poster kan saknas."
+
+msgid "{} ends before the file is complete."
+msgstr "ZIP-filen tar slut innan {} är komplett."
+
+msgid "{} failed its checksum."
+msgstr "Kontrollsumman för {} stämmer inte."
+
+msgid "{} could not be decoded."
+msgstr "Det gick inte att avkoda {}."
+
+msgid "{} is encrypted."
+msgstr "{} är krypterad."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} använder komprimeringsmetod {} som inte stöds."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "Sökvägen för {} är osäker eller ogiltig."
+
+msgid "A file already exists at the destination for {}."
+msgstr "Det finns redan en fil på målplatsen för {}."
+
+msgid "The link {} could not be created."
+msgstr "Det gick inte att skapa länken {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Oläsliga data vid byte {} ({} byte)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "{} fil återställdes i sin helhet. Arkivet ändrades inte."
+msgstr[1] "{} filer återställdes i sin helhet. Arkivet ändrades inte."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} post hoppades över"
+msgstr[1] "{} poster hoppades över"
+
+msgid "Recover what can be read"
+msgstr "Återställ det som går att läsa"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "Återställningen sparar hela filer i en ny mapp bredvid ZIP-filen och lämnar arkivet oförändrat."
+
+msgid "Recovery cancelled."
+msgstr "Återställningen avbröts."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Vissa återställda filer saknar arkivets nedladdningsmarkering."
+
+msgid "Unnamed entry"
+msgstr "Namnlös post"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Och ytterligare {} post."
+msgstr[1] "Och ytterligare {} poster."

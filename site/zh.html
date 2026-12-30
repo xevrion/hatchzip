@@ -209,6 +209,7 @@
 <li>一次解压释放 5 GB 或更多空间后，应用和命令行会显示一行请求支持的提示，每 30 天最多一次，且不会出现在脚本或 JSON 输出中。在“设置”中关闭“大型解压后请求支持”，或设置 <code>HATCHZIP_NO_SUPPORT=1</code>，即可关闭。显示这行提示不会进行任何网络连接。</li>
 <li>解压时逐个检查文件的 CRC-32。遇到损坏的文件会停止解压，该文件仍保留在压缩包中。使用 <code>hatchzip extract --skip-damaged</code> 时，会跳过 ZIP、7z 和 RAR（包括加密的 RAR 5）中损坏的条目继续解压：每个损坏条目能解码出的部分保存为 <code>NAME.damaged</code>，所有损坏条目都会列出，也写入输出文件夹中的 <code>hatchzip-damaged-entries.txt</code>，最后以退出码 6 结束。这些条目的数据会像其他条目一样从压缩包中删除，因此不会在未经要求时这样做。在应用中，“跳过损坏的条目并继续”的作用相同。</li>
 <li>每个文件刷新到磁盘后会被重新读回，并与写入的内容比较，然后才截掉压缩包中对应的部分。如果某个文件被杀毒软件拦截或隔离，或被其他程序改动，解压会在截掉更多压缩包内容之前停止，并说明压缩包中还剩哪些内容。</li>
+<li>在桌面应用中，选择<strong>恢复可读取的内容</strong>，即可将损坏或截断的 ZIP 中完整的文件保存到旁边的新文件夹。应用会列出跳过的条目并说明原因，原压缩包保持不变。</li>
 <li>能从末尾缺失的 ZIP（例如中途停止的下载）中尽量恢复内容：<code>hatchzip extract partial.zip --salvage</code> 可恢复未压缩的条目和用 Deflate 压缩的条目，只写出数据完整、大小相符且通过 CRC-32 校验的条目，列出其余条目，并且从不改动压缩包。从 0.2.1 起，还可以恢复用 Bzip2 或 Zstandard 压缩的条目。分卷（<code>.zip.001</code>、<code>.z01</code>）会读取所有分卷；再次恢复到同一文件夹时，之前恢复写出的文件会算作已存在。</li>
 <li>如果压缩包旁边有与其同名的 <code>.sfv</code> 文件，会在开始解压前用它校验每个分卷。</li>
 <li>在做任何改动之前检查压缩包的 SHA-256 或 SHA-512，避免用掉不完整或不同的下载文件：如果旁边的 <code>game.zip.sha256</code>、<code>game.zip.sha512</code>、<code>SHA256SUMS</code>、<code>sha256sums.txt</code>、<code>SHA512SUMS</code> 或 <code>sha512sums.txt</code> 按名称列出了该压缩包，就用它校验；也可以用 <code>--sha256</code> 给出校验值。不一致时会停止解压，不修改任何内容；<code>--no-checksum-file</code> 可跳过该文件。</li>

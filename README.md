@@ -130,6 +130,8 @@ The extra space HatchZip needs beyond the output is about the size of the larges
 
 ### Desktop app
 
+For a damaged or cut-off ZIP, **Recover what can be read** saves complete files in a new folder next to the archive and lists skipped entries with their reasons. [Recovery](#salvage-a-cut-off-zip) leaves the ZIP unchanged and is unavailable once in-place extraction has started.
+
 Download from the [latest release](https://github.com/xevrion/hatchzip/releases/latest):
 
 | System | File |
@@ -381,6 +383,18 @@ hatchzip extract game.zip --keep-archive
 When the disk has room for the archive and all its files, `--keep-archive` extracts like any other tool and leaves the archive byte for byte as it was, for when it is needed again. The space check, path and collision checks, checksums and password handling are the same as for an extraction in place. If keeping the archive does not fit, HatchZip says so, by how much, and what extracting in place would require instead.
 
 An interrupted run resumes like any other, and goes on keeping the archive even when resumed without `--keep-archive`. An extraction that started in place cannot switch to keeping the archive, since part of it is already removed. `hatchzip restore` on an archive being kept only discards the progress: the archive was never changed.
+
+### Watch a download folder
+
+```sh
+hatchzip watch Downloads
+hatchzip watch Downloads -o Unpacked --settle 60
+hatchzip watch Downloads --once
+```
+
+Watch scans the top level of the folder. It waits until every part has kept the same size and modification time for 30 seconds, then extracts `game.zip` into `Downloads/game/` or `Unpacked/game/` with the second command. Watch always keeps the archive. For in-place extraction, run `hatchzip extract` manually once the download is known to be complete. Use a folder where the downloader publishes finished files by renaming them. A stalled download can look complete.
+
+`--once` records what it sees, processes ready archives and exits. Run it periodically so new downloads get a second observation. Watch remembers successes and failures across restarts. See [Watching downloads](docs/watch.md) for receipts, passwords, systemd and Docker.
 
 ### Damaged entries
 

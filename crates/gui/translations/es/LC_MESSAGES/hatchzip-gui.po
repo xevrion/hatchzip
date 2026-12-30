@@ -424,8 +424,8 @@ msgstr "Esperando al disco"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Esperando espacio libre: libera {} más para continuar. El progreso está guardado."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, quedan {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, quedan aproximadamente {}"
 
 msgid "less than 5 seconds"
 msgstr "menos de 5 segundos"
@@ -1226,3 +1226,114 @@ msgstr "Opciones"
 
 msgid "You have {}."
 msgstr "Tiene la versión {}."
+
+msgid "Preparing output"
+msgstr "Preparando la salida"
+
+msgid "Decoding and writing files"
+msgstr "Decodificando y escribiendo archivos"
+
+msgid "Flushing files to disk"
+msgstr "Guardando los archivos en el disco"
+
+msgid "Checking extracted files"
+msgstr "Comprobando los archivos extraídos"
+
+msgid "Removing uncommitted files"
+msgstr "Eliminando los archivos aún no registrados"
+
+msgid "Reading files back to check them"
+msgstr "Volviendo a leer los archivos para comprobarlos"
+
+msgid "Saving progress to disk"
+msgstr "Guardando el progreso en el disco"
+
+msgid "Freeing archive space"
+msgstr "Liberando el espacio del archivo comprimido"
+
+msgid "Creating links"
+msgstr "Creando enlaces"
+
+msgid "Setting folder times and permissions"
+msgstr "Ajustando las fechas y los permisos de las carpetas"
+
+msgid "Finishing extraction"
+msgstr "Finalizando la extracción"
+
+msgid "Checking archive data"
+msgstr "Comprobando los datos del archivo comprimido"
+
+msgid "Recovery from {}"
+msgstr "Recuperación de {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "El ZIP está dañado o incompleto."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Recuperando archivos completos en una carpeta nueva…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "La recuperación se detuvo. El archivo comprimido no se modificó."
+
+msgid "(recovered)"
+msgstr "(recuperado)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "Falta el índice del ZIP. Es posible que falten más entradas."
+
+msgid "{} ends before the file is complete."
+msgstr "El ZIP termina antes de que se complete {}."
+
+msgid "{} failed its checksum."
+msgstr "La suma de comprobación de {} no coincide."
+
+msgid "{} could not be decoded."
+msgstr "No se pudo decodificar {}."
+
+msgid "{} is encrypted."
+msgstr "{} está cifrado."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} usa el método de compresión {} que no se admite."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "La ruta de {} no es válida o segura."
+
+msgid "A file already exists at the destination for {}."
+msgstr "Ya existe un archivo en el destino de {}."
+
+msgid "The link {} could not be created."
+msgstr "No se pudo crear el enlace {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Datos ilegibles en el byte {} ({} bytes)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "Se recuperó {} archivo completo. El archivo comprimido no se modificó."
+msgstr[1] "Se recuperaron {} archivos completos. El archivo comprimido no se modificó."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} entrada omitida"
+msgstr[1] "{} entradas omitidas"
+
+msgid "Recover what can be read"
+msgstr "Recuperar lo que se pueda leer"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "La recuperación guarda los archivos completos en una carpeta nueva junto al ZIP sin modificarlo."
+
+msgid "Recovery cancelled."
+msgstr "Recuperación cancelada."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Algunos archivos recuperados no tienen la marca de descarga del archivo comprimido."
+
+msgid "Unnamed entry"
+msgstr "Entrada sin nombre"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Y {} elemento más."
+msgstr[1] "Y {} elementos más."

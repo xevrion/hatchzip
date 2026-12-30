@@ -78,6 +78,7 @@ From then on the archive is parsed through `storage::Reader`, which serves the l
 | `tail_start`, `tail_crc` | Where the saved tail belongs, and its checksum |
 | `output` | The output folder, so a resume can't be pointed elsewhere |
 | `total_size` | Total output size, for progress |
+| `watch_id` | Only for a download started by `watch`. Identifies the same job across journal replacements so the watcher never resumes an unrelated extraction at that path. |
 | `committed_len` | The archive length after the latest commit. Every unit starting at or past it is done. |
 | `links` | Symlinks and hard links to create at the very end |
 | `resume` | While a large file is streamed: its unit, how many bytes of it are flushed, the bit of the archive decoding restarts at, and the CRC-32 so far. For a compressed tar, also `stream`, the decoder's and the tar parser's state, tagged `gzip`, `bzip2` or `xz`. See below. |

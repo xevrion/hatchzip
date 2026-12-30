@@ -21,6 +21,7 @@ use crate::settings::Existing;
 
 #[derive(Default)]
 pub struct Counters {
+    pub activity: engine::ActivityMonitor,
     pub done: AtomicU64,
     pub total: AtomicU64,
     /// What is left of the archive on disk; zero while only testing.
@@ -60,6 +61,11 @@ pub type Written = Arc<HashSet<PathBuf>>;
 /// No `Debug`: a request can carry a password.
 #[derive(Clone)]
 pub enum Request {
+    Recover {
+        archive: PathBuf,
+        keep_free: u64,
+        suffix: String,
+    },
     Extract {
         archive: PathBuf,
         /// [`Output::Default`] keeps what the archive's journal or name
@@ -129,7 +135,7 @@ impl Request {
             Self::Extract { archive, .. }
             | Self::Test { archive, .. }
             | Self::Restore { archive, .. } => archive,
-            Self::TestParts { archive, .. } => archive,
+            Self::TestParts { archive, .. } | Self::Recover { archive, .. } => archive,
         }
     }
 
@@ -138,6 +144,7 @@ impl Request {
             Self::Extract { password, .. } | Self::Test { password, .. } => password.as_deref(),
             Self::TestParts { password, .. } => password.as_deref(),
             Self::Restore { password, .. } => password.as_deref(),
+            Self::Recover { .. } => None,
         }
     }
 
@@ -183,6 +190,7 @@ impl Request {
             Self::Extract { password, .. } | Self::Test { password, .. } => *password = Some(p),
             Self::TestParts { password, .. } => *password = Some(p),
             Self::Restore { password, .. } => *password = Some(p),
+            Self::Recover { .. } => {}
         }
     }
 }
@@ -241,6 +249,7 @@ pub enum Update {
         /// Bytes of archive the run freed: its size, unless it was kept.
         freed: u64,
     },
+    Recovered(crate::recovery::Report),
     Tested(usize),
     /// The archive is whole again, holding this many entries; the ones
     /// already extracted stay in the folder. `kept`: it never stopped being
@@ -274,6 +283,8 @@ pub struct Failure {
     /// Files appeared at paths the archive writes after they were listed,
     /// so no choice covers them. The window has its own translated sentence.
     pub appeared: bool,
+    /// Recovery can start from the original ZIP without a journal.
+    pub recoverable: bool,
     /// The run stopped at an entry whose data does not decode, and going
     /// past it is something the window can offer.
     pub damaged: bool,
@@ -293,6 +304,14 @@ pub fn run(
     replace: Confirm,
 ) {
     let result = match request {
+        Request::Recover {
+            archive,
+            keep_free,
+            suffix,
+        } => crate::recovery::run(archive, *keep_free, suffix, &|| {
+            counters.stop.load(Ordering::Relaxed)
+        })
+        .map(|done| send(Update::Recovered(done))),
         Request::Extract {
             archive,
             output,
@@ -422,6 +441,17 @@ pub fn run(
             resumable,
             cancelled,
             appeared: false,
+            recoverable: !resumable
+                && match request {
+                    Request::Test { .. } => true,
+                    Request::Extract {
+                        selected_parts,
+                        nested,
+                        ..
+                    } => selected_parts.is_empty() && nested.is_none(),
+                    _ => false,
+                }
+                && crate::recovery::offered(request.archive(), &e),
             damaged,
             damaged_part,
         }));
@@ -594,7 +624,7 @@ fn extract(
         }
         opened
     }?;
-    let (job, journal) = match opened {
+    let (mut job, journal) = match opened {
         State::Orphan(mut journal) => {
             let done = engine::finish_orphaned(&mut journal, &paths)?;
             send(Update::Extracted {
@@ -679,6 +709,7 @@ fn extract(
                                 cancelled: true,
                                 appeared: false,
                                 damaged: false,
+                                recoverable: false,
                                 damaged_part: None,
                             }));
                             return Ok(Ran::Ended);
@@ -733,6 +764,7 @@ fn extract(
                     cancelled: false,
                     appeared: true,
                     damaged: false,
+                    recoverable: false,
                     damaged_part: None,
                 }));
                 return Ok(Ran::Ended);
@@ -775,6 +807,7 @@ fn extract(
             .archive
             .store(journal.committed_len, Ordering::Relaxed);
     }
+    job.monitor(counters.activity.clone());
     send(Update::Working {
         output: output.clone(),
         keep,
@@ -1673,6 +1706,7 @@ mod tests {
             Update::WaitingForSpace(_) => "waiting for space".to_string(),
             Update::Extracted { keep: false, .. } => "extracted".to_string(),
             Update::Extracted { keep: true, .. } => "extracted, archive kept".to_string(),
+            Update::Recovered(_) => "recovered".into(),
             Update::Tested(n) => format!("tested {n}"),
             Update::Restored {
                 entries,
