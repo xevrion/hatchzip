@@ -1,6 +1,6 @@
-//! Dolphin (KDE) service menu, GNOME Files scripts, Nemo actions, Thunar
-//! custom actions, and file manager actions for Caja and PCManFM-Qt. Thunar keeps every custom action in one file the user
-//! edits too, so only HatchZip's own `<action>` blocks are ever touched there.
+//! Dolphin service menus, GNOME Files scripts, Nemo actions, COSMIC Files
+//! and Thunar custom actions, and file manager actions for Caja and PCManFM-Qt.
+//! COSMIC Files and Thunar share their action lists with the user.
 //! Folders get one entry in each, [`PACK`], outside the HatchZip submenu.
 
 use std::ffi::OsString;
@@ -670,6 +670,120 @@ fn write(path: &Path, contents: &str, executable: bool) -> Result<()> {
     Ok(())
 }
 
+// COSMIC Files reads one RON list, not a directory of desktop entries.
+// Insert at the front so the user's last action needs no trailing comma.
+// Keep the original text, including comments and fields we don't know.
+const COSMIC_KEY: &str = "cosmic/com.system76.CosmicFiles/v1/context_actions";
+const COSMIC_START: &str = "\n// HatchZip actions ";
+const COSMIC_END: &str = "// End HatchZip actions\n";
+
+fn cosmic_actions(gui: &Path) -> Result<String> {
+    anyhow::ensure!(
+        gui.to_str().is_some(),
+        "COSMIC Files needs a UTF-8 program path"
+    );
+    // exec_to_command splits the step with shlex and expands field codes
+    // only in arguments. A percent in the program itself stays literal.
+    let program = sh_quote(gui);
+    let mut block = String::new();
+    for a in ACTIONS.iter().chain([&PACK]) {
+        let (name, selection) = if a.id == PACK.id {
+            (a.label.to_owned(), "Folders")
+        } else {
+            (format!("HatchZip: {}", a.label), "Files")
+        };
+        // Files matches every file type. Ask before a shortcut that can
+        // remove its input, even if clicked on the wrong selection.
+        let confirm = matches!(a.id, "extract-here" | "extract-to" | "extract-files");
+        let step = format!("{program} {} %F", a.flag);
+        block.push_str(&format!(
+            "    (name: {name:?}, selection: {selection}, confirm: {confirm}, steps: [{step:?}]),\n"
+        ));
+    }
+    Ok(format!(
+        "{COSMIC_START}{}{block}{COSMIC_END}",
+        content_hash(&block)
+    ))
+}
+
+// A new user key would hide presets supplied by the distribution.
+fn cosmic_default(dirs: &Dirs) -> Option<PathBuf> {
+    let paths = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    std::iter::once(dirs.data.clone())
+        .chain(std::env::split_paths(&paths).filter(|p| p.is_absolute()))
+        .map(|base| base.join(COSMIC_KEY))
+        .find(|key| key.is_file())
+}
+
+// Distribution presets can start with a comment explaining the list.
+fn cosmic_list(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    while let Some(comment) = rest.strip_prefix("//") {
+        rest = comment
+            .split_once('\n')
+            .map_or("", |(_, tail)| tail.trim_start());
+    }
+    rest
+}
+
+fn cosmic_update(dirs: &Dirs, gui: Option<&Path>) -> Result<()> {
+    let path = &dirs.config.join(COSMIC_KEY);
+    // Distinguish a new file from a user's existing empty list.
+    const CREATED: &str = "// Created by HatchZip\n";
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if gui.is_none() {
+                return Ok(());
+            }
+            if let Some(default) = cosmic_default(dirs) {
+                fs::read_to_string(&default)
+                    .with_context(|| format!("reading {}", default.display()))?
+            } else {
+                format!("{CREATED}[]\n")
+            }
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    if gui.is_none() && !text.contains(COSMIC_START) {
+        return Ok(());
+    }
+    let edited = || {
+        anyhow!(
+            "check the actions in {} before trying again",
+            path.display()
+        )
+    };
+    let trimmed = cosmic_list(&text);
+    if !trimmed.starts_with('[') || !trimmed.trim_end().ends_with(']') {
+        return Err(edited());
+    }
+    let (head, rest) = text.split_at(text.len() - trimmed.len() + 1);
+    let tail = if let Some(actions) = rest.strip_prefix(COSMIC_START) {
+        let (hash, actions) = actions.split_once('\n').ok_or_else(edited)?;
+        let (ours, tail) = actions.split_once(COSMIC_END).ok_or_else(edited)?;
+        // A user may have inserted an action between ours.
+        if content_hash(ours).trim_end() != hash {
+            return Err(edited());
+        }
+        tail
+    } else {
+        rest
+    };
+    if tail.contains(COSMIC_START) || tail.contains(COSMIC_END) {
+        return Err(edited());
+    }
+    if let Some(gui) = gui {
+        write_atomic(path, &format!("{head}{}{tail}", cosmic_actions(gui)?))
+    } else if head == format!("{CREATED}[") && tail == "]\n" && !path.is_symlink() {
+        fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+    } else {
+        write_atomic(path, &format!("{head}{tail}"))
+    }
+}
+
 pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
     let exec = exec_quote(gui);
 
@@ -762,6 +876,10 @@ pub fn register(dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
     write(&fm_action_file(dirs, PACK.id), &action, false)?;
 
     Ok(vec![
+        match cosmic_update(dirs, Some(gui)) {
+            Ok(()) => format!("COSMIC Files: {}", dirs.config.join(COSMIC_KEY).display()),
+            Err(e) => format!("COSMIC Files: skipped, {e:#}"),
+        },
         format!("Dolphin: {}", kde_file(dirs).display()),
         format!(
             "GNOME Files: {}",
@@ -805,22 +923,37 @@ pub fn unregister(dirs: &Dirs) -> Result<Vec<String>> {
             _ => {}
         }
     }
-    Ok(match thunar_unregister(dirs) {
-        Ok(()) => Vec::new(),
-        Err(e) => vec![format!("Thunar: skipped, {e:#}")],
-    })
+    let mut skipped = Vec::new();
+    if let Err(e) = thunar_unregister(dirs) {
+        skipped.push(format!("Thunar: skipped, {e:#}"));
+    }
+    if let Err(e) = cosmic_update(dirs, None) {
+        skipped.push(format!("COSMIC Files: skipped, {e:#}"));
+    }
+    Ok(skipped)
 }
 
-/// Where HatchZip's entries in the data folder are there, the Caja and
-/// PCManFM-Qt ones must be too, so an install from before they existed
-/// counts as outdated and the app registers again.
+/// Repair older installations once. Don't keep trying to edit a shared
+/// list that COSMIC Files or the user has changed.
 pub fn is_registered(dirs: &Dirs) -> bool {
     let kde = kde_file(dirs).exists();
     let fm = fm_action_files(dirs).all(|p| p.exists());
     ((kde && kde_pack_file(dirs).exists())
         || thunar_text(dirs)
             .is_some_and(|xml| xml.contains(&format!("{THUNAR_ID_PREFIX}{}<", PACK.id))))
-        && (fm || !kde)
+        && (!kde || (fm && cosmic_registered(dirs)))
+}
+
+fn cosmic_registered(dirs: &Dirs) -> bool {
+    match fs::read_to_string(dirs.config.join(COSMIC_KEY)) {
+        Ok(text) => {
+            !cosmic_list(&text).starts_with('[')
+                || !text.trim_end().ends_with(']')
+                || text.contains(COSMIC_START)
+                || text.contains(COSMIC_END)
+        }
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
 }
 
 pub fn has_archive_entries(dirs: &Dirs) -> bool {
@@ -890,6 +1023,78 @@ mod tests {
             data: tmp.join("data"),
             config: tmp.join("config"),
             system_config: vec![tmp.join("xdg")],
+        }
+    }
+
+    #[test]
+    fn cosmic_preserves_other_presets_and_updates_the_launcher() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        let path = dirs.config.join(COSMIC_KEY);
+        let mine = "  [\n // my command\n (name: \"Mine\", steps: [\"mine %F\"])\n]\n";
+        write(&path, mine, false).unwrap();
+        register(&dirs, Path::new("/old")).unwrap();
+        fs::write(&path, mine).unwrap();
+        assert!(crate::is_outdated(&dirs));
+        register(&dirs, Path::new("/old")).unwrap();
+        assert!(is_registered(&dirs));
+        let gui = Path::new("/opt/It's 100% \"new\".AppImage");
+        register(&dirs, gui).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("/old"));
+        assert_eq!(text.matches("selection: Files").count(), ACTIONS.len());
+        assert!(text.contains("selection: Folders, confirm: false"));
+        assert!(text.contains(r#"'/opt/It'\\''s 100% \"new\".AppImage' --pack %F"#));
+        for a in ACTIONS {
+            assert!(text.contains(&format!("{} %F", a.flag)));
+        }
+        assert!(text.contains("Extract here\", selection: Files, confirm: true"));
+        assert!(unregister(&dirs).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), mine);
+    }
+
+    #[test]
+    fn cosmic_does_not_hide_distribution_presets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        let default = dirs.data.join(COSMIC_KEY);
+        let presets = "// System actions\n [\n    (name: \"Default\", steps: [\"viewer %F\"])\n]\n";
+        write(&default, presets, false).unwrap();
+        let path = dirs.config.join(COSMIC_KEY);
+        let gui = Path::new("/bin/hatchzip-gui");
+        register(&dirs, gui).unwrap();
+        let installed = fs::read_to_string(&path).unwrap();
+        assert!(installed.contains("viewer %F"));
+        assert!(installed.contains("--extract-here %F"));
+        assert!(is_registered(&dirs));
+        register(&dirs, gui).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), installed);
+        assert!(unregister(&dirs).unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), presets);
+        assert_eq!(fs::read_to_string(&default).unwrap(), presets);
+    }
+
+    #[test]
+    fn cosmic_leaves_unrecognized_or_edited_actions_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = dirs(tmp.path());
+        let path = dirs.config.join(COSMIC_KEY);
+        let gui = Path::new("/bin/hatchzip-gui");
+        register(&dirs, gui).unwrap();
+        let edited = fs::read_to_string(&path)
+            .unwrap()
+            .replace("--pack", "--mine");
+        for text in ["(unknown)", &edited] {
+            fs::write(&path, text).unwrap();
+            let places = register(&dirs, gui).unwrap();
+            assert!(
+                places
+                    .iter()
+                    .any(|p| p.starts_with("COSMIC Files: skipped"))
+            );
+            assert!(kde_file(&dirs).exists());
+            unregister(&dirs).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
     }
 

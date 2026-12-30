@@ -55,20 +55,21 @@ does one thing that's easy to check:
 
 ## Icon
 
-`assets/icon/hatchzip.svg` uses a 16 px grid, with separate drawings for
-16 and 24 px. The macOS app and disk image share an icon drawn in
-`assets/icon/macos/hatchzip-macos.svg`, with simpler drawings for 16 and
-32 px. The generated files are committed so packaging never needs librsvg.
+`assets/icon/hatchzip.svg` is the master drawing. The 16 and 32 px sizes
+use `hatchzip-16.svg` and `hatchzip-32.svg` for legibility. The generated
+files are committed so packaging never needs librsvg.
 
 ```sh
 python3 -I assets/icon/build.py   # needs rsvg-convert
+python3 -I packaging/msstore/make-assets.py
+bash packaging/play/make-icon.sh  # also needs ImageMagick
+bash packaging/play/make-feature-graphic.sh
 ```
 
-It writes the PNGs in `assets/icon/png/`, `hatchzip.ico` (16 to 256 px) and
-the `hicolor` set in `packaging/linux/icons/`. On macOS it also runs
-`iconutil` to build `hatchzip.icns` (16 to 512 pt at 1x and 2x). Without
-`iconutil`, it leaves the existing ICNS in place. `site/favicon.svg` is a
-copy of the original drawing.
+The first command writes the PNGs in `assets/icon/png/`, the Windows ICO,
+Linux hicolor icons, Android vectors and the 32 px `site/favicon.svg`.
+On macOS it also runs `iconutil` to build `hatchzip.icns` (16 to 512 pt at
+1x and 2x). Without `iconutil`, it leaves the existing ICNS in place.
 
 ## Linux: .deb and .rpm
 

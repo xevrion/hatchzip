@@ -67,9 +67,8 @@ and the Store offers it as an update.
 
 ### Logos
 
-`make-assets.py` places the 16 px grid icon at a multiple of 16 px on a
-whole pixel inside each logo, so the edges stay sharp, and uses the 16 and
-24 px drawings for those sizes. `build-msix.ps1` runs MakePri, which maps
+`make-assets.py` centres the icon on a transparent canvas, using the
+pixel-fitted drawings at 16 and 32 px. `build-msix.ps1` runs MakePri, which maps
 `Assets\StoreLogo.png` and the rest to the `scale-*` and `targetsize-*`
 files.
 

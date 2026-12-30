@@ -56,4 +56,19 @@ metainfo_types=$(sed -n 's:.*<mediatype>\(.*\)</mediatype>.*:\1:p' \
 dupes=$(printf '%s\n' "$desktop_types" | uniq -d | tr '\n' ' ')
 [ -z "$dupes" ] || fail "listed more than once: $dupes"
 
+# Menus are installed per user, only when requested in Settings.
+menus=$(mktemp -d)
+trap 'rm -rf "$menus"' EXIT
+export XDG_DATA_HOME="$menus/data" XDG_CONFIG_HOME="$menus/config"
+hatchzip-gui --register-shell
+cosmic="$XDG_CONFIG_HOME/cosmic/com.system76.CosmicFiles/v1/context_actions"
+dolphin="$XDG_DATA_HOME/kio/servicemenus/hatchzip.desktop"
+nautilus="$XDG_DATA_HOME/nautilus/scripts/HatchZip - Extract here"
+grep -Fq "hatchzip-gui' --extract-here %F" "$cosmic" || fail "COSMIC Files action missing"
+[ -x "$dolphin" ] && [ -x "$nautilus" ] || fail "Dolphin or GNOME Files action missing"
+hatchzip-gui --unregister-shell
+for f in "$cosmic" "$dolphin" "$nautilus"; do
+    [ ! -e "$f" ] || fail "unregister left $f behind"
+done
+
 echo "check-installed: everything is in place"

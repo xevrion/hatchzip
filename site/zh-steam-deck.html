@@ -84,7 +84,7 @@
 <h2 id="run">在桌面模式下运行 AppImage</h2>
 <ol>
 <li>切换到桌面模式：按 Steam 按钮，选择“电源”（Power），再选择<strong>切换至桌面</strong>（Switch to Desktop）。</li>
-<li>从 <a href="https://github.com/xevrion/hatchzip/releases/latest">GitHub 上的最新版本</a>下载 <a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage"><code>HatchZip-x86_64.AppImage</code></a>。把它放在可以长期存放的位置，例如主文件夹中的某个文件夹。</li>
+<li>从 <a href="https://github.com/xevrion/hatchzip/releases/latest">GitHub 上的最新版本</a>下载 <a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage"><code>HatchZip-x86_64.AppImage</code></a>。浏览器下载的文件通常在 Dolphin 的<strong>下载</strong>文件夹（<code>~/Downloads</code>）中。把 AppImage 移到主文件夹中可以长期存放的位置。HatchZip 尚未上架 Flathub。</li>
 <li>赋予它可执行权限：在 Dolphin 中右键单击该文件，选择<strong>属性</strong>（Properties），再选择<strong>权限</strong>（Permissions），勾选<strong>可执行</strong>（Is executable）。或者在 Konsole 中运行：<code>chmod +x HatchZip-x86_64.AppImage</code>。</li>
 <li>打开它，选择<strong>打开压缩包…</strong>（或<strong>文件 &gt; 打开…</strong>），选中压缩包，然后选择<strong>解压</strong>。HatchZip 会在改动任何内容之前显示文件是否放得下。</li>
 </ol>
@@ -96,7 +96,7 @@
 
 <section aria-labelledby="drives">
 <h2 id="drives">内置存储还是 microSD 卡</h2>
-<p>请解压到压缩包所在的驱动器上。删除压缩包只会释放它所在驱动器的空间，所以把卡上的压缩包解压到内置存储，需要内置存储有完整的空间，HatchZip 会在空间计划中说明这一点。</p>
+<p>如果想把游戏解压到 microSD 卡，请直接将压缩包下载到卡上，或先从<strong>下载</strong>文件夹移到卡上，再选择同一张卡上的目标文件夹。删除压缩包只会释放它所在驱动器的空间，所以把卡上的压缩包解压到内置存储，需要内置存储有完整的空间，HatchZip 会在空间计划中说明这一点。</p>
 <p>HatchZip 能释放什么，取决于卡或驱动器的文件系统。要查看文件系统，在 Konsole 中运行 <code>df -T</code> 并在后面加上文件夹路径，然后看 Type 列。</p>
 <table class="stack">
 <thead>
