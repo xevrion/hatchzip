@@ -587,6 +587,43 @@ fn a_changed_uncommitted_file_survives_resume() {
     finished(&archive, &out, &files, "retry", &run(&archive, &out, &[]));
 }
 
+/// Lose the committed snapshot after space has been reclaimed. Kill the
+/// retry while writing its next point. It must preserve the good copy.
+#[test]
+fn a_solid_rar_can_resume_twice_from_the_mirror() {
+    for damage in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+        let out = tmp.path().join("out");
+        let at = if damage {
+            "stream-after-punch"
+        } else {
+            "rar-after-mirror"
+        };
+        assert!(aborted(&crash(&archive, &out, at, 0, &[])));
+        let slot = journal(&archive)["resume"]["stream"]["inside"]["slot"]
+            .as_u64()
+            .unwrap() as usize;
+        let pair = state_files(&archive);
+        let saved = fs::read(&pair[slot]).unwrap();
+        assert_eq!(saved, fs::read(&pair[1 - slot]).unwrap());
+        if damage {
+            fs::write(&pair[slot], b"torn").unwrap();
+        } else {
+            fs::remove_file(&pair[slot]).unwrap();
+        }
+        assert!(aborted(&crash(
+            &archive,
+            &out,
+            "stream-after-state",
+            0,
+            &[]
+        )));
+        assert_eq!(saved, fs::read(&pair[1 - slot]).unwrap());
+        finished(&archive, &out, &files, "retry", &run(&archive, &out, &[]));
+    }
+}
+
 /// Without the snapshot the journal names nothing behind the point can be
 /// decoded, so the resume is refused before anything changes, the files of
 /// the last, unfinished stretch included.

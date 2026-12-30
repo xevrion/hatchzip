@@ -397,6 +397,7 @@ impl Feed for Bzip2 {
             .restart_point()
             .ok_or_else(|| anyhow!("the bzip2 stream cannot be resumed here"))?;
         Ok(Resume {
+            member: None,
             unit: 0,
             written,
             bit: p.bit,

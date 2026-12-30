@@ -1273,6 +1273,7 @@ impl<R: Read + Seek> Walker<R> {
             .and_then(|byte| byte.checked_mul(8))
             .ok_or_else(|| anyhow!("the 7z block lies past the end of any file"))?;
         Ok(Resume {
+            member: None,
             unit: 0,
             written,
             bit,

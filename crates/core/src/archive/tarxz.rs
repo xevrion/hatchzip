@@ -1353,6 +1353,7 @@ impl Feed for XzFeed {
             None => (b.header_off, None),
         };
         Ok(Resume {
+            member: None,
             unit: 0,
             written,
             // Points are at block headers or LZMA2 chunk headers, always

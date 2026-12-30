@@ -1096,6 +1096,7 @@ impl Feed for ZstdFeed {
             .checked_add(self.frame as u64)
             .ok_or_else(|| anyhow!("the zstd frame index overflows"))?;
         Ok(Resume {
+            member: None,
             unit: 0,
             written,
             // Frame starts and block headers are whole bytes.

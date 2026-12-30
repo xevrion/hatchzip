@@ -395,6 +395,10 @@ unsafe extern "C" {
         user_data: LPARAM,
     ) -> c_int;
 
+    /// HatchZip: decode through a safe block boundary. The in/out cursor
+    /// has three words for packed bytes, output bytes and CRC-32.
+    pub fn RARDecodePiece(handle: *const Handle, target: i64, cursor: *mut u64) -> c_int;
+
     /// HatchZip: makes the header at `offset` of the open volume the next
     /// one read. Nothing before it is read or decoded.
     pub fn RARSeekHeader(handle: *const Handle, offset: i64) -> c_int;

@@ -61,6 +61,8 @@ impl Decoder {
             bail!("the journal's resume point lies outside the file's data");
         }
         let inner = match stream.codec {
+            #[cfg(rar_snapshot)]
+            Codec::Rar { .. } => bail!("RAR requires its own decoder state"),
             Codec::Stored => {
                 if !bit.is_multiple_of(8) {
                     bail!("the journal's resume point lies inside a byte of stored data");

@@ -406,6 +406,11 @@ class Unpack:PackDef
 
 #ifdef RARDLL // HatchZip.
     int SaveState(RARSTATEPROC Proc,LPARAM UserData);
+    int DecodePiece(Archive &Arc,int64 Target,uint64 *Cursor);
+  private:
+    int64 PieceStart=0,PieceTarget=0,PieceRead=0;
+    bool PieceEnded=false;
+  public:
     int LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM UserData);
 #endif
 

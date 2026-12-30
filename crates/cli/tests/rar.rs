@@ -4135,3 +4135,95 @@ fn cleanup_does_not_vouch_for_what_a_rar_holds_besides_its_files() {
     let unknown = five(&unknown);
     assert_eq!(unknown["reason"], "unlisted", "{unknown}");
 }
+
+/// Generate the compressed member locally. No UnRAR encoder or external
+/// archive data is shipped with the test.
+#[test]
+fn compressed_member_resumes_inside_a_non_solid_rar5() {
+    let rar = std::env::var_os("ProgramFiles")
+        .map(|dir| PathBuf::from(dir).join("WinRAR/rar.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("rar"));
+    let src = TempDir::new().unwrap();
+    let mut data = Vec::new();
+    for i in 1..=8 {
+        data.extend(noise(768 * 1024, i));
+        data.extend([0; 256 * 1024]);
+    }
+    fs::write(src.path().join("member.bin"), &data).unwrap();
+    let made = std::process::Command::new(rar)
+        .current_dir(src.path())
+        .args([
+            "a",
+            "-cfg-",
+            "-ma5",
+            "-m3",
+            "-md1m",
+            "-s-",
+            "-qo+",
+            "-idq",
+            "sample.rar",
+            "member.bin",
+        ])
+        .output();
+    let made = match made {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping compressed RAR member test because the rar encoder is unavailable");
+            return;
+        }
+        other => other.unwrap(),
+    };
+    assert_ok(&made);
+    let packed = fs::read(src.path().join("sample.rar")).unwrap();
+    assert!(packed.len() < data.len());
+    let env = [("HATCHZIP_STREAM_STEP", "1048576")];
+    for point in [
+        "stream-after-state",
+        "stream-after-sync",
+        "stream-after-journal",
+        "stream-after-punch",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("sample.rar");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &packed).unwrap();
+        let crash = extract(
+            &archive,
+            &out,
+            &[
+                env[0],
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(aborted(&crash), "{point}: {crash:?}");
+        let journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+        assert_eq!(journal["version"], 23);
+        assert!(journal["resume"]["written"].as_u64().unwrap() > 0);
+        if point == "stream-after-punch" {
+            let a = tmp.path().join("sample.rar.hatchzip-state-0");
+            let b = tmp.path().join("sample.rar.hatchzip-state-1");
+            let good = fs::read(&b).unwrap();
+            assert_eq!(fs::read(&a).unwrap(), good);
+            let remaining = fs::read(&archive).unwrap();
+            assert!(remaining[65536..131072].iter().all(|&b| b == 0));
+            let part = out.join("member.bin.hatchzip-part");
+            let original = fs::read(&part).unwrap();
+            let mut bad = original.clone();
+            bad[0] ^= 1;
+            fs::write(&part, bad).unwrap();
+            assert!(!extract(&archive, &out, &env).status.success());
+            assert_eq!(fs::read(&archive).unwrap(), remaining);
+            fs::write(&part, original).unwrap();
+            fs::write(&a, b"torn").unwrap();
+            fs::remove_file(&b).unwrap();
+            assert!(!extract(&archive, &out, &env).status.success());
+            assert_eq!(fs::read(&archive).unwrap(), remaining);
+            fs::write(b, good).unwrap();
+        }
+        assert_ok(&extract(&archive, &out, &env));
+        assert_eq!(fs::read(out.join("member.bin")).unwrap(), data);
+        assert_consumed(&archive);
+    }
+}

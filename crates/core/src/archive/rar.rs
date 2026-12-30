@@ -34,6 +34,8 @@
 
 mod crypt;
 #[cfg(rar_snapshot)]
+pub(super) mod member;
+#[cfg(rar_snapshot)]
 pub(super) mod snapshot;
 // Without the patched UnRAR only its refusals are used.
 #[cfg_attr(not(rar_snapshot), allow(dead_code))]
@@ -2176,6 +2178,11 @@ fn random<const N: usize>() -> Result<[u8; N]> {
 // -- Decoding -------------------------------------------------------------
 
 impl Format for Rar {
+    #[cfg(rar_snapshot)]
+    fn rar_member(&self, key: usize) -> Option<member::Member<'_>> {
+        Some(member::Member::new(self, key))
+    }
+
     fn worker(&self, _threads: u32) -> Result<Box<dyn Worker + '_>> {
         Ok(Box::new(RarWorker {
             fmt: self,
@@ -2187,16 +2194,48 @@ impl Format for Rar {
         true
     }
 
-    /// A stored file that lies whole in one volume, with a CRC-32 to check
-    /// it by, is bytes the engine can read and free itself.
+    /// Stored members can be copied directly. Compressed independent
+    /// members need a verified dictionary at each restart.
     fn stream(&self, unit: &Unit) -> Result<Option<Stream>> {
         let f = &self.files[unit.key];
-        if self.solid || f.dir || f.link || f.encrypted || !f.stored || f.first != f.last {
+        if self.solid || f.dir || f.link || f.encrypted || f.first != f.last {
             return Ok(None);
         }
         let (Some(crc), [(data, packed)]) = (f.crc, f.pieces.as_slice()) else {
             return Ok(None);
         };
+        if !f.stored {
+            // Only a single, independent RAR 5 member. The dictionary
+            // cap also bounds the two snapshots and their atomic replacement.
+            #[cfg(rar_snapshot)]
+            if f.rar5
+                && !f.rar7
+                && !f.solid
+                && f.known
+                && f.crc_each
+                && (0x40000..=64 << 20).contains(&f.dict)
+                && *packed > 0
+                && self.storage.parts().len() == 1
+                && !self.storage.is_held()
+                && !self.storage.selected_volumes()
+                && self.password.is_none()
+                && self
+                    .headers
+                    .get(unit.key)
+                    .is_some_and(|h| !h.before && !h.after && !h.blake2)
+            {
+                return Ok(Some(Stream {
+                    data_start: *data,
+                    packed: *packed,
+                    codec: Codec::Rar {
+                        key: unit.key,
+                        window: f.dict,
+                    },
+                    crc: Some(crc),
+                }));
+            }
+            return Ok(None);
+        }
         if *packed != f.size {
             return Ok(None);
         }

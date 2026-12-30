@@ -563,6 +563,24 @@ int PASCAL RARSeekHeader(HANDLE hArcData,long long Offset)
 }
 
 
+extern "C" int PASCAL RARDecodePiece(HANDLE Handle,long long Target,unsigned long long *Cursor)
+{
+  DataSet *Data=(DataSet *)Handle;
+  try
+  {
+    if (Data->Cmd.DllError!=0 || Data->Arc.GetHeaderType()!=HEAD_FILE)
+      return ERAR_BAD_DATA;
+    uint64 Pos[3]={Cursor[0],Cursor[1],Cursor[2]};
+    int Code=Data->Extract.GetUnpack()->DecodePiece(Data->Arc,Target,Pos);
+    for (uint I=0;I<3;I++)
+      Cursor[I]=Pos[I];
+    return Code;
+  }
+  catch (RAR_EXIT Error) {return RarErrorToDll(Error);}
+  catch (std::bad_alloc&) {return ERAR_NO_MEMORY;}
+  catch (...) {return ERAR_BAD_DATA;}
+}
+
 int PASCAL RARGetDllVersion()
 {
   return RAR_DLL_VERSION;

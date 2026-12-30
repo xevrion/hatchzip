@@ -1,3 +1,15 @@
+// Modified for HatchZip, safe RAR5 block boundaries only.
+//
+//   UnRAR source code may be used in any software to handle
+//   RAR archives without limitations free of charge, but cannot be
+//   used to develop RAR (WinRAR) compatible archiver and to
+//   re-create RAR compression algorithm, which is proprietary.
+//   Distribution of modified UnRAR source code in separate form
+//   or as a part of other software is permitted, provided that
+//   full text of this paragraph, starting from "UnRAR source code"
+//   words, is included in license, or in documentation if license
+//   is not available, and in source code comments of resulting package.
+
 void Unpack::Unpack5(bool Solid)
 {
   FileExtracted=true;
@@ -5,6 +17,11 @@ void Unpack::Unpack5(bool Solid)
   if (!Suspended)
   {
     UnpInitData(Solid);
+#ifdef RARDLL
+    // x86/ARM filters need the absolute output offset even after a restart.
+    if (PieceTarget!=0)
+      WrittenFileSize=PieceStart;
+#endif
     if (!UnpReadBuf())
       return;
 
@@ -37,9 +54,28 @@ void Unpack::Unpack5(bool Solid)
       {
         if (BlockHeader.LastBlockInFile)
         {
+#ifdef RARDLL
+          PieceEnded=true;
+#endif
           FileDone=true;
           break;
         }
+#ifdef RARDLL
+        // Resume at the next byte-aligned header, never at the end of
+        // read-ahead. A pending filter makes this boundary ineligible.
+        if (PieceTarget>0 && WrittenFileSize+int64(WrapDown(UnpPtr-WrPtr))>=PieceTarget)
+        {
+          UnpWriteBuf();
+          int Aligned=Inp.InAddr+(Inp.InBit!=0 ? 1:0);
+          if (Filters.empty() && WrPtr==UnpPtr && WrittenFileSize>=PieceTarget &&
+              WrittenFileSize<DestUnpSize && Aligned==BlockHeader.BlockStart+BlockHeader.BlockSize &&
+              Aligned<=ReadTop && Aligned>=0)
+          {
+            PieceRead=UnpIO->CurUnpRead-(ReadTop-Aligned);
+            return;
+          }
+        }
+#endif
         if (!ReadBlockHeader(Inp,BlockHeader) || !ReadTables(Inp,BlockHeader,BlockTables))
           return;
       }

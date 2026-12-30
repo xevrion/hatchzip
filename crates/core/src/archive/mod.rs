@@ -822,7 +822,15 @@ impl Unit {
     }
 }
 
+#[cfg(rar_snapshot)]
+pub use rar::member::Member as RarMember;
+
 pub trait Format: Send + Sync {
+    #[cfg(rar_snapshot)]
+    fn rar_member(&self, _key: usize) -> Option<RarMember<'_>> {
+        None
+    }
+
     /// A worker decodes units on one thread. `threads` is a hint for codecs
     /// that can decode a single stream on several cores.
     fn worker(&self, threads: u32) -> Result<Box<dyn Worker + '_>>;
@@ -1012,6 +1020,11 @@ pub enum Unmapped {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
+    #[cfg(rar_snapshot)]
+    Rar {
+        key: usize,
+        window: u64,
+    },
     Stored,
     /// Raw deflate, as ZIP stores it.
     Deflate,

@@ -225,6 +225,7 @@ int    PASCAL RARExtractAll(HANDLE hArcData,char *DestPath);
 int    PASCAL RARExtractAllW(HANDLE hArcData,wchar_t *DestPath);
 int    PASCAL RARSaveState(HANDLE hArcData,RARSTATEPROC Proc,LPARAM UserData);
 int    PASCAL RARLoadState(HANDLE hArcData,unsigned long long StateSize,unsigned long long MaxWindow,RARSTATEPROC Proc,LPARAM UserData);
+int    PASCAL RARDecodePiece(HANDLE Handle,long long Target,unsigned long long *Cursor);
 int    PASCAL RARSeekHeader(HANDLE hArcData,long long Offset);
 
 #ifdef __cplusplus

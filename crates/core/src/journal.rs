@@ -128,7 +128,13 @@ const RENAMED_VERSION: u32 = 20;
 pub(crate) const RAR_POINT_VERSION: u32 = 21;
 /// The same for a run left to its front end ([`LEAVE_ARCHIVE_VERSION`]).
 pub(crate) const LEAVE_RAR_VERSION: u32 = 22;
-const READABLE: [u32; 21] = [
+// A compressed independent RAR member needs a dictionary at its
+// byte-aligned cut. Older builds must never restart it from byte zero.
+pub(crate) const MEMBER_VERSION: u32 = 23;
+const LEAVE_MEMBER_VERSION: u32 = 24;
+const READABLE: [u32; 23] = [
+    LEAVE_MEMBER_VERSION,
+    MEMBER_VERSION,
     2,
     3,
     4,
@@ -171,6 +177,9 @@ pub struct Link {
 /// the one holding `bit` may already be freed, so this is the only way back.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Resume {
+    /// SHA-256 binding both copies of the RAR decoder to this cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<[u8; 32]>,
     /// The unit, by the offset it starts at.
     pub unit: u64,
     /// Bytes of output in `<name>.hatchzip-part`, flushed. Anything the file
@@ -1598,9 +1607,27 @@ impl Journal {
         // Nor does the version of a run left to its front end, or a renamed
         // run (version 20 is newer than both 15 and 17, so builds that read
         // it know both resume points too).
+        let member = journal.resume.as_ref().is_some_and(|r| r.member.is_some());
+        if member != matches!(version, MEMBER_VERSION | LEAVE_MEMBER_VERSION)
+            || (member
+                && (!cfg!(rar_snapshot)
+                    || journal.format != "rar"
+                    || journal.keep
+                    || journal.done
+                    || journal.parts.len() > 1
+                    || journal.rar_version()
+                    || journal.resume.as_ref().is_none_or(|r| {
+                        r.stream.is_some() || r.written == 0 || !r.bit.is_multiple_of(8)
+                    })))
+        {
+            bail!(
+                "invalid or unsupported RAR member checkpoint in {}",
+                paths.journal.display()
+            );
+        }
         let leaves = matches!(
             version,
-            LEAVE_ARCHIVE_VERSION | LEAVE_INSIDE_VERSION | LEAVE_RAR_VERSION
+            LEAVE_ARCHIVE_VERSION | LEAVE_INSIDE_VERSION | LEAVE_RAR_VERSION | LEAVE_MEMBER_VERSION
         );
         let renamed_file = version == RENAMED_VERSION;
         let sevenz_point = journal.sevenz_point();
@@ -1647,7 +1674,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || rar || leaves {
+        let version = if member || sevenz_point || inside_point || rar || leaves {
             journal.version_now()
         } else {
             version
@@ -1783,7 +1810,13 @@ impl Journal {
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.leave_archive && self.rar_version() {
+        let version = if self.resume.as_ref().is_some_and(|r| r.member.is_some()) {
+            if self.leave_archive {
+                LEAVE_MEMBER_VERSION
+            } else {
+                MEMBER_VERSION
+            }
+        } else if self.leave_archive && self.rar_version() {
             LEAVE_RAR_VERSION
         } else if self.rar_version() {
             RAR_POINT_VERSION
@@ -1872,18 +1905,44 @@ impl Journal {
             && point.is_none_or(|s| s.kind == crate::archive::targz::CodecKind::Rar)
     }
 
-    fn inside(&self) -> Option<&crate::archive::targz::Inside> {
+    pub(crate) fn inside(&self) -> Option<&crate::archive::targz::Inside> {
         self.resume
             .as_ref()
             .and_then(|r| r.stream.as_deref())
             .and_then(|s| s.inside.as_ref())
     }
 
-    /// Notes which snapshot file holds the decoder state the resume point
-    /// needs. Nothing is read here: only a walk that decodes from the point
-    /// reads the file and checks it (see `tarxz::inside`), so a restore, or
-    /// a look at the journal, does not need it.
+    /// Match a RAR snapshot without loading its dictionary into memory.
+    /// The decoder independently verifies the bytes it actually restores.
+    pub(crate) fn matches_state(path: &Path, state: &crate::archive::targz::Inside) -> bool {
+        let Ok(mut file) = crate::open_read_no_follow(path) else {
+            return false;
+        };
+        if state.len == 0
+            || state.len > (1 << 30) + 4096
+            || file.metadata().map(|m| m.len()).ok() != Some(state.len)
+        {
+            return false;
+        }
+        let mut digest = Sha256::new();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut left = state.len;
+        while left != 0 {
+            let n = left.min(buffer.len() as u64) as usize;
+            if file.read_exact(&mut buffer[..n]).is_err() {
+                return false;
+            }
+            digest.update(&buffer[..n]);
+            left -= n as u64;
+        }
+        digest.finalize()[..] == state.sha256
+    }
+
+    /// A solid RAR can have a second copy. Promote it in memory so the
+    /// next write always targets the other slot, even on a second crash.
+    /// A missing pair still permits inspection of the journal.
     fn locate_state(&mut self, paths: &Paths) -> Result<()> {
+        let rar = self.rar_point().is_some();
         let inside = self
             .resume
             .as_mut()
@@ -1894,7 +1953,13 @@ impl Journal {
             .state
             .get(usize::from(inside.slot))
             .ok_or_else(|| anyhow!("{} is damaged", paths.journal.display()))?;
-        inside.state_file = Some(path.clone());
+        if rar
+            && !Self::matches_state(path, inside)
+            && Self::matches_state(&paths.state[usize::from(1 - inside.slot)], inside)
+        {
+            inside.slot = 1 - inside.slot;
+        }
+        inside.state_file = Some(paths.state[usize::from(inside.slot)].clone());
         Ok(())
     }
 
@@ -2463,6 +2528,26 @@ mod tests {
             fs::write(&paths.journal, text).unwrap();
             paths
         };
+        let member = format!(
+            r#","resume":{{"unit":0,"written":100,"bit":800,"crc":0,"member":{}}}"#,
+            serde_json::to_string(&[1u8; 32]).unwrap()
+        );
+        for (v, fields, valid) in [
+            (MEMBER_VERSION, member.clone(), true),
+            (LEAVE_MEMBER_VERSION, format!("{leaving}{member}"), true),
+            (LEAVE_MEMBER_VERSION, member.clone(), false),
+            (MEMBER_VERSION, format!("{leaving}{member}"), false),
+            (RAR_POINT_VERSION, member.clone(), false),
+            (MEMBER_VERSION, point.clone(), false),
+        ] {
+            let paths = write_rar(v, &fields);
+            let result = Journal::load(&paths);
+            assert_eq!(result.is_ok(), valid && cfg!(rar_snapshot), "{v} {fields}");
+            if let Ok((journal, _)) = result {
+                journal.save(&paths).unwrap();
+                Journal::load(&paths).unwrap();
+            }
+        }
         for (version, extra) in [
             (RAR_POINT_VERSION, point.clone()),
             (
@@ -2963,7 +3048,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, LEAVE_RAR_VERSION + 1))
+        let err = Journal::load(&write(&dir, LEAVE_MEMBER_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

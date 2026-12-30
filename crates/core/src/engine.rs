@@ -39,6 +39,9 @@
 //! such as a solid 7z block, is still decoded whole, and what was not
 //! selected is read and discarded.
 
+#[cfg(rar_snapshot)]
+mod rar_member;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -1491,6 +1494,12 @@ impl Job {
                 );
             }
             job.resume = Some(r.clone());
+            #[cfg(rar_snapshot)]
+            if r.member.is_some()
+                != matches!(job.stream_of(0).map(|s| s.codec), Some(Codec::Rar { .. }))
+            {
+                bail!("RAR member checkpoint does not match the archive");
+            }
             // A 7z block half streamed is continued only as a stream, and
             // making it one follows its chunks from the point to the
             // block's end. Refused here, before the archive is cut below.
@@ -2402,6 +2411,15 @@ impl Job {
     /// Whether the space an in-place run needs is worked out rather than
     /// measured: see `SpacePlan::in_place_estimated`.
     pub fn space_estimated(&self) -> bool {
+        #[cfg(rar_snapshot)]
+        if self.format_name == archive::RAR
+            && self.units.iter().enumerate().any(|(i, u)| {
+                u.size() >= stream_threshold()
+                    && matches!(self.stream_of(i).map(|s| s.codec), Some(Codec::Rar { .. }))
+            })
+        {
+            return true;
+        }
         (0..self.units.len()).any(|i| self.solid_of(i).is_some_and(|s| s.profile().estimated))
     }
 
@@ -2684,6 +2702,8 @@ impl Job {
         let rise = match self.punch_support() {
             Some(punch) if reclaims => {
                 let slack = match s.codec {
+                    #[cfg(rar_snapshot)]
+                    Codec::Rar { .. } => 0,
                     Codec::Stored => 0,
                     Codec::Deflate => out_left / 1024,
                 };
@@ -2699,6 +2719,12 @@ impl Job {
         } else {
             0
         };
+        #[cfg(rar_snapshot)]
+        if let Codec::Rar { window, .. } = s.codec {
+            // The exact gap is measured by the rehearsal before writing.
+            // Include two decoder copies and the replacement in flight.
+            return (rise + i128::from(rar_member::overhead(window)), net);
+        }
         (rise + headroom, net)
     }
 
@@ -5271,6 +5297,7 @@ impl Run<'_> {
         let dest = out.join(&item.path);
         let part = part_path(&dest);
         let at = self.job.resumed(i).cloned().unwrap_or(Resume {
+            member: None,
             unit: unit_start,
             written: 0,
             bit: stream.data_start * 8,
@@ -5292,7 +5319,7 @@ impl Run<'_> {
             resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
             // the run's own file from one the person put there.
-            head: (self.reads_back() || self.job.shared).then_some(at.crc),
+            head: (self.reads_back() || self.job.shared || at.member.is_some()).then_some(at.crc),
             size: item.size,
             crc: stream.crc,
             shared: self.job.shared,
@@ -5329,7 +5356,18 @@ impl Run<'_> {
         let reads_back = self.reads_back();
         let flush_names = names_need_flush(&self.paths, out);
         *stretch = Stretch::after(&at);
+        #[cfg(rar_snapshot)]
+        if let Codec::Rar { .. } = stream.codec {
+            match self.stream_rar(item, stream, &at, &mut file, part, out, stretch) {
+                Ok(()) => (),
+                Err(e) if is_interrupt(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            return self.finish_stream(item, file, dest, part, stretch, true, flush_names);
+        }
         let window = match stream.codec {
+            #[cfg(rar_snapshot)]
+            Codec::Rar { .. } => unreachable!(),
             Codec::Stored => Vec::new(),
             Codec::Deflate => read_window(&mut file, at.written)?,
         };
@@ -5382,6 +5420,7 @@ impl Run<'_> {
             match decoder.restart_point() {
                 Some(bit) => {
                     let point = Resume {
+                        member: None,
                         unit: at.unit,
                         written,
                         bit,
@@ -5444,6 +5483,20 @@ impl Run<'_> {
                 "its data does not match its checksum (CRC mismatch)",
             ));
         }
+        self.finish_stream(item, file, dest, part, stretch, reads_back, flush_names)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_stream(
+        &self,
+        item: &Item,
+        file: File,
+        dest: &Path,
+        part: &Path,
+        stretch: &Stretch,
+        reads_back: bool,
+        flush_names: bool,
+    ) -> Result<Option<Extracted>> {
         platform::give_back_ahead(&file)?;
         self.job.mark.give(&file, part);
         if let Some(t) = item.mtime {
@@ -5514,6 +5567,16 @@ impl Run<'_> {
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
 
+        #[cfg(rar_snapshot)]
+        if point.member.is_some() {
+            let (saved, _) = Journal::load(&self.paths)?;
+            if saved.resume.as_ref() != Some(&point)
+                || saved.leave_archive != self.journal.leave_archive
+            {
+                bail!("could not read back the RAR checkpoint");
+            }
+            self.mirror_member(&point, stream)?;
+        }
         // Decoding restarts inside the byte holding `point.bit`, so that byte
         // and everything after it must stay.
         if punching.is_some() {
@@ -5948,11 +6011,15 @@ impl Run<'_> {
                         Err(e) => return Err(e),
                     };
                     self.job.activity.set(Activity::DecodingAndWriting);
-                    // The journal names the new snapshot now; the one it
-                    // named before is no longer needed. Left behind, it is
-                    // only space, and the commit deletes it anyway.
-                    let spent = new_slot.map(|slot| 1 - slot).or(in_force);
-                    if let Some(slot) = spent {
+                    // A solid RAR retains both copies until the next point
+                    // no longer needs a dictionary. Other formats alternate.
+                    if self.journal.rar_point().is_some() {
+                        if new_slot.is_none() && in_force.is_some() {
+                            for path in &self.paths.state {
+                                let _ = fs::remove_file(path);
+                            }
+                        }
+                    } else if let Some(slot) = new_slot.map(|slot| 1 - slot).or(in_force) {
                         let _ = fs::remove_file(&self.paths.state[usize::from(slot)]);
                     }
                     // The point claims all of it, and the archive bytes
@@ -5968,6 +6035,7 @@ impl Run<'_> {
                     // the two the space plan counts.
                     // A RAR's points may need none for a while, then one.
                     let next_state = match new_slot.is_some() || !heads.is_empty() {
+                        true if self.journal.rar_point().is_some() => profile.side / 3,
                         true => profile.side / 2,
                         false => 0,
                     }
@@ -6084,6 +6152,28 @@ impl Run<'_> {
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
+
+        // After publication the old slot is expendable. Make it a verified
+        // second copy before punching. A crash during replacement still
+        // leaves the newly committed and rehearsed decoder in its own slot.
+        if self.journal.rar_point().is_some()
+            && let Some(state) = self.journal.inside()
+        {
+            let slot = usize::from(state.slot);
+            let source = &self.paths.state[slot];
+            let mirror = &self.paths.state[1 - slot];
+            fsutil::write_atomic_from(mirror, &mut |to| {
+                let mut from = platform::open_read_no_follow(source)?.take(state.len);
+                if io::copy(&mut from, to)? != state.len {
+                    bail!("incomplete RAR decoder snapshot");
+                }
+                Ok(())
+            })?;
+            if !Journal::matches_state(mirror, state) {
+                bail!("the second RAR decoder snapshot does not match its journal");
+            }
+            crash_point("rar-after-mirror");
+        }
 
         if let Some(punch) = punching {
             self.job.activity.set(Activity::FreeingSpace);
@@ -9825,6 +9915,7 @@ mod tests {
 
     fn point(unit: u64, bit: u64) -> Resume {
         Resume {
+            member: None,
             unit,
             written: 3,
             bit,
@@ -10936,6 +11027,7 @@ mod tests {
         use crate::archive::targz::{CodecKind, StreamPoint, TarAt};
         let path = PathBuf::from("d/".repeat(100) + "f\"\\");
         let point = Resume {
+            member: None,
             unit: u64::MAX,
             written: u64::MAX,
             bit: u64::MAX,
@@ -11513,6 +11605,7 @@ mod working_path_tests {
     #[test]
     fn save_point_only_rolls_back_resume_when_journal_was_not_replaced() {
         let point = Resume {
+            member: None,
             unit: 0,
             written: 64,
             bit: 512,

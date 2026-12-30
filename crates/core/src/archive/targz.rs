@@ -148,8 +148,8 @@ pub struct Inside {
     #[serde(with = "hex")]
     pub next_sha256: Vec<u8>,
     /// Where the snapshot file is, set when the journal is loaded. It is
-    /// read and checked only by a walk that decodes from the point, so a
-    /// restore, or a look at the journal, works without it. Never written
+    /// optional when inspecting a journal. RAR may select a verified
+    /// mirror. The decoder checks the contents on restore. Never written
     /// into the journal.
     #[serde(skip)]
     pub state_file: Option<PathBuf>,
@@ -374,6 +374,7 @@ impl Feed for Gzip {
             .restart_point()?
             .ok_or_else(|| anyhow!("the compressed stream cannot be resumed here"))?;
         Ok(Resume {
+            member: None,
             unit: 0,
             written,
             bit: point.bit,
@@ -1354,6 +1355,7 @@ mod tests {
         std::fs::write(&path, tar_gz(&[("one.txt", b"first")])).unwrap();
         let storage = Arc::new(Storage::open(&path, false).unwrap());
         let resume = |tar_pos| Resume {
+            member: None,
             unit: 0,
             written: 0,
             bit: 0,

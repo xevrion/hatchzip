@@ -242,7 +242,8 @@ fn profile(files: &[File], items: &[Item], from: u64, points: bool) -> Profile {
     p.gap = p.gap.max(out - last);
     p.files = out;
     if saves {
-        p.side = 2 * (window(files).min(solid.saturating_add(MIN_WINDOW)) + STATE_MARGIN);
+        // Two verified copies and one atomic replacement in flight.
+        p.side = 3 * (window(files).min(solid.saturating_add(MIN_WINDOW)) + STATE_MARGIN);
     }
     p
 }
@@ -1135,6 +1136,7 @@ mod real {
             let f = &self.core.files[i];
             let offset = f.start - self.core.storage.parts()[f.first].start;
             Ok(Resume {
+                member: None,
                 unit: self.core.unit,
                 written: 0,
                 bit: f
@@ -1388,7 +1390,7 @@ mod tests {
         assert_eq!(p.files, 17 * MIB + 4096);
         assert_eq!(p.gap, 9 * MIB);
         assert_eq!(p.lead, i128::from(17 * MIB - (3 * MIB - 100)));
-        assert_eq!(p.side, 2 * (MIN_WINDOW + STATE_MARGIN));
+        assert_eq!(p.side, 3 * (MIN_WINDOW + STATE_MARGIN));
         // Without room for a second window, only the places that need no
         // state are left: in front of the third file and behind it.
         let p = profile(&files, &items, 100, false);

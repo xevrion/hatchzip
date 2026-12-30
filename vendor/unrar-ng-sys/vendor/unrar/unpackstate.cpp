@@ -225,3 +225,52 @@ int Unpack::LoadState(uint64 StateSize,uint64 MaxWindow,RARSTATEPROC Proc,LPARAM
   }
   return ERAR_SUCCESS;
 }
+
+// HatchZip: a fresh decoder per segment. Only a final segment can pass the
+// whole-member CRC check. Rust separately requires a fully checked ordinary
+// pass and compares every segment and every saved state before punching.
+int Unpack::DecodePiece(Archive &Arc,int64 Target,uint64 *Cursor)
+{
+  FileHeader &H=Arc.FileHead;
+  if (Arc.Format!=RARFMT50 || H.UnpVer!=VER_PACK5 || H.Encrypted ||
+      H.SplitBefore || H.SplitAfter || H.FileHash.Type!=HASH_CRC32 ||
+      H.PackSize<=0 || H.UnpSize<=0 || Target<=0 || Cursor[2]>0xffffffff ||
+      Cursor[0]>=uint64(H.PackSize) || Cursor[1]>=uint64(H.UnpSize) ||
+      (Cursor[0]==0)!=(Cursor[1]==0) || Arc.NextBlockPos<H.PackSize ||
+      H.Solid || H.WinSize>0x4000000 || H.Method==0 || H.Method>5)
+    return ERAR_BAD_DATA;
+  int64 Left=H.PackSize-int64(Cursor[0]);
+  PieceStart=int64(Cursor[1]);
+  PieceTarget=Min(Target,H.UnpSize);
+  if (PieceTarget<=PieceStart || (PieceStart!=0 && Window==nullptr))
+    return ERAR_BAD_DATA;
+  Arc.QOpenUnload();
+  Arc.Seek(Arc.NextBlockPos-Left,SEEK_SET);
+  Arc.GetCommandData()->DllOpMode=RAR_TEST;
+  UnpIO->Init();
+  UnpIO->SetFiles(&Arc,nullptr);
+  UnpIO->SetTestMode(true);
+  UnpIO->EnableShowProgress(false);
+  UnpIO->SetPackedSizeToRead(Left);
+  UnpIO->UnpHash.Init(HASH_CRC32,1);
+  UnpIO->UnpHash.ResumeCRC32(uint(Cursor[2]));
+  bool Continued=PieceStart!=0;
+  Init(H.WinSize,Continued);
+  SetDestSize(H.UnpSize);
+  ExtraDist=false;
+  Unpack5(Continued);
+  if (!Filters.empty() || WrPtr!=UnpPtr || WrittenFileSize!=PieceStart+UnpIO->CurUnpWrite)
+    return ERAR_BAD_DATA;
+  if (PieceEnded)
+  {
+    if (PieceStart+UnpIO->CurUnpWrite!=H.UnpSize || !UnpIO->UnpHash.Cmp(&H.FileHash,nullptr))
+      return ERAR_BAD_DATA;
+    PieceRead=Left;
+  }
+  else if (PieceRead<=0 || PieceRead>=Left || UnpIO->CurUnpWrite<=0)
+    return ERAR_BAD_DATA;
+  Cursor[0]+=PieceRead;
+  Cursor[1]+=UnpIO->CurUnpWrite;
+  Cursor[2]=UnpIO->UnpHash.GetCRC32();
+  return ERAR_SUCCESS;
+}
