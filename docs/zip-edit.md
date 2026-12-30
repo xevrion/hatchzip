@@ -17,8 +17,8 @@ The command copies retained compressed data, descriptors, timestamps, extra fiel
 
 HatchZip flushes the temporary ZIP, checks its directory and planned names, then decodes each entry to check sizes and CRCs or AES authentication. Only then does it rename the new ZIP over the original and request a directory flush. A directory flush failure is reported after replacement.
 
-A stopped run can leave `photos.zip.hatchzip-edit`. Check the name before confirming `hatchzip edit photos.zip --cleanup`. This removes the temporary file. Repeat the original command to start again.
+Ctrl+C cancels the edit and removes the partial copy. A crash can leave `photos.zip.hatchzip-edit` and its `.owner` record. Cleanup checks the original and temporary file identities against that record. If the record is missing or does not match, move the files aside and inspect them before retrying. Check the name before confirming `hatchzip edit photos.zip --cleanup`. This removes the temporary file. Repeat the original command to start again.
 
 ## Limits
 
-Split or spanned ZIPs, self-extracting prefixes, unaccounted bytes, links, ambiguous or unsafe names, non-UTF-8 names and entries that cannot be decoded are refused. A rename is also refused if an extra field carries a separate Unicode path. An entry with a classic offset cannot be moved beyond its range. Existing ZIP64 offsets and sizes are supported. Editing 7z and RAR archives is unsupported.
+Split or spanned ZIPs, self-extracting prefixes, unaccounted bytes, links, ambiguous or unsafe names, non-UTF-8 names and entries that cannot be decoded are refused. A rename is also refused if an extra field carries a separate Unicode path. An entry with a legacy comment that is invalid UTF-8 can only be renamed to an ASCII name. Finish or restore any pending extraction or pack before editing. An entry with a classic offset cannot be moved beyond its range. Existing ZIP64 offsets and sizes are supported. Editing 7z and RAR archives is unsupported.

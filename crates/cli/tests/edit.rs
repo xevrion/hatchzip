@@ -265,3 +265,95 @@ fn remove_every_entry_then_add_to_empty_zip() {
     assert_eq!(zip.len(), 1);
     assert_eq!(zip.by_name("added").unwrap().size(), 3);
 }
+
+#[test]
+fn cleanup_requires_a_matching_edit_record() {
+    let d = tempdir().unwrap();
+    let path = zip_of_stored(d.path(), "source.zip", &[("keep".into(), vec![1])].into());
+    let temp = hatchzip_core::archive::edit::temporary(&path);
+    let cleanup = || hatchzip(&["edit", s(&path), "--cleanup", "--yes"], &[]);
+    for data in [vec![], b"PK".to_vec(), fs::read(&path).unwrap()] {
+        fs::write(&temp, &data).unwrap();
+        assert!(!cleanup().status.success());
+        assert_eq!(fs::read(&temp).unwrap(), data);
+    }
+    fs::remove_file(&temp).unwrap();
+    let crash = hatchzip(
+        &["edit", s(&path), "--rename", "keep=new", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "edit-copy")],
+    );
+    assert!(common::aborted(&crash));
+    let saved = d.path().join("saved");
+    fs::rename(&temp, &saved).unwrap();
+    fs::copy(&path, &temp).unwrap();
+    assert!(!cleanup().status.success());
+    assert_eq!(fs::read(&temp).unwrap(), fs::read(&path).unwrap());
+    fs::remove_file(&temp).unwrap();
+    fs::rename(saved, &temp).unwrap();
+    assert_ok(&cleanup());
+    assert!(!temp.exists());
+    assert!(!temp.with_extension("hatchzip-edit.owner").exists());
+}
+
+#[test]
+fn an_ascii_rename_keeps_a_legacy_comment_encoding() {
+    let d = tempdir().unwrap();
+    let path = d.path().join("legacy.zip");
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("old", SimpleFileOptions::default()).unwrap();
+    w.write_all(b"data").unwrap();
+    let mut bytes = w.finish().unwrap().into_inner();
+    let cd = ZipArchive::new(Cursor::new(&bytes))
+        .unwrap()
+        .central_directory_start() as usize;
+    bytes[7] &= !8;
+    bytes[cd + 9] &= !8;
+    bytes[cd + 32] = 1;
+    let end = bytes.len() - 22;
+    bytes[end + 12..end + 16].copy_from_slice(&((end - cd + 1) as u32).to_le_bytes());
+    bytes.insert(end, 0x82);
+    fs::write(&path, &bytes).unwrap();
+    let rename = |pair| hatchzip(&["edit", s(&path), "--rename", pair, "--yes"], &[]);
+    assert!(!rename("old=café").status.success());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_ok(&rename("old=new"));
+    let edited = fs::read(&path).unwrap();
+    assert_eq!(edited[7] & 8, 0);
+    assert_eq!(edited[cd + 9] & 8, 0);
+    assert_eq!(edited[end], 0x82);
+}
+
+#[test]
+fn pending_pack_blocks_edits_until_resumed() {
+    let d = tempdir().unwrap();
+    let src = d.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("only"), b"only copy").unwrap();
+    let path = d.path().join("pending.zip");
+    let pack = [
+        "pack",
+        s(&src),
+        "-o",
+        s(&path),
+        "--remove-sources",
+        "--yes",
+        "--keep-free",
+        "0",
+    ];
+    assert!(common::aborted(&hatchzip(
+        &pack,
+        &[("HATCHZIP_CRASH_AT", "pack-after-rename")]
+    )));
+    assert!(!src.join("only").exists());
+    let before = fs::read(&path).unwrap();
+    let refused = || {
+        let out = hatchzip(&["edit", s(&path), "--remove", "only", "--yes"], &[]);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("pack --restore"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    };
+    refused();
+    assert_ok(&hatchzip(&pack, &[]));
+    fs::write(d.path().join("pending.zip.hatchzip-packing"), b"work").unwrap();
+    refused();
+}

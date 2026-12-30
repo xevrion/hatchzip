@@ -37,7 +37,14 @@ pub fn run(args: cli::Edit) -> Result<u8> {
         ..Default::default()
     };
     resolve(&mut secret)?;
-    edit::edit(
+    ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::Relaxed) {
+            std::process::exit(super::EXIT_PAUSED.into());
+        }
+        eprintln!("Stopping the ZIP edit.");
+    })
+    .context("installing Ctrl+C handler")?;
+    let result = edit::edit(
         path,
         secret.password.as_deref(),
         &STOP,
@@ -100,6 +107,13 @@ pub fn run(args: cli::Edit) -> Result<u8> {
             confirm(args.yes, "Replace", path)?;
             Ok(true)
         },
-    )?;
+    );
+    if result
+        .as_ref()
+        .is_err_and(|e| e.is::<super::pack::Stopped>())
+    {
+        return Ok(super::EXIT_PAUSED);
+    }
+    result?;
     Ok(0)
 }

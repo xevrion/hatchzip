@@ -226,7 +226,9 @@ impl Index {
 }
 
 fn check_stop(stop: &AtomicBool) -> Result<()> {
-    ensure!(!stop.load(Ordering::Relaxed), "edit cancelled");
+    if stop.load(Ordering::Relaxed) {
+        return Err(pack::Stopped.into());
+    }
     Ok(())
 }
 
@@ -278,7 +280,18 @@ fn rename(
     let end = fixed + short(header, names);
     header.splice(fixed..end, name.bytes());
     header[names..names + 2].copy_from_slice(&(name.len() as u16).to_le_bytes());
-    header[flags + 1] |= 8;
+    // Bit 11 also describes the entry comment. An ASCII name needs no
+    // change of encoding, even when the comment uses a legacy code page.
+    if !name.is_ascii() {
+        if fixed == 46 {
+            let comment = &header[header.len() - short(header, 32)..];
+            ensure!(
+                std::str::from_utf8(comment).is_ok(),
+                "cannot rename {name:?} with a non-UTF-8 comment. Use an ASCII name"
+            );
+        }
+        header[flags + 1] |= 8;
+    }
     Ok(())
 }
 
@@ -308,20 +321,65 @@ pub fn temporary(path: &Path) -> PathBuf {
     name.into()
 }
 
-pub fn cleanup(path: &Path) -> Result<()> {
-    let _lock = platform::open_exclusive(path).context("locking original ZIP")?;
-    let temp = temporary(path);
-    let file = platform::open_read_no_follow(&temp).context("opening interrupted edit")?;
-    let id = platform::file_identity(&file)?;
-    let prefix = read_at(&file, 0, id.size.min(4) as usize)?;
+// The copy grows after the record is flushed, so only its stable identity
+// and creation time can be compared after a crash. The original stays fixed.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct EditOwner {
+    original: platform::Identity,
+    volume: u64,
+    file: u64,
+    created: Option<std::time::SystemTime>,
+}
+
+fn owner_path(temp: &Path) -> PathBuf {
+    let mut name = temp.as_os_str().to_owned();
+    name.push(".owner");
+    name.into()
+}
+
+fn remove_record(path: &Path, id: platform::Identity) -> Result<()> {
     ensure!(
-        [b"PK\x03\x04", b"PK\x05\x06", b"PK\x06\x06"]
-            .iter()
-            .any(|sig| sig.starts_with(&prefix))
-            && platform::path_identity(&temp)? == id,
-        "unrecognized temporary file, move it aside before editing"
+        platform::path_identity(path)? == id,
+        "edit ownership record changed. Leave it in place"
     );
-    fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()))
+    fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
+}
+
+pub fn cleanup(path: &Path) -> Result<()> {
+    let lock = platform::open_exclusive(path).context("locking original ZIP")?;
+    let temp = temporary(path);
+    let record = owner_path(&temp);
+    let why =
+        "cannot confirm HatchZip created this temporary file. Leave it in place or move it aside";
+    let marker = platform::open_read_no_follow(&record).context(why)?;
+    let marker_id = platform::file_identity(&marker)?;
+    ensure!(marker_id.size <= 4096, why);
+    let owner: EditOwner = serde_json::from_reader(marker.take(4096)).context(why)?;
+    let original = platform::file_identity(&lock)?;
+    let matches = |id: platform::Identity, file: &File| {
+        owner.file != 0
+            && owner.file == id.file
+            && owner.volume == id.volume
+            && owner.created == file.metadata().ok().and_then(|m| m.created().ok())
+    };
+    match platform::open_read_no_follow(&temp) {
+        Ok(file) => {
+            let id = platform::file_identity(&file)?;
+            ensure!(
+                original == owner.original
+                    && matches(id, &file)
+                    && platform::path_identity(&temp)? == id,
+                why
+            );
+            fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()))?;
+        }
+        // The process can also stop between replacement and retiring the record.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            ensure!(original == owner.original || matches(original, &lock), why);
+        }
+        Err(e) => return Err(e).context(why),
+    }
+    remove_record(&record, marker_id)
 }
 
 pub struct Changes {
@@ -348,6 +406,7 @@ pub fn edit(
         !Paths::for_archive(path).any_exist(),
         "finish or restore the extraction before editing"
     );
+    pack::remove::refuse_if_packing(path)?;
     let mut index = Index::read(&file, path)?;
     let encrypted = index.entries.iter().any(|e| short(&e.central, 8) & 1 != 0);
     if encrypted && password.is_none() {
@@ -424,7 +483,23 @@ pub fn edit(
         )
     })?;
     let created = platform::file_identity(&out)?;
+    let record = owner_path(&temp);
+    let mut ownership = None;
     let result = (|| -> Result<()> {
+        let marker = ownership.insert(platform::create_new_no_follow(&record).context(
+            "creating edit ownership record. Use edit --cleanup after an interrupted edit",
+        )?);
+        let owner = EditOwner {
+            original,
+            volume: created.volume,
+            file: created.file,
+            created: out.metadata()?.created().ok(),
+        };
+        serde_json::to_writer(&mut *marker, &owner).context("writing edit ownership record")?;
+        marker
+            .sync_all()
+            .context("flushing edit ownership record")?;
+        fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
         out.set_permissions(file.metadata()?.permissions())?;
         let mut records = Vec::new();
         let mut count = 0;
@@ -433,6 +508,7 @@ pub fn edit(
             if new.is_none() {
                 continue;
             }
+            check_stop(stop)?;
             out.write_all(&e.local)?;
             input.seek(SeekFrom::Start(e.data))?;
             let mut left = e.len;
@@ -479,6 +555,13 @@ pub fn edit(
                     stop,
                     &mut |_| {},
                 )
+                .map_err(|e| {
+                    if e.get_ref().is_some_and(|cause| cause.is::<pack::Stopped>()) {
+                        anyhow::Error::from(pack::Stopped)
+                    } else {
+                        e.into()
+                    }
+                })
                 .with_context(|| format!("adding {}", src.display()))?;
             ensure!(
                 platform::file_identity(&input)? == listed,
@@ -499,22 +582,30 @@ pub fn edit(
         written
             .verify(&output, password, stop)
             .context("checking edited ZIP")?;
-        check_stop(stop)?;
         ensure!(
             platform::path_identity(path)? == original
                 && platform::path_identity(&temp)? == identity,
             "ZIP changed during edit"
         );
+        check_stop(stop)?;
         fs::rename(&temp, path).context("replacing original ZIP")?;
         Ok(())
     })();
     if result.is_err()
         && platform::path_identity(&temp)
             .is_ok_and(|now| now.file == created.file && now.volume == created.volume)
+        && fs::remove_file(&temp).is_ok()
+        && let Some(marker) = &ownership
     {
-        let _ = fs::remove_file(&temp);
+        remove_record(&record, platform::file_identity(marker)?)?;
     }
     result.context("editing ZIP")?;
+    // Keep the rename and the Windows flush separate so a failure after
+    // publication never tells the user to retry the original changes.
+    platform::flush_renamed(path).context("ZIP replaced, but its new name could not be flushed")?;
+    let marker = ownership.context("missing edit ownership record")?;
+    remove_record(&record, platform::file_identity(&marker)?)
+        .context("ZIP replaced, but its ownership record could not be removed")?;
     fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))
         .context("ZIP replaced, but its directory could not be flushed")
 }

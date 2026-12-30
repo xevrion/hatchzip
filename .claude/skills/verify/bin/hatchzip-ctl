@@ -21,6 +21,7 @@ import random
 import secrets
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -529,6 +530,28 @@ def drive_edit(r: Run) -> dict:
         r.check("original identical after crash", archive.read_bytes() == before and temp.exists())
         r.run("clean interrupted edit", [str(binary()), "edit", archive, "--cleanup", "--yes"])
         r.check("only the temporary file removed", not temp.exists() and archive.read_bytes() == before)
+        owner = Path(str(temp) + ".owner")
+        r.check("cleanup retired the ownership record", not owner.exists())
+        if os.name == "posix":
+            # Keep the writer busy long enough to interrupt it after temp creation.
+            large = r.work / "large.bin"
+            with large.open("wb") as f:
+                f.truncate(128 << 20)
+            argv = [str(binary()), "edit", archive, "--add", large, "--yes"]
+            env = dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))
+            with subprocess.Popen(argv, cwd=r.work, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                deadline = time.monotonic() + 30
+                while not owner.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGINT)
+                stdout, stderr = proc.communicate()
+            r.save("interrupt.txt", f"{argv}\nSIGINT\nexit {proc.returncode}\n{stdout}\n{stderr}")
+            r.check("Ctrl+C exits with 130", proc.returncode == 130, proc.returncode)
+            r.check("interrupt keeps original and removes both side files",
+                    archive.read_bytes() == before and not temp.exists() and not owner.exists())
+            large.unlink()
         r.run("edit", cmd)
         (src / "empty.bin").unlink()
         (src / "readme.txt").rename(src / "docs/guide.txt")
