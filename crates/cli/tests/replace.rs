@@ -821,6 +821,9 @@ fn a_missing_original_during_set_aside_does_not_skip_a_hard_link() {
     fs::write(out.join("b"), b"old b").unwrap();
     let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "set-aside")]);
     assert!(!first.status.success());
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+    assert_eq!(journal["links_retired_before_settle"], true);
     let remaining = if out.join("a").exists() { "a" } else { "b" };
     fs::rename(out.join(remaining), tmp.path().join("moved")).unwrap();
     assert_ok(&keep_both(&archive, &out, &[]));
@@ -1014,6 +1017,41 @@ fn a_link_already_moved_beside_its_original_is_not_made_twice() {
 }
 
 #[test]
+fn keep_both_resumes_after_the_final_commit_before_links() {
+    let (_tmp, archive, out) = linked_tar();
+    let first = keep_both(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+        ],
+    );
+    assert!(!first.status.success());
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"archive");
+    assert!(!out.join("b").exists());
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+    assert_eq!(journal["done"], true);
+    assert_eq!(journal["links_retired_before_settle"], true);
+    assert_eq!(journal["links"][0]["path"], "b");
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"archive");
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::metadata(out.join("b")).unwrap().ino(),
+            fs::metadata(out.join("a (2)")).unwrap().ino()
+        );
+    }
+    assert!(!out.join(ASIDE).exists());
+    assert_consumed(&archive);
+}
+
+#[test]
 fn a_stop_before_the_link_checkpoint_cannot_publish_a_substituted_target() {
     let (_tmp, archive, out) = linked_tar();
     let first = keep_both(
@@ -1028,7 +1066,12 @@ fn a_stop_before_the_link_checkpoint_cannot_publish_a_substituted_target() {
     assert_eq!(fs::read(out.join("a")).unwrap(), b"archive");
     fs::rename(out.join("a"), out.join("saved")).unwrap();
     fs::write(out.join("a"), b"another file").unwrap();
-    assert_legacy_refusal(&archive, &out);
+    let before = fs::read(&side_files(&archive)[0]).unwrap();
+    for refused in [keep_both(&archive, &out, &[]), restore(&archive, &out)] {
+        assert!(!refused.status.success());
+        assert!(stderr(&refused).contains("not the file this extraction recorded"));
+        assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), before);
+    }
     assert!(!out.join("b").exists());
     assert_eq!(fs::read(out.join(ASIDE).join("a")).unwrap(), b"mine");
 }
@@ -1037,6 +1080,10 @@ fn legacy_links(archive: &Path) {
     let path = &side_files(archive)[0];
     let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(journal["links"], serde_json::json!([]));
+    journal
+        .as_object_mut()
+        .unwrap()
+        .remove("links_retired_before_settle");
     journal["links"] = serde_json::json!([{"path":"b", "target":"a", "hard":true}]);
     fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
 }

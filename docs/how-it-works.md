@@ -81,6 +81,7 @@ From then on the archive is parsed through `storage::Reader`, which serves the l
 | `watch_id` | Only for a download started by `watch`. Identifies the same job across journal replacements so the watcher never resumes an unrelated extraction at that path. |
 | `committed_len` | The archive length after the latest commit. Every unit starting at or past it is done. |
 | `links` | Symlinks and hard links to create at the very end |
+| `links_retired_before_settle` | True from the first save for writers that clear durable links before putting originals back. Absent in older journals. |
 | `resume` | While a large file is streamed: its unit, how many bytes of it are flushed, the bit of the archive decoding restarts at, and the CRC-32 so far. For a compressed tar, also `stream`, the decoder's and the tar parser's state, tagged `gzip`, `bzip2` or `xz`. See below. |
 | `done` | Present and true once the final commit is journaled: every unit is extracted, and only the archive's removal and the links are left. A compressed stream's start may already be punched away by then, so a resume finishes without reading it. |
 | `keep` | Present and true when the extraction keeps the archive; see [Keeping the archive](#keeping-the-archive) |
@@ -89,7 +90,7 @@ From then on the archive is parsed through `storage::Reader`, which serves the l
 | `staging` | Random names reserved for empty files in the current merge batch, keyed by relative output name |
 | `link_stages` | Random names reserved before creating links or fallback copies |
 | `settling` | Random names reserved for extracted copies during the final comparison |
-| `owned` | File identities for a merge, keyed by relative output name, with the expected length and the last streaming checkpoint size |
+| `owned` | File identities for a merge, keyed by relative output name, with the expected length and the last streaming checkpoint size. Ordinary Skip and Keep both runs use this map for pending hard link targets from the final commit until link creation finishes. |
 | `replace` | Present when the extraction replaces existing files or merges an export set, with `moved` once they are all moved aside; see [Replacing existing files](#replacing-existing-files) |
 | `folders` | Present when the archive has folder entries with permissions or a modified time: how many are saved in `<archive>.hatchzip-folders`, and its CRC-32. A resume checks the file before it changes anything. A look at the archive and a restore never read it, and a run with every entry out finishes without it, warning how many folders keep their defaults |
 | `folders_left` | Present and true once the links are made and the replaced files settled: a resume only sets the folders and cleans up |
@@ -543,7 +544,7 @@ At the end of each archive, HatchZip reserves the comparison names in one journa
 
 For ordinary Skip and Keep both runs, HatchZip flushes all links and their folders, then saves the journal with an empty link list before putting back any original. A resume never recreates those links. Deleting an extracted link between runs has the same effect as deleting an extracted regular file. After a restart the individual symbolic link names are no longer available for the warning about renamed targets.
 
-If every batch is committed but the journal still lists links, a stop before this save looks like an older run that already started putting files back. HatchZip stops without guessing which file is the original. Check the extracted files and links, including numbered copies, and preserve any originals still in `.hatchzip-replaced`.
+With `links_retired_before_settle` set, links still listed after the final commit are pending. HatchZip checks their hard link targets against the file identities saved in `owned` at that commit, then makes the links. Without the marker, an older run may already have started putting files back. HatchZip stops without guessing which file is the original. Check the extracted files and links, including numbered copies, and preserve any originals still in `.hatchzip-replaced`.
 
 - **Kept archive.** Run `hatchzip restore t.tar -o out` with the archive and output folder named in the message. This discards progress and keeps the archive.
 - **In-place extraction.** At this point `hatchzip restore` cannot rebuild the archive. Keep the journal until the output and all originals have been accounted for. If anything is missing, keep the remaining archive and progress files. Never remove a nonempty backup folder.

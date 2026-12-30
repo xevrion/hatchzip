@@ -201,7 +201,8 @@ pub(crate) fn journal_bound_of(
             // The target is the link's data, `size` bytes, any of which
             // JSON may have to escape.
             Kind::Symlink => i.size.saturating_mul(6),
-            Kind::HardLink(to) => json_len(to),
+            // The last commit can also record the pending target's file ID.
+            Kind::HardLink(to) => json_len(to).saturating_mul(2).saturating_add(128),
             _ => continue,
         };
         bytes = bytes
@@ -1476,7 +1477,16 @@ impl Job {
         job.owned.clone_from(&journal.owned);
         job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
-        job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
+        job.journal_len = serde_json::to_vec(journal).ok().map(|b| {
+            journal
+                .links
+                .iter()
+                .filter(|l| l.hard)
+                .fold(b.len() as u64, |len, link| {
+                    len.saturating_add(json_len(&link.target))
+                        .saturating_add(128)
+                })
+        });
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -5054,6 +5064,21 @@ impl Run<'_> {
         // both change in the same atomic write.
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
+        // The marker rules out a restored original, but the person can
+        // still replace a target between the final commit and link creation.
+        let pending = self.journal.done
+            && self.journal.links_retired_before_settle
+            && puts_files_back(&self.journal);
+        if pending {
+            for link in as_made(&self.journal.links).into_iter().filter(|l| l.hard) {
+                let path = out.join(&link.target);
+                let id = platform::path_identity(&path)
+                    .with_context(|| format!("checking hard link target {}", path.display()))?;
+                self.journal
+                    .owned
+                    .insert(link.target, crate::ownership::Created::new(id, id.size));
+            }
+        }
         self.job.resume = None;
         // Lets the test suite fill the disk before the journal of a batch
         // of more units than `HATCHZIP_JOURNAL_FULL_ABOVE` is saved, while
@@ -5087,6 +5112,9 @@ impl Run<'_> {
             self.journal.damaged.truncate(before.damaged);
             self.journal.resume = before.resume;
             self.journal.done = before.done;
+            if pending {
+                self.journal.owned.clear();
+            }
             self.job.resume = before.job_resume;
             let what = describe(batch);
             let more = more.checked_next_multiple_of(4096).unwrap_or(u64::MAX);
@@ -7455,9 +7483,8 @@ fn puts_files_back(journal: &Journal) -> bool {
             .is_some_and(|r| !r.merge && (!r.keep.is_empty() || !r.both.is_empty()))
 }
 
-/// A stopped run with every batch committed and links still listed could
-/// be just before link creation, or an older build partway through putting
-/// files back. Neither a missing backup nor a numbered file tells us which.
+/// Only older writers can leave links listed after putting an original back.
+/// There is no safe way to infer their progress from the names on disk.
 pub(crate) fn check_pending_replacements(journal: &Journal, paths: &Paths) -> Result<()> {
     if journal.folders_left || !puts_files_back(journal) {
         return Ok(());
@@ -7466,6 +7493,17 @@ pub(crate) fn check_pending_replacements(journal: &Journal, paths: &Paths) -> Re
         return Ok(());
     };
     let out = &journal.output;
+    if journal.links_retired_before_settle {
+        for pending in as_made(&journal.links).iter().filter(|l| l.hard) {
+            let path = out.join(&pending.target);
+            journal
+                .owned
+                .get(&pending.target)
+                .with_context(|| format!("Missing file record for {}", path.display()))?
+                .at(&path)?;
+        }
+        return Ok(());
+    }
     let aside = replace::folder(out);
     let next = if journal.keep {
         format!(
@@ -7538,6 +7576,7 @@ fn make_links_and_settle(
                 // The links and their folders are durable. Once settlement
                 // begins a target's old name can hold the person's file.
                 journal.links.clear();
+                journal.owned.clear();
                 journal.save(paths)?;
                 crash_point("before-settle");
             }

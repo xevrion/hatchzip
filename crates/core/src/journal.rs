@@ -300,6 +300,10 @@ pub struct Journal {
     /// Links are made last, so nothing extracted can be written through one
     /// and every hard link's target already exists.
     pub links: Vec<Link>,
+    /// This writer clears durable links before putting back any originals.
+    /// An older writer could leave those links listed during settlement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub links_retired_before_settle: bool,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -1582,6 +1586,7 @@ impl Journal {
             total_size: plan.total_size,
             committed_len: storage.original_len(),
             links: Vec::new(),
+            links_retired_before_settle: true,
             resume: None,
             done: false,
             restoring: None,
