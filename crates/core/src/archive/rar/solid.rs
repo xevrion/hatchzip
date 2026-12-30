@@ -1168,15 +1168,16 @@ mod real {
                 Ok(())
             })?;
             let saved = saved.context("the decoder's state was not written")?;
-            // Whatever goes wrong with the second decoder, memory included,
-            // the first can go on. It only frees nothing more.
+            // A failed trial decode can also mean the next file changed
+            // since the check pass. Keep the previous point in force.
             let checked = self.restores(&path, &saved, dict, next, &expected);
             if !matches!(checked, Ok(true)) {
                 let _ = fs::remove_file(&path);
                 let why = format!(
-                    "could not verify the RAR decoder snapshot in {}. No more archive bytes \
-                     were freed. Check the disk and run the same command again",
-                    path.display()
+                    "could not verify the RAR decoder snapshot in {} for '{}'. No more archive \
+                     bytes were freed. Check the disk and run the same command again",
+                    path.display(),
+                    self.core.items[next].path.display()
                 );
                 checked.context(why.clone())?;
                 bail!(why);
