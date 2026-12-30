@@ -355,9 +355,9 @@ fn interrupted_job_does_not_adopt_another_journal() {
     doc["watch_id"] = "another".into();
     let changed = serde_json::to_vec(&doc).unwrap();
     fs::write(&journal, &changed).unwrap();
-    assert_ok(&hatchzip(&args, &[]));
+    assert_eq!(hatchzip(&args, &[]).status.code(), Some(1));
     assert_eq!(fs::read(&journal).unwrap(), changed);
-    assert!(receipts(dir).is_empty());
+    assert_eq!(receipts(dir)[0]["result"], "failed");
     fs::remove_file(journal).unwrap();
     fs::remove_file(path).unwrap();
     assert_ok(&hatchzip(&args, &[]));
@@ -401,4 +401,84 @@ fn log_rotation_keeps_the_previous_receipts() {
             .len(),
         8 << 20
     );
+}
+
+#[test]
+fn interrupted_cleanup_reports_missing_journal_once() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    let path = zip_of(dir, "game.zip", &files);
+    let args = [
+        "watch",
+        dir.to_str().unwrap(),
+        "--once",
+        "--settle",
+        "0",
+        "--keep-free",
+        "0",
+    ];
+    let crash = hatchzip(&args, &[("HATCHZIP_CRASH_AT", "removed-journal")]);
+    assert!(!crash.status.success());
+    let [journal, tail] = side_files(&path);
+    assert!(!journal.exists() && tail.exists());
+    assert_eq!(hatchzip(&args, &[]).status.code(), Some(1));
+    assert_ok(&hatchzip(&args, &[]));
+    let log = receipts(dir);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["result"], "failed");
+    let reason = log[0]["reason"].as_str().unwrap();
+    assert!(reason.contains("journal is missing") && reason.contains("Check the output"));
+    assert!(tail.exists());
+    assert_tree(&dir.join("game"), &files);
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(".hatchzip-watch.json")).unwrap()).unwrap();
+    assert!(state["game.zip"]["status"]["failed"].is_string());
+}
+
+#[test]
+fn replacement_after_crash_is_not_claimed_by_the_old_job() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    let path = zip_of(dir, "game.zip", &files);
+    let args = [
+        "watch",
+        dir.to_str().unwrap(),
+        "--once",
+        "--settle",
+        "0",
+        "--keep-free",
+        "0",
+    ];
+    let crash = hatchzip(
+        &args,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crash.status.success());
+    let [journal, tail] = side_files(&path);
+    let before = fs::read(&journal).unwrap();
+    let saved = dir.join("original");
+    fs::create_dir(&saved).unwrap();
+    fs::rename(&path, saved.join("game.zip")).unwrap();
+    zip_of(dir, "game.zip", &files);
+    assert_eq!(hatchzip(&args, &[]).status.code(), Some(1));
+    assert_ok(&hatchzip(&args, &[]));
+    assert_eq!(fs::read(&journal).unwrap(), before);
+    let log = receipts(dir);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["result"], "failed");
+    assert!(log[0]["reason"].as_str().unwrap().contains("rename"));
+    for p in [journal, tail, folders_file(&path)] {
+        if p.exists() {
+            fs::rename(&p, saved.join(p.file_name().unwrap())).unwrap();
+        }
+    }
+    fs::rename(dir.join("game"), saved.join("game")).unwrap();
+    assert_ok(&hatchzip(&args, &[]));
+    assert_tree(&dir.join("game"), &files);
+    assert_eq!(receipts(dir)[1]["result"], "done");
 }

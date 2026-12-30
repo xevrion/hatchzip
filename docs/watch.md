@@ -4,7 +4,7 @@
 hatchzip watch /srv/downloads -o /srv/unpacked
 ```
 
-Watch scans the top level of the folder every two seconds while idle. It handles one archive at a time. A download named `photos.tar.gz` goes into `/srv/unpacked/photos/`. Without `-o`, it goes into `/srv/downloads/photos/`. Existing files are never replaced. Use separate names for archives that would share an output folder.
+Watch scans the top level of the folder every two seconds while idle. It handles one archive at a time. A download named `photos.tar.gz` goes into `/srv/unpacked/photos/`. Without `-o`, it goes into `/srv/downloads/photos/`. The parent folder supplied with `-o` may be a symbolic link. Watch never follows a link at the child folder it computes from the archive name. Existing files are never replaced. Use separate names for archives that would share an output folder.
 
 Watch recognizes ZIP, 7z, tar, compressed tar, ISO, DEB and RPM by name, and RAR with a RAR build. Keep all volumes together. A gap, a missing final ZIP segment or a numbered set whose index cannot yet be read leaves the set waiting for a change. A corrupt split set can look incomplete. Use `hatchzip test` to diagnose it.
 
@@ -22,7 +22,7 @@ Watch never prompts for a password or reads one from the environment. Use `--pas
 
 Watch needs write access to the download folder. It atomically replaces `.hatchzip-watch.json` with the latest observations and outcomes. A completed or failed set is skipped until a part changes in size, modification time or file identity. Invalid state is moved into a `.hatchzip-invalid-*` folder with a warning. Watch then starts fresh and may revisit previous downloads. To retry after fixing a password or freeing space, run `hatchzip extract` manually with the same output and keep settings. Leave any progress files in place. The `.hatchzip-watch.jsonl` log records the archive name, result, failure reason, file and byte totals from the index (zero if unavailable), and elapsed milliseconds. At 8 MiB the log is copied to `.hatchzip-watch.jsonl.1` before the next receipt, replacing the previous copy. Keep the log in place while watch holds its lock.
 
-Ctrl+C stops after the current archive. After a kill, rerun the same command with the same account, paths and options. Watch resumes its interrupted extraction using the normal journal. It skips progress files from unrelated extractions.
+Ctrl+C stops after the current archive. After a kill, rerun the same command with the same account, paths and options. Watch resumes its interrupted extraction using the normal journal. If the download changed or the matching journal is unavailable, watch records a failure and leaves the progress files untouched. To process a replacement while the old progress files remain, give the replacement a different name. Watch skips progress files from unrelated extractions.
 
 ## systemd service
 

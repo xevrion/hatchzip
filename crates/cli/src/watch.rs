@@ -216,11 +216,13 @@ impl Watcher {
     fn poll(&mut self) -> Result<bool> {
         let dir = &self.args.folder;
         let mut scan = Scan::read(dir).with_context(|| format!("scanning {}", dir.display()))?;
+        // The receipt lock excludes another watcher. Any Running record
+        // came from an interrupted process, even if no archive remains.
+        let mut failed = self.resolve_interrupted(&scan)?;
         // Receipts keep the history once a download disappears.
         let before = self.records.len();
         self.records.retain(|name, _| scan.sets.contains_key(name));
         self.dirty = self.records.len() != before;
-        let mut failed = false;
         for (name, parts) in std::mem::take(&mut scan.sets) {
             if QUIT.load(Ordering::Relaxed) {
                 break;
@@ -243,6 +245,48 @@ impl Watcher {
         Ok(failed)
     }
 
+    fn resolve_interrupted(&mut self, scan: &Scan) -> Result<bool> {
+        let mut failures = Vec::new();
+        for (name, record) in &self.records {
+            let Status::Running { files, bytes, .. } = record.status else {
+                continue;
+            };
+            let reason = match scan.sets.get(name) {
+                None => {
+                    "the archive is missing. Check the output and put the original download back before continuing with hatchzip extract --keep-archive"
+                }
+                Some(parts) if parts != &record.parts => {
+                    "the download changed. Leave the old progress files with the original archive and rename the new download before extracting it"
+                }
+                Some(_) => {
+                    let paths = session::locate(&self.args.folder.join(name))?.1;
+                    let regular =
+                        |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+                    if !regular(&paths.journal) {
+                        "the extraction journal is missing or unreadable. Check the output before retrying with hatchzip extract --keep-archive in a separate folder"
+                    } else if !regular(&paths.tail) {
+                        "the saved tail is missing or unreadable. Restore the matching progress files before retrying with hatchzip extract --keep-archive"
+                    } else {
+                        continue;
+                    }
+                }
+            };
+            failures.push((name.clone(), files, bytes, reason));
+        }
+        for (name, files, bytes, reason) in &failures {
+            // Leave the failed stamp on the old file. Once the old progress
+            // files are out of the way a replacement settles independently.
+            self.finish(
+                name,
+                *files,
+                *bytes,
+                Duration::ZERO,
+                Err(anyhow::anyhow!("cannot resume watch job because {reason}")),
+            )?;
+        }
+        Ok(!failures.is_empty())
+    }
+
     fn flush(&mut self) -> Result<()> {
         save(&self.args.folder, &self.records).context("saving watch state")?;
         self.dirty = false;
@@ -257,7 +301,7 @@ impl Watcher {
             .map(|r| &r.status)
         {
             Some(Status::Waiting(t)) => *t,
-            Some(Status::Running { .. }) | None => {
+            None => {
                 let now = SystemTime::now();
                 self.records.insert(
                     name.to_owned(),
@@ -325,8 +369,8 @@ impl Watcher {
         if let Some(parent) = &self.args.output {
             output = parent.join(output.file_name().unwrap());
         }
-        let totals = ready.and_then(|_| match resume {
-            Some((_, files, bytes)) => Ok(Some((files, bytes))),
+        let totals = ready.and_then(|_| match &resume {
+            Some((_, files, bytes)) => Ok(Some((*files, *bytes))),
             None => inspect(&archive, &output, &parts, &self.secret, watch.clone()),
         });
         let (files, bytes) = match &totals {
@@ -356,15 +400,32 @@ impl Watcher {
         self.flush()?;
         let result =
             totals.and_then(|_| extract(&self.args, &archive, output, &self.secret, watch));
-        if result
-            .as_ref()
-            .is_err_and(|e| e.is::<storage::DownloadChanged>())
+        if resume.is_none()
+            && result
+                .as_ref()
+                .is_err_and(|e| e.is::<storage::DownloadChanged>())
         {
             self.records.remove(&name);
             self.dirty = true;
             return Ok(false);
         }
-        let record = self.records.get_mut(&name).unwrap();
+        let result = if resume.is_some() {
+            result.context("cannot resume watch job. Check the archive, output and matching progress files before retrying with hatchzip extract --keep-archive")
+        } else {
+            result
+        };
+        self.finish(&name, files, bytes, start.elapsed(), result)
+    }
+
+    fn finish(
+        &mut self,
+        name: &str,
+        files: usize,
+        bytes: u64,
+        elapsed: Duration,
+        result: Result<()>,
+    ) -> Result<bool> {
+        let record = self.records.get_mut(name).unwrap();
         record.status = match &result {
             Ok(()) => Status::Done,
             Err(e) => {
@@ -382,15 +443,8 @@ impl Watcher {
             self.log.set_len(0)?;
             self.log.rewind()?;
         }
-        receipt(
-            &mut self.log,
-            &name,
-            &record.status,
-            files,
-            bytes,
-            start.elapsed(),
-        )
-        .context("writing watch receipt")?;
+        receipt(&mut self.log, name, &record.status, files, bytes, elapsed)
+            .context("writing watch receipt")?;
         self.flush()?;
         Ok(result.is_err())
     }
