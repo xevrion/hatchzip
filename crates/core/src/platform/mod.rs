@@ -6,6 +6,27 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Unix advisory locks alone miss downloaders that never take a lock.
+/// Ask before opening the file ourselves, so a Linux lease can succeed.
+pub(crate) fn watch_open(path: &Path) -> std::io::Result<Option<fs::File>> {
+    #[cfg(unix)]
+    if matches!(open_elsewhere(path)?, OpenElsewhere::Yes(_)) {
+        return Ok(None);
+    }
+    match open_source(path) {
+        Err(e) if watch_busy(&e) => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+fn watch_busy(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    if windows::is_held(e) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::WouldBlock
+}
+
 pub(crate) type FileId = [u64; 2];
 
 /// Only whole allocation units of an output file may become holes. On
@@ -213,7 +234,11 @@ mod no_pipe_tree {
             match *self {}
         }
 
-        pub fn restore_root(&self) -> io::Result<()> {
+        pub fn folder_header(&mut self, _rel: &Path) {
+            match *self {}
+        }
+
+        pub fn restore_root(&mut self) -> io::Result<()> {
             match *self {}
         }
     }

@@ -79,6 +79,7 @@ export struct TaskView {
     fraction: float,
     amounts: string,
     rate: string,
+    activity: string,
     archive-left: string,
     original: string,
     released: string,
@@ -495,6 +496,11 @@ export component Progress inherits VerticalLayout {
             color: Theme.muted;
             horizontal-alignment: Theme.text-trail;
         }
+    }
+    if root.task.activity != "": Text {
+        horizontal-alignment: Theme.text-lead;
+        text: root.task.activity;
+        wrap: word-wrap;
     }
     if root.task.archive-left != "" && root.task.original == "": Text {
         horizontal-alignment: Theme.text-lead;

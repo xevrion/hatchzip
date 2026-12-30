@@ -187,11 +187,58 @@ impl Drop for HeldClaim {
     }
 }
 
+/// A watch job is bound to the download that settled and, on restart,
+/// to one extraction journal. Later volumes are opened on demand.
+#[derive(Debug)]
+pub struct Watch {
+    pub id: String,
+    pub resume: bool,
+    pub parts: std::collections::BTreeMap<PathBuf, platform::Identity>,
+}
+
+#[derive(Debug)]
+pub struct DownloadChanged;
+
+impl std::fmt::Display for DownloadChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("download changed while opening it")
+    }
+}
+impl std::error::Error for DownloadChanged {}
+
+impl Watch {
+    fn matches(&self, path: &Path, id: platform::Identity) -> bool {
+        self.parts.get(path).is_some_and(|old| {
+            old.file != 0
+                && old.file == id.file
+                && old.volume == id.volume
+                && old.size == id.size
+                && old.mtime == id.mtime
+        })
+    }
+
+    fn check_file(&self, path: &Path, file: &File) -> io::Result<()> {
+        if !self.matches(path, platform::file_identity(file)?) {
+            return Err(io::Error::other(DownloadChanged));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_path(&self, path: &Path) -> Result<()> {
+        match platform::path_identity(path) {
+            Ok(id) if self.matches(path, id) => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("identifying {}", path.display())),
+            _ => Err(DownloadChanged.into()),
+        }
+    }
+}
+
 /// How much of the archive its readers have read. Opening a compressed tar
 /// decodes all of it before anything else, which takes minutes for a large
 /// one, so front ends show this from another thread while an archive opens.
 #[derive(Debug, Default)]
 pub struct Reads {
+    pub(crate) watch: Option<Arc<Watch>>,
     pub done: AtomicU64,
     /// How much the current pass reads in all: the archive's length, or
     /// less when a resumed compressed tar is read from its resume point.
@@ -261,6 +308,13 @@ impl Drop for FromDisk {
 }
 
 impl Reads {
+    pub fn watching(watch: Arc<Watch>) -> Self {
+        Self {
+            watch: Some(watch),
+            ..Self::default()
+        }
+    }
+
     /// Makes the whole passes over a compressed tar that use these reads
     /// available to a later open (see [`Self::scanned`]).
     pub fn remember_scans(&self) {
@@ -1591,6 +1645,32 @@ impl Storage {
         }
     }
 
+    pub(crate) fn check_download(&self) -> Result<()> {
+        let Some(watch) = &self.reads.watch else {
+            return Ok(());
+        };
+        if self.parts.len() != watch.parts.len() {
+            return Err(DownloadChanged.into());
+        }
+        for (i, part) in self.parts.iter().enumerate() {
+            let id = if i == 0 {
+                platform::file_identity(&self.first())?
+            } else {
+                match platform::open_read_no_follow(&part.path) {
+                    Ok(f) => platform::file_identity(&f)?,
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("opening {}", part.path.display()));
+                    }
+                }
+            };
+            if !watch.matches(&part.path, id) {
+                return Err(DownloadChanged.into());
+            }
+            watch.check_path(&part.path)?;
+        }
+        Ok(())
+    }
+
     /// Counts what every reader made from now on reads into `reads`, a pass
     /// over the whole archive by default.
     pub fn count_reads(&mut self, reads: Arc<Reads>) {
@@ -2235,6 +2315,9 @@ impl Reader {
                     Some(held) => held.as_ref().and_then(|f| f.try_clone().ok()),
                     None => File::open(&part.path).ok(),
                 };
+                if let (Some(watch), Some(f)) = (&self.reads.watch, &file) {
+                    watch.check_file(&part.path, f)?;
+                }
                 self.open = file.map(|f| (i, f));
             }
             match &self.open {
@@ -2545,6 +2628,32 @@ fn zip_volume(path: &Path) -> Option<ZipSet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_checks_the_open_handle_even_when_the_original_name_is_restored() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("game.zip");
+        let original = dir.path().join("original");
+        fs::write(&path, b"first")?;
+        let expected = platform::path_identity(&path)?;
+        fs::rename(&path, &original)?;
+        fs::write(&path, b"other")?;
+        let mut storage = Storage::open(&path, false)?;
+        fs::rename(&path, dir.path().join("replacement"))?;
+        fs::rename(original, &path)?;
+        storage.count_reads(Arc::new(Reads::watching(Arc::new(Watch {
+            id: "job".into(),
+            resume: false,
+            parts: [(path, expected)].into(),
+        }))));
+        assert!(
+            storage
+                .check_download()
+                .unwrap_err()
+                .is::<DownloadChanged>()
+        );
+        Ok(())
+    }
 
     #[test]
     fn recorded_split_offsets_must_fit() -> Result<()> {
