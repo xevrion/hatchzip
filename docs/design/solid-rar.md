@@ -236,3 +236,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 2. The step is the larger of 256 MiB and the window. A fixed 256 MiB would free sooner and could write four times the output in snapshots.
 3. FAT and exFAT are a follow-up. Shortening a finished volume to 0 bytes would free it there and keep its name, so the set would still be found, but it is a new kind of cut for the journal.
 4. RAR 5 alone is enough for the first release.
+
+## Known limitations
+
+HatchZip assumes nothing else writes to the archive or its volumes during extraction. HatchZip detects changes made between runs and stops with exit code 4.
