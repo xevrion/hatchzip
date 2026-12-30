@@ -564,7 +564,7 @@ fn committed_entries(journal: &Path) -> Vec<serde_json::Value> {
 
 /// The smallest committed file is damaged: its authentication code no
 /// longer matches. The password is checked on the next one instead, so the
-/// right one still goes on and a wrong one is still refused as wrong.
+/// right one reports damage and a wrong one is still refused as wrong.
 #[test]
 fn a_damaged_entry_does_not_hide_a_right_or_a_wrong_password() {
     let t = tree();
@@ -585,6 +585,12 @@ fn a_damaged_entry_does_not_hide_a_right_or_a_wrong_password() {
 
     assert_status(&remove(&t, &[], &pw(&OTHER)), 5, "wrong password");
     assert_eq!(state(&t), damaged);
+    let out = remove(&t, &[], &pw(&PW));
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("Damaged packed files"));
+    assert_eq!(state(&t), damaged);
+    work[last] ^= 0xff;
+    fs::write(&t.work, &work).unwrap();
     assert_ok(&remove(&t, &[], &pw(&PW)));
     assert!(!t.src.exists() && t.archive.exists());
 }

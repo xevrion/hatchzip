@@ -1,5 +1,6 @@
 //! A pack whose caller lists the folder and opens its files. Only the caller
 //! can unlink a document. A batch is offered to it only after commit.
+use super::super::continuity;
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,8 @@ pub struct Request {
     /// batch are still present. Only a fresh listing can do that.
     #[serde(default)]
     pub unlisted: bool,
+    #[serde(default)]
+    pub hashes: HashMap<String, [u8; 32]>,
 }
 
 #[derive(Serialize)]
@@ -83,6 +86,18 @@ pub(super) fn stored_hash(mut file: &File, start: u64, end: u64) -> Result<[u8; 
     use sha2::{Digest, Sha256};
     file.seek(SeekFrom::Start(start))?;
     let mut hash = Sha256::new();
+    // The checkpoint itself changes at each commit. Hash the surrounding
+    // header and payload, including the extra field's type and length.
+    let mut start = start;
+    if start == 0 && end >= 30 {
+        let at = continuity::position(file)?;
+        let mut header = vec![0; at as usize];
+        file.seek(SeekFrom::Start(0))?;
+        file.read_exact(&mut header)?;
+        hash.update(&header);
+        start = at + continuity::WIDTH as u64;
+        file.seek(SeekFrom::Start(start))?;
+    }
     let mut remaining = end.checked_sub(start).context("invalid pack offsets")?;
     let mut buf = vec![0; 128 * 1024];
     while remaining > 0 {
@@ -94,8 +109,11 @@ pub(super) fn stored_hash(mut file: &File, start: u64, end: u64) -> Result<[u8; 
     Ok(hash.finalize().into())
 }
 
-fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
-    if j.work_inode != Some(platform::file_identity(file)?.file) {
+pub(super) fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
+    j.verify(file)?;
+    if let Some(inode) = j.work_inode
+        && inode != platform::file_identity(file)?.file
+    {
         bail!("The unfinished archive was replaced. Put the original file back before continuing");
     }
     let mut damaged = vec![];
@@ -109,15 +127,19 @@ fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
             let data = read_header(file, e)?;
             if e.offset != start
                 || data.checked_add(e.compressed) != Some(end)
-                || e.stored_hash != Some(stored_hash(file, start, end)?)
+                || (j.paired && e.stored_hash != Some(stored_hash(file, start, end)?))
             {
                 return Ok(false);
             }
-            decode_and_compare(file, e, data, None, None)?;
+            if !e.encrypted {
+                decode_and_compare(file, e, data, None, None)?;
+            }
             Ok(true)
         };
-        if !valid().unwrap_or(false) {
-            damaged.push(e.name.as_str());
+        match valid() {
+            Ok(true) => {}
+            Ok(false) => damaged.push(e.name.clone()),
+            Err(err) => damaged.push(format!("{} ({err})", e.name)),
         }
         start = end;
     }
@@ -127,7 +149,7 @@ fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
             damaged.join(", ")
         );
     }
-    if start != j.committed_len {
+    if j.paired && start != j.committed_len {
         bail!("The pack journal does not cover the committed archive");
     }
     Ok(())
@@ -139,14 +161,23 @@ pub(super) fn verify_complete(p: &Places, j: &Journal) -> Result<()> {
     } else {
         &p.archive
     };
+    if j.paired {
+        j.check_continuity(&p.journal)?;
+    }
     let file = platform::open_read_no_follow(path)
         .with_context(|| format!("opening {}", platform::shown_path(path)))?;
-    verify_prefix(&file, j)?;
+    verify_file(&file, j)
+}
+
+pub(super) fn verify_file(file: &File, j: &Journal) -> Result<()> {
+    verify_prefix(file, j)?;
     let len = file.metadata()?.len();
-    if Some(len) != j.final_len || j.index_hash != Some(stored_hash(&file, j.committed_len, len)?) {
+    if Some(len) != j.final_len
+        || (j.paired && j.index_hash != Some(stored_hash(file, j.committed_len, len)?))
+    {
         bail!("The ZIP index changed. Keep the archive and its journal");
     }
-    verify_journal_index(&file, j)
+    verify_journal_index(file, j)
 }
 
 pub struct Pack {
@@ -165,7 +196,27 @@ pub struct Pack {
     report: Report,
 }
 
+pub fn source_hash(file: &File) -> Result<[u8; 32]> {
+    content_hash(Input { file, offset: 0 }, None)
+}
+
 impl Request {
+    pub fn tail(&self) -> Result<Vec<String>> {
+        let (p, j, resuming) = self.prepare()?;
+        let mut names = vec![];
+        if resuming && !j.done {
+            let f = platform::open_read_no_follow(&p.work)?;
+            check_tail(
+                &f,
+                &p,
+                &j,
+                f.metadata()?.len(),
+                Tail::List(&mut names, &self.documents),
+            )?;
+        }
+        Ok(names)
+    }
+
     fn prepare(&self) -> Result<(Places, Journal, bool)> {
         let mut p = named(&self.archive)?;
         p.source.clone_from(&self.source);
@@ -257,9 +308,7 @@ impl Request {
                 .map(|d| d.name.len() as u64),
             false,
         );
-        // Include the JSON byte array for each held entry's SHA-256.
-        let hashes = self.documents.iter().filter(|d| !d.directory).count() as u64 * 144;
-        index + 2 * (log + hashes)
+        index + 2 * log
     }
 
     pub fn plan(&self) -> Result<Space> {
@@ -373,25 +422,28 @@ impl Request {
             }
             if resuming {
                 verify_prefix(&lock, &j)?;
+                check_tail(&lock, &p, &j, len, Tail::Documents(&listing, &self.hashes))?;
+                cut(&lock, &p.work, j.committed_len)?;
             } else {
                 if len != 0 {
                     bail!("The unfinished archive is not empty. Keep it and choose a fresh name");
                 }
+                j.paired = true;
                 j.work_inode = Some(platform::file_identity(&lock)?.file);
             }
-            check_tail(&lock, &p, &j, len, Some(&listing))?;
-            cut(&lock, &p.work, j.committed_len)?;
+
             fsutil::sync_dir(p.folder())?;
             if !finish_only {
                 j.kept.clear();
             }
-            j.save(&p.journal)?;
-            let writer = Writer::resume(
+            j.save_with(&p.journal, Some(&lock))?;
+            let mut writer = Writer::resume(
                 lock.try_clone()?,
                 j.committed_len,
                 j.entries.iter().map(record).collect(),
                 j.zip64,
             )?;
+            writer.checkpoint = j.checkpoint();
             (Some(lock), Some(writer))
         };
         Ok(Pack {
@@ -473,6 +525,7 @@ impl Pack {
             .writer
             .as_mut()
             .context("the archive has already finished")?;
+        writer.checkpoint = j.checkpoint();
         writer.reposition()?;
         let mut pending = vec![];
         for (i, (name, file)) in files.into_iter().enumerate() {
@@ -590,9 +643,12 @@ impl Pack {
         }
         crash_point("pack-after-verify");
         j.committed_len = writer.mark().0;
-        j.append(&self.places.journal, before)?;
+        j.append_with(&self.places.journal, before, self.lock.as_deref())?;
         crash_point("pack-after-journal");
-        self.durable = Some((written, j.check_continuity(&self.places.journal)?));
+        self.durable = Some((
+            platform::file_identity(writer.file())?,
+            j.check_continuity(&self.places.journal)?,
+        ));
         self.removable = verified;
         self.next += count;
         self.report.packed = j.entries.len();
@@ -638,7 +694,7 @@ impl Pack {
             }
         }
         if j.kept.len() != before.1 {
-            j.append(&self.places.journal, before)?;
+            j.append_with(&self.places.journal, before, self.lock.as_deref())?;
         }
         Ok(())
     }
@@ -648,11 +704,11 @@ impl Pack {
             bail!("The current batch is unfinished");
         }
         let p = &self.places;
+        self.journal.check_continuity(&p.journal)?;
         if let Some(writer) = self.writer.take() {
             if platform::path_identity(&p.work)? != platform::file_identity(writer.file())? {
                 bail!("The unfinished archive moved. Put it back before continuing");
             }
-            self.journal.check_continuity(&p.journal)?;
             verify_prefix(writer.file(), &self.journal)?;
             let mut run = Run {
                 places: p,

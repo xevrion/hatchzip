@@ -209,7 +209,8 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                     active = active.copy(restoring = restoreFolder(active))
                 }
                 if (!job.resume) active.save(record)
-                packCall(if (settle) "packSettle" else "packStart", active.encode(unlisted))
+                val request = if (job.resume && !unlisted) tree.resumeRequest(active) else active.encode(unlisted)
+                packCall(if (settle) "packSettle" else "packStart", request)
                 opened = true
                 active = active.copy(resume = true)
                 if (!job.resume) active.save(record)

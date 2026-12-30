@@ -865,6 +865,13 @@ fn killed_after_a_batch_is_verified() {
 }
 
 #[test]
+fn killed_while_pairing_a_journal_with_the_archive() {
+    for point in ["pack-checkpoint-prepared", "pack-checkpoint-written"] {
+        crash_and_resume(point, &[0, 1]);
+    }
+}
+
+#[test]
 fn killed_after_the_journal_commits_a_batch() {
     crash_and_resume("pack-after-journal", &[0, 1, 2]);
 }
@@ -966,6 +973,22 @@ fn killed_after_the_log_is_made_durable() {
     assert_packed(&t, "pack-after-durable#0");
 }
 
+/// Model a pack from before journal checkpoints. Replace the first
+/// header's private field with padding so the original offsets still fit.
+fn legacy_snapshot(t: &Tree) -> serde_json::Value {
+    let mut j = journal_of(&t.journal).0;
+    j.as_object_mut().unwrap().remove("paired");
+    let mut work = fs::read(&t.work).unwrap();
+    let n = |at| usize::from(u16::from_le_bytes([work[at], work[at + 1]]));
+    let end = 30 + n(26) + n(28);
+    let at = end - 108;
+    assert_eq!(&work[at..at + 4], &[0x5a, 0x48, 104, 0]);
+    work[at..at + 2].copy_from_slice(&0xffff_u16.to_le_bytes());
+    work[at + 4..end].fill(0);
+    fs::write(&t.work, work).unwrap();
+    j
+}
+
 /// A journal written before the log, version 1, is resumed: the files it
 /// commits are compared and removed, and the rest are packed.
 #[test]
@@ -973,7 +996,7 @@ fn a_version_1_journal_is_resumed() {
     for point in ["pack-after-journal", "pack-after-remove"] {
         let t = tree();
         crashed(&t, point, 1);
-        let mut journal = journal_of(&t.journal).0;
+        let mut journal = legacy_snapshot(&t);
         assert!(!journal["entries"].as_array().unwrap().is_empty());
         journal["version"] = 1.into();
         fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -1707,7 +1730,7 @@ fn a_journal_this_computer_did_not_write_is_refused() {
     let made = tree();
     crashed(&made, "pack-after-journal", 1);
     let t = tree();
-    let mut journal = journal_of(&made.journal).0;
+    let mut journal = legacy_snapshot(&made);
     journal["source"] = s(&fs::canonicalize(&t.src).unwrap()).into();
     journal["archive"] = s(&fs::canonicalize(t.tmp.path()).unwrap().join("site.zip")).into();
     fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -2149,7 +2172,7 @@ fn a_journal_that_does_not_match_the_archive_removes_nothing() {
         // One batch committed, none of its sources removed yet.
         crashed(&t, "pack-after-journal", 0);
         let folder = manifest(&t.src);
-        let mut journal = journal_of(&t.journal).0;
+        let mut journal = legacy_snapshot(&t);
         edit(&mut journal);
         fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
         let out = pack(&t, &[], &[]);
@@ -2824,7 +2847,7 @@ mod unix {
         let t = tree();
         crashed(&t, "pack-after-journal", 1);
         lose_record(&t.archive);
-        let mut journal = journal_of(&t.journal).0;
+        let mut journal = legacy_snapshot(&t);
         let (name, bytes) = journal["entries"]
             .as_array()
             .unwrap()
@@ -3940,4 +3963,37 @@ fn an_item_that_is_a_cloud_folder_is_refused() {
     assert!(!out.status.success(), "{out:?}");
     assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
     assert_eq!(holdings(t.tmp.path()), before);
+}
+
+#[test]
+fn finish_requires_journal_continuity() {
+    let t = tree();
+    crashed(&t, "pack-after-start", 0);
+    let initial = fs::read(&t.journal).unwrap();
+    crashed(&t, "pack-after-remove", 0);
+    for name in t.held.keys() {
+        let file = t.src.join(name);
+        if fs::symlink_metadata(&file).is_err() {
+            fs::write(file, b"another photo").unwrap();
+        }
+    }
+    fs::write(&t.journal, &initial).unwrap();
+    let work = fs::read(&t.work).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), work);
+    assert_eq!(fs::read(t.journal).unwrap(), initial);
+}
+
+#[test]
+fn finish_checks_the_index_after_restart() {
+    let t = tree();
+    crashed(&t, "pack-after-done", 0);
+    let mut bytes = fs::read(&t.work).unwrap();
+    let at = bytes.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+    bytes[at] = 0;
+    fs::write(&t.work, &bytes).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), bytes);
+    assert!(t.journal.exists());
+    assert!(!t.archive.exists());
 }

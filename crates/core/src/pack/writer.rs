@@ -265,6 +265,7 @@ impl std::fmt::Display for SourceRead {
 impl std::error::Error for SourceRead {}
 
 pub struct Writer {
+    pub(super) checkpoint: Option<super::continuity::Head>,
     out: BufWriter<File>,
     /// Where the next byte goes.
     pos: u64,
@@ -279,6 +280,7 @@ pub struct Writer {
 impl Writer {
     pub fn new(file: File, force_zip64: bool) -> Self {
         Self {
+            checkpoint: None,
             out: BufWriter::with_capacity(1 << 20, file),
             pos: 0,
             records: Vec::new(),
@@ -302,6 +304,7 @@ impl Writer {
     ) -> io::Result<Self> {
         file.seek(SeekFrom::Start(pos))?;
         Ok(Self {
+            checkpoint: None,
             out: BufWriter::with_capacity(1 << 20, file),
             pos,
             records,
@@ -423,12 +426,16 @@ impl Writer {
         let mut record = self.write_file(meta, src, size, method, stop, read)?;
         let overhead = if record.aes { aes::OVERHEAD } else { 0 };
         if method != Method::Store && record.compressed > size + overhead {
-            // Overwritten in place; `finish` cuts off whatever is left
-            // past the end. The bytes were counted once already.
+            // Overwritten in place. The bytes were counted once already.
             self.out.seek(SeekFrom::Start(start))?;
             self.pos = start;
             src.seek(SeekFrom::Start(0))?;
             record = self.write_file(meta, src, size, Method::Store, stop, &mut |_| {})?;
+            // A resumed pack must never have to guess whether leftover
+            // deflate bytes are the start of another local header.
+            if self.checkpoint.is_some() {
+                self.settle()?;
+            }
         }
         self.records.push(record);
         Ok(())
@@ -526,6 +533,11 @@ impl Writer {
         }
         time_field(&mut extra, r);
         aes_field(&mut extra, r);
+        if r.offset == 0
+            && let Some(head) = self.checkpoint
+        {
+            super::continuity::extra(&mut extra, head);
+        }
         let (csize, size) = if r.zip64_sizes {
             (U32_MAX, U32_MAX)
         } else {

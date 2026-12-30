@@ -445,13 +445,16 @@ pub(crate) fn room_for(
     folders: impl Iterator<Item = u64>,
     encrypted: bool,
 ) -> (u64, u64) {
-    let (mut index, mut journal_room) = (writer::END_RECORDS, 4096);
+    let (mut index, mut journal_room) = (
+        writer::END_RECORDS + super::continuity::WIDTH as u64 + 4,
+        4096,
+    );
     for name in names {
         index += writer::CENTRAL_FIXED + name + writer::EXTRA_MAX;
         if encrypted {
             index += aes::EXTRA;
         }
-        journal_room += 2 * name + 320;
+        journal_room += 2 * name + 464;
     }
     for name in folders {
         let name = name + 1;
@@ -1257,7 +1260,36 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
 /// already removed. So before anything is cut, every entry found there is
 /// looked up in the folder, and one that is missing stops the run.
 fn refuse_stale(archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
-    check_tail(archive, places, journal, len, None)
+    held::verify_prefix(archive, journal)?;
+    check_tail(archive, places, journal, len, Tail::Folder)
+}
+
+enum Tail<'a> {
+    Folder,
+    List(&'a mut Vec<String>, &'a [held::Document]),
+    Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
+}
+
+fn content_hash(mut reader: impl Read, expected: Option<(u64, u64)>) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut crc = crc32fast::Hasher::new();
+    let mut size = 0u64;
+    let mut buf = vec![0; 128 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            if expected.is_some_and(|pair| pair != (size, u64::from(crc.finalize()))) {
+                bail!("Invalid ZIP entry size or checksum. Nothing was cut");
+            }
+            return Ok(hash.finalize().into());
+        }
+        if expected.is_some() {
+            crc.update(&buf[..n]);
+            size += n as u64;
+        }
+        hash.update(&buf[..n]);
+    }
 }
 
 fn check_tail(
@@ -1265,20 +1297,28 @@ fn check_tail(
     places: &Places,
     journal: &Journal,
     len: u64,
-    listing: Option<&HashMap<String, u64>>,
+    mut listing: Tail<'_>,
 ) -> Result<()> {
     let mut at = journal.committed_len;
     let mut missing = Vec::new();
+    if journal.paired {
+        journal.check_continuity(&places.journal)?;
+        journal.verify(archive)?;
+    }
     // A journal can say any length was committed, one past any file included.
     while len.saturating_sub(at) >= writer::LOCAL_FIXED {
         let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
         let read = archive
             .seek(SeekFrom::Start(at))
             .and_then(|_| archive.read_exact(&mut fixed));
-        // Anything but an entry's header is the end of what can be told:
-        // the index, or the rest of an entry that was being written.
-        if read.is_err() || fixed[..4] != [0x50, 0x4b, 0x03, 0x04] {
+        read.context("reading the unfinished ZIP header")?;
+        if &fixed[..4] == b"PK\x01\x02" || &fixed[..4] == b"PK\x05\x06" {
+            verify_journal_index(archive, journal)?;
+            at = len;
             break;
+        }
+        if &fixed[..4] != b"PK\x03\x04" {
+            bail!("The unfinished ZIP header is damaged. Nothing was cut");
         }
         let u16_at = |i: usize| u64::from(u16::from_le_bytes([fixed[i], fixed[i + 1]]));
         let u32_at = |i: usize| {
@@ -1291,13 +1331,11 @@ fn check_tail(
         };
         let (name_len, extra_len) = (u16_at(26), u16_at(28));
         let mut rest = vec![0u8; (name_len + extra_len) as usize];
-        if archive.read_exact(&mut rest).is_err() {
-            break;
-        }
+        archive
+            .read_exact(&mut rest)
+            .context("reading the unfinished ZIP name")?;
         let (name, mut extra) = rest.split_at(name_len as usize);
-        let Ok(name) = std::str::from_utf8(name) else {
-            break;
-        };
+        let name = std::str::from_utf8(name).context("reading the unfinished ZIP name")?;
         let (mut compressed, mut size) = (u32_at(18), u32_at(22));
         if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
             let mut found = false;
@@ -1316,45 +1354,100 @@ fn check_tail(
                 extra = &extra[4 + field_len..];
             }
             if !found {
-                break;
+                bail!("Missing ZIP64 sizes. Nothing was cut");
             }
         }
         let Some(next) = at
             .checked_add(writer::LOCAL_FIXED + name_len + extra_len)
             .and_then(|n| n.checked_add(compressed))
         else {
-            break;
+            bail!("Invalid ZIP entry size. Nothing was cut");
         };
-        // A folder's entry: folders are only ever removed at the very end.
-        let folder = name.ends_with('/');
-        if !folder
-            && !name.is_empty()
-            && let Some(files) = listing
-        {
-            match files.get(name) {
-                None => missing.push(name.to_owned()),
-                Some(n) if compressed == 0 && size == 0 && *n > 0 => break,
-                _ => {}
-            }
-        } else if !folder && !name.is_empty() {
-            let path = places.source.join(name_path(name));
-            match fs::symlink_metadata(&path) {
-                Ok(m) => {
-                    // An entry that was being written when the run stopped
-                    // has no sizes in its header yet, and its data follows.
-                    // Its file is in the folder with something in it.
-                    if compressed == 0 && size == 0 && m.is_file() && m.len() > 0 {
+        if name.is_empty() || !journal::inside(name.trim_end_matches('/')) {
+            bail!("Invalid ZIP entry name. Nothing was cut");
+        }
+        if !name.ends_with('/') {
+            let unpatched = compressed == 0 && size == 0;
+            let source = match &mut listing {
+                Tail::List(names, docs) => {
+                    names.push(name.to_owned());
+                    if unpatched && docs.iter().any(|d| d.name == name && d.size > 0) {
+                        return Ok(());
+                    }
+                    None
+                }
+                Tail::Documents(files, hashes) => match files.get(name) {
+                    None => {
+                        missing.push(name.to_owned());
+                        None
+                    }
+                    Some(n) if unpatched && *n > 0 => {
+                        at = len;
                         break;
                     }
+                    Some(_) => Some(
+                        *hashes
+                            .get(name)
+                            .with_context(|| format!("Reopen {name} before continuing"))?,
+                    ),
+                },
+                Tail::Folder => {
+                    let path = places.source.join(name_path(name));
+                    match fs::symlink_metadata(&path) {
+                        Ok(m) if unpatched && m.is_file() && m.len() > 0 => {
+                            at = len;
+                            break;
+                        }
+                        Ok(m)
+                            if (m.is_file() || m.is_symlink())
+                                && u16_at(6) & 1 != 0
+                                && journal.paired
+                                && journal.encrypted
+                                && u16_at(8) == u64::from(aes::METHOD) =>
+                        {
+                            None
+                        }
+                        Ok(m) if m.is_file() => {
+                            Some(content_hash(platform::open_read_no_follow(&path)?, None)?)
+                        }
+                        Ok(m) if m.is_symlink() => {
+                            let target = platform::zip_link_target(&fs::read_link(path)?)
+                                .context("reading link target")?;
+                            Some(content_hash(target.as_bytes(), None)?)
+                        }
+                        _ => {
+                            missing.push(name.to_owned());
+                            None
+                        }
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(name.to_owned()),
-                Err(_) => {}
+            };
+            if let Some(source) = source {
+                if next > len {
+                    bail!("Incomplete ZIP entry {name}. Nothing was cut");
+                }
+                let raw = archive.take(compressed);
+                let expected = Some((size, u32_at(14)));
+                let stored = match u16_at(8) {
+                    0 => content_hash(raw, expected)?,
+                    8 => content_hash(
+                        flate2::read::DeflateDecoder::new(raw).take(size.saturating_add(1)),
+                        expected,
+                    )?,
+                    _ => bail!("Cannot verify {name}. Nothing was cut"),
+                };
+                if stored != source {
+                    bail!("{name} differs from the archive. Nothing was cut");
+                }
             }
         }
-        if next > len {
-            break;
-        }
         at = next;
+    }
+    if at != len
+        && len >= journal.committed_len
+        && !(at == 0 && len == 22 && !super::continuity::has_header(archive)?)
+    {
+        bail!("Incomplete ZIP header. Nothing was cut");
     }
     let [one, ..] = missing.as_slice() else {
         return Ok(());
@@ -1897,19 +1990,23 @@ fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
 
 impl Run<'_> {
     fn save(&self) -> Result<()> {
-        self.journal.save(&self.places.journal)
+        self.journal
+            .save_with(&self.places.journal, Some(self.writer.file()))
     }
 
     /// Appends to the journal what it holds from `from` on (see
-    /// [`Journal::append`]).
+    /// [`Journal::append_with`]).
     fn append(&self, from: (usize, usize)) -> Result<()> {
-        self.journal.append(&self.places.journal, from)
+        self.journal
+            .append_with(&self.places.journal, from, Some(self.writer.file()))
     }
 
     /// Drops whatever was written past the last commit, unless a failed
     /// save left it unknown where that is.
     fn cut_back(&mut self) {
-        if self.unsure {
+        if self.unsure
+            || (self.journal.paired && self.journal.check_continuity(&self.places.journal).is_err())
+        {
             return;
         }
         let mark = (self.journal.committed_len, self.journal.entries.len());
@@ -1930,7 +2027,8 @@ impl Run<'_> {
         // Nothing is removed on the word of records that may only be in
         // memory: a power cut would take them, and the archive would be cut
         // back below files already gone.
-        self.journal.make_durable(&places.journal)?;
+        self.journal
+            .make_durable(&places.journal, self.writer.file())?;
         crash_point("pack-after-durable");
         let source = &places.source;
         let archive = self.writer.settle()?;
@@ -1969,6 +2067,9 @@ impl Run<'_> {
                     if linked {
                         kept.push(keep("it has another hard link".into(), true));
                         continue;
+                    }
+                    if self.journal.paired {
+                        self.journal.check_continuity(&places.journal)?;
                     }
                     match remove_source(source, &e.name, &id) {
                         Removal::Kept(why, same) => kept.push(keep(why, same)),
@@ -2130,6 +2231,7 @@ impl Run<'_> {
     fn batch(&mut self, batch: &[Entry], progress: &mut Progress) -> Result<()> {
         let places = self.places;
         let source = &places.source;
+        self.writer.checkpoint = self.journal.checkpoint();
         self.writer.reposition()?;
         let mut pending: Vec<Pending> = Vec::new();
         for e in batch {
@@ -2165,6 +2267,14 @@ impl Run<'_> {
         for p in &mut pending {
             let path = source.join(name_path(&p.entry.name));
             let password = self.password.as_ref();
+            if self.journal.paired {
+                let data = read_header(archive, &p.entry)?;
+                p.entry.stored_hash = Some(held::stored_hash(
+                    archive,
+                    p.entry.offset,
+                    data + p.entry.compressed,
+                )?);
+            }
             match compare(archive, &p.entry, &path, Some(&p.id), password).with_context(|| {
                 "the archive did not read back as it was written, so the batch was dropped and \
                  nothing of it was removed"
@@ -2191,6 +2301,10 @@ impl Run<'_> {
         }
         crash_point("pack-after-journal");
         touch("committed", source, None);
+        if self.journal.paired {
+            self.journal.check_continuity(&places.journal)?;
+            self.journal.verify(self.writer.file())?;
+        }
 
         let mut real = RealFolders::new(source);
         let mut touched = BTreeSet::new();
@@ -2205,6 +2319,9 @@ impl Run<'_> {
                 None if !real.hold(&name) => ("its folder is now a link".into(), false),
                 None => {
                     let path = source.join(name_path(&name));
+                    if self.journal.paired {
+                        self.journal.check_continuity(&places.journal)?;
+                    }
                     match remove_source(source, &name, &p.id) {
                         Removal::Kept(why, same) => (why, same),
                         Removal::Removed => {
@@ -2237,6 +2354,7 @@ impl Run<'_> {
     /// Info-ZIP `unzip` goes by its order, and sets no permissions or time
     /// on a folder it already made for a file inside it.
     fn write_index(&mut self) -> Result<u64> {
+        self.writer.checkpoint = self.journal.checkpoint();
         self.writer.reposition()?;
         let (_, folders_at) = self.writer.mark();
         for f in &self.journal.folders {
@@ -2255,7 +2373,7 @@ impl Run<'_> {
         let archive = self.writer.file();
         archive.sync_all().context("flushing the archive to disk")?;
         verify_journal_index(archive, &self.journal)?;
-        if self.journal.work_inode.is_some() {
+        if self.journal.paired {
             self.journal.index_hash =
                 Some(held::stored_hash(archive, self.journal.committed_len, len)?);
         }
@@ -2418,6 +2536,14 @@ fn complete(
     let len = journal
         .final_len
         .context("the journal holds no final length")?;
+    if journal.paired {
+        journal.check_continuity(&places.journal)?;
+    }
+    if let Some(file) = &held {
+        held::verify_file(file, journal)?;
+    } else {
+        held::verify_complete(places, journal)?;
+    }
     name_archive(places, len)?;
     drop(held);
     crash_point("pack-after-rename");
@@ -2509,7 +2635,7 @@ struct Begin {
 
 /// Creates the archive under its working name and saves the journal that
 /// names it, for a pack this computer has just recorded.
-fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
+fn begin(places: &Places, mut journal: Journal) -> Result<(Journal, File), Begin> {
     let unheld = |error: anyhow::Error| Begin { error, held: false };
     let file = match platform::create_new_no_follow(&places.work) {
         Ok(file) => file,
@@ -2542,6 +2668,7 @@ fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
     let held = |error: anyhow::Error| Begin { error, held: true };
     fsutil::sync_dir(places.folder()).map_err(held)?;
     crash_point("pack-after-create");
+    journal.paired = true;
     journal.save(&places.journal).map_err(held)?;
     crash_point("pack-after-start");
     Ok((journal, file))
@@ -2973,6 +3100,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
     let size = journal
         .final_len
         .context("the journal holds no final length")?;
+    held::verify_complete(&places, &journal)?;
     name_archive(&places, size)?;
     crash_point("pack-finish-named");
     if recorded {
@@ -3175,8 +3303,25 @@ fn put_back(
         refuse_stale(&file, places, &journal, meta.len())?;
     }
     if !journal.restoring || !recorded {
+        let path = if present(&places.work)? {
+            &places.work
+        } else {
+            &places.archive
+        };
+        let file = if journal.paired
+            && present(path)?
+            && !present(&suffixed(&places.archive, ".hatchzip"))?
+        {
+            let f = platform::open_existing_no_follow(path)?;
+            if journal.done {
+                held::verify_file(&f, &journal)?;
+            }
+            Some(f)
+        } else {
+            None
+        };
         journal.restoring = true;
-        journal.save(&places.journal)?;
+        journal.save_with(&places.journal, file.as_ref())?;
     }
     crash_point("pack-restore-marked");
 
@@ -3219,9 +3364,7 @@ fn put_back(
     if !extracting {
         // Marking a restore does not start extraction. The original ZIP
         // must still be intact until the extraction journal takes over.
-        if journal.work_inode.is_some() {
-            held::verify_complete(places, &journal)?;
-        }
+        held::verify_complete(places, &journal)?;
         name_archive(places, len)?;
     }
     crash_point("pack-restore-named");
@@ -3405,7 +3548,7 @@ mod tests {
         let overflow = zip64_local(b"nested.zip", u64::MAX, 1);
         fs::write(&places.work, &overflow).unwrap();
         let file = File::open(&places.work).unwrap();
-        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+        assert!(refuse_stale(&file, &places, &journal, overflow.len() as u64).is_err());
 
         // A journal with no record can say any length was committed. There is
         // nothing past one no file has.

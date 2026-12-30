@@ -20,6 +20,12 @@ impl Bridge {
 
     fn dispatch_pack(&self, operation: &str, arg: &str, file: Option<File>) -> Result<Value> {
         match operation {
+            "packTail" => return Ok(json!(serde_json::from_str::<Request>(arg)?.tail()?)),
+            "packHash" => {
+                return Ok(json!(hatchzip_core::pack::remove::held::source_hash(
+                    &file.context("missing source descriptor")?
+                )?));
+            }
             "packPlan" => return Ok(json!(serde_json::from_str::<Request>(arg)?.plan()?)),
             "packPause" => {
                 self.pause_pack.store(true, Ordering::Relaxed);
@@ -469,6 +475,7 @@ mod tests {
         let b = Bridge::new(dir.join("state"));
         let src = dir.join("Camera/a.jpg");
         b.pack("packStart", &req.to_string(), None).unwrap();
+        fs::copy(dir.join("Camera.zip.hatchzip-pack"), dir.join("initial")).unwrap();
         feed(&b, &src);
         fs::remove_file(&src).unwrap();
         b.pack("packRemoved", "[null]", None).unwrap();
@@ -559,6 +566,88 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_header_does_not_end_a_tail_walk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        let journal = dir.join("Camera.zip.hatchzip-pack");
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let src = dir.join("Camera/a.jpg");
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        let initial = fs::read(&journal).unwrap();
+        feed(&b, &src);
+        fs::remove_file(src).unwrap();
+        b.pack("packRemoved", "[null]", None).unwrap();
+        b.pack("packClose", "", None).unwrap();
+        fs::write(&journal, &initial).unwrap();
+        let mut bytes = fs::read(&work).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&work, &bytes).unwrap();
+        req["resume"] = json!(true);
+        req["documents"][0]["present"] = json!(false);
+        assert!(b.pack("packSettle", &req.to_string(), None).is_err());
+        assert_eq!(fs::read(work).unwrap(), bytes);
+        assert_eq!(fs::read(journal).unwrap(), initial);
+    }
+
+    #[test]
+    fn a_matching_file_number_and_time_cannot_confirm_different_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        let journal = dir.join("Camera.zip.hatchzip-pack");
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let src = dir.join("Camera/a.jpg");
+        let alias = dir.join("alias");
+        fs::hard_link(&src, &alias).unwrap();
+        let time = src.metadata().unwrap().modified().unwrap();
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        let initial = fs::read(&journal).unwrap();
+        feed(&b, &src);
+        fs::remove_file(&src).unwrap();
+        b.pack("packRemoved", "[null]", None).unwrap();
+        b.pack("packClose", "", None).unwrap();
+        fs::rename(alias, &src).unwrap();
+        fs::write(&src, b"different shot").unwrap();
+        File::options()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        fs::write(&journal, &initial).unwrap();
+        let bytes = fs::read(&work).unwrap();
+        req["resume"] = json!(true);
+        req["documents"][0]["confirmed"] = json!(true);
+        assert!(b.pack("packStart", &req.to_string(), None).is_err());
+        assert_eq!(fs::read(work).unwrap(), bytes);
+        assert_eq!(fs::read(journal).unwrap(), initial);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn restore_checks_the_journal_again_after_settle() {
+        let (tmp, req) = interrupted_finish(false, "restore_checks_the_journal_again_after_settle");
+        let dir = tmp.path();
+        let b = Bridge::new(dir.join("state"));
+        let journal = dir.join("Camera.zip.hatchzip-pack");
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let bytes = fs::read(&work).unwrap();
+        b.pack("packSettle", &req.to_string(), None).unwrap();
+        let initial = fs::read(dir.join("initial")).unwrap();
+        fs::write(&journal, &initial).unwrap();
+        fs::write(dir.join("Camera/a.jpg"), b"new photo").unwrap();
+        assert!(
+            b.pack("packRestore", dir.join("Camera").to_str().unwrap(), None)
+                .is_err()
+        );
+        assert_eq!(fs::read(work).unwrap(), bytes);
+        assert_eq!(fs::read(journal).unwrap(), initial);
+    }
+
+    #[test]
     #[cfg(debug_assertions)]
     fn killed_during_a_held_batch() {
         use std::os::unix::process::ExitStatusExt;
@@ -574,7 +663,9 @@ mod tests {
             "pack-after-compress",
             "pack-after-flush",
             "pack-after-verify",
+            "pack-checkpoint-prepared",
             "pack-torn-record",
+            "pack-checkpoint-written",
             "pack-after-journal",
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -598,6 +689,33 @@ mod tests {
             req["documents"][0]["confirmed"] = json!(true);
             req["resume"] = json!(true);
             let b = Bridge::new(dir.join("state"));
+            let tail = b.pack("packTail", &req.to_string(), None).unwrap();
+            if tail == json!(["a.jpg"]) {
+                // A fresh descriptor for the same inode and size still
+                // has to match the data that would be dropped.
+                let work = dir.join("Camera.zip.hatchzip-packing");
+                let bytes = fs::read(&work).unwrap();
+                let time = src.metadata().unwrap().modified().unwrap();
+                let replace = |data: &[u8]| {
+                    fs::write(&src, data).unwrap();
+                    File::options()
+                        .write(true)
+                        .open(&src)
+                        .unwrap()
+                        .set_modified(time)
+                        .unwrap();
+                };
+                replace(b"different shot");
+                req["hashes"]["a.jpg"] = b
+                    .pack("packHash", "", Some(File::open(&src).unwrap()))
+                    .unwrap();
+                assert!(b.pack("packStart", &req.to_string(), None).is_err());
+                assert_eq!(fs::read(work).unwrap(), bytes);
+                replace(b"original photo");
+                req["hashes"]["a.jpg"] = b
+                    .pack("packHash", "", Some(File::open(&src).unwrap()))
+                    .unwrap();
+            }
             b.pack("packStart", &req.to_string(), None).unwrap();
             assert_eq!(feed(&b, &src), json!(["a.jpg"]));
             assert_eq!(

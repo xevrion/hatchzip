@@ -179,6 +179,20 @@ internal class PackDocuments(private val resolver: ContentResolver, private val 
         return PackJob(tree.toString(), source, packArchive(parent, File(source).name).path, files, skipped)
     }
 
+    /** Only reopen entries of an interrupted batch, never the whole tree. */
+    fun resumeRequest(job: PackJob): String {
+        val request = job.encode()
+        val names = packCall("packTail", request) as JSONArray
+        if (names.length() == 0) return request
+        val selected = job.documents.filter { it.confirmed && !it.directory }.associateBy { it.name }
+        val hashes = JSONObject()
+        for (i in 0 until names.length()) {
+            val doc = selected[names.getString(i)] ?: continue
+            hashes.put(doc.name, packCall("packHash", "", open(doc.id).detachFd()))
+        }
+        return JSONObject(request).put("hashes", hashes).toString()
+    }
+
     private fun open(id: String) = checkNotNull(resolver.openFileDescriptor(uri(id), "r"))
 
     /** The native comparison is against the descriptor for this fresh open.
