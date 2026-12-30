@@ -1338,3 +1338,6 @@ msgstr "이 ZIP을 삭제하면 목록에 없는 항목이 손실됩니다"
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "이 압축 스트림은 부분별로 검증하고 공간을 확보할 수 없습니다"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "이 ZIP에는 읽을 수 있는 인덱스가 여러 개 있어 올바른 인덱스를 확인할 수 없습니다"

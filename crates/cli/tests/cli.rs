@@ -110,6 +110,19 @@ fn fit_preview_names_the_mode_and_shortfall() {
     let run = hatchzip(&["check", path, "--keep-free", "0"], &[]);
     assert_eq!(run.status.code(), Some(1));
     assert!(stdout(&run).contains("Fits with a copy"));
+    let out = tmp.path().join("out");
+    fs::create_dir_all(out.join("game/data")).unwrap();
+    fs::write(out.join("game/data/big.pak"), b"existing").unwrap();
+    let collision = hatchzip(
+        &["extract", path, "--yes", "-o", out.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(collision.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&collision.stderr).contains("hard link"));
+    assert_eq!(
+        fs::read(out.join("game/data/big.pak")).unwrap(),
+        b"existing"
+    );
     let run = hatchzip(&["check", path, "--keep-free", "0", "--json"], &[]);
     assert_eq!(run.status.code(), Some(1));
     let doc: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
@@ -165,6 +178,7 @@ fn check_json_reports_space_plan() {
     let fit = &plan["fit"];
     assert_eq!(fit["verdict"], "fits_in_place");
     assert_eq!(fit["shortfall_bytes"], 0);
+    assert!(fit["available_after_bytes"].is_u64());
     assert_eq!(fit["peak_bytes"], plan["needed_bytes"]);
     assert_eq!(
         fit["output_bytes"],
@@ -208,6 +222,10 @@ fn check_json_reports_insufficient_space_with_exit_code_3() {
     assert_eq!(plan["reserved_bytes"], 900_000_000_000_000_u64);
     let fit = &plan["fit"];
     assert_eq!(fit["verdict"], "does_not_fit");
+    assert_eq!(
+        fit.get("available_after_bytes"),
+        Some(&serde_json::Value::Null)
+    );
     assert_eq!(
         fit["shortfall_bytes"],
         plan["needed_bytes"].as_u64().unwrap() + plan["reserved_bytes"].as_u64().unwrap()

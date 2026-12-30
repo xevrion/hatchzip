@@ -1237,7 +1237,9 @@ fn report_short(
             tell!("{}", file_bound_reason(file, &short));
         }
     }
-    if journal.is_none() {
+    // Once the progress stream reports a shortfall, the caller must
+    // return no_space even when keeping the archive is the only option.
+    if journal.is_none() && (plan.fits || !events::on()) {
         in_place_possible(refusal.as_deref(), keep)?;
     }
     Ok(Planned {
@@ -4037,6 +4039,8 @@ fn extract(
                 kept.clone_from(&found);
             }
             if !found.is_empty() && !opts.replace && !opts.skip_existing && !opts.keep_both {
+                // Replacing output cannot make an unsafe archive removable.
+                in_place_possible(job.in_place_refusal().as_deref(), opts.keep)?;
                 return Err(refuse_existing(&out, &found));
             }
             if opts.skip_damaged {

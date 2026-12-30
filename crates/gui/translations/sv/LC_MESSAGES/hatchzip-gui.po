@@ -1373,3 +1373,6 @@ msgstr "Om ZIP-filen tas bort försvinner poster som inte visas"
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "Den komprimerade strömmen kan inte kontrolleras och frigöras i delar"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "ZIP-filen har flera läsbara index och det är oklart vilket som är rätt"

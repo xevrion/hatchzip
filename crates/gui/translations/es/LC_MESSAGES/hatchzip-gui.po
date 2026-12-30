@@ -1373,3 +1373,6 @@ msgstr "Eliminar este ZIP haría que se perdieran entradas no enumeradas"
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "Este flujo comprimido no se puede verificar y liberar por partes"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "Este ZIP tiene varios índices legibles y no se sabe cuál es el correcto"

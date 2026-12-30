@@ -248,6 +248,7 @@ impl From<&BlockRestarts> for CheckSolidBlock {
 pub struct Fit {
     pub output_bytes: u64,
     pub available_bytes: u64,
+    pub available_after_bytes: Option<u64>,
     pub freed_bytes: u64,
     pub reserved_bytes: u64,
     pub peak_bytes: u64,
@@ -265,6 +266,7 @@ impl Fit {
         Self {
             output_bytes: total,
             available_bytes: plan.free,
+            available_after_bytes: plan.fits.then_some(plan.free_after),
             freed_bytes: plan.freed,
             reserved_bytes: plan.keep_free,
             peak_bytes: plan.needed,

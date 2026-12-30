@@ -1493,3 +1493,6 @@ msgstr "سيؤدي حذف أرشيف ZIP هذا إلى فقدان عناصر غ�
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "لا يمكن التحقق من هذا التدفق المضغوط وتحريره على أجزاء"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "يحتوي ملف ZIP على عدة فهارس قابلة للقراءة ولا يمكن تحديد الفهرس الصحيح"

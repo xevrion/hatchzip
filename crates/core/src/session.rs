@@ -2610,6 +2610,10 @@ fn begin_with(
     }
     if keep_archive {
         job.storage.protect();
+    } else if job.selected_volumes_require_keep() {
+        // A job opened to keep the parts skipped identification. Even if
+        // a fresh in-place open could identify them, this job cannot cut them.
+        bail!("Open the selected volumes for in-place extraction before removing them");
     } else if let Some(why) = job.in_place_refusal() {
         // Front ends say this earlier; this is the last line.
         bail!("{why}. It can be extracted while keeping the archive");

@@ -1373,3 +1373,6 @@ msgstr "यह ZIP हटाने से सूची में न दिख�
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "इस संपीड़ित स्ट्रीम को हिस्सों में जाँचकर जगह खाली नहीं की जा सकती"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "इस ZIP में कई पठनीय इंडेक्स हैं और सही इंडेक्स पहचानना संभव नहीं है"

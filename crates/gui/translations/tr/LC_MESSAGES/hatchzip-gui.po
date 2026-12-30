@@ -1373,3 +1373,6 @@ msgstr "Bu ZIP silinirse listelenmeyen girdiler kaybolur"
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "Bu sıkıştırılmış akış parçalar hâlinde doğrulanıp serbest bırakılamıyor"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "Bu ZIP dosyasında birden fazla okunabilir dizin var ve hangisinin doğru olduğu belirsiz"

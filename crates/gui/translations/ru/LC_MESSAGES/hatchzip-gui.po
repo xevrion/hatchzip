@@ -1403,3 +1403,6 @@ msgstr "При удалении ZIP потеряются записи вне с�
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "Этот сжатый поток нельзя проверять и освобождать по частям"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "В ZIP несколько читаемых индексов, и определить верный невозможно"

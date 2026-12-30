@@ -1074,6 +1074,7 @@ pub struct Punch {
 pub enum InPlaceLimit {
     Volumes,
     HardLink,
+    AmbiguousZipIndex,
     Format(&'static str),
     Held,
 }
@@ -2211,7 +2212,7 @@ impl Job {
 
     /// The cause for translated interfaces, alongside the detailed diagnostic.
     pub fn in_place_limit(&self) -> Option<(InPlaceLimit, String)> {
-        if self.selected_volumes_require_keep() {
+        if self.storage.identification_failed() {
             return Some((
                 InPlaceLimit::Volumes,
                 "Volumes selected in separate locations that cannot be identified are kept \
@@ -2221,7 +2222,7 @@ impl Job {
         }
         self.format
             .refuses_in_place()
-            .map(|why| (InPlaceLimit::Format(self.format_name), why))
+            .map(|why| (self.format.in_place_cause(self.format_name), why))
             .or_else(|| {
                 self.storage.hard_linked().map(|path| {
                     let detail = format!(

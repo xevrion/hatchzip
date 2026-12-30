@@ -892,7 +892,7 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 | `fits_with_archive_kept` | Whether extraction fits while keeping the archive |
 | `in_place_refusal_reason` | Why in-place extraction is unavailable, or `null` |
 
-The `fit` object reports `output_bytes` (including any output already committed), `available_bytes`, `freed_bytes` on the destination drive, `reserved_bytes`, `peak_bytes` excluding the reserve, `shortfall_bytes` including the reserve, and `in_place_refusal_reason` or `null`. Its `verdict` is `fits_in_place`, `fits_with_copy` (the archive is kept) or `does_not_fit`. The shortfall is zero when the run fits.
+The `fit` object reports `output_bytes` (including any output already committed), `available_bytes`, `available_after_bytes` (free space after extraction, or `null` if it does not fit), `freed_bytes` on the destination drive, `reserved_bytes`, `peak_bytes` excluding the reserve, `shortfall_bytes` including the reserve, and `in_place_refusal_reason` or `null`. Its `verdict` is `fits_in_place`, `fits_with_copy` (the archive is kept) or `does_not_fit`. The shortfall is zero when the run fits.
 
 The needed amounts are the peak of free space a run uses, without `reserved_bytes`: a mode fits when `available_bytes` is at least its needed amount plus `reserved_bytes`. A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
 

@@ -264,6 +264,27 @@ fn bundled_hindi_and_english_fallback() {
     assert_eq!(window.get_task().heading, "जाँच पूरी हुई");
     assert_eq!(window.get_task().message, "जाँच सफल: 1 प्रविष्टि सत्यापित हुई।");
     window.hide().unwrap();
+    // A second readable ZIP in the comment makes the index ambiguous.
+    let mut bytes = std::fs::read(dir.path().join("sample.zip")).unwrap();
+    let comment = bytes.clone();
+    let len = bytes.len();
+    bytes[len - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&comment);
+    let ambiguous = dir.path().join("ambiguous.zip");
+    std::fs::write(&ambiguous, bytes).unwrap();
+    let window = main_window::build(Some(ambiguous), &drops, Settings::default(), None).unwrap();
+    let weak = window.as_weak();
+    wait_until("the ambiguous ZIP plan", move || {
+        weak.upgrade()
+            .is_some_and(|w| w.get_screen() == Screen::Opened && w.get_plan().ready)
+    });
+    assert!(!window.get_plan().fits);
+    assert!(
+        window.get_plan().refusal.contains("कई पठनीय इंडेक्स"),
+        "{}",
+        window.get_plan().refusal
+    );
+    window.hide().unwrap();
     // A single-block xz archive checked with SHA-256 requires keeping it:
     // its points cannot be taken inside the block. The plan's hint must
     // name the same Hindi checkbox shown by the main window.

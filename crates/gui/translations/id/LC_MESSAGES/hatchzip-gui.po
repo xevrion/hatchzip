@@ -1338,3 +1338,6 @@ msgstr "Menghapus ZIP ini akan menghilangkan entri yang tidak terdaftar"
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "Aliran terkompresi ini tidak dapat diverifikasi dan dibebaskan per bagian"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "ZIP ini memiliki beberapa indeks yang dapat dibaca dan indeks yang benar tidak jelas"

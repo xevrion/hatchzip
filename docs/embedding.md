@@ -91,7 +91,7 @@ The last line is `exit`. It is missing only when the process was killed, or afte
 
 #### `planned`
 
-The space plan, once the archive is opened and before anything is changed. If in-place extraction is refused, the plan describes keeping the archive. A request to remove it still ends with an error even if that alternative fits. Check `fit.in_place_refusal_reason` for the reason.
+The space plan, once the archive is opened and before anything is changed. If in-place extraction is refused, the plan describes keeping the archive. A request to remove it still ends with an error even if that alternative fits. If the alternative also runs short, the progress stream reports `no_space` and exits with status 3. The preview includes `available_after_bytes` when the plan fits and `null` otherwise. Check `fit.in_place_refusal_reason` for the reason.
 
 | Field | Meaning |
 |---|---|

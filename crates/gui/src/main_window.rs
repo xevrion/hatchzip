@@ -1773,6 +1773,7 @@ impl App {
                             InPlaceLimit::Format("tar") => messages.invoke_limit_tar(),
                             InPlaceLimit::Format("rpm") => messages.invoke_limit_rpm(),
                             InPlaceLimit::Format("iso") => messages.invoke_limit_iso(),
+                            InPlaceLimit::AmbiguousZipIndex => messages.invoke_limit_zip_index(),
                             InPlaceLimit::Format("zip") => messages.invoke_limit_zip(),
                             InPlaceLimit::Format("tar.xz" | "xz" | "tar.zst" | "zst") => {
                                 messages.invoke_limit_stream()

@@ -51,6 +51,7 @@ export global Messages {
     public function limit-tar() -> string { return @tr("Removing this tar would delete another archive after its end marker"); }
     public function limit-rpm() -> string { return @tr("This RPM stores all files in one compressed stream"); }
     public function limit-iso() -> string { return @tr("The disk image layout prevents safe removal of individual files"); }
+    public function limit-zip-index() -> string { return @tr("This ZIP has multiple readable indexes and the correct one is unclear"); }
     public function limit-zip() -> string { return @tr("Removing this ZIP would lose unlisted entries"); }
     public function limit-stream() -> string { return @tr("This compressed stream cannot be verified and freed in sections"); }
     public function keep-archive-hint(reason: string) -> string { return @tr("{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive.", reason); }

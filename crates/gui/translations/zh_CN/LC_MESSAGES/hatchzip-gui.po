@@ -1343,3 +1343,6 @@ msgstr "删除此 ZIP 会丢失未列出的条目"
 
 msgid "This compressed stream cannot be verified and freed in sections"
 msgstr "此压缩流无法分段验证并释放空间"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "此 ZIP 包含多个可读取的索引，无法确定哪一个正确"
