@@ -748,10 +748,6 @@ fn shared_bytes(file: &File) -> io::Result<Option<(u64, bool)>> {
 /// Found by the file and not by the name it was opened under. This process
 /// is left out. Another user's processes are not seen without root. A
 /// program that only watches the file for changes does not count.
-#[cfg_attr(
-    not(any(test, debug_assertions)),
-    expect(dead_code, reason = "only the debug build's in-place lab asks")
-)]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};

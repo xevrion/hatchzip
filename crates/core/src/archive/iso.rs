@@ -641,16 +641,36 @@ fn take_links_and_modes(found: &mut [Found], rock_ridge: &[Found]) -> bool {
     placed
 }
 
-fn extents_overlap(a: &[(u64, u64)], b: &[(u64, u64)]) -> bool {
-    a.iter().any(|&(sa, la)| {
-        la > 0
-            && sa != ZEROS
-            && sa.checked_add(la).is_some_and(|ea| {
-                b.iter().any(|&(sb, lb)| {
-                    lb > 0 && sb != ZEROS && sb.checked_add(lb).is_some_and(|eb| sa < eb && sb < ea)
-                })
-            })
-    })
+/// Entries sharing at least one recorded byte with another entry.
+fn overlapping_entries(entries: &[Found]) -> Vec<bool> {
+    let mut ranges = Vec::new();
+    for (owner, entry) in entries.iter().enumerate() {
+        for &(start, len) in &entry.extents {
+            if len != 0
+                && start != ZEROS
+                && let Some(end) = start.checked_add(len)
+            {
+                ranges.push((start, end, owner));
+            }
+        }
+    }
+    ranges.sort_unstable();
+    let mut shared = vec![false; entries.len()];
+    let mut furthest = 0;
+    let mut furthest_owner = 0;
+    for (start, end, owner) in ranges {
+        // Any other earlier range still active here already overlapped
+        // the furthest one. If their owners differ, both are already marked.
+        if start < furthest && owner != furthest_owner {
+            shared[owner] = true;
+            shared[furthest_owner] = true;
+        }
+        if end > furthest {
+            furthest = end;
+            furthest_owner = owner;
+        }
+    }
+    shared
 }
 
 fn take_links_and_modes_by_extent(found: &mut [Found], rock_ridge: &[Found]) -> bool {
@@ -670,6 +690,7 @@ fn take_links_and_modes_by_extent(found: &mut [Found], rock_ridge: &[Found]) -> 
         }
     }
 
+    let mut overlaps = None;
     let mut placed = true;
     for (ri, r) in rock_ridge.iter().enumerate() {
         if r.kind != Kind::Symlink {
@@ -684,15 +705,9 @@ fn take_links_and_modes_by_extent(found: &mut [Found], rock_ridge: &[Found]) -> 
             continue;
         };
         let target_idx = targets[0];
-        let overlaps_rr = rock_ridge
-            .iter()
-            .enumerate()
-            .any(|(oi, o)| oi != ri && extents_overlap(&r.extents, &o.extents));
-        let overlaps_found = found
-            .iter()
-            .enumerate()
-            .any(|(fi, f)| fi != target_idx && extents_overlap(&r.extents, &f.extents));
-        if overlaps_rr || overlaps_found || found[target_idx].kind != Kind::File {
+        let (rr_shared, found_shared) = overlaps
+            .get_or_insert_with(|| (overlapping_entries(rock_ridge), overlapping_entries(found)));
+        if rr_shared[ri] || found_shared[target_idx] || found[target_idx].kind != Kind::File {
             placed = false;
             continue;
         }
@@ -1973,6 +1988,55 @@ mod tests {
             &found,
             Some(100_000)
         ));
+    }
+
+    fn extent_entry(kind: Kind, extents: Vec<(u64, u64)>) -> Found {
+        Found {
+            path: PathBuf::new(),
+            size: 1,
+            mode: None,
+            mtime: None,
+            target: (kind == Kind::Symlink).then(|| b"x".to_vec()),
+            kind,
+            extents,
+            fid: None,
+        }
+    }
+
+    #[test]
+    fn only_recorded_bytes_shared_by_different_entries_count() {
+        let entries = [
+            extent_entry(Kind::File, vec![(10, 10), (12, 4)]),
+            extent_entry(Kind::File, vec![(20, 100)]),
+            extent_entry(Kind::File, vec![(22, 2), (50, 1)]),
+            extent_entry(Kind::File, vec![(119, 2)]),
+            extent_entry(Kind::File, vec![(ZEROS, 1), (15, 0), (12, u64::MAX)]),
+        ];
+        assert_eq!(
+            overlapping_entries(&entries),
+            [false, true, true, true, false]
+        );
+
+        let mut found = [
+            extent_entry(Kind::File, vec![(10, 5)]),
+            extent_entry(Kind::File, vec![(14, 1)]),
+        ];
+        let links = [extent_entry(Kind::Symlink, vec![(10, 5)])];
+        assert!(!take_links_and_modes_by_extent(&mut found, &links));
+        assert_eq!(found[0].kind, Kind::File);
+    }
+
+    #[test]
+    fn many_disjoint_rock_ridge_links_carry_over_by_extent() {
+        let mut found: Vec<_> = (0..20_000)
+            .map(|i| extent_entry(Kind::File, vec![(i, 1)]))
+            .collect();
+        let links: Vec<_> = (0..20_000)
+            .rev()
+            .map(|i| extent_entry(Kind::Symlink, vec![(i, 1)]))
+            .collect();
+        assert!(take_links_and_modes_by_extent(&mut found, &links));
+        assert!(found.iter().all(|f| f.kind == Kind::Symlink));
     }
 
     #[test]

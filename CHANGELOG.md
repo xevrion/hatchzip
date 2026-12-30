@@ -11,8 +11,15 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Added
 
 - **Extract Google Takeout and other ZIP sets into one folder.** The desktop app detects numbered ZIPs or a shared top folder. With several archives and `-o`, the command line accepts byte-identical files at the same path and stops on differences unless a conflict option is given.
+
+## [0.2.1] - 2026-12-30
+
+### Added
+
+- **Extraction progress shows the current operation** in the desktop app, the terminal and the optional `activity` field of `--progress-json`, including disk flushes, read-back checks and final folder updates.
 - **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
+- **Watch a download folder** with `hatchzip watch FOLDER`. The command waits for downloads to settle, always keeps archives and records each result. Use `--once` for a scheduled scan. Run `hatchzip extract` manually for in-place extraction once a download is complete.
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)
 - **A note before the first in-place extraction says what a crash does:** archive data is deleted only after what came out of it is saved and read back, a stopped run resumes where it stopped, and Restore archive puts back what is left in most cases. The app shows it once as a prompt, the command line as two lines on a terminal, and Android on the Check screen. With `--verify-first`, the two passes are named "Step 1 of 2" and "Step 2 of 2". (#679)

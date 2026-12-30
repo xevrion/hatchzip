@@ -26,6 +26,7 @@ Ticked when it is merged and tested, not when it is started.
 
 ## Requested after launch
 
+- [ ] `watch --in-place` needs a reliable completion signal before it can safely remove downloads.
 - [x] `.tar.gz`, for datasets
 - [x] `.tar.zst` and `.tar.xz` (see Formats)
 - [x] RAR, single files and volume sets (`.part1.rar`, `.rar` with `.r00`, ...): freed file by file, volumes deleted as they empty, a big stored file freed while it is written; solid RAR only with `--keep-archive`; behind the `rar` cargo feature, on in the release builds; encrypted file names (`-hp`) with the password, but no `restore` for them; no links; see Formats

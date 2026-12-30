@@ -424,8 +424,8 @@ msgstr "Ожидание диска"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Ожидание свободного места: освободите ещё {}, чтобы продолжить. Прогресс сохранён."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, осталось: {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/с, осталось примерно {}"
 
 msgid "less than 5 seconds"
 msgstr "менее 5 секунд"
@@ -1268,3 +1268,39 @@ msgid_plural "{} archives, one folder"
 msgstr[0] "{} архив, одна папка"
 msgstr[1] "{} архива, одна папка"
 msgstr[2] "{} архивов, одна папка"
+
+msgid "Preparing output"
+msgstr "Подготовка к записи"
+
+msgid "Decoding and writing files"
+msgstr "Декодирование и запись файлов"
+
+msgid "Flushing files to disk"
+msgstr "Сброс файлов на диск"
+
+msgid "Checking extracted files"
+msgstr "Проверка извлечённых файлов"
+
+msgid "Removing uncommitted files"
+msgstr "Удаление файлов, ещё не записанных в журнал"
+
+msgid "Reading files back to check them"
+msgstr "Повторное чтение файлов для проверки"
+
+msgid "Saving progress to disk"
+msgstr "Сохранение хода извлечения на диск"
+
+msgid "Freeing archive space"
+msgstr "Освобождение места, занятого архивом"
+
+msgid "Creating links"
+msgstr "Создание ссылок"
+
+msgid "Setting folder times and permissions"
+msgstr "Установка времени и прав доступа для папок"
+
+msgid "Finishing extraction"
+msgstr "Завершение извлечения"
+
+msgid "Checking archive data"
+msgstr "Проверка данных архива"

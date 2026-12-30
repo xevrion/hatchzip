@@ -421,8 +421,8 @@ msgstr "디스크 공간 기다리는 중"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "빈 공간을 기다리는 중: 계속하려면 {}를 더 확보하세요. 진행 상황은 저장되었습니다."
 
-msgid "{}/s, {} remaining"
-msgstr "초당 {}, {} 남음"
+msgid "{}/s, about {} remaining"
+msgstr "초당 {}, 약 {} 남음"
 
 msgid "less than 5 seconds"
 msgstr "5초 미만"
@@ -1207,3 +1207,39 @@ msgstr "이름이 같고 내용이 다른 파일은 모두 보관합니다."
 msgid "{} archive, one folder"
 msgid_plural "{} archives, one folder"
 msgstr[0] "압축 파일 {}개, 폴더 한 개"
+
+msgid "Preparing output"
+msgstr "출력 준비 중"
+
+msgid "Decoding and writing files"
+msgstr "파일 디코딩 및 쓰기 중"
+
+msgid "Flushing files to disk"
+msgstr "버퍼의 파일을 디스크에 쓰는 중"
+
+msgid "Checking extracted files"
+msgstr "압축을 푼 파일 확인 중"
+
+msgid "Removing uncommitted files"
+msgstr "아직 기록되지 않은 파일 삭제 중"
+
+msgid "Reading files back to check them"
+msgstr "파일을 다시 읽어 확인하는 중"
+
+msgid "Saving progress to disk"
+msgstr "진행 상황을 디스크에 저장하는 중"
+
+msgid "Freeing archive space"
+msgstr "압축 파일이 차지한 공간을 확보하는 중"
+
+msgid "Creating links"
+msgstr "링크 만드는 중"
+
+msgid "Setting folder times and permissions"
+msgstr "폴더 시간 및 권한 설정 중"
+
+msgid "Finishing extraction"
+msgstr "압축 풀기 마무리 중"
+
+msgid "Checking archive data"
+msgstr "압축 파일 데이터 확인 중"
