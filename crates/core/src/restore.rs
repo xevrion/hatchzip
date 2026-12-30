@@ -60,6 +60,7 @@ use crate::renames::Renames;
 use crate::{replace, session};
 
 pub struct Restored {
+    pub link_warning: Option<String>,
     /// The first volume of the restored archive.
     pub archive: PathBuf,
     pub format: &'static str,
@@ -330,7 +331,8 @@ fn restore_loaded(
     // Links are made at the very end of an extraction, so the journal holds
     // every link whose entry is already cut off. A tar hard link whose
     // target is still in the archive can't be made yet; it goes back in.
-    let links = engine::as_made(&journal.links);
+    let mut links = engine::as_made(&journal.links);
+    let skipped = engine::skip_damaged_targets(&mut links, &journal.damaged);
     let (back_in, make): (Vec<&Link>, Vec<&Link>) = links.iter().partition(|l| {
         l.kind != crate::journal::LinkKind::Symbolic && remaining.contains_key(l.target.as_path())
     });
@@ -410,7 +412,7 @@ fn restore_loaded(
     } else {
         engine::make_links(&make, &out)
     };
-    made.map_err(|e| {
+    let copied = made.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \
              each link, then run restore again"
@@ -524,6 +526,7 @@ fn restore_loaded(
         crate::chosen::forget(&paths.archive);
     }
     Ok(Restored {
+        link_warning: engine::link_warning(copied, skipped),
         archive: primary,
         format,
         entries: expected.len(),
@@ -553,6 +556,7 @@ fn discard(
 ) -> Result<Restored> {
     let primary = journal.active_parts()[0].0.clone();
     let mut restored = Restored {
+        link_warning: None,
         archive: primary.clone(),
         format: "",
         entries: 0,

@@ -315,6 +315,7 @@ struct Entry {
     /// Unix link with the target as its data, which `data` must hold; RAR 5
     /// a redirection record, with no data.
     link: Option<(u64, Vec<u8>)>,
+    unix: Option<(u32, u32)>,
 }
 
 fn entry(name: &str, data: Vec<u8>) -> Entry {
@@ -324,6 +325,7 @@ fn entry(name: &str, data: Vec<u8>) -> Entry {
         dir: false,
         info: 0,
         link: None,
+        unix: None,
     }
 }
 
@@ -335,6 +337,7 @@ fn entries_of(files: &Files) -> Vec<Entry> {
         dir: true,
         info: 0,
         link: None,
+        unix: None,
     });
     entries
 }
@@ -493,14 +496,23 @@ fn file_piece(v: Version, e: &Entry, chunk: &[u8], before: bool, after: bool) ->
                 vint(extra.len() as u64, &mut body);
             }
             vint(chunk.len() as u64, &mut body);
-            vint(u64::from(e.dir) | 0x04, &mut body); // CRC-32 present
+            vint(
+                u64::from(e.dir) | 0x04 | (u64::from(e.unix.is_some()) << 1),
+                &mut body,
+            ); // CRC-32 present
             vint(e.data.len() as u64, &mut body);
             let (attr, host) = match (e.dir, &e.link) {
                 (_, Some(_)) => (0o120_777, 1), // Unix
                 (true, None) => (0x10, 0),      // Windows
                 (false, None) => (0x20, 0),
             };
+            let (attr, host) = e
+                .unix
+                .map_or((attr, host), |(mode, _)| (u64::from(mode | 0o100000), 1));
             vint(attr, &mut body);
+            if let Some((_, mtime)) = e.unix {
+                body.extend(mtime.to_le_bytes());
+            }
             body.extend(crc32fast::hash(&e.data).to_le_bytes());
             vint(e.info, &mut body);
             vint(host, &mut body);
@@ -3216,6 +3228,7 @@ fn a_name_without_its_unicode_form() {
         dir: false,
         info: 0,
         link: None,
+        unix: None,
     });
 }
 
@@ -4015,6 +4028,139 @@ fn rar5_restore_preserves_a_pending_reference_to_an_unextracted_file() {
     assert_ok(&extract(&archive, &out, &[]));
     assert_eq!(fs::read(out.join("game/link")).unwrap(), b"hello\n");
     assert_consumed(&archive);
+}
+
+fn reference_set(dir: &Path, kind: u64, source_mode: u32) -> PathBuf {
+    let mut source = entry("source", noise(4096, 3));
+    source.unix = Some((source_mode, 1_500_000_000));
+    let mut reference = link_entry(Version::Five, "reference", kind, b"source");
+    reference.unix = Some((0o700, 1_600_000_000));
+    write_rar(
+        dir,
+        Version::Five,
+        &[entry("left", vec![1]), source, reference],
+        None,
+        Naming::Old,
+    )
+}
+
+fn stop_after_source(archive: &Path, out: &Path, damaged: bool) {
+    let env = [
+        ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ("HATCHZIP_CRASH_AT", "after-journal"),
+        ("HATCHZIP_CRASH_AFTER", "1"),
+    ];
+    let run = if damaged {
+        skip_with(archive, out, &[], &env)
+    } else {
+        extract(archive, out, &env)
+    };
+    assert!(aborted(&run), "{}", text(&run));
+    assert!(!out.join("reference").exists());
+}
+
+fn restore_reference(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
+    hatchzip(
+        &[
+            "restore",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        env,
+    )
+}
+
+#[test]
+fn rar5_references_refuse_a_changed_committed_source() {
+    for kind in [4, 5] {
+        let tmp = TempDir::new().unwrap();
+        let archive = reference_set(tmp.path(), kind, 0o644);
+        let out = tmp.path().join("out");
+        stop_after_source(&archive, &out, false);
+        fs::write(out.join("source"), vec![7; 4096]).unwrap();
+        let before = snapshot_dir(tmp.path());
+        let run = extract(&archive, &out, &[]);
+        assert!(!run.status.success(), "{}", text(&run));
+        assert!(text(&run).contains("changed"), "{}", text(&run));
+        assert_unchanged(&before);
+        assert!(!out.join("reference").exists());
+        fs::write(out.join("source"), noise(4096, 3)).unwrap();
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(fs::read(out.join("reference")).unwrap(), noise(4096, 3));
+    }
+}
+
+#[test]
+fn rar5_restore_skips_references_to_damaged_sources() {
+    for planted in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let archive = reference_set(tmp.path(), 5, 0o644);
+        damage_stored(tmp.path(), &noise(4096, 3), 100);
+        let out = tmp.path().join("out");
+        stop_after_source(&archive, &out, true);
+        if planted {
+            fs::write(out.join("source"), b"unrelated").unwrap();
+        }
+        let run = restore_reference(&archive, &out, &[]);
+        assert_ok(&run);
+        assert!(
+            text(&run).contains("copies of damaged files"),
+            "{}",
+            text(&run)
+        );
+        assert!(!out.join("reference").exists());
+        if planted {
+            assert_eq!(fs::read(out.join("source")).unwrap(), b"unrelated");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_copy_keeps_its_own_mode_and_time() {
+    use std::os::unix::fs::MetadataExt;
+    for action in ["live", "resume", "restore"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = reference_set(tmp.path(), 5, 0o644);
+        let out = tmp.path().join("out");
+        if action != "live" {
+            stop_after_source(&archive, &out, false);
+        }
+        if action == "restore" {
+            assert_ok(&restore_reference(&archive, &out, &[]));
+        } else {
+            assert_ok(&extract(&archive, &out, &[]));
+        }
+        let meta = fs::metadata(out.join("reference")).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o700, "{action}");
+        assert_eq!(meta.mtime(), 1_600_000_000, "{action}");
+        assert_eq!(
+            fs::metadata(out.join("source")).unwrap().mode() & 0o777,
+            0o644
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_unreadable_reference_source_is_refused_untouched() {
+    for kind in [4, 5] {
+        let tmp = TempDir::new().unwrap();
+        let archive = reference_set(tmp.path(), kind, 0o200);
+        refused_as_unsupported(&archive, tmp.path(), "owner read permission");
+    }
+}
+
+#[test]
+fn rar5_restore_reports_hard_link_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_set(tmp.path(), 4, 0o644);
+    let out = tmp.path().join("out");
+    stop_after_source(&archive, &out, false);
+    let run = restore_reference(&archive, &out, &[("HATCHZIP_NO_HARD_LINKS", "1")]);
+    assert_ok(&run);
+    assert!(text(&run).contains("independent copies"), "{}", text(&run));
 }
 
 /// A link written here: in RAR 4 a Unix file holding its target, in RAR 5

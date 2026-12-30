@@ -159,18 +159,26 @@ pub struct Link {
     pub target: PathBuf,
     #[serde(rename = "hard")]
     pub kind: LinkKind,
+    /// Set in the same commit as the RAR target, which can be a later
+    /// batch than the reference itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_hash: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_mtime: Option<std::time::SystemTime>,
 }
 
 impl Link {
     pub(crate) fn reference(item: &crate::archive::Item, target: &Path) -> Self {
+        let copy = matches!(item.kind, crate::archive::Kind::FileCopy(_));
         Self {
+            target_hash: None,
+            copy_mode: if copy { item.mode } else { None },
+            copy_mtime: if copy { item.mtime } else { None },
             path: item.path.clone(),
             target: target.to_owned(),
-            kind: if matches!(item.kind, crate::archive::Kind::FileCopy(_)) {
-                LinkKind::Copy
-            } else {
-                LinkKind::Hard
-            },
+            kind: if copy { LinkKind::Copy } else { LinkKind::Hard },
         }
     }
 }

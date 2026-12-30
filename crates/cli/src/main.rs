@@ -2901,6 +2901,9 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
              of {name} was extracted to, and there were none."
         );
     }
+    if let Some(warning) = &r.link_warning {
+        eprintln!("warning: {warning}");
+    }
     if r.nothing_extracted {
         say!(
             "{GOOD}Extraction progress discarded.{GOOD:#} {name} was not modified, since nothing \

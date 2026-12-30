@@ -664,6 +664,9 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
                 path: path.clone(),
                 target: PathBuf::from(target),
                 kind: LinkKind::Symbolic,
+                target_hash: None,
+                copy_mode: None,
+                copy_mtime: None,
             });
         }
         Kind::HardLink(to) | Kind::FileCopy(to) => links.push(Link::reference(&item, to)),

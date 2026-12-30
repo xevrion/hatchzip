@@ -768,17 +768,25 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
                             crate::one_line(&f.name)
                         )
                     })?;
-                item.size = *earlier.get(&target).ok_or_else(|| anyhow!(
+                let &(size, mode) = earlier.get(&target).ok_or_else(|| anyhow!(
                     "'{}' refers to '{}', which is not an earlier regular file in this RAR archive",
                     crate::one_line(&f.name), crate::one_line(&target)
                 ))?;
+                // Even a hard link may need to be copied on this drive.
+                if platform::mode_hides(mode) {
+                    bail!(
+                        "'{}' needs owner read permission to make links or copies. The archive was not modified",
+                        crate::one_line(&target)
+                    );
+                }
+                item.size = size;
                 item.kind = if kind == 4 {
                     Kind::HardLink(target)
                 } else {
                     Kind::FileCopy(target)
                 };
             } else if item.kind == Kind::File {
-                earlier.insert(item.path.clone(), item.size);
+                earlier.insert(item.path.clone(), (item.size, item.mode));
             }
         }
     }

@@ -199,7 +199,8 @@ pub(crate) fn journal_bound_of(
             // The target is the link's data, `size` bytes, any of which
             // JSON may have to escape.
             Kind::Symlink => i.size.saturating_mul(6),
-            Kind::HardLink(to) | Kind::FileCopy(to) => json_len(to),
+            // A target digest as a JSON byte array and copy metadata.
+            Kind::HardLink(to) | Kind::FileCopy(to) => json_len(to).saturating_add(256),
             _ => continue,
         };
         bytes = bytes
@@ -1476,6 +1477,11 @@ impl Job {
         job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
+        if writable && !journal.done {
+            for link in &journal.links {
+                verify_reference(link, &journal.output)?;
+            }
+        }
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -2069,6 +2075,10 @@ impl Job {
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
             let mut growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            // A pending RAR reference can still gain its target digest.
+            if self.format_name == archive::RAR {
+                growth = growth.saturating_add(160 * self.pending_links.len() as u64);
+            }
             if self.merging {
                 // Input bindings, including header and cut samples.
                 growth = growth.saturating_add(4096 * self.storage.parts().len() as u64);
@@ -5033,6 +5043,28 @@ impl Run<'_> {
                 self.job.check_created(item, &out.join(&item.path))?;
             }
         }
+        // The reverse walk has already seen every reference to this
+        // batch. Bind each one to the verified file before freeing it.
+        let mut hashes = HashMap::new();
+        if self.job.format_name == archive::RAR
+            && (!self.journal.links.is_empty() || !links.is_empty())
+        {
+            let targets: HashSet<_> = self
+                .journal
+                .links
+                .iter()
+                .chain(&links)
+                .filter(|l| l.kind != LinkKind::Symbolic && l.target_hash.is_none())
+                .map(|l| l.target.as_path())
+                .collect();
+            for item in files() {
+                if targets.contains(item.path.as_path())
+                    && !damaged.iter().any(|d| d.path == item.path)
+                {
+                    hashes.insert(item.path.as_path(), reference_hash(out, &item.path)?);
+                }
+            }
+        }
         self.job.activity.set(Activity::SavingProgress);
         let before = Before {
             committed_len: self.journal.committed_len,
@@ -5045,6 +5077,15 @@ impl Run<'_> {
         let new_len = batch.last().expect("batches are never empty").start;
         self.journal.committed_len = new_len;
         self.journal.links.extend(links);
+        if !hashes.is_empty() {
+            for link in &mut self.journal.links {
+                if link.kind != LinkKind::Symbolic
+                    && let Some(hash) = hashes.get(link.target.as_path())
+                {
+                    link.target_hash = Some(*hash);
+                }
+            }
+        }
         // Claimed with the batch, in the same write: from here on the
         // journal is the only record that these entries did not come out.
         self.journal.damaged.extend(damaged);
@@ -5082,6 +5123,11 @@ impl Run<'_> {
             let more = serde_json::to_vec(&self.journal).map_or(4096, |b| b.len() as u64);
             self.journal.committed_len = before.committed_len;
             self.journal.links.truncate(before.links);
+            for link in &mut self.journal.links {
+                if hashes.contains_key(link.target.as_path()) {
+                    link.target_hash = None;
+                }
+            }
             self.journal.damaged.truncate(before.damaged);
             self.journal.resume = before.resume;
             self.journal.done = before.done;
@@ -5704,6 +5750,9 @@ impl Run<'_> {
                                 path: item.path.clone(),
                                 target,
                                 kind: LinkKind::Symbolic,
+                                target_hash: None,
+                                copy_mode: None,
+                                copy_mtime: None,
                             });
                         }
                         Kind::HardLink(target) | Kind::FileCopy(target) => {
@@ -7432,6 +7481,9 @@ pub(crate) fn as_made(links: &[Link]) -> Vec<Link> {
                     path: l.path.clone(),
                     target: target.to_path_buf(),
                     kind: LinkKind::Symbolic,
+                    target_hash: None,
+                    copy_mode: None,
+                    copy_mtime: None,
                 },
                 None => l.clone(),
             }
@@ -7464,12 +7516,7 @@ fn make_links_and_settle(
         make_final_links(&links, out, true)?
     } else {
         let mut links = as_made(&journal.links);
-        let damaged: HashSet<_> = journal.damaged.iter().map(|d| d.path.as_path()).collect();
-        links.retain(|l| {
-            let missing = l.kind != LinkKind::Symbolic && damaged.contains(l.target.as_path());
-            skipped |= missing;
-            !missing
-        });
+        skipped = skip_damaged_targets(&mut links, &journal.damaged);
         if journal.replace.as_ref().is_some_and(|r| r.merge) {
             // A missing backup can mean the user moved it. Only the saved
             // transition to settlement proves all links were published.
@@ -7523,11 +7570,22 @@ fn make_links_and_settle(
         journal.folders_left = true;
         journal.save(paths)?;
     }
+    Ok((beside, link_warning(copied, skipped)))
+}
+
+pub(crate) fn skip_damaged_targets(links: &mut Vec<Link>, damaged: &[DamagedEntry]) -> bool {
+    let before = links.len();
+    let damaged: HashSet<_> = damaged.iter().map(|d| d.path.as_path()).collect();
+    links.retain(|l| l.kind == LinkKind::Symbolic || !damaged.contains(l.target.as_path()));
+    links.len() != before
+}
+
+pub(crate) fn link_warning(copied: bool, skipped: bool) -> Option<String> {
     let warning = copied.then(|| {
         "The destination could not create hard links, so HatchZip made independent copies instead".to_owned()
     });
     let skipped = skipped.then(|| "Links and copies of damaged files were skipped".to_owned());
-    Ok((beside, download_mark::join(warning, skipped)))
+    download_mark::join(warning, skipped)
 }
 
 /// Sets the saved folders' permissions and times. The journal stays until
@@ -7860,7 +7918,11 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         let permissions = from.metadata()?.permissions();
         // Group or other write bits do not mean the owner can reopen it.
         platform::flush_link_copy(&file)?;
-        file.set_permissions(permissions)?;
+        if link.kind == LinkKind::Copy {
+            copy_metadata(link, &file)?;
+        } else {
+            file.set_permissions(permissions)?;
+        }
         platform::flush_link_copy(&file)?;
     } else if text {
         let offset = file.stream_position()? as usize;
@@ -7877,6 +7939,51 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     Ok(())
 }
 
+fn reference_hash(out: &Path, target: &Path) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    if let Some(via) = link_on_the_way(out, target) {
+        bail!(
+            "cannot read '{}' through the link '{}'",
+            target.display(),
+            via.display()
+        );
+    }
+    let path = out.join(target);
+    let mut file = platform::open_read_no_follow(&path)
+        .with_context(|| format!("opening the extracted target {}", path.display()))?;
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; BUF_SIZE];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("checking {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().into())
+}
+
+fn verify_reference(link: &Link, out: &Path) -> Result<()> {
+    if let Some(expected) = link.target_hash
+        && reference_hash(out, &link.target)? != expected
+    {
+        bail!(
+            "the extracted target '{}' changed. Put back the original file and resume extraction",
+            link.target.display()
+        );
+    }
+    Ok(())
+}
+
+fn copy_metadata(link: &Link, file: &File) -> io::Result<()> {
+    if let Some(time) = link.copy_mtime {
+        file.set_modified(time)?;
+    }
+    platform::apply_mode(file, link.copy_mode)
+}
+
 fn make_each(
     links: &[Link],
     out: &Path,
@@ -7886,7 +7993,8 @@ fn make_each(
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
-            make(link)
+            verify_reference(link, out)
+                .and_then(|()| make(link))
                 .and_then(|fallback| {
                     copied |= fallback;
                     flush_link(&out.join(&link.path))
@@ -8240,6 +8348,7 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
         let mut file = create_part(&part)?;
         let copied = platform::open_read_no_follow(&target)
             .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
+            .and_then(|()| copy_metadata(link, &file))
             // Flushed before it has the name, even on Linux: the
             // `syncfs` of the output does not reach a copy on
             // another mount below it, which is where a hard link
@@ -8264,9 +8373,11 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
         }
         // Only now: on Windows a read-only part could not have been
         // removed after a failed rename.
-        fs::metadata(&target)
-            .and_then(|m| fs::set_permissions(&path, m.permissions()))
-            .with_context(|| format!("setting the permissions of {}", path.display()))?;
+        if link.kind == LinkKind::Hard {
+            fs::metadata(&target)
+                .and_then(|m| fs::set_permissions(&path, m.permissions()))
+                .with_context(|| format!("setting the permissions of {}", path.display()))?;
+        }
         return Ok(link.kind == LinkKind::Hard);
     } else {
         platform::create_symlink(&path, &link.target)?;
@@ -8542,6 +8653,9 @@ impl DiskSink<'_> {
                     path: item.path.clone(),
                     target,
                     kind: LinkKind::Symbolic,
+                    target_hash: None,
+                    copy_mode: None,
+                    copy_mtime: None,
                 });
                 return Ok(());
             }
@@ -10658,6 +10772,9 @@ mod tests {
             path: name.into(),
             target: "target".into(),
             kind: LinkKind::Symbolic,
+            target_hash: None,
+            copy_mode: None,
+            copy_mtime: None,
         });
 
         let err = make_final_links(&links, out.path(), true).unwrap_err();
@@ -10685,6 +10802,9 @@ mod tests {
             path: "l".into(),
             target: "t".into(),
             kind: LinkKind::Hard,
+            target_hash: None,
+            copy_mode: None,
+            copy_mtime: None,
         };
         let made = make_link(&link, &out);
         fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
@@ -11753,6 +11873,9 @@ mod working_path_tests {
             path: PathBuf::from(path),
             target: PathBuf::from(target),
             kind: LinkKind::Symbolic,
+            target_hash: None,
+            copy_mode: None,
+            copy_mtime: None,
         };
         journal.links = vec![
             // Renamed folder in target -> reported.
@@ -11771,6 +11894,9 @@ mod working_path_tests {
                 path: PathBuf::from("hard"),
                 target: PathBuf::from("d_/plain"),
                 kind: LinkKind::Hard,
+                target_hash: None,
+                copy_mode: None,
+                copy_mtime: None,
             },
         ];
         let got = renamed_symlinks(&journal);
