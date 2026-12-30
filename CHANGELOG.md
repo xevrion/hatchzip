@@ -163,6 +163,10 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Android: the licence list in About matches the Rust libraries the app ships.** (#759, #929)
 - **Arch Linux: software centres no longer list RAR support for the AUR source package.** The binary package still supports RAR. (#768, thanks @garvrao80)
 
+### Docs
+
+- Added a [local benchmark script](docs/benchmarks.md#local-fixture-benchmark) that generates archives, checks extracted file hashes and writes a CSV with time, memory, disk writes and free space.
+
 ### Security
 
 - **Linux: updated `zbus` and `zvariant` to fix security issues in D-Bus message handling.** (#910, #930, thanks @011010)
