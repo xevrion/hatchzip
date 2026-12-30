@@ -11,7 +11,13 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Added
 
 - `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
+- **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.
+- The [Steam Deck guide](https://hatchzip.dev/steam-deck.html) explains where to find downloads and how to extract a game on a microSD card.
 - **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
+
+### Changed
+
+- The same HatchZip icon on Windows, Linux, Android and the website as on macOS.
 
 ## [0.2.1] - 2026-12-30
 
