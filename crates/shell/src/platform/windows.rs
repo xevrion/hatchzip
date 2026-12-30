@@ -150,7 +150,8 @@ fn package(gui: &Path, install: bool) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
     let msix = gui.with_file_name("HatchZip.Menu.msix");
-    if !msix.is_file() {
+    // Uninstall must also repair a registration whose source file was lost.
+    if install && !msix.is_file() {
         return Ok(());
     }
     let system = std::env::var_os("SystemRoot").context("finding Windows")?;

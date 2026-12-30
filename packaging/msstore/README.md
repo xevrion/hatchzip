@@ -29,7 +29,7 @@ lapses unless an app is submitted under it within three months.
 
 The `msstore` workflow (`.github/workflows/msstore.yml`) builds and tests the
 package on every `v*` tag, on pull requests that change this folder, and when
-run by hand. It needs no secrets. It builds the programs from a release
+run by hand. It needs no secrets. Pull requests build their own programs. Other runs build from a release
 tag's source (the pushed tag, the `release` input, or else the latest
 release), with this folder as it is on the run's own commit. Its artifact, `msstore-<version>`, holds:
 
@@ -96,9 +96,10 @@ files.
   "Show more options".
 - **The Explorer COM server** in `hatchzip_explorer.dll` provides the
   localized archive submenu and Pack command for folders. The workflow
-  builds the DLL from the same revision as the manifest, including when
-  packaging an older release. The test certificate also signs a separate
-  sparse package to check external registration and removal on the runner.
+  builds the DLL from the same revision as the GUI. For releases without
+  the DLL, both scripts use `-ClassicOnly` to omit the COM registrations.
+  For current builds, CI uses a test certificate to check sparse registration
+  and removal with the source package missing from the installation folder.
 - **`runFullTrust`**, the only capability. A full-trust desktop app reads and
   writes anywhere the user can through the Win32 file APIs, including the
   truncation and hole punching that give the archive's space back.

@@ -4,7 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsString, c_void};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -19,6 +19,7 @@ use windows_core::{
     BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement,
 };
 
+const E_PENDING: HRESULT = HRESULT(0x8000000a_u32 as i32);
 const ARCHIVES: GUID = GUID::from_u128(0x427385eb_6b8f_4595_a871_98bda7d6386e);
 const FOLDERS: GUID = GUID::from_u128(0x60b9858f_3836_40ab_9d79_a5c0bf45fe65);
 
@@ -145,11 +146,11 @@ impl Verb {
         .into()
     }
 
-    fn selection(&self, items: Ref<IShellItemArray>) -> Result<Vec<PathBuf>> {
+    fn selection(&self, items: Ref<IShellItemArray>, limit: u32) -> Result<Vec<PathBuf>> {
         let pack = self.action.is_some_and(|a| a.id == PACK.id);
         let mut paths = Vec::new();
         if let Some(items) = items.as_ref() {
-            for i in 0..unsafe { items.GetCount()? } {
+            for i in 0..unsafe { items.GetCount()? }.min(limit) {
                 let p = path(&unsafe { items.GetItemAt(i)? })?;
                 if !pack
                     && !p
@@ -190,6 +191,25 @@ impl IObjectWithSite_Impl for Verb_Impl {
     }
 }
 
+fn launch(action: &Action, paths: &[PathBuf]) -> Result<()> {
+    let exe = gui()?;
+    let batches = super::batches::batches(
+        exe.as_os_str().encode_wide().count(),
+        action.flag,
+        paths.iter().map(|p| p.as_os_str().encode_wide().count()),
+    )
+    .ok_or(HRESULT::from_win32(ERROR_FILENAME_EXCED_RANGE.0))?;
+    // The GUI joins archive tasks with the same flags into one queue.
+    for batch in batches {
+        Command::new(&exe)
+            .args(action.flag.split_ascii_whitespace())
+            .args(&paths[batch])
+            .spawn()
+            .map_err(|e| HRESULT::from_win32(e.raw_os_error().unwrap_or(1) as u32))?;
+    }
+    Ok(())
+}
+
 impl IExplorerCommand_Impl for Verb_Impl {
     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
         let title = self.action.map_or("HatchZip", |a| a.explorer_label());
@@ -206,22 +226,31 @@ impl IExplorerCommand_Impl for Verb_Impl {
     fn GetCanonicalName(&self) -> Result<GUID> {
         Ok(GUID::zeroed())
     }
-    fn GetState(&self, items: Ref<IShellItemArray>, _: BOOL) -> Result<u32> {
-        Ok(if self.selection(items).is_ok() {
+    fn GetState(&self, items: Ref<IShellItemArray>, slow: BOOL) -> Result<u32> {
+        // Only the parent needs to filter the selection. Every child accepts
+        // exactly the same archives and Invoke revalidates before launch.
+        if self.action.is_some_and(|a| a.id != PACK.id) {
+            return Ok(ECS_ENABLED.0 as u32);
+        }
+        // Even one path may need a network round trip. Let Explorer retry
+        // on its worker thread before asking for filesystem names.
+        if !slow.as_bool() {
+            return Err(E_PENDING.into());
+        }
+        // Preview only the first item. Invoke rejects mixed selections in
+        // full before any process can start.
+        let state = if self.selection(items, 1).is_ok() {
             ECS_ENABLED
         } else {
             ECS_HIDDEN
-        }
-        .0 as u32)
+        };
+        Ok(state.0 as u32)
     }
     fn Invoke(&self, items: Ref<IShellItemArray>, _: Ref<IBindCtx>) -> Result<()> {
-        let action = self.action.ok_or(E_NOTIMPL)?;
-        Command::new(gui()?)
-            .args(action.flag.split_ascii_whitespace())
-            .args(self.selection(items)?)
-            .spawn()
-            .map_err(|e| HRESULT::from_win32(e.raw_os_error().unwrap_or(1) as u32))?;
-        Ok(())
+        launch(
+            self.action.ok_or(E_NOTIMPL)?,
+            &self.selection(items, u32::MAX)?,
+        )
     }
     fn GetFlags(&self) -> Result<u32> {
         Ok(if self.action.is_none() {

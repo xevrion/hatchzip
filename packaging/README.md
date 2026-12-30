@@ -188,7 +188,7 @@ zip has to be added there too.
 
 ## Windows 11 Explorer menu
 
-The signed setup and MSI install `hatchzip_explorer.dll` and
+With menu signing enabled, the setup and MSI install `hatchzip_explorer.dll` and
 `HatchZip.Menu.msix` beside the GUI. The latter contains only an identity,
 logos and registrations. The [Store manifest](msstore/AppxManifest.xml)
 supplies the same COM classes and verbs to both packages. The Store
@@ -204,10 +204,15 @@ Portable builds and unsigned dry runs omit the DLL and MSIX. An untrusted
 test certificate or a policy blocking package installation leaves the
 classic entries available.
 
-Before a signed build, set the Actions variable `WINDOWS_MENU_PUBLISHER`
+To enable menu signing, set the Actions variable `WINDOWS_MENU_PUBLISHER`
 to the exact subject of the signing certificate, including the field order.
-Use the test certificate's subject for test signing. Update SignPath's
-`programs` configuration from the XML below before the first run.
+Use the test certificate's subject for test signing. For SignPath, keep
+the existing `programs` configuration and add `programs-menu` from
+[programs-menu.xml](../.signpath/artifact-configurations/programs-menu.xml).
+After enabling it for the relevant policy, set `SIGNPATH_MENU_RELEASES`
+or `SIGNPATH_MENU_DRY_RUNS` to `true` for tags or manual runs respectively.
+Without the publisher or the corresponding SignPath opt-in, the workflow
+warns and signs the normal programs and installers with the classic menu.
 The Windows SDK packs the sparse manifest with `/nv` because the programs
 live outside it. Both files go through the programs signing request and
 signature checks before either installer is built.

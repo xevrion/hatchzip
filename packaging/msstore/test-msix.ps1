@@ -8,7 +8,9 @@
 param(
     [Parameter(Mandatory)] [string] $Msix,
     [Parameter(Mandatory)] [string] $Certificate,
-    [Parameter(Mandatory)] [string] $Version
+    [Parameter(Mandatory)] [string] $Version,
+    [switch] $ClassicOnly,
+    [switch] $TestMenuRemoval
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,11 +27,20 @@ $trusted = Import-Certificate -FilePath $Certificate -CertStoreLocation Cert:\Lo
 try {
     # Exercise both identities separately. They share the same COM classes.
     $menu = Join-Path $root 'dist\HatchZip.Menu-test.msix'
-    if ((Test-Path $menu) -and [Environment]::OSVersion.Version.Build -ge 22000) {
+    if (-not $ClassicOnly -and ($TestMenuRemoval -or (Test-Path $menu)) -and [Environment]::OSVersion.Version.Build -ge 22000) {
         if (Get-AppxPackage -Name Xevrion.HatchZip.Menu) { throw 'Explorer package already installed' }
         try {
             Add-AppxPackage -Path $menu -ExternalLocation (Join-Path $root 'dist\payload')
             Check ([bool](Get-AppxPackage -Name Xevrion.HatchZip.Menu)) 'sparse registration failed'
+            # CI runs the actual uninstall command without a source MSIX
+            # beside the GUI. Never change a local developer's menu settings.
+            if ($TestMenuRemoval) {
+                $gui = Join-Path $root 'dist\payload\hatchzip-gui.exe'
+                if (Test-Path (Join-Path $root 'dist\payload\HatchZip.Menu.msix')) { throw 'expected missing MSIX' }
+                $process = Start-Process $gui -ArgumentList '--unregister-shell' -Wait -PassThru
+                Check ($process.ExitCode -eq 0) 'unregister-shell failed'
+                Check (-not (Get-AppxPackage -Name Xevrion.HatchZip.Menu)) 'unregister-shell left the package installed'
+            }
         } finally {
             Get-AppxPackage -Name Xevrion.HatchZip.Menu | Remove-AppxPackage
         }
@@ -60,9 +71,9 @@ try {
     Check ($LASTEXITCODE -eq 0) "the smoke test through the alias exited with $LASTEXITCODE"
 
     Check (Test-Path (Join-Path $package.InstallLocation 'hatchzip-gui.exe')) 'hatchzip-gui.exe is not in the package'
-    Check (Test-Path (Join-Path $package.InstallLocation 'hatchzip_explorer.dll')) 'missing Explorer DLL'
+    Check ((Test-Path (Join-Path $package.InstallLocation 'hatchzip_explorer.dll')) -eq (-not $ClassicOnly)) 'unexpected Explorer DLL presence'
     foreach ($category in 'windows.comServer', 'windows.fileExplorerContextMenus') {
-        Check ($category -in $apps[0].Extensions.Extension.Category) "missing $category"
+        Check (($category -in $apps[0].Extensions.Extension.Category) -eq (-not $ClassicOnly)) "unexpected registration for $category"
     }
     Check (Test-Path (Join-Path $package.InstallLocation 'resources.pri')) 'resources.pri is not in the package'
 

@@ -66,8 +66,11 @@ fn load_explorer_dll() {
             assert_eq!(unload(), S_FALSE);
             assert_eq!(title(&root, &zip), "HatchZip");
             assert_eq!(root.GetFlags().unwrap(), ECF_HASSUBCOMMANDS.0 as u32);
-            assert_eq!(root.GetState(&zip, false).unwrap(), ECS_ENABLED.0 as u32);
-            assert_eq!(root.GetState(&folder, false).unwrap(), ECS_HIDDEN.0 as u32);
+            assert_eq!(root.GetState(&zip, true).unwrap(), ECS_ENABLED.0 as u32);
+            assert_eq!(root.GetState(&folder, true).unwrap(), ECS_HIDDEN.0 as u32);
+            let many = long_selection(temp.path());
+            assert_eq!(root.GetState(&many, false).unwrap_err().code(), E_PENDING);
+            assert_eq!(root.GetState(&many, true).unwrap(), ECS_ENABLED.0 as u32);
             let children = root.EnumSubCommands().unwrap();
             drop(root);
             assert_eq!(unload(), S_FALSE);
@@ -77,33 +80,72 @@ fn load_explorer_dll() {
                 let child = slot[0].take().unwrap();
                 assert_eq!(title(&child, &zip), action.explorer_label());
                 if action.id == "extract-here-keep" {
-                    child.Invoke(&zip, None).unwrap();
-                    let record = stub.with_extension("txt");
-                    for _ in 0..100 {
-                        if record.exists() {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    let args = std::fs::read_to_string(record).unwrap();
-                    let path = args
-                        .strip_prefix("--keep-archive\n--extract-here\n")
-                        .unwrap();
-                    // Explorer can expand a short name in the runner's TEMP.
-                    assert_eq!(
-                        std::fs::canonicalize(path).unwrap(),
-                        archive.canonicalize().unwrap()
-                    );
+                    child.Invoke(&many, None).unwrap();
+                    check_records(temp.path());
                 }
                 assert_eq!(child.GetState(&zip, false).unwrap(), ECS_ENABLED.0 as u32);
             }
             assert_eq!(children.Next(&mut [None], None), S_FALSE);
             let pack = create(FOLDERS);
             assert_eq!(title(&pack, &folder), PACK.explorer_label());
-            assert_eq!(pack.GetState(&folder, false).unwrap(), ECS_ENABLED.0 as u32);
+            assert_eq!(pack.GetState(&folder, true).unwrap(), ECS_ENABLED.0 as u32);
         }
         assert_eq!(unload(), S_OK);
         FreeLibrary(module).unwrap();
         CoUninitialize();
+    }
+}
+
+const COUNT: usize = 2000;
+
+fn name(i: usize) -> String {
+    format!("{i:04} 空 & 100% {}.ZIP", "🦀".repeat(50))
+}
+
+fn long_selection(dir: &std::path::Path) -> IShellItemArray {
+    let mut ids = Vec::new();
+    for i in 0..COUNT {
+        let file = dir.join(name(i));
+        std::fs::write(&file, []).unwrap();
+        let id = unsafe { ILCreateFromPathW(&HSTRING::from(file.as_path())) };
+        assert!(!id.is_null());
+        ids.push(id.cast_const());
+    }
+    let items = unsafe { SHCreateShellItemArrayFromIDLists(&ids) }.unwrap();
+    for id in ids {
+        unsafe { CoTaskMemFree(Some(id.cast())) };
+    }
+    items
+}
+
+fn check_records(dir: &std::path::Path) {
+    let mut received = Vec::new();
+    let mut records = std::collections::HashSet::new();
+    for _ in 0..200 {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let record = entry.unwrap().path();
+            if record.extension().is_none_or(|e| e != "txt") || !records.insert(record.clone()) {
+                continue;
+            }
+            let args = std::fs::read_to_string(record).unwrap();
+            let paths = args
+                .strip_prefix("--keep-archive\n--extract-here\n")
+                .unwrap();
+            for path in paths.lines() {
+                let path = std::path::Path::new(path);
+                assert!(path.is_file());
+                received.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+        if received.len() >= COUNT {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(records.len() > 1);
+    received.sort();
+    assert_eq!(received.len(), COUNT);
+    for (i, file) in received.iter().enumerate() {
+        assert_eq!(file, &name(i));
     }
 }

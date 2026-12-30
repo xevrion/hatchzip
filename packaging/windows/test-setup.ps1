@@ -41,11 +41,13 @@ foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.e
 }
 # A signed build installs only signed programs, the uninstaller included
 # (SignedUninstaller in hatchzip.iss).
-if ($env:SIGNER) {
+if ($env:SIGN_MENU -eq 'true') {
     Assert-Signed (Join-Path $dir 'hatchzip_explorer.dll')
     Assert-Signed (Join-Path $dir 'HatchZip.Menu.msix')
     if ($env:TEST_CERTIFICATE -ne 'true' -and [Environment]::OSVersion.Version.Build -ge 22000 -and
         -not (Get-AppxPackage -Name Xevrion.HatchZip.Menu)) { throw 'Explorer identity missing' }
+}
+if ($env:SIGNER) {
     foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe', 'unins000.exe') {
         Assert-Signed (Join-Path $dir $f)
     }

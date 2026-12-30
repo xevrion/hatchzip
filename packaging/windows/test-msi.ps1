@@ -94,11 +94,13 @@ foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.e
     Check (Test-Path (Join-Path $dir $f)) "$f is missing"
 }
 # A signed build installs only signed programs.
-if ($env:SIGNER) {
+if ($env:SIGN_MENU -eq 'true') {
     Assert-Signed (Join-Path $dir 'hatchzip_explorer.dll')
     Assert-Signed (Join-Path $dir 'HatchZip.Menu.msix')
     if ($env:TEST_CERTIFICATE -ne 'true' -and [Environment]::OSVersion.Version.Build -ge 22000 -and
         -not (Get-AppxPackage -Name Xevrion.HatchZip.Menu)) { throw 'Explorer identity missing' }
+}
+if ($env:SIGNER) {
     foreach ($f in 'hatchzip-gui.exe', 'hatchzip.exe', 'hz.exe', 'hatchzip-updater.exe') {
         try { Assert-Signed (Join-Path $dir $f) } catch { Check $false "$_" }
     }
