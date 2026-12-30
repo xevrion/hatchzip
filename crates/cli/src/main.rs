@@ -651,6 +651,7 @@ fn run(mut command: Command) -> Result<u8> {
             restore,
             into,
             finish,
+            salvage,
             encrypt,
             password,
             password_file,
@@ -781,6 +782,15 @@ fn run(mut command: Command) -> Result<u8> {
             }
             if restore {
                 return pack_restore(&folder, into.as_deref(), keep_free, secret);
+            }
+            if let Some(output) = salvage {
+                let packed = pack::remove::salvage(&folder, &output, &STOP)?;
+                say!(
+                    "Copied {} to {}. The interrupted pack and its journal are unchanged.",
+                    count(packed, "file or link", "files and links"),
+                    shown_path(&output)
+                );
+                return Ok(0);
             }
             if finish {
                 return pack_finish(&folder, into.as_deref());

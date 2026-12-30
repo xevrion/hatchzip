@@ -884,6 +884,10 @@ pub enum Command {
             conflicts_with_all = ["keep_source", "remove_sources", "check", "store", "level", "output", "restore"]
         )]
         finish: bool,
+        /// With --finish, copy verified committed files to a separate new ZIP.
+        /// Leave the interrupted pack and its journal intact, even with a torn tail
+        #[arg(long, requires = "finish", conflicts_with = "into", value_name = "NEW_ZIP", value_hint = ValueHint::FilePath)]
+        salvage: Option<PathBuf>,
         /// Protect every file with a password (WinZip AES-256 for ZIP, 7z AES-256 for 7z).
         /// Asked twice on a terminal unless given another way
         #[arg(long, conflicts_with_all = ["restore", "finish"])]

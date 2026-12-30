@@ -3997,3 +3997,111 @@ fn finish_checks_the_index_after_restart() {
     assert!(t.journal.exists());
     assert!(!t.archive.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn recovery_checks_work_name_before_removal() {
+    for resumed in [false, true] {
+        let t = tree();
+        let moment = if resumed {
+            crashed(&t, "pack-after-journal", 0);
+            "settling"
+        } else {
+            "committed"
+        };
+        let touch = format!("{moment}:replace:../site.zip.hatchzip-packing");
+        let out = pack(&t, &[], &[("HATCHZIP_PACK_TOUCH", &touch)]);
+        assert!(!out.status.success());
+        assert_eq!(manifest(&t.src), t.before);
+    }
+}
+
+fn recovery_pair() -> Tree {
+    let mut t = tree();
+    fs::remove_dir_all(&t.src).unwrap();
+    fs::create_dir(&t.src).unwrap();
+    fs::write(t.src.join("a"), b"").unwrap();
+    fs::write(t.src.join("b"), b"photo").unwrap();
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    t
+}
+
+#[test]
+fn recovery_checks_legacy_empty_entries() {
+    let t = recovery_pair();
+    crashed(&t, "pack-after-start", 0);
+    let mut initial = journal_of(&t.journal).0;
+    initial.as_object_mut().unwrap().remove("paired");
+    crashed(&t, "pack-after-remove", 1);
+    legacy_snapshot(&t);
+    fs::write(&t.journal, serde_json::to_vec(&initial).unwrap()).unwrap();
+    fs::write(t.src.join("a"), b"new").unwrap();
+    let work = fs::read(&t.work).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), work);
+    assert!(t.journal.exists());
+}
+
+#[test]
+fn recovery_salvages_a_verified_prefix() {
+    let t = recovery_pair();
+    fs::write(t.src.join("a"), b"first").unwrap();
+    let killed = pack(
+        &t,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+        ],
+    );
+    assert!(!killed.status.success());
+    assert!(!t.src.join("a").exists());
+    let mut bytes = fs::read(&t.work).unwrap();
+    bytes.extend_from_slice(b"PK\x03\x04abcdefghij");
+    fs::write(&t.work, &bytes).unwrap();
+    let j = fs::read(&t.journal).unwrap();
+    let source = manifest(&t.src);
+    assert!(!finish(&t).status.success());
+    assert!(!pack(&t, &[], &[]).status.success());
+    assert!(!restore(&t, &[]).status.success());
+    let dest = t.tmp.path().join("saved.zip");
+    let save = || {
+        hatchzip(
+            &["pack", "--finish", s(&t.archive), "--salvage", s(&dest)],
+            &[],
+        )
+    };
+    let mut damaged = bytes.clone();
+    let last = damaged.len() - 15;
+    damaged[last] ^= 1;
+    fs::write(&t.work, &damaged).unwrap();
+    assert!(!save().status.success());
+    assert!(!dest.exists());
+    fs::write(&t.work, &bytes).unwrap();
+    assert_ok(&save());
+    assert!(!save().status.success());
+    let mut zip = zip::ZipArchive::new(fs::File::open(&dest).unwrap()).unwrap();
+    let mut actual = Vec::new();
+    zip.by_name("a").unwrap().read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, b"first");
+    assert!(zip.by_name("b").is_err());
+    assert_eq!(manifest(&t.src), source);
+    assert_eq!(fs::read(&t.work).unwrap(), bytes);
+    assert_eq!(fs::read(&t.journal).unwrap(), j);
+}
+
+#[test]
+fn recovery_advice_requires_the_original_file() {
+    let t = recovery_pair();
+    crashed(&t, "pack-after-compress", 0);
+    fs::remove_file(t.src.join("a")).unwrap();
+    fs::remove_file(t.src.join("b")).unwrap();
+    let out = finish(&t);
+    assert!(!out.status.success());
+    let msg = text(&out.stderr);
+    assert!(
+        msg.contains("original") && !msg.contains("empty file"),
+        "{msg}"
+    );
+}

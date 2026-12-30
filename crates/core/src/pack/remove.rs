@@ -1367,7 +1367,9 @@ fn check_tail(
             bail!("Invalid ZIP entry name. Nothing was cut");
         }
         if !name.ends_with('/') {
-            let unpatched = compressed == 0 && size == 0;
+            // Only a checkpoint establishes that the whole tail is expendable.
+            // Older ZIPs can have a complete empty file at this offset.
+            let unpatched = journal.paired && compressed == 0 && size == 0;
             let source = match &mut listing {
                 Tail::List(names, docs) => {
                     names.push(name.to_owned());
@@ -1447,7 +1449,16 @@ fn check_tail(
         && len >= journal.committed_len
         && !(at == 0 && len == 22 && !super::continuity::has_header(archive)?)
     {
-        bail!("Incomplete ZIP header. Nothing was cut");
+        if journal.entries.is_empty() || (!journal.paired && any_encrypted(journal)) {
+            bail!(
+                "Incomplete ZIP header. Nothing was cut. Keep the unfinished ZIP and its journal"
+            );
+        }
+        bail!(
+            "Incomplete ZIP header. Nothing was cut. To copy the verified files to a new ZIP, \
+             run `hatchzip pack --finish {} --salvage saved.zip`",
+            platform::shown_path(&places.archive)
+        );
     }
     let [one, ..] = missing.as_slice() else {
         return Ok(());
@@ -1482,7 +1493,7 @@ fn check_tail(
          journal would cut that file away, so nothing was cut and nothing was removed. Keep \
          {work} as it is: it may be the only copy. A tool that reads a ZIP without its index, \
          such as `zip -FF`, can read the files out of a copy of it. If you removed '{one}' \
-         from the folder yourself, put an empty file at its path and run the same command \
+         from the folder yourself, put the original file back at its path and run the same command \
          again",
         work = platform::shown_path(&places.work),
         more = match missing.len() - 1 {
@@ -1971,6 +1982,38 @@ struct Pending {
     gone: bool,
 }
 
+/// Writes the folder entries, the central directory and the end records
+/// after the last committed entry, from the journal, flushes them and
+/// reads the index back. Returns the archive's length.
+///
+/// The central directory lists the folders ahead of what is in them.
+/// Info-ZIP `unzip` goes by its order, and sets no permissions or time
+/// on a folder it already made for a file inside it.
+fn write_index(writer: &mut Writer, journal: &mut Journal) -> Result<u64> {
+    writer.checkpoint = journal.checkpoint();
+    writer.reposition()?;
+    let (_, folders_at) = writer.mark();
+    for f in &journal.folders {
+        writer
+            .add_dir(&Meta {
+                name: &format!("{}/", f.name),
+                mode: f.mode,
+                mtime: journal::time(f.mtime),
+            })
+            .context("writing the archive's folder entries")?;
+    }
+    let len = writer
+        .index(folders_at)
+        .context("writing the archive's index")?;
+    let archive = writer.file();
+    archive.sync_all().context("flushing the archive to disk")?;
+    verify_journal_index(archive, journal)?;
+    if journal.paired {
+        journal.index_hash = Some(held::stored_hash(archive, journal.committed_len, len)?);
+    }
+    Ok(len)
+}
+
 fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
     let expected: Vec<(&str, ArchiveKind)> = journal
         .folders
@@ -1986,6 +2029,19 @@ fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
         }))
         .collect();
     super::verify_index(archive, &expected)
+}
+
+fn check_work_name(file: &File, path: &Path) -> Result<()> {
+    let held = platform::file_identity(file).context("checking the open ZIP")?;
+    let named = platform::path_identity(path)
+        .with_context(|| format!("checking {}", platform::shown_path(path)))?;
+    if (held.volume, held.file) != (named.volume, named.file) {
+        bail!(
+            "{} was replaced. Nothing more was removed",
+            platform::shown_path(path)
+        );
+    }
+    Ok(())
 }
 
 impl Run<'_> {
@@ -2032,6 +2088,7 @@ impl Run<'_> {
         crash_point("pack-after-durable");
         let source = &places.source;
         let archive = self.writer.settle()?;
+        touch("settling", source, None);
         let mut real = RealFolders::new(source);
         let mut kept = Vec::new();
         let mut touched = BTreeSet::new();
@@ -2071,6 +2128,7 @@ impl Run<'_> {
                     if self.journal.paired {
                         self.journal.check_continuity(&places.journal)?;
                     }
+                    check_work_name(archive, &places.work)?;
                     match remove_source(source, &e.name, &id) {
                         Removal::Kept(why, same) => kept.push(keep(why, same)),
                         Removal::Removed => {
@@ -2322,6 +2380,7 @@ impl Run<'_> {
                     if self.journal.paired {
                         self.journal.check_continuity(&places.journal)?;
                     }
+                    check_work_name(self.writer.file(), &places.work)?;
                     match remove_source(source, &name, &p.id) {
                         Removal::Kept(why, same) => (why, same),
                         Removal::Removed => {
@@ -2346,44 +2405,10 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Writes the folder entries, the central directory and the end records
-    /// after the last committed entry, from the journal, flushes them and
-    /// reads the index back. Returns the archive's length.
-    ///
-    /// The central directory lists the folders ahead of what is in them.
-    /// Info-ZIP `unzip` goes by its order, and sets no permissions or time
-    /// on a folder it already made for a file inside it.
-    fn write_index(&mut self) -> Result<u64> {
-        self.writer.checkpoint = self.journal.checkpoint();
-        self.writer.reposition()?;
-        let (_, folders_at) = self.writer.mark();
-        for f in &self.journal.folders {
-            self.writer
-                .add_dir(&Meta {
-                    name: &format!("{}/", f.name),
-                    mode: f.mode,
-                    mtime: journal::time(f.mtime),
-                })
-                .context("writing the archive's folder entries")?;
-        }
-        let len = self
-            .writer
-            .index(folders_at)
-            .context("writing the archive's index")?;
-        let archive = self.writer.file();
-        archive.sync_all().context("flushing the archive to disk")?;
-        verify_journal_index(archive, &self.journal)?;
-        if self.journal.paired {
-            self.journal.index_hash =
-                Some(held::stored_hash(archive, self.journal.committed_len, len)?);
-        }
-        Ok(len)
-    }
-
     /// Finishes the archive: the index, then the journal's word that only
     /// the name and the cleanup are left.
     fn finish_archive(&mut self, point: &str) -> Result<()> {
-        let len = self.write_index()?;
+        let len = write_index(&mut self.writer, &mut self.journal)?;
         crash_point(&format!("{point}-after-index"));
         self.journal.done = true;
         self.journal.final_len = Some(len);
@@ -3047,6 +3072,66 @@ pub struct Finished {
     pub packed: u64,
     /// The folder the pack was taking them from, which was not touched.
     pub source: PathBuf,
+}
+
+/// Copy only verified, committed entries into a separate ZIP. The work
+/// file, including any unreadable tail, and the journal stay intact.
+pub fn salvage(archive: &Path, output: &Path, stop: &AtomicBool) -> Result<u64> {
+    let places = named(archive)?;
+    let output = in_real_folder(output).context("choose a new ZIP in an existing folder")?;
+    if output == places.archive || output.try_exists()? {
+        bail!("Choose a new ZIP name separate from the interrupted pack");
+    }
+    let mut input = platform::open_existing_no_follow(&places.work)
+        .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
+    lock(&input, &places.work)?;
+    let mut journal = Journal::load(&places.journal)?;
+    if journal.restoring || journal.done || journal.entries.is_empty() {
+        bail!("Salvage needs an unfinished pack with committed files");
+    }
+    if !journal.paired && any_encrypted(&journal) {
+        bail!("This older encrypted pack cannot be verified without its password");
+    }
+    held::verify_prefix(&input, &journal)?;
+    input.rewind()?;
+    let folder = output.parent().context("missing destination folder")?;
+    let temp = folder.join(format!(".{}.hatchzip-salvage", journal::new_id()));
+    let mut copy = platform::create_new_no_follow(&temp)
+        .with_context(|| format!("creating {}", platform::shown_path(&temp)))?;
+    let created = platform::file_identity(&copy)?;
+    let result = (|| -> Result<()> {
+        let mut left = journal.committed_len;
+        while left > 0 {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Stopped.into());
+            }
+            let n = io::copy(&mut (&mut input).take(left.min(1024 * 1024)), &mut copy)
+                .context("copying committed ZIP entries")?;
+            if n == 0 {
+                bail!("The unfinished ZIP became shorter during salvage");
+            }
+            left -= n;
+        }
+        let records = journal.entries.iter().map(record).collect();
+        let mut writer = Writer::resume(copy, journal.committed_len, records, journal.zip64)?;
+        journal.work_inode = None;
+        journal.final_len = Some(write_index(&mut writer, &mut journal)?);
+        held::verify_file(writer.file(), &journal)?;
+        check_work_name(writer.file(), &temp)?;
+        drop(writer);
+        platform::rename_no_replace(&temp, &output)
+            .with_context(|| format!("publishing {}", platform::shown_path(&output)))?;
+        Ok(())
+    })();
+    if result.is_err()
+        && platform::path_identity(&temp)
+            .is_ok_and(|id| (id.volume, id.file) == (created.volume, created.file))
+    {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    fsutil::sync_dir(folder)?;
+    Ok(journal.entries.len() as u64)
 }
 
 /// Stops a pack where it is and removes nothing: the archive becomes a
