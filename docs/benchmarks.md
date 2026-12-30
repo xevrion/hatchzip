@@ -2,10 +2,12 @@
 
 Wall time and peak disk use of HatchZip against the tools macOS ships or Homebrew installs, extracting the same archives on one Mac. The point of HatchZip is the disk: how much free space an extraction needs while it runs. Time is reported next to it so the cost is visible.
 
+For warm-cache runs on macOS or Linux, see the [local fixture benchmark](#local-fixture-benchmark) below. It includes tiny files, highly compressible text, simulated photos and incompressible data.
+
 For a quick comparison of two HatchZip builds, including on Windows, use
 the [ZIP command benchmark](../bench/zip-bench/README.md). It generates
 small ZIPs locally and times `check` and `extract` with a warm cache.
-The measurements below use the separate macOS procedure.
+The cold-cache measurements use the separate macOS procedure.
 
 ## Reproduce
 
@@ -174,11 +176,71 @@ The tight-disk rows simulate a nearly full disk. Before the run, `hatchzip check
 - Peak disk, nearly full disk: HatchZip extracted 2.31 GB of files from a 1.4 to 1.6 GB archive with 2.37 to 2.44 GB of disk in use at the most, archive included. `unzip`, `bsdtar`, `7zz` and the stream pipes needed 3.76 to 3.97 GB, the archive plus all of its output.
 - Peak disk, roomy disk: HatchZip uses the room it is given; ZIP peaked at 3.48 GB and 7z at 3.76 GB, the same as `7zz`.
 - Time: HatchZip was slower than the fastest system tool on every format here. Medians against the fastest other tool: ZIP 13.3 s in place and 12.0 s keeping the archive, against 7.3 s for `bsdtar` (measured on 15 December); 7z 16.8 s against 14.0 s for `7zz`; tar.gz 14.5 s against 9.6 s; tar.xz 33.0 s against 11.9 s; pzstd tar.zst 33.0 s against 11.1 s; the single `.xz` 10.2 s against 1.3 s for `xz -T0`.
-- A tar.zst made by `zstd -T0` (one frame) was refused in place by the build measured here, before anything changed. Since [#738](https://github.com/xevrion/hatchzip/pull/738) it is extracted in place; that has not been measured.
+- A tar.zst made by `zstd -T0` (one frame) was refused in place by the build measured here, before anything changed. Since [#738](https://github.com/xevrion/hatchzip/pull/738) it is extracted in place. The cold-cache procedure has not been repeated for that case.
 
-## Not measured
+## Not measured in the cold-cache runs
 
 - A warm page cache: every run here starts cold.
 - Hard disks, USB drives, network shares, other file systems, Linux and Windows. The runs are in an APFS disk image on the internal SSD, and were not compared with runs on the SSD's own volume.
 - A machine with nothing else running: other builds ran at the same time (load average above).
 - Peak memory.
+
+## Local fixture benchmark
+
+Run [fixtures.py](../bench/fixtures.py) from the checkout on macOS or Linux with Python 3.9 or newer. The script uses the standard library, generates the data locally and never takes an existing archive as input. Build the release binary first so the version measured matches the checkout.
+
+```sh
+cargo build --release --locked -p hatchzip
+export PATH="${CARGO_TARGET_DIR:-$PWD/target}/release:$PATH"
+python3 bench/fixtures.py --size small --output small.csv
+python3 bench/fixtures.py --size medium --case photos --format 7z --output medium.csv
+python3 bench/fixtures.py --size full --output full.csv
+```
+
+The small run uses 96 MiB each for a single pseudorandom file, a single repetitive text file and a mix of simulated photos, plus a separate tree of 2,000 tiny files. Medium uses 512 MiB and 12,500 files. Full uses 4 GiB and 100,000 files. The photo mix pairs variable-sized random files with small text sidecars. It models already compressed data and contains no real images. The generator uses a fixed seed. Archive metadata such as timestamps can vary.
+
+Select one or more fixtures with repeated `--case random|text|tiny|photos` and formats with `--format deflate|store|7z|tar.zst|tar.xz`. Python writes ZIPs with deflate or store and streams tar into `zstd` or `xz`. Solid 7z uses LZMA2 with `7zz` or `7z`. Missing programs are reported and skipped. Extraction errors or a different output stop the run. Each verified row is saved immediately. Choose a new CSV name for each run.
+
+Use `--work DIR` to select an existing directory on the disk to measure. Allow room for one source tree, one archive, one extracted tree and HatchZip's working files and free-space reserve. The script removes each output before the next command and cleans up its temporary directory on exit. In-place extraction runs last so no archive copy shares its blocks. Caches are left warm, order is fixed and every command runs once. Repeat on an idle machine before comparing small differences.
+
+### Reading the CSV
+
+- `size`, `case`, `format` and `tool` identify the run. `files`, `output_bytes` and `archive_bytes` count regular files, their total logical size and the packed size.
+- `seconds` measures wall time from launching the extractor through exit. Packing, cleanup and checking the output are outside the timer. `sha256=pass` means the set of relative file paths, lengths and SHA-256 hashes matched. Permissions and timestamps are outside this check.
+- `rss_bytes` is peak resident memory from `wait4`. `written_bytes` is the extractor's disk write counter from macOS `proc_pid_rusage` or Linux `/proc/PID/io`, blank when unavailable. It excludes separate helper processes and can differ from the output size because of buffering and filesystem accounting.
+- `start_free` and `min_free` are bytes available before launch and the lowest observed during extraction, sampled every 5 ms and at exit. `extra_bytes` is their difference, the observed extra space used with the archive already present. Short peaks can be missed. Other activity on the volume can move the reading in either direction. A zero can mean no drop was observed. This cannot establish the minimum space at which a rerun will succeed. HatchZip adapts batches to available space and reserves a margin. Use `hatchzip check` for a specific disk.
+- `pack` records the Python packing method or packer command and `command` the extractor invocation in the scratch directory with an empty `out` folder. `os`, `cpu`, `disk`, `filesystem`, `commit` (checkout HEAD) and `versions` describe the environment.
+
+### Why extraction can slow near the end
+
+HatchZip can be slower than a conventional extractor. Before releasing archive bytes it flushes output, reads it back to check the data and saves a durable journal update. On macOS this includes `fsync` calls and a drive flush. A final batch can spend time on these steps while the output byte count barely moves. Keeping the archive skips the destructive path's read-back check.
+
+Tiny files require many opens, renames and metadata updates per MiB. A solid 7z block shares decoder history across files, so the last files may depend on earlier ones. A block without usable restart points must finish before its space can be released. The single-threaded 7z pack command exercises this case. A whole-run average cannot confirm an instantaneous rate at the end of a particular extraction.
+
+### Local results on 30 December 2026
+
+Wall seconds on an Apple M6, macOS 27.0, internal APFS SSD, release build of [546a1983](https://github.com/xevrion/hatchzip/commit/546a1983d53bac5a440c9b6fa6319469e6d1d927). Other builds ran at the same time, so both timing and volume-wide free space include noise. Each cell is one run. Empty cells are combinations outside the comparison. The [small CSV](../bench/results/2026-12-30-small.csv) and [medium CSV](../bench/results/2026-12-30-medium.csv) include all counters, commands and versions. Only the solid 7z photo case ran at medium size. The full suite was not run.
+
+| Size | Fixture | Format | In place | Keep | bsdtar | unzip | ditto | 7zz |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| small | random | deflate | 0.117 | 0.128 | 0.086 | 0.575 | 0.074 | 0.084 |
+| small | random | store | 0.121 | 0.149 | 0.083 | 0.482 | 0.032 | 0.062 |
+| small | random | 7z | 0.163 | 0.146 | 0.089 |  |  | 0.154 |
+| small | random | tar.zst | 0.190 | 0.151 | 0.128 |  |  |  |
+| small | random | tar.xz | 0.241 | 0.239 | 0.159 |  |  |  |
+| small | text | deflate | 0.106 | 0.108 | 0.083 | 0.509 | 0.055 | 0.134 |
+| small | text | store | 0.117 | 0.105 | 0.106 | 0.648 | 0.038 | 0.052 |
+| small | text | 7z | 0.157 | 0.142 | 0.100 |  |  | 0.080 |
+| small | text | tar.zst | 0.192 | 0.148 | 0.110 |  |  |  |
+| small | text | tar.xz | 0.194 | 0.182 | 0.193 |  |  |  |
+| small | tiny | deflate | 0.545 | 0.301 | 0.244 | 0.232 | 0.508 | 0.304 |
+| small | tiny | store | 0.391 | 0.261 | 0.280 | 0.350 | 0.636 | 0.247 |
+| small | tiny | 7z | 0.641 | 0.473 | 0.242 |  |  | 0.189 |
+| small | tiny | tar.zst | 0.748 | 0.573 | 0.273 |  |  |  |
+| small | tiny | tar.xz | 0.764 | 0.662 | 0.240 |  |  |  |
+| small | photos | deflate | 0.129 | 0.141 | 0.119 | 0.586 | 0.093 | 0.125 |
+| small | photos | store | 0.117 | 0.163 | 0.107 | 0.566 | 0.051 | 0.109 |
+| small | photos | 7z | 0.121 | 0.150 | 0.104 |  |  | 0.080 |
+| small | photos | tar.zst | 0.243 | 0.221 | 0.151 |  |  |  |
+| small | photos | tar.xz | 1.223 | 1.041 | 1.314 |  |  |  |
+| medium | photos | 7z | 1.616 | 2.027 | 1.155 |  |  | 1.105 |
