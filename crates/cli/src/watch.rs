@@ -1,0 +1,442 @@
+//! Poll just the download folder. A timer and a long-running watcher use
+//! the same observations, including the time a set last changed.
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{Context, Result, bail};
+use hatchzip_core::archive::{self, Kind, PasswordNeeded, WrongPassword, storage};
+use hatchzip_core::session::{self, State};
+use serde::{Deserialize, Serialize};
+
+use crate::cli::{EXIT_FAILURE, EXIT_PAUSED, Secret, Watch};
+use crate::{Ended, Options};
+
+static QUIT: AtomicBool = AtomicBool::new(false);
+const STATE: &str = ".hatchzip-watch.json";
+const LOG: &str = ".hatchzip-watch.jsonl";
+
+type Stamp = BTreeMap<String, (u64, SystemTime)>;
+type Records = BTreeMap<String, Record>;
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    parts: Stamp,
+    status: Status,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Waiting(SystemTime),
+    Incomplete,
+    Running {
+        in_place: bool,
+        files: usize,
+        bytes: u64,
+    },
+    Done,
+    Failed(String),
+}
+
+fn save(dir: &Path, records: &Records) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, records)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join(STATE))?;
+    Ok(())
+}
+
+fn temporary(name: &str) -> bool {
+    name.split('.').any(|s| {
+        ["part", "crdownload", "!qb", "tmp"]
+            .iter()
+            .any(|x| s.eq_ignore_ascii_case(x))
+    })
+}
+
+#[derive(Default)]
+struct Scan {
+    sets: BTreeMap<String, Stamp>,
+    blocked: HashSet<String>,
+}
+
+impl Scan {
+    fn read(dir: &Path) -> Result<Self> {
+        let mut scan = Self::default();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if temporary(&name) {
+                if let Some((stem, _)) = name.rsplit_once('.') {
+                    scan.blocked.insert(stem.to_ascii_lowercase());
+                    scan.blocked.insert(
+                        session::default_output(Path::new(stem))
+                            .to_string_lossy()
+                            .to_ascii_lowercase(),
+                    );
+                }
+                continue;
+            }
+            let path = entry.path();
+            if name.starts_with("._")
+                || (archive::named_format(&path).is_none() && !storage::names_a_volume(&path))
+            {
+                continue;
+            }
+            let first = storage::first_volume(&path);
+            if archive::named_format(&first).is_none() && !storage::is_split_zip(&first) {
+                continue;
+            }
+            let key = first.file_name().unwrap().to_string_lossy().into_owned();
+            let Ok(meta) = entry.metadata() else {
+                scan.blocked.insert(key.to_ascii_lowercase());
+                continue;
+            };
+            if !meta.is_file() {
+                scan.blocked.insert(key.to_ascii_lowercase());
+                continue;
+            }
+            scan.sets
+                .entry(key)
+                .or_default()
+                .insert(name, (meta.len(), meta.modified()?));
+        }
+        Ok(scan)
+    }
+
+    fn available(&self, name: &str, parts: &Stamp) -> bool {
+        !self.blocked.contains(
+            &session::default_output(Path::new(name))
+                .to_string_lossy()
+                .to_ascii_lowercase(),
+        ) && !parts
+            .keys()
+            .any(|p| self.blocked.contains(&p.to_ascii_lowercase()))
+    }
+}
+
+pub fn run(mut args: Watch) -> Result<u8> {
+    args.folder = std::path::absolute(&args.folder)?;
+    let dir = &args.folder;
+    let mut secret = Secret {
+        password: args
+            .password_file
+            .as_deref()
+            .map(session::password_from_file)
+            .transpose()?,
+        saved_passwords: args.saved_passwords,
+        // Use the noninteractive password path without ever calling resolve,
+        // which also reads stdin and HATCHZIP_PASSWORD.
+        password_stdin: true,
+        ..Default::default()
+    };
+    crate::load_saved(&mut secret)?;
+    let log = hatchzip_core::open_receipts(&dir.join(LOG))
+        .with_context(|| format!("opening {LOG} in {}", dir.display()))?;
+    let records: Records = match fs::read(dir.join(STATE)) {
+        Ok(data) => serde_json::from_slice(&data)
+            .context("invalid watch state. Check .hatchzip-watch.json")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Records::new(),
+        Err(e) => return Err(e).context("reading watch state"),
+    };
+    // The extractor has its own STOP flag. Let the active archive finish.
+    let thread = std::thread::current();
+    ctrlc::set_handler(move || {
+        QUIT.store(true, Ordering::Relaxed);
+        thread.unpark();
+    })
+    .context("installing Ctrl+C handler")?;
+    let mut watcher = Watcher {
+        args,
+        secret,
+        log,
+        records,
+        dirty: false,
+    };
+    loop {
+        let failed = watcher.poll()?;
+        if QUIT.load(Ordering::Relaxed) {
+            return Ok(EXIT_PAUSED);
+        }
+        if watcher.args.once {
+            return Ok(if failed { EXIT_FAILURE } else { 0 });
+        }
+        std::thread::park_timeout(Duration::from_secs(2));
+    }
+}
+
+struct Watcher {
+    args: Watch,
+    secret: Secret,
+    log: File,
+    records: Records,
+    dirty: bool,
+}
+
+impl Watcher {
+    fn poll(&mut self) -> Result<bool> {
+        let dir = &self.args.folder;
+        let mut scan = Scan::read(dir).with_context(|| format!("scanning {}", dir.display()))?;
+        // The last truncation can leave no volumes, just the journal.
+        // Only take basenames from the state file back into the scan.
+        for (name, record) in &self.records {
+            if matches!(record.status, Status::Running { .. })
+                && Path::new(name)
+                    .file_name()
+                    .is_some_and(|n| n == name.as_str())
+            {
+                scan.sets.entry(name.clone()).or_default();
+            }
+        }
+        // Receipts keep the history once a download disappears.
+        let before = self.records.len();
+        self.records.retain(|name, _| scan.sets.contains_key(name));
+        self.dirty = self.records.len() != before;
+        let mut failed = false;
+        for (name, parts) in std::mem::take(&mut scan.sets) {
+            if QUIT.load(Ordering::Relaxed) {
+                break;
+            }
+            if !scan.available(&name, &parts) {
+                if matches!(
+                    self.records.get(&name).map(|r| &r.status),
+                    Some(Status::Waiting(_))
+                ) {
+                    self.records.remove(&name);
+                    self.dirty = true;
+                }
+                continue;
+            }
+            failed |= self.process(name, parts)?;
+        }
+        if self.dirty {
+            self.flush()?;
+        }
+        Ok(failed)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        save(&self.args.folder, &self.records).context("saving watch state")?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn settled(&mut self, name: &str, parts: &Stamp) -> bool {
+        let since = match self
+            .records
+            .get(name)
+            .filter(|r| &r.parts == parts)
+            .map(|r| &r.status)
+        {
+            Some(Status::Waiting(t)) => *t,
+            Some(Status::Running { .. }) | None => {
+                let now = SystemTime::now();
+                self.records.insert(
+                    name.to_owned(),
+                    Record {
+                        parts: parts.clone(),
+                        status: Status::Waiting(now),
+                    },
+                );
+                self.dirty = true;
+                now
+            }
+            _ => return false,
+        };
+        since.elapsed().unwrap_or_default().as_secs() >= self.args.settle
+    }
+
+    /// Return true only for a new failure. A stopped download, a busy
+    /// writer or a set waiting for its last volume can wait for another scan.
+    fn process(&mut self, name: String, parts: Stamp) -> Result<bool> {
+        let archive = self.args.folder.join(&name);
+        let paths = session::locate(&archive)?.1;
+        let resume = match self.records.get(&name).map(|r| &r.status) {
+            Some(Status::Running {
+                in_place,
+                files,
+                bytes,
+            }) if paths.exists() => {
+                anyhow::ensure!(
+                    *in_place == self.args.in_place,
+                    "restart watch with the same --in-place setting to resume {name}"
+                );
+                Some((*files, *bytes))
+            }
+            _ => None,
+        };
+        if resume.is_none()
+            && (!parts.contains_key(&name) || !self.settled(&name, &parts) || paths.any_exist())
+        {
+            return Ok(false);
+        }
+        if !parts
+            .keys()
+            .all(|p| hatchzip_core::available_for_reading(&self.args.folder.join(p)))
+        {
+            return Ok(false);
+        }
+        let start = Instant::now();
+        let mut output = session::default_output(&archive);
+        if let Some(parent) = &self.args.output {
+            output = parent.join(output.file_name().unwrap());
+        }
+        let totals = match resume {
+            Some(t) => Ok(Some(t)),
+            None => inspect(&archive, &output, &parts, &self.secret),
+        };
+        let (files, bytes) = match &totals {
+            Ok(None) => {
+                self.records.insert(
+                    name,
+                    Record {
+                        parts,
+                        status: Status::Incomplete,
+                    },
+                );
+                self.dirty = true;
+                return Ok(false);
+            }
+            Ok(Some(t)) => *t,
+            Err(_) => (0, 0),
+        };
+        // An earlier extraction or a slow index read can outlast a download.
+        let mut current = Scan::read(&self.args.folder)?;
+        if !current.available(&name, &parts)
+            || current.sets.remove(&name).unwrap_or_default() != parts
+        {
+            return Ok(false);
+        }
+        let status = Status::Running {
+            in_place: self.args.in_place,
+            files,
+            bytes,
+        };
+        self.records.insert(name.clone(), Record { parts, status });
+        self.flush()?;
+        let result = totals.and_then(|_| extract(&self.args, &archive, output, &self.secret));
+        let record = self.records.get_mut(&name).unwrap();
+        record.status = match &result {
+            Ok(()) => Status::Done,
+            Err(e) => {
+                eprintln!("{name}: {e:#}");
+                if self.args.in_place
+                    && let Some(parts) = Scan::read(&self.args.folder)?.sets.remove(&name)
+                {
+                    record.parts = parts;
+                }
+                Status::Failed(format!("{e:#}"))
+            }
+        };
+        receipt(
+            &mut self.log,
+            &name,
+            &record.status,
+            files,
+            bytes,
+            start.elapsed(),
+        )
+        .context("writing watch receipt")?;
+        self.flush()?;
+        Ok(result.is_err())
+    }
+}
+
+// A contiguous prefix can still lack its final volume. Read the index before
+// any writable open and remember totals while all entries are still listed.
+fn inspect(
+    archive: &Path,
+    output: &Path,
+    parts: &Stamp,
+    secret: &Secret,
+) -> Result<Option<(usize, u64)>> {
+    let paths = parts.keys().map(|p| archive.with_file_name(p)).collect();
+    if !session::volumes_written(archive, &paths) {
+        return Ok(None);
+    }
+    let opened = crate::open(
+        archive,
+        Some(output.to_owned()),
+        None,
+        false,
+        secret.clone(),
+        false,
+        session::Volumes {
+            given: &[],
+            keep: true,
+        },
+    );
+    match opened {
+        Ok((State::Fresh(job, _), _)) => {
+            // The normal tar reader permits EOF at an entry boundary to
+            // support resume. For a download, insist on the two end blocks.
+            if job.format_name == "tar"
+                && job.storage.original_len().saturating_sub(job.tail_start) < 1024
+            {
+                return Ok(None);
+            }
+            let files = job
+                .units
+                .iter()
+                .flat_map(|u| &u.items)
+                .filter(|i| i.kind == Kind::File)
+                .count();
+            Ok(Some((files, job.remaining_size())))
+        }
+        Ok(_) => Ok(None),
+        Err(e) if e.is::<archive::MissingVolume>() => Ok(None),
+        Err(e)
+            if storage::names_a_volume(archive)
+                && !storage::is_split_zip(archive)
+                && !e.is::<archive::Unsupported>()
+                && !e.is::<PasswordNeeded>()
+                && !e.is::<WrongPassword>() =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn extract(args: &Watch, archive: &Path, output: PathBuf, secret: &Secret) -> Result<()> {
+    let opts = Options {
+        keep: !args.in_place,
+        yes: true,
+        verify_first: args.in_place,
+        keep_free: args.space.keep_free,
+        ..Default::default()
+    };
+    match crate::extract(archive, Some(output), secret.clone(), &opts)? {
+        Ended::Extracted { damaged: false, .. } => Ok(()),
+        Ended::Extracted { .. } => bail!("extracted with damaged entries"),
+        Ended::Full { .. } => bail!("not enough free space"),
+        Ended::Stopped { code, .. } => bail!("extraction stopped ({})", crate::events::kind(code)),
+    }
+}
+
+fn receipt(
+    log: &mut File,
+    archive: &str,
+    status: &Status,
+    files: usize,
+    bytes: u64,
+    elapsed: Duration,
+) -> Result<()> {
+    let reason = match status {
+        Status::Failed(reason) => Some(reason),
+        _ => None,
+    };
+    let line = serde_json::json!({
+        "archive": archive, "result": if reason.is_some() { "failed" } else { "done" },
+        "reason": reason, "files": files, "bytes": bytes, "duration_ms": elapsed.as_millis()
+    });
+    writeln!(log, "{line}")?;
+    log.sync_all()?;
+    Ok(())
+}

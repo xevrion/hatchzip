@@ -996,3 +996,30 @@ fn restore_takes_saved_passwords() {
     assert!(!out.join("b.txt").exists());
     assert_no_side_files(&archive);
 }
+
+#[test]
+fn watch_ignores_environment_passwords_and_accepts_a_file() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    let archive = build_zip(dir, &files, Crypto::Aes);
+    let args = [
+        "watch",
+        dir.to_str().unwrap(),
+        "--once",
+        "--settle",
+        "0",
+        "--keep-free",
+        "0",
+    ];
+    let refused = hatchzip(&args, &[("HATCHZIP_PASSWORD", PW)]);
+    assert!(!refused.status.success());
+    assert!(!dir.join("locked").exists());
+    let password = tempfile::NamedTempFile::new().unwrap();
+    fs::write(password.path(), PW).unwrap();
+    fs::rename(archive, dir.join("retry.zip")).unwrap();
+    let mut args = args.to_vec();
+    args.extend(["--password-file", password.path().to_str().unwrap()]);
+    assert_ok(&hatchzip(&args, &[]));
+    assert_tree(&dir.join("retry"), &files);
+}

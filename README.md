@@ -378,6 +378,18 @@ When the disk has room for the archive and all its files, `--keep-archive` extra
 
 An interrupted run resumes like any other, and goes on keeping the archive even when resumed without `--keep-archive`. An extraction that started in place cannot switch to keeping the archive, since part of it is already removed. `hatchzip restore` on an archive being kept only discards the progress: the archive was never changed.
 
+### Watch a download folder
+
+```sh
+hatchzip watch Downloads
+hatchzip watch Downloads -o Unpacked --settle 60
+hatchzip watch Downloads --once
+```
+
+Watch scans the top level of the folder. It waits until every part has kept the same size and modification time for 30 seconds, then extracts `game.zip` into `Downloads/game/` or `Unpacked/game/` with the second command. Archives stay in place unchanged by default. **Adding `--in-place` deletes each archive as it extracts, without confirmation.** Use a folder where the downloader publishes finished files by renaming them. A stalled download can look complete.
+
+`--once` records what it sees, processes ready archives and exits. Run it periodically so new downloads get a second observation. Watch remembers successes and failures across restarts. See [Watching downloads](docs/watch.md) for receipts, passwords, systemd and Docker.
+
 ### Damaged entries
 
 An entry whose data does not decode stops the extraction where it is: the entries after it in the archive are out, that entry and everything before it are still in the archive, and the progress is saved. One failed decoding does not show that the archive is damaged there, so the message says to run the same command again: if it stops at the same entry, the entry is damaged in the archive. From there, `hatchzip restore` turns what is left back into an archive other programs can open, the damaged entry included. The one case where it cannot is a large entry that was being extracted while its archive bytes were freed behind it: part of it is out and its archive data released, `restore` refuses that state, and the ways on are `--skip-damaged` or leaving everything as it is.

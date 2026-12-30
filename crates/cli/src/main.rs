@@ -3,6 +3,7 @@ mod cli;
 mod events;
 mod json;
 mod select;
+mod watch;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -180,6 +181,10 @@ fn resolve(secret: &mut Secret) -> Result<()> {
         };
         secret.password = Some(v.to_string());
     }
+    load_saved(secret)
+}
+
+fn load_saved(secret: &mut Secret) -> Result<()> {
     if secret.saved_passwords {
         let list = SavedPasswords::system()
             .and_then(|s| s.load())
@@ -505,6 +510,7 @@ fn run(mut command: Command) -> Result<u8> {
         _ => {}
     }
     match command {
+        Command::Watch(args) => watch::run(args),
         Command::Extract {
             target,
             keep,
@@ -3350,7 +3356,7 @@ fn wait_time(d: Duration) -> String {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Options {
     keep: bool,
     /// The archive is kept because of `--only` or `--exclude`, not

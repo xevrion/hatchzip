@@ -146,6 +146,13 @@ prompt, each checked the same way.";
 // Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
 // the command, then what it does from column 40, or on the next line when
 // the command is longer.
+const WATCH_EXAMPLES: &str = "\
+Examples:
+  hatchzip watch Downloads             Extract completed downloads and keep the archives
+  hatchzip watch Downloads --once      Record changes and process ready archives on a timer
+  hatchzip watch Downloads -o Unpacked --settle 60
+                                       Wait a minute and use one folder per archive";
+
 const EXTRACT_EXAMPLES: &str = "\
 Examples:
   hatchzip extract game.zip            Extract to ./game, removing game.zip during extraction
@@ -255,6 +262,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Extract completed downloads in a folder, keeping archives by default
+    #[command(after_long_help = WATCH_EXAMPLES)]
+    Watch(Watch),
     /// Extract an archive, removing it progressively
     #[command(
         visible_alias = "x",
@@ -1080,7 +1090,7 @@ pub struct Replace {
     pub keep_both: bool,
 }
 
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Default)]
 pub struct Secret {
     /// Password for an encrypted archive. If omitted, HatchZip prompts for it
     /// with hidden input, which is preferred: this value is visible to other
@@ -1131,6 +1141,33 @@ pub struct Secret {
 
 fn parse_name_encoding(s: &str) -> Result<NameEncoding, String> {
     s.parse()
+}
+
+#[derive(Args)]
+pub struct Watch {
+    /// Download folder to scan, without descending into subfolders
+    #[arg(value_hint = ValueHint::DirPath)]
+    pub folder: PathBuf,
+    /// Parent folder for one subfolder per archive
+    #[arg(short, long, value_hint = ValueHint::DirPath)]
+    pub output: Option<PathBuf>,
+    /// Seconds all volumes must stay unchanged since first seen or last change
+    #[arg(long, default_value_t = 30)]
+    pub settle: u64,
+    /// Record observations, extract ready archives and exit
+    #[arg(long)]
+    pub once: bool,
+    /// Remove each archive progressively during extraction
+    #[arg(long)]
+    pub in_place: bool,
+    /// Read a password from this file. Watch never prompts
+    #[arg(long, value_hint = ValueHint::FilePath)]
+    pub password_file: Option<PathBuf>,
+    /// Try passwords saved with hatchzip passwords add
+    #[arg(long)]
+    pub saved_passwords: bool,
+    #[command(flatten)]
+    pub space: Space,
 }
 
 #[derive(Args)]
