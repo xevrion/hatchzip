@@ -790,7 +790,7 @@ Leave room beside the original for the edited ZIP and the free space reserve (2 
 
 Use `/` between folders. A rename matches one exact entry. A removal matches a name or a folder and its contents, with `*` and `?` within a name and `**` across folders. Quote patterns to keep the shell from expanding them. Add regular files by path, optionally followed by `=` and a name in the ZIP. The default is the file's last path component.
 
-For an encrypted ZIP, supply the password with `--password-file`, `--password-stdin`, `--password` or `HATCHZIP_PASSWORD`. New files in that ZIP use AES-256. Additions to an unencrypted ZIP stay unencrypted. After an interruption, run `hatchzip edit game.zip --cleanup` to remove the unfinished copy, then repeat the edit. See [ZIP editing](docs/zip-edit.md) for limits and verification.
+For an encrypted ZIP, supply the password with `--password-file`, `--password-stdin`, `--password` or `HATCHZIP_PASSWORD`. New files in that ZIP use AES-256. Additions to an unencrypted ZIP stay unencrypted. After an interruption, run `hatchzip edit game.zip --cleanup` to remove the unfinished copy. Run `hatchzip list game.zip` before deciding which changes remain. See [ZIP editing](docs/zip-edit.md) for limits and verification.
 
 ### Convert an archive into a ZIP
 

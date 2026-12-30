@@ -2376,6 +2376,10 @@ fn reparse_tag(path: &Path) -> Option<u32> {
     Some(data.dwReserved0)
 }
 
+pub(crate) fn edit_metadata_size(path: &Path, _original: &File) -> io::Result<u64> {
+    Ok(download_mark(path)?.map_or(0, |mark| mark.len() as u64))
+}
+
 pub(crate) fn edit_metadata(path: &Path, original: &File, copy: &File) -> io::Result<()> {
     copy.set_permissions(original.metadata()?.permissions())?;
     if let Some(mark) = download_mark(path)? {

@@ -593,7 +593,10 @@ impl Writer {
     /// Writes the central directory and the end records after the last
     /// entry, cuts the file there, and hands it back unflushed to disk.
     pub fn finish(self) -> io::Result<File> {
-        self.finish_edit(Vec::new(), 0, &[])
+        let (file, len) = self.finish_edit(Vec::new(), 0, &[])?;
+        // A deflated entry written again stored can leave extra bytes.
+        file.set_len(len)?;
+        Ok(file)
     }
 
     /// The copied local records already occupy the beginning of the file.
@@ -606,13 +609,11 @@ impl Writer {
         records: Vec<u8>,
         count: u64,
         comment: &[u8],
-    ) -> io::Result<File> {
+    ) -> io::Result<(File, u64)> {
         let len = self.write_directory(0, records, count, comment)?;
         let file = self.out.into_inner().map_err(|e| e.into_error())?;
-        // A deflated entry written again stored left bytes past the end
-        // only when it was the last one, but cutting is always right.
-        file.set_len(len)?;
-        Ok(file)
+        // Edit keeps its ownership trailer until verification finishes.
+        Ok((file, len))
     }
 
     /// The central directory and the end records, written at the cursor,

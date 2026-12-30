@@ -283,6 +283,14 @@ fn cleanup_requires_a_matching_edit_record() {
         &[("HATCHZIP_CRASH_AT", "edit-copy")],
     );
     assert!(common::aborted(&crash));
+    // Reusing the exact inode, length and birth time must not authorize
+    // deleting unrelated bytes, even on a volume with no birth time.
+    let actual = fs::read(&temp).unwrap();
+    let unrelated = vec![0; actual.len()];
+    fs::write(&temp, &unrelated).unwrap();
+    assert!(!cleanup().status.success());
+    assert_eq!(fs::read(&temp).unwrap(), unrelated);
+    fs::write(&temp, &actual).unwrap();
     let saved = d.path().join("saved");
     fs::rename(&temp, &saved).unwrap();
     fs::copy(&path, &temp).unwrap();
@@ -321,6 +329,14 @@ fn an_ascii_rename_keeps_a_legacy_comment_encoding() {
     assert_eq!(edited[7] & 8, 0);
     assert_eq!(edited[cd + 9] & 8, 0);
     assert_eq!(edited[end], 0x82);
+    bytes[cd + 32] = 2;
+    bytes.splice(end..end + 1, [0xc3, 0xa9]);
+    bytes[end + 14..end + 18].copy_from_slice(&((end - cd + 2) as u32).to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    let out = rename("old=café");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("legacy"));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 #[test]
@@ -340,6 +356,17 @@ fn pending_pack_blocks_edits_until_resumed() {
         "--keep-free",
         "0",
     ];
+    assert!(common::aborted(&hatchzip(
+        &pack,
+        &[("HATCHZIP_CRASH_AT", "pack-after-done")]
+    )));
+    let work = d.path().join("pending.zip.hatchzip-packing");
+    let bytes = fs::read(&work).unwrap();
+    assert!(!src.join("only").exists());
+    let out = hatchzip(&["edit", s(&work), "--remove", "only", "--yes"], &[]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pack --restore"));
+    assert_eq!(fs::read(&work).unwrap(), bytes);
     assert!(common::aborted(&hatchzip(
         &pack,
         &[("HATCHZIP_CRASH_AT", "pack-after-rename")]

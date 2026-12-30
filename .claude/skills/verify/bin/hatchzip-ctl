@@ -538,6 +538,39 @@ def drive_edit(r: Run) -> dict:
         r.run("no free space", cmd, {"HATCHZIP_FREE": "0"}, expect=(3,))
         r.check("no-space refusal leaves original and no side files",
                 archive.read_bytes() == before and not temp.exists() and not Path(str(temp) + ".owner").exists())
+        if os.name == "posix":
+            import pty
+            for action in ("decline", "interrupt"):
+                master, slave = pty.openpty()
+                try:
+                    with subprocess.Popen(cmd[:-1], cwd=r.work, stdin=slave, stdout=slave, stderr=slave,
+                                          env=dict(os.environ, HATCHZIP_STATE_DIR=str(r.state))) as proc:
+                        prompt = b""
+                        while b"[y/N]" not in prompt:
+                            if not select.select([master], [], [], 10)[0]:
+                                proc.kill()
+                                raise RuntimeError("no edit confirmation prompt")
+                            prompt += os.read(master, 4096)
+                        if action == "interrupt":
+                            proc.send_signal(signal.SIGINT)
+                        else:
+                            os.write(master, b"no\n")
+                        try:
+                            code = proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            raise
+                        r.check(action + " at prompt exits 130 without writing",
+                                code == 130 and archive.read_bytes() == before and not temp.exists(), code)
+                finally:
+                    os.close(master)
+                    os.close(slave)
+        if sys.platform == "darwin":
+            fork = archive / "..namedfork/rsrc"
+            fork.write_bytes(b"F" * (4 << 20))
+            r.run("resource fork counts against free space", cmd + ["--keep-free", "0"],
+                  {"HATCHZIP_FREE": str(3 << 20)}, expect=(3,))
+            r.check("resource fork refusal leaves original", archive.read_bytes() == before and not temp.exists())
         r.run("preview", cmd + ["--dry-run"])
         r.check("preview leaves the ZIP untouched", archive.read_bytes() == before and not temp.exists())
         r.run("interrupt raw copy", cmd, {"HATCHZIP_CRASH_AT": "edit-copy"}, expect="nonzero")
@@ -569,6 +602,8 @@ def drive_edit(r: Run) -> dict:
         r.run("edit", cmd)
         if os.name == "posix":
             edited = archive.stat()
+            if sys.platform == "darwin":
+                r.check("resource fork preserved", fork.read_bytes() == b"F" * (4 << 20))
             r.check("ZIP owner, group and permissions preserved",
                     (original.st_uid, original.st_gid, original.st_mode) ==
                     (edited.st_uid, edited.st_gid, edited.st_mode),

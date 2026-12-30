@@ -32,24 +32,46 @@ pub use super::unix::{
     zip_mode,
 };
 
+const ACCESS_ACL: &str = "system.posix_acl_access";
+
+pub(crate) fn edit_metadata_size(_path: &Path, original: &File) -> io::Result<u64> {
+    edit_attributes(original, None)
+}
+
 pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
     use xattr::FileExt;
+    // Chmod can unmask named entries inherited from the parent. Remove
+    // them before applying permissions, then install only the ZIP's ACL.
+    match copy.remove_xattr(ACCESS_ACL) {
+        Err(e) if !matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => {
+            return Err(e);
+        }
+        _ => {}
+    }
     super::unix::edit_permissions(original, copy)?;
+    edit_attributes(original, Some(copy))?;
+    Ok(())
+}
+
+fn edit_attributes(original: &File, copy: Option<&File>) -> io::Result<u64> {
+    use xattr::FileExt;
+    let mut bytes = 0u64;
     let names = match original.list_xattr() {
         Ok(names) => names,
-        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(0),
         Err(e) => return Err(e),
     };
     for name in names {
-        // Security labels and file capabilities are not data to transfer
-        // to a newly written file.
-        if (name.as_encoded_bytes().starts_with(b"user.") || name == "system.posix_acl_access")
+        if (name.as_encoded_bytes().starts_with(b"user.") || name == ACCESS_ACL)
             && let Some(value) = original.get_xattr(&name)?
         {
-            copy.set_xattr(&name, &value)?;
+            bytes = bytes.saturating_add(value.len() as u64);
+            if let Some(copy) = copy {
+                copy.set_xattr(&name, &value)?;
+            }
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
@@ -2055,6 +2077,37 @@ pub(crate) fn data_ranges(file: &File, start: u64, end: u64) -> io::Result<Vec<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edit_removes_a_named_acl_missing_from_the_original() {
+        use xattr::FileExt;
+        let original = tempfile::tempfile().unwrap();
+        let copy = tempfile::tempfile().unwrap();
+        // Linux POSIX ACL v2, with a named user in addition to the mode bits.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions, id) in [
+            (1u16, 6u16, u32::MAX),
+            (2, 4, 12345),
+            (4, 4, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(permissions.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        if let Err(e) = copy.set_xattr(super::ACCESS_ACL, &acl) {
+            if e.raw_os_error() == Some(libc::ENOTSUP) {
+                return;
+            }
+            panic!("setting test ACL: {e}");
+        }
+        super::edit_metadata(std::path::Path::new("."), &original, &copy).unwrap();
+        assert_eq!(
+            copy.get_xattr(super::ACCESS_ACL).unwrap(),
+            original.get_xattr(super::ACCESS_ACL).unwrap()
+        );
+    }
+
     /// Runs on whatever holds the temporary folder: `TMPDIR` on btrfs or XFS
     /// shows the sharing, ext4 that there is none.
     #[test]

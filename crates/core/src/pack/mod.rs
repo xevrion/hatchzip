@@ -963,7 +963,7 @@ impl Walk {
 
 /// Why a name can't go into an archive HatchZip has to extract in place:
 /// extraction refuses names it gives its own files.
-fn reserved(lower: &str) -> Option<String> {
+pub(crate) fn reserved(lower: &str) -> Option<String> {
     #[cfg(debug_assertions)]
     if lower.ends_with(inplace::WORK_SUFFIX) || lower.ends_with(inplace::PART_SUFFIX) {
         return Some("HatchZip's in-place lab gives this name to a file it is writing".into());

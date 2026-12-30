@@ -129,7 +129,8 @@ Exit status:
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
        which are listed and were not extracted whole; with --salvage, entries were lost
        or the archive ends before its index
-  130  paused with Ctrl+C; run the same command to resume (cleanup starts over)
+  130  paused with Ctrl+C or declined an edit. For edit, list the ZIP before retrying.
+       Resume an extraction with the same command (cleanup starts over)
 With several archives, the status is that of the first archive that did not succeed.
 
 Encrypted archives (ZIP with ZipCrypto or AES, 7z with AES): HatchZip prompts for \

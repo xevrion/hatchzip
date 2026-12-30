@@ -20,6 +20,37 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+// The verification reader sees exactly the bytes to publish, excluding
+// the ownership token and any unused space before it.
+struct ZipBytes<'a> {
+    file: &'a File,
+    len: u64,
+    pos: u64,
+}
+
+impl Read for ZipBytes<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.len.saturating_sub(self.pos).min(buf.len() as u64) as usize;
+        if n != 0 {
+            platform::read_exact_at(self.file, &mut buf[..n], self.pos)?;
+            self.pos += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+impl Seek for ZipBytes<'_> {
+    fn seek(&mut self, seek: SeekFrom) -> io::Result<u64> {
+        self.pos = match seek {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
+}
+
 struct Entry {
     name: String,
     local: Vec<u8>,
@@ -64,11 +95,11 @@ fn field(mut bytes: &[u8], tag: u16) -> Result<Option<&[u8]>> {
 }
 
 impl Index {
-    fn read(file: &File, path: &Path) -> Result<Self> {
+    fn read(file: &File, path: &Path, len: u64) -> Result<Self> {
         let part = Part {
             path: path.to_owned(),
             start: 0,
-            len: file.metadata()?.len(),
+            len,
         };
         let SplitIndex {
             cd_start,
@@ -179,8 +210,14 @@ impl Index {
         })
     }
 
-    fn verify(&self, file: &File, password: Option<&str>, stop: &AtomicBool) -> Result<()> {
-        let mut zip = open_archive(|| BufReader::new(file))?;
+    fn verify(
+        &self,
+        file: &File,
+        len: u64,
+        password: Option<&str>,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        let mut zip = open_archive(|| BufReader::new(ZipBytes { file, len, pos: 0 }))?;
         ensure!(
             zip.len() == self.entries.len(),
             "ZIP readers disagree on entry count"
@@ -278,6 +315,13 @@ fn rename(
         "cannot rename an entry with a Unicode path extra field"
     );
     let end = fixed + short(header, names);
+    if !name.is_ascii() && header[flags + 1] & 8 == 0 {
+        ensure!(
+            header[fixed..end].is_ascii()
+                && (fixed != 46 || header[header.len() - short(header, 32)..].is_ascii()),
+            "cannot set UTF-8 on a legacy ZIP name or comment with non-ASCII bytes. Use an ASCII name"
+        );
+    }
     header.splice(fixed..end, name.bytes());
     header[names..names + 2].copy_from_slice(&(name.len() as u16).to_le_bytes());
     // Bit 11 also describes the entry comment. An ASCII name needs no
@@ -321,11 +365,14 @@ pub fn temporary(path: &Path) -> PathBuf {
     name.into()
 }
 
-// The copy grows after the record is flushed, so only its stable identity
-// and creation time can be compared after a crash. The original stays fixed.
+// Reserve a fixed trailer beyond the largest possible ZIP. A reused
+// inode alone must never authorize removal of someone else's file.
+const TOKEN_LEN: usize = 16;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct EditOwner {
     original: platform::Identity,
+    token: [u8; TOKEN_LEN],
+    size: u64,
     volume: u64,
     file: u64,
     created: Option<std::time::SystemTime>,
@@ -365,8 +412,11 @@ pub fn cleanup(path: &Path) -> Result<()> {
     match platform::open_read_no_follow(&temp) {
         Ok(file) => {
             let id = platform::file_identity(&file)?;
+            ensure!(id.size == owner.size && id.size >= TOKEN_LEN as u64, why);
+            let token = read_at(&file, id.size - TOKEN_LEN as u64, TOKEN_LEN)?;
             ensure!(
-                original == owner.original
+                token == owner.token
+                    && original == owner.original
                     && matches(id, &file)
                     && platform::path_identity(&temp)? == id,
                 why
@@ -401,14 +451,27 @@ pub fn edit(
         path.symlink_metadata()?.is_file(),
         "edit requires a regular ZIP file"
     );
+    let (primary, progress) = crate::session::locate(path)?;
+    let lower = path
+        .file_name()
+        .context("missing ZIP file name")?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    ensure!(
+        pack::reserved(&lower).is_none()
+            && !lower.ends_with(".hatchzip-edit")
+            && !lower.ends_with(".hatchzip-edit.owner"),
+        "cannot edit a HatchZip work file. Finish or restore the original run first"
+    );
     let file = platform::open_exclusive(path).context("locking original ZIP")?;
     let original = platform::file_identity(&file)?;
     ensure!(
-        !Paths::for_archive(path).any_exist(),
+        !Paths::for_archive(path).any_exist() && !progress.any_exist(),
         "finish or restore the extraction before editing"
     );
     pack::remove::refuse_if_packing(path)?;
-    let mut index = Index::read(&file, path)?;
+    pack::remove::refuse_if_packing(&primary)?;
+    let mut index = Index::read(&file, path, original.size)?;
     let encrypted = index.entries.iter().any(|e| short(&e.central, 8) & 1 != 0);
     if encrypted && password.is_none() {
         return Err(super::PasswordNeeded.into());
@@ -457,7 +520,7 @@ pub fn edit(
         }
     }
     index
-        .verify(&file, password, stop)
+        .verify(&file, original.size, password, stop)
         .context("checking original ZIP")?;
     // Validate all header changes before confirmation, including on a dry run.
     let mut directory = writer::END_RECORDS + index.comment.len() as u64;
@@ -487,7 +550,14 @@ pub fn edit(
     }
     let folder = path.parent().unwrap_or(Path::new("."));
     let alloc = fsutil::Alloc::of(folder);
-    let needed = alloc.file(bytes).saturating_add(alloc.file(4096));
+    let size = bytes
+        .checked_add(TOKEN_LEN as u64)
+        .context("edited ZIP is too large")?;
+    let metadata = platform::edit_metadata_size(path, &file).context("measuring ZIP metadata")?;
+    let needed = alloc
+        .file(size)
+        .saturating_add(alloc.file(4096))
+        .saturating_add(alloc.file(metadata));
     let available = fsutil::available_space(folder)?;
     if needed > available.saturating_sub(keep_free) {
         return Err(pack::NoSpace(anyhow::anyhow!(
@@ -498,6 +568,9 @@ pub fn edit(
     if !confirm()? {
         return Ok(());
     }
+    let mut token = [0; TOKEN_LEN];
+    getrandom::fill(&mut token)
+        .map_err(|e| anyhow::anyhow!("creating edit ownership token: {e}"))?;
     let temp = temporary(path);
     let mut out = platform::create_new_no_follow(&temp).with_context(|| {
         format!(
@@ -505,7 +578,10 @@ pub fn edit(
             temp.display()
         )
     })?;
-    let created = platform::file_identity(&out)?;
+    // Keep this handle alive even if the writer consumes its file on error.
+    // That prevents reuse of its file number during failure cleanup.
+    let held = out.try_clone().context("holding edit copy open")?;
+    let created = platform::file_identity(&held)?;
     let record = owner_path(&temp);
     let mut ownership = None;
     let result = (|| -> Result<()> {
@@ -514,16 +590,21 @@ pub fn edit(
         )?);
         let owner = EditOwner {
             original,
+            token,
+            size,
             volume: created.volume,
             file: created.file,
             created: out.metadata()?.created().ok(),
         };
+        platform::edit_metadata(path, &file, &out).context("preserving original ZIP metadata")?;
+        platform::write_all_at(&out, &token, bytes).context("writing ownership trailer")?;
+        out.rewind()?;
+        out.sync_all().context("flushing ownership trailer")?;
         serde_json::to_writer(&mut *marker, &owner).context("writing edit ownership record")?;
         marker
             .sync_all()
             .context("flushing edit ownership record")?;
         fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
-        platform::edit_metadata(path, &file, &out).context("preserving original ZIP metadata")?;
         let mut records = Vec::new();
         let mut count = 0;
         let mut input = &*file;
@@ -586,17 +667,21 @@ pub fn edit(
             );
             engine::crash_point("edit-copy");
         }
-        let output = writer.finish_edit(records, count, &index.comment)?;
+        let (output, len) = writer.finish_edit(records, count, &index.comment)?;
         output.sync_all().context("flushing edited ZIP")?;
         let identity = platform::file_identity(&output)?;
-        let written = Index::read(&output, &temp)?;
+        ensure!(
+            len <= bytes && identity.size == size && read_at(&output, bytes, TOKEN_LEN)? == token,
+            "edited ZIP exceeded its reserved space or lost its ownership trailer"
+        );
+        let written = Index::read(&output, &temp, len)?;
         ensure!(
             written.entries.iter().map(|e| e.name.as_str()).eq(names)
                 && written.comment == index.comment,
             "edited ZIP differs from the plan"
         );
         written
-            .verify(&output, password, stop)
+            .verify(&output, len, password, stop)
             .context("checking edited ZIP")?;
         ensure!(
             platform::path_identity(path)? == original
@@ -604,18 +689,39 @@ pub fn edit(
             "ZIP changed during edit"
         );
         check_stop(stop)?;
+        output
+            .set_len(len)
+            .context("removing edit ownership trailer")?;
+        output.sync_all().context("flushing final ZIP length")?;
+        ensure!(
+            platform::path_identity(&temp)? == platform::file_identity(&output)?
+                && platform::path_identity(path)? == original,
+            "ZIP changed before replacement"
+        );
+        check_stop(stop)?;
         fs::rename(&temp, path).context("replacing original ZIP")?;
         Ok(())
     })();
     if result.is_err()
-        && platform::path_identity(&temp)
-            .is_ok_and(|now| now.file == created.file && now.volume == created.volume)
+        && platform::file_identity(&held)
+            .is_ok_and(|id| platform::path_identity(&temp).is_ok_and(|now| now == id))
         && fs::remove_file(&temp).is_ok()
         && let Some(marker) = &ownership
     {
         remove_record(&record, platform::file_identity(marker)?)?;
     }
-    result.context("editing ZIP")?;
+    if let Err(e) = result {
+        if e.chain()
+            .filter_map(|c| c.downcast_ref::<io::Error>())
+            .any(|e| e.kind() == io::ErrorKind::StorageFull)
+        {
+            return Err(pack::NoSpace(
+                e.context("disk full while editing ZIP. Free space and check the original"),
+            )
+            .into());
+        }
+        return Err(e).context("editing ZIP");
+    }
     // Keep the rename and the Windows flush separate so a failure after
     // publication never tells the user to retry the original changes.
     platform::flush_renamed(path).context("ZIP replaced, but its new name could not be flushed")?;

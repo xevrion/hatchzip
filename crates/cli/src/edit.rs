@@ -6,20 +6,43 @@ use anstream::{eprintln, print, println};
 use anyhow::ensure;
 use hatchzip_core::archive::edit;
 
+static PROMPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn confirm(yes: bool, action: &str, path: &Path) -> Result<()> {
     if yes {
         return Ok(());
     }
     ensure!(io::stdin().is_terminal(), "pass --yes to confirm");
+    PROMPT.store(true, Ordering::SeqCst);
+    if STOP.load(Ordering::SeqCst) {
+        return Err(super::pack::Stopped.into());
+    }
     print!("{action} {}? [y/N] ", shown_path(path));
     io::stdout().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
-    ensure!(matches!(answer.trim(), "y" | "Y" | "yes"), "edit cancelled");
+    PROMPT.store(false, Ordering::SeqCst);
+    if !matches!(answer.trim(), "y" | "Y" | "yes") {
+        return Err(super::pack::Stopped.into());
+    }
     Ok(())
 }
 
 pub fn run(args: cli::Edit) -> Result<u8> {
+    ctrlc::set_handler(|| {
+        if STOP.swap(true, Ordering::SeqCst) || PROMPT.load(Ordering::SeqCst) {
+            std::process::exit(super::EXIT_PAUSED.into());
+        }
+        eprintln!("Stopping the ZIP edit.");
+    })
+    .context("installing Ctrl+C handler")?;
+    match run_edit(args) {
+        Err(e) if e.is::<super::pack::Stopped>() => Ok(super::EXIT_PAUSED),
+        other => other,
+    }
+}
+
+fn run_edit(args: cli::Edit) -> Result<u8> {
     let path = &args.zip;
     if args.cleanup {
         confirm(args.yes, "Delete", &edit::temporary(path))?;
@@ -37,13 +60,6 @@ pub fn run(args: cli::Edit) -> Result<u8> {
         ..Default::default()
     };
     resolve(&mut secret)?;
-    ctrlc::set_handler(|| {
-        if STOP.swap(true, Ordering::Relaxed) {
-            std::process::exit(super::EXIT_PAUSED.into());
-        }
-        eprintln!("Stopping the ZIP edit.");
-    })
-    .context("installing Ctrl+C handler")?;
     let result = edit::edit(
         path,
         secret.password.as_deref(),
@@ -111,7 +127,6 @@ pub fn run(args: cli::Edit) -> Result<u8> {
     );
     match result {
         Ok(()) => Ok(0),
-        Err(e) if e.is::<super::pack::Stopped>() => Ok(super::EXIT_PAUSED),
         Err(e) if e.is::<super::pack::NoSpace>() => {
             super::error(&e);
             Ok(super::EXIT_NO_SPACE)
