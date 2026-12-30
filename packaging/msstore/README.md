@@ -29,7 +29,7 @@ lapses unless an app is submitted under it within three months.
 
 The `msstore` workflow (`.github/workflows/msstore.yml`) builds and tests the
 package on every `v*` tag, on pull requests that change this folder, and when
-run by hand. It needs no secrets. It builds the programs from a release
+run by hand. It needs no secrets. Pull requests build their own programs. Other runs build from a release
 tag's source (the pushed tag, the `release` input, or else the latest
 release), with this folder as it is on the run's own commit. Its artifact, `msstore-<version>`, holds:
 
@@ -42,7 +42,7 @@ By hand, on Windows with the Windows SDK, from the folder the MSI is built
 from (see [../README.md](../README.md)):
 
 ```powershell
-cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+cargo build --release --locked -p hatchzip -p hatchzip-gui -p hatchzip-explorer --features rar
 # stage dist\payload as the msstore workflow does, then:
 packaging\msstore\build-msix.ps1 dist\payload 0.1.14 -TestCertificate
 packaging\msstore\test-msix.ps1 dist\HatchZip-x64-test.msix dist\HatchZip-x64-test.cer 0.1.14
@@ -91,8 +91,14 @@ files.
   refuses a manifest with `AppListEntry="none"`.
 - **A file type association** for every type in `crates/shell`'s list, with
   the five right-click entries the free build's Settings window adds. They
-  run the same command lines. On Windows 11 they appear under "Show more
-  options", like the free build's.
+  run the same command lines. On Windows 11 these classic verbs remain under
+  "Show more options".
+- **The Explorer COM server** in `hatchzip_explorer.dll` provides the
+  localized archive submenu and Pack command for folders. The workflow
+  builds the DLL from the same revision as the GUI. For releases without
+  the DLL, both scripts use `-ClassicOnly` to omit the COM registrations.
+  For current builds, CI uses a test certificate to check sparse registration
+  and removal with the source package missing from the installation folder.
 - **`runFullTrust`**, the only capability. A full-trust desktop app reads and
   writes anywhere the user can through the Win32 file APIs, including the
   truncation and hole punching that give the archive's space back.
@@ -118,13 +124,6 @@ is built from a release that has them.
 
 ### Known gaps in the Store build
 
-- **No Pack with HatchZip on folders.** A package can only add a
-  right-click entry on folders through `desktop4:FileExplorerContextMenus`,
-  which needs a COM `IExplorerCommand` handler; file type associations
-  cover files only. The free build's registry entry for folders
-  (`crates/shell`) is not written either, since the Settings switch is
-  hidden. File, Pack a folder… in the app works as in the free build.
-  [Add a File Explorer context menu command to a packaged desktop app](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer)
 - **AppData.** New files the app creates under `%APPDATA%` and
   `%LOCALAPPDATA%` go to a per-package folder that is deleted on uninstall;
   files the free build already wrote there are read and changed in place.

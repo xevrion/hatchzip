@@ -6,7 +6,7 @@ name: msstore
 # certificate made for the run and thrown away. The release workflow is
 # separate and doesn't depend on this one.
 #
-# The programs are built from a release tag's source: the pushed tag, or
+# Pull requests test their own programs. Other builds use a release tag: the pushed tag, or
 # the `release` input, or else the latest release. The packaging files come
 # from this run's own commit, so a package can be made for a release that
 # predates them.
@@ -25,6 +25,9 @@ on:
   pull_request:
     paths:
       - 'packaging/msstore/**'
+      - 'packaging/windows/build-menu.ps1'
+      - 'packaging/windows/MenuManifest.xml'
+      - 'crates/explorer/**'
       - '.github/workflows/msstore.yml'
 
 env:
@@ -53,6 +56,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_RELEASE: ${{ inputs.release }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git worktree add --detach release HEAD
+            exit 0
+          fi
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"
           elif [ -n "$INPUT_RELEASE" ]; then tag="$INPUT_RELEASE"
           else tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
@@ -64,21 +71,29 @@ jobs:
       # The same build as the release's Windows job, from the tag's source.
       - name: build
         working-directory: release
-        run: cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+        run: |
+          cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+          if [ -f crates/explorer/Cargo.toml ]; then
+            cargo build --release --locked -p hatchzip-explorer --features rar
+          else
+            echo "Classic menu only for a release without the Explorer DLL"
+            echo "CLASSIC_ONLY=true" >> "$GITHUB_ENV"
+          fi
       - name: stage the payload
         run: |
           echo "HATCHZIP_VERSION=$(release/target/release/hatchzip.exe --version | awk '{print $2}')" >> "$GITHUB_ENV"
           mkdir -p dist/payload
+          if [ "$CLASSIC_ONLY" != true ]; then cp release/target/release/hatchzip_explorer.dll dist/payload/; fi
           cp release/target/release/hatchzip.exe release/target/release/hatchzip-gui.exe release/README.md dist/payload/
           cp release/LICENSE-MIT dist/payload/LICENSE-MIT.txt
           cp release/LICENSE-APACHE dist/payload/LICENSE-APACHE.txt
           cp release/LICENSE-UNRAR dist/payload/LICENSE-UNRAR.txt
       - name: build the package
         shell: pwsh
-        run: packaging/msstore/build-msix.ps1 dist/payload $env:HATCHZIP_VERSION -TestCertificate
+        run: packaging/msstore/build-msix.ps1 dist/payload $env:HATCHZIP_VERSION -TestCertificate -ClassicOnly:($env:CLASSIC_ONLY -eq 'true')
       - name: install, run and remove the package
         shell: pwsh
-        run: packaging/msstore/test-msix.ps1 dist/HatchZip-x64-test.msix dist/HatchZip-x64-test.cer $env:HATCHZIP_VERSION
+        run: packaging/msstore/test-msix.ps1 dist/HatchZip-x64-test.msix dist/HatchZip-x64-test.cer $env:HATCHZIP_VERSION -ClassicOnly:($env:CLASSIC_ONLY -eq 'true') -TestMenuRemoval
       - name: checksum
         run: |
           cd dist

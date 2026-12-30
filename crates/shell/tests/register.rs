@@ -661,7 +661,7 @@ fn explorer_menu_points_at_the_gui_and_goes_away_cleanly() {
         let verb = hkcu.open_subkey(key).unwrap();
         assert_eq!(
             verb.get_value::<String, _>("MUIVerb").unwrap(),
-            "Pack with HatchZip"
+            hatchzip_shell::PACK.explorer_label()
         );
         let line: String = verb.open_subkey("command").unwrap().get_value("").unwrap();
         assert_eq!(line, format!("\"{}\" --pack \"{arg}\"", gui.display()));

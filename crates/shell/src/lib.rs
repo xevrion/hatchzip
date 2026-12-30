@@ -6,6 +6,7 @@
 //! Registration only ever writes entries under names HatchZip owns, and
 //! [`unregister`] removes exactly those.
 
+mod labels;
 mod platform;
 
 use std::path::{Path, PathBuf};

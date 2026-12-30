@@ -164,7 +164,7 @@ jobs:
       # find all three programs in one place.
       - name: build
         run: |
-          cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+          cargo build --release --locked -p hatchzip -p hatchzip-gui -p hatchzip-explorer --features rar
           cargo build --release --locked --manifest-path updater/Cargo.toml
           cp updater/target/release/hatchzip-updater.exe target/release/
       - name: signing
@@ -191,6 +191,22 @@ jobs:
           mkdir signing-programs
           cp target/release/hatchzip.exe target/release/hatchzip-gui.exe target/release/hatchzip-updater.exe signing-programs/
           cp dist/uninstaller/uninst-*.e32 signing-programs/uninstaller.exe
+      - name: build the sparse Explorer identity for the signing certificate
+        if: env.SIGNER != ''
+        shell: pwsh
+        env:
+          PUBLISHER: ${{ vars.WINDOWS_MENU_PUBLISHER }}
+          MENU_POLICY: ${{ startsWith(github.ref, 'refs/tags/') && vars.SIGNPATH_MENU_RELEASES == 'true' || !startsWith(github.ref, 'refs/tags/') && vars.SIGNPATH_MENU_DRY_RUNS == 'true' }}
+        run: |
+          if (-not $env:PUBLISHER) {
+            Write-Warning 'WINDOWS_MENU_PUBLISHER is unset. Signing with the classic menu only.'
+          } elseif ($env:SIGNER -eq 'signpath' -and $env:MENU_POLICY -ne 'true') {
+            Write-Warning 'SignPath programs-menu is not enabled for this policy. Signing with the classic menu only.'
+          } else {
+            packaging/windows/build-menu.ps1 $env:HATCHZIP_VERSION $env:PUBLISHER signing-programs/HatchZip.Menu.msix
+            Copy-Item target/release/hatchzip_explorer.dll signing-programs/
+            'SIGN_MENU=true' >> $env:GITHUB_ENV
+          }
       # The SignPath artifact configurations require these parameters: the
       # programs' version, and the product name and version Inno Setup puts
       # in its version resources (the programs and installers requests).
@@ -222,7 +238,7 @@ jobs:
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: programs
+          artifact-configuration-slug: ${{ env.SIGN_MENU == 'true' && 'programs-menu' || 'programs' }}
           github-artifact-id: ${{ steps.unsigned-programs.outputs.artifact-id }}
           wait-for-completion: true
           # The production certificate needs a person to approve each
@@ -244,7 +260,7 @@ jobs:
           signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_CERTIFICATE_PROFILE }}
           files-folder: ${{ github.workspace }}\signing-programs
-          files-folder-filter: exe
+          files-folder-filter: exe,dll,msix
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -255,6 +271,9 @@ jobs:
         run: |
           $signed = '${{ env.SIGNER == 'signpath' && 'signed-programs' || 'signing-programs' }}'
           packaging/windows/check-signed.ps1 $signed target/release hatchzip.exe hatchzip-gui.exe hatchzip-updater.exe
+          if ($env:SIGN_MENU -eq 'true') {
+            packaging/windows/check-signed.ps1 $signed target/release hatchzip_explorer.dll HatchZip.Menu.msix
+          }
           $uninstaller = (Get-ChildItem dist/uninstaller -Filter 'uninst-*.e32').FullName
           packaging/windows/check-signed.ps1 $signed dist/uninstaller uninstaller.exe
           Move-Item -Force dist/uninstaller/uninstaller.exe $uninstaller
@@ -290,6 +309,11 @@ jobs:
         run: |
           (cd dist/payload && 7z a -tzip ../HatchZip-x64-portable.zip . > /dev/null)
           (cd dist && sha256sum HatchZip-x64-portable.zip > HatchZip-x64-portable.zip.sha256)
+      # An unsigned MSIX cannot be installed. Keep it out of portable
+      # builds and unsigned dry runs, which retain the registry menu.
+      - name: stage the signed Explorer extension
+        if: env.SIGN_MENU == 'true'
+        run: cp target/release/hatchzip_explorer.dll target/release/HatchZip.Menu.msix dist/payload/
       - name: build the setup
         shell: pwsh
         run: |
