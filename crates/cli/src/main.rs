@@ -3,6 +3,7 @@ mod cli;
 mod events;
 mod json;
 mod select;
+mod watch;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -179,6 +180,10 @@ fn resolve(secret: &mut Secret) -> Result<()> {
         };
         secret.password = Some(v.to_string());
     }
+    load_saved(secret)
+}
+
+fn load_saved(secret: &mut Secret) -> Result<()> {
     if secret.saved_passwords {
         let list = SavedPasswords::system()
             .and_then(|s| s.load())
@@ -311,6 +316,29 @@ fn open(
     rename_trailing: bool,
     volumes: session::Volumes,
 ) -> Result<(State, Paths)> {
+    open_guarded(
+        archive,
+        output,
+        only,
+        writable,
+        secret,
+        rename_trailing,
+        volumes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_guarded(
+    archive: &Path,
+    output: Option<PathBuf>,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    secret: Secret,
+    rename_trailing: bool,
+    volumes: session::Volumes,
+    watch: Option<Arc<hatchzip_core::archive::storage::Watch>>,
+) -> Result<(State, Paths)> {
     // Opened as a file, a folder fails with "Is a directory" and no path.
     if archive.is_dir() {
         let path = shown_path(archive);
@@ -319,7 +347,8 @@ fn open(
         );
     }
     let (primary, paths) = locate(archive)?;
-    let reads = Arc::new(Reads::default());
+    let computed = watch.is_some();
+    let reads = Arc::new(watch.map_or_else(Reads::default, Reads::watching));
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
     let mut earlier = secret.typed.borrow().clone();
@@ -331,8 +360,11 @@ fn open(
     let mut said_slow = false;
     let mut asked = false;
     let can_prompt = can_prompt(&secret);
-    // A folder given here was typed with `-o`.
-    let output = output.map_or(session::Output::Default, session::Output::Named);
+    let output = match output {
+        Some(path) if computed => session::Output::Computed(path),
+        Some(path) => session::Output::Named(path),
+        None => session::Output::Default,
+    };
     let opened = session::open_encrypted_with(
         &primary,
         &paths,
@@ -504,6 +536,7 @@ fn run(mut command: Command) -> Result<u8> {
         _ => {}
     }
     match command {
+        Command::Watch(args) => watch::run(args),
         Command::Extract {
             target,
             keep,
@@ -538,6 +571,7 @@ fn run(mut command: Command) -> Result<u8> {
                 }));
             }
             let opts = Options {
+                watch: None,
                 // The entries left out stay in the archive, so it is kept.
                 keep: keep.keep_archive || !only.is_empty() || !exclude.is_empty(),
                 implied_keep: !keep.keep_archive && (!only.is_empty() || !exclude.is_empty()),
@@ -3356,8 +3390,9 @@ fn wait_time(d: Duration) -> String {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Options {
+    watch: Option<Arc<hatchzip_core::archive::storage::Watch>>,
     keep: bool,
     /// The archive is kept because of `--only` or `--exclude`, not
     /// `--keep-archive`.
@@ -3826,7 +3861,7 @@ fn extract(
         keep: opts.keep,
     };
     let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
-    let (state, paths) = open(
+    let (state, paths) = open_guarded(
         archive,
         output,
         only.as_deref(),
@@ -3834,6 +3869,7 @@ fn extract(
         secret,
         opts.rename_trailing,
         volumes,
+        opts.watch.clone(),
     )?;
     let mut kept: Vec<PathBuf> = Vec::new();
     // With --verify-first the bar fills twice, so each pass is named and
