@@ -298,8 +298,9 @@ pub struct Failure {
 
 /// Runs a request to the end, a pause or an error. Errors are reported as an
 /// update, never returned, so the UI hears about every way this ends.
-pub fn run(
+pub fn run_queued(
     request: &Request,
+    merge_set: &[PathBuf],
     counters: &Arc<Counters>,
     send: &dyn Fn(Update),
     ask: Ask,
@@ -335,6 +336,9 @@ pub fn run(
             let mut password = password.clone();
             let mut short = false;
             loop {
+                if *merge && let Err(e) = session::prepare_merge_set(merge_set, output) {
+                    break Err(e);
+                }
                 let typed = std::cell::RefCell::new(None);
                 let relay = |u: Update| {
                     if let Update::Unlocked(p) = &u {
@@ -1080,6 +1084,23 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    fn run(
+        request: &Request,
+        counters: &Arc<Counters>,
+        send: &dyn Fn(Update),
+        ask: Ask,
+        replace: Confirm,
+    ) {
+        run_queued(
+            request,
+            &[request.archive().to_path_buf()],
+            counters,
+            send,
+            ask,
+            replace,
+        );
+    }
 
     #[test]
     fn lowering_the_reserve_leaves_other_requests_alone() {
@@ -2302,6 +2323,33 @@ mod tests {
             "no journal was written"
         );
         assert!(!hatchzip_core::replace::folder(&out).exists());
+    }
+
+    #[test]
+    fn a_changed_queued_member_stops_the_merge_before_the_first_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = zip_with(dir.path(), "a.zip", &[("first", b"first")]);
+        let b = zip_with(dir.path(), "b.zip", &[("last", b"last")]);
+        let out = dir.path().join("out");
+        let set = [a.clone(), b.clone()];
+        session::prepare_merge_set(&set, &Output::Named(out.clone())).unwrap();
+        std::fs::rename(&b, dir.path().join("original")).unwrap();
+        zip_with(dir.path(), "b.zip", &[("other", b"other")]);
+        let mut request = extract(&a, Some(out.clone()), false);
+        if let Request::Extract { merge, .. } = &mut request {
+            *merge = true;
+        }
+        let seen = Mutex::new(Vec::new());
+        run_queued(
+            &request,
+            &set,
+            &Arc::new(Counters::default()),
+            &|u| seen.lock().unwrap().push(matches!(u, Update::Failed(_))),
+            &mut |_| None,
+            &mut |_, _, _| None,
+        );
+        assert_eq!(seen.into_inner().unwrap(), [true]);
+        assert!(a.exists() && b.exists() && !out.exists());
     }
 
     #[test]

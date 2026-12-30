@@ -1110,3 +1110,53 @@ fn merge_resume_checks_the_header_before_a_pending_cut() {
     assert_consumed(&a);
     assert_consumed(&b);
 }
+
+fn swapped_merge_member(swap: usize, count: usize, both: bool) {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let archives = ["a", "b", "c", "d"][..count]
+        .iter()
+        .map(|name| export_zip(dir, name, b"first"))
+        .collect::<Vec<_>>();
+    let out = dir.join("out");
+    let state = dir.join("state");
+    let env = ("HATCHZIP_STATE_DIR", arg(&state));
+    let mut args = vec!["extract"];
+    args.extend(archives.iter().map(|p| arg(p)));
+    args.extend(["-o", arg(&out), "-y", "--keep-free", "0"]);
+    if both {
+        args.push("--keep-both");
+    }
+    let crashed = hatchzip(&args, &[env, ("HATCHZIP_CRASH_AT", "set-aside")]);
+    assert!(aborted(&crashed), "{crashed:?}");
+    assert_consumed(&archives[0]);
+    args.remove(1);
+    let path = &archives[swap];
+    fs::rename(path, dir.join("original")).unwrap();
+    fs::rename(export_zip(dir, "unrelated", b"first"), path).unwrap();
+    // A rewrite with identical bytes must also fail this check.
+    for entry in fs::read_dir(state.join("merge-tails")).unwrap() {
+        set_mtime(&entry.unwrap().path(), 1_700_000_000);
+    }
+    let before = manifest(dir);
+    let run = hatchzip(&args, &[env]);
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+    assert_eq!(manifest(dir), before);
+}
+
+#[test]
+fn merge_preflight_checks_the_interrupted_member() {
+    for both in [false, true] {
+        swapped_merge_member(1, 3, both);
+    }
+}
+
+#[test]
+fn merge_preflight_checks_every_unstarted_member() {
+    for both in [false, true] {
+        // The next archive can be the last one or in the middle of the set.
+        for count in [3, 4] {
+            swapped_merge_member(2, count, both);
+        }
+    }
+}

@@ -464,6 +464,11 @@ impl Runner {
             .borrow()
             .as_ref()
             .map_or_else(String::new, |t| t.name().to_string());
+        let merge_set = if matches!(request, Request::Extract { merge: true, .. }) {
+            self.pending_archives()
+        } else {
+            Vec::new()
+        };
         std::thread::spawn(move || {
             before(&counters);
             let asker = std::cell::RefCell::new(password::Asker::new(&name));
@@ -477,8 +482,9 @@ impl Runner {
                     }
                 });
             };
-            work::run(
+            work::run_queued(
                 &request,
+                &merge_set,
                 &counters,
                 &send,
                 &mut |wrong| asker.borrow_mut().ask(wrong),

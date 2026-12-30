@@ -261,7 +261,7 @@ pub(crate) fn forget(archive: &Path) {
         if let Some(file) = file_for(h)
             && let Some((path, record)) = read_at(file, archive)
         {
-            MergeTail::forget(archive, &record.output);
+            MergeMember::forget(archive, &record.output);
             let _ = fs::remove_file(path);
         }
     }
@@ -443,22 +443,22 @@ pub(crate) fn forget_convert(id: &str) {
     }
 }
 
-/// A glob can shrink to its final archive before that archive has a journal.
+/// Each unstarted archive in a merge has its own profile record.
 /// This profile record only enables comparison for the same input and explicit
 /// output. It never supplies a destination or grants permission to overwrite.
 #[derive(Serialize, Deserialize, PartialEq)]
-pub struct MergeTail {
+pub(crate) struct MergeMember {
     archive: Vec<u8>,
     output: Vec<u8>,
     identity: platform::Identity,
 }
 
-impl MergeTail {
-    pub fn new(archive: &Path, output: &Path) -> Option<Self> {
-        Some(Self {
+impl MergeMember {
+    pub fn new(archive: &Path, output: &Path) -> Result<Self> {
+        Ok(Self {
             archive: platform::path_key(archive),
             output: platform::path_key(output),
-            identity: platform::path_identity(archive).ok()?,
+            identity: platform::path_identity(archive)?,
         })
     }
 

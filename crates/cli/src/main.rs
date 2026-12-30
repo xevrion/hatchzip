@@ -3482,10 +3482,9 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     })
     .context("installing Ctrl+C handler")?;
 
-    // The last member may be the only one a repeated shell glob still finds.
-    let tail = target
+    let merge_output = target
         .output
-        .as_deref()
+        .as_ref()
         .filter(|_| {
             !opts.replace
                 && !opts.skip_existing
@@ -3493,15 +3492,10 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 && opts.only.is_none()
                 && opts.exclude.is_empty()
         })
-        .and_then(|out| session::MergeTail::new(archives.last()?, out));
-    if let Some(tail) = &tail {
-        if opts.several {
-            tail.remember()?;
-        } else if !locate(&archives[0])?.1.exists() {
-            // Once this member starts, its journal owns recovery. Its length
-            // and timestamps can no longer match the pre-extraction record.
-            opts.merge_tail = tail.matches()?;
-        }
+        .cloned()
+        .map(session::Output::Named);
+    if let Some(output) = &merge_output {
+        opts.merge_tail = session::prepare_merge_set(&archives, output)?;
     }
     let mut done = 0;
     let mut freed = 0;
@@ -3510,6 +3504,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     let mut outputs: Vec<PathBuf> = Vec::new();
     let mut nested_candidates: Vec<PathBuf> = Vec::new();
     for (i, archive) in archives.iter().enumerate() {
+        // A large preceding archive may have taken hours to extract.
+        if i > 0
+            && let Some(output) = &merge_output
+        {
+            session::prepare_merge_set(std::slice::from_ref(archive), output)?;
+        }
         if opts.several {
             if i > 0 {
                 say!();

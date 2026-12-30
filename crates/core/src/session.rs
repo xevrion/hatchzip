@@ -46,7 +46,39 @@ pub fn has_state_dir() -> bool {
     crate::chosen::state_dir().is_some()
 }
 
-pub use crate::chosen::MergeTail;
+/// Check the complete selection before saving any new identities. A journal
+/// supersedes the initial file size and timestamps as soon as extraction
+/// starts. The return value lets a repeated glob resume with one member left.
+pub fn prepare_merge_set(archives: &[PathBuf], output: &Output) -> Result<bool> {
+    let Some(out) = output.path() else {
+        return Ok(false);
+    };
+    let several = archives.len() > 1;
+    let mut pending = Vec::new();
+    let mut continuing = false;
+    for archive in archives {
+        let (primary, paths) = locate(archive)?;
+        if paths.exists() {
+            if several {
+                let (journal, _) = Journal::load(&paths)?;
+                check_output(&journal, &primary, output)?;
+                journal.check_merge_input()?;
+            }
+            continue;
+        }
+        let member = crate::chosen::MergeMember::new(&primary, out)
+            .with_context(|| format!("identifying {}", primary.display()))?;
+        if member.matches()? {
+            continuing = true;
+        } else if several {
+            pending.push(member);
+        }
+    }
+    for member in pending {
+        member.remember()?;
+    }
+    Ok(several || continuing)
+}
 
 /// A complete split set whose parts were located one by one, opened for
 /// listing and testing.
