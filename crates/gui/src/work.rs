@@ -558,7 +558,7 @@ fn extract(
     // "Extract here" opens for the folder named after the archive, the safe
     // choice, and moves next to the archive once its contents allow.
     let output = if here { Output::Default } else { output };
-    let kept: Vec<PathBuf>;
+    let kept: HashSet<PathBuf>;
     let mut resumed = false;
     let opened = if selected_parts.is_empty() || paths.exists() {
         open(
@@ -703,7 +703,7 @@ fn extract(
                 }
             };
             kept = if merge {
-                found.clone()
+                found.iter().cloned().collect()
             } else {
                 choices
                     .as_ref()
@@ -1186,6 +1186,29 @@ mod tests {
             })
             .expect("the extraction finished");
         assert_eq!(nested, [out.join("inner.zip")]);
+    }
+
+    #[test]
+    fn a_merge_excludes_every_existing_file_from_the_nested_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let inner = inner_zip();
+        let names: Vec<_> = (0..64).map(|i| format!("part{i}.zip")).collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|n| (n.as_str(), inner.as_slice()))
+            .collect();
+        let archive = zip_with(dir.path(), "set.zip", &files);
+        for name in &names {
+            std::fs::write(out.join(name), &inner).unwrap();
+        }
+        let mut request = extract(&archive, Some(out), false);
+        if let Request::Extract { merge, .. } = &mut request {
+            *merge = true;
+        }
+        let (nested, written) = offered(&request, false);
+        assert!(nested.is_empty() && written.is_empty());
     }
 
     /// Keep both leaves the person's file at the entry path and renames the
@@ -2242,6 +2265,34 @@ mod tests {
             "no journal was written"
         );
         assert!(!hatchzip_core::replace::folder(&out).exists());
+    }
+
+    #[test]
+    fn reopening_a_single_zip_resumes_in_the_set_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("takeout-002.zip");
+        std::fs::rename(make_zip(dir.path(), None), &archive).unwrap();
+        let out = dir.path().join("takeout");
+        std::fs::create_dir_all(out.join("data")).unwrap();
+        std::fs::write(out.join("data/file7.bin"), b"old").unwrap();
+        let mut request = extract(&archive, Some(out.clone()), false);
+        if let Request::Extract { merge, .. } = &mut request {
+            *merge = true;
+        }
+        let counters = Arc::new(Counters::default());
+        counters.stop.store(true, Ordering::Relaxed);
+        assert_eq!(collect(&request, &counters).last().unwrap(), "paused");
+        counters.reset();
+        let (_, single) = crate::task_window::job_for(
+            &crate::args::TaskKind::ExtractTo,
+            &archive,
+            false,
+            &Default::default(),
+        );
+        assert_eq!(collect(&single, &counters).last().unwrap(), "extracted");
+        assert_eq!(std::fs::read(out.join("data/file7.bin")).unwrap(), b"old");
+        assert!(out.join("data/file7 (2).bin").exists());
+        assert!(!dir.path().join("takeout-002").exists());
     }
 
     /// Paused after the files were moved aside, then stopped for good: they

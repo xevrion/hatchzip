@@ -120,7 +120,10 @@ const EXPLICIT_NAMES_VERSION: u32 = 19;
 /// entries under their original names, splitting the output and missing
 /// uncommitted or streamed files.
 const RENAMED_VERSION: u32 = 20;
-const READABLE: [u32; 19] = [
+// Older readers can move a file that appeared after the journal was
+// written without recording it among the copies to put back.
+const MERGE_VERSION: u32 = 21;
+const READABLE: [u32; 20] = [
     2,
     3,
     4,
@@ -140,6 +143,7 @@ const READABLE: [u32; 19] = [
     LEAVE_INSIDE_VERSION,
     EXPLICIT_NAMES_VERSION,
     RENAMED_VERSION,
+    MERGE_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -419,7 +423,7 @@ pub struct Journal {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Replace {
     /// A merged set keeps both unless the two files still match at
-    /// settlement. Older readers ignore this and safely keep both.
+    /// settlement. Only readers of MERGE_VERSION can resume it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge: bool,
     /// Every file at the path of an entry left to do is in the replaced
@@ -1437,6 +1441,7 @@ impl Journal {
                 );
             }
             if plan.shared
+                || plan.replace.as_ref().is_some_and(|r| r.merge)
                 || (rar && plan.tail_start != storage.original_len())
                 || !paths.beside_archive()
                 || !fsutil::same_path(&paths.archive, storage.primary())
@@ -1574,10 +1579,21 @@ impl Journal {
         // run (version 20 is newer than both 15 and 17, so builds that read
         // it know both resume points too).
         let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
-        let renamed_file = version == RENAMED_VERSION;
+        let merge = version == MERGE_VERSION;
+        if merge != journal.replace.as_ref().is_some_and(|r| r.merge)
+            || (merge
+                && (journal.shared
+                    || journal
+                        .replace
+                        .as_ref()
+                        .is_some_and(|r| !r.keep.is_empty() || r.both.is_empty())))
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        let supports_points = version == RENAMED_VERSION || merge;
         let sevenz_point = journal.sevenz_point();
         if sevenz_point
-            != (version == SEVENZ_POINT_VERSION || ((leaves || renamed_file) && sevenz_point))
+            != (version == SEVENZ_POINT_VERSION || ((leaves || supports_points) && sevenz_point))
             || (sevenz_point && journal.format != "7z")
         {
             bail!("{} is damaged", paths.journal.display());
@@ -1590,7 +1606,7 @@ impl Journal {
         if inside_point
             != (version == INSIDE_POINT_VERSION
                 || version == LEAVE_INSIDE_VERSION
-                || (renamed_file && inside_point))
+                || (supports_points && inside_point))
             || (inside_point
                 && !matches!(journal.format.as_str(), "tar.xz" | "xz" | "tar.zst" | "zst"))
         {
@@ -1611,7 +1627,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || leaves {
+        let version = if sevenz_point || inside_point || leaves || merge {
             journal.version_now()
         } else {
             version
@@ -1747,7 +1763,9 @@ impl Journal {
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.leave_archive && self.inside_point() {
+        let version = if self.replace.as_ref().is_some_and(|r| r.merge) {
+            MERGE_VERSION
+        } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
         } else if self.leave_archive {
             LEAVE_ARCHIVE_VERSION
@@ -2011,6 +2029,23 @@ mod tests {
         identity.above = Some(sample(u64::MAX, 1));
         let file = fs::File::open(&paths.archive).unwrap();
         identity.check(&file, &journal).unwrap();
+    }
+
+    #[test]
+    fn merge_journals_require_the_new_reader_before_and_after_moving_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        for moved in [false, true] {
+            let fields =
+                format!(r#","replace":{{"merge":true,"moved":{moved},"both":["photo.jpg"]}}"#);
+            assert!(Journal::load(&write_with(tmp.path(), CHOOSE_VERSION, &fields)).is_err());
+            let paths = write_with(tmp.path(), MERGE_VERSION, &fields);
+            let (journal, _) = Journal::load(&paths).unwrap();
+            journal.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], MERGE_VERSION);
+        }
+        assert!(Journal::load(&write(tmp.path(), MERGE_VERSION)).is_err());
     }
 
     fn write(dir: &Path, version: u32) -> Paths {
@@ -2785,7 +2820,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, RENAMED_VERSION + 1))
+        let err = Journal::load(&write(&dir, MERGE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

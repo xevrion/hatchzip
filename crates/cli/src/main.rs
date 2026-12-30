@@ -3840,7 +3840,7 @@ fn extract(
         opts.rename_trailing,
         volumes,
     )?;
-    let mut kept: Vec<PathBuf> = Vec::new();
+    let mut kept = std::collections::HashSet::new();
     // With --verify-first the bar fills twice, so each pass is named and
     // the second doesn't read as a restart (issue #154).
     let mut checked_first = false;
@@ -3972,7 +3972,7 @@ fn extract(
             // The files at these paths are the person's, not the archive's,
             // so --nested must not take them for extracted archives.
             if merge || opts.skip_existing || opts.keep_both {
-                kept.clone_from(&found);
+                kept.extend(found.iter().cloned());
             }
             if !found.is_empty() && !opts.replace && !opts.skip_existing && !opts.keep_both {
                 if !merge {

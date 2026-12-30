@@ -145,7 +145,9 @@ pub(crate) fn job_for(
     settings: &Settings,
 ) -> (Task, Request) {
     // Only resolves the path; a missing file is reported by the run itself.
-    let primary = session::locate(archive).map_or_else(|_| archive.to_path_buf(), |(p, _)| p);
+    let located = session::locate(archive);
+    let resume = located.as_ref().is_ok_and(|(_, paths)| paths.exists());
+    let primary = located.map_or_else(|_| archive.to_path_buf(), |(p, _)| p);
     let name = primary
         .file_name()
         .unwrap_or_default()
@@ -162,6 +164,10 @@ pub(crate) fn job_for(
                 // journal planted next to it can name just as well.
                 output: match kind {
                     TaskKind::ExtractFiles(_) => Output::Named(out),
+                    // A single ZIP resumed outside its original set has no
+                    // way to infer the set folder. The session checks the
+                    // recorded choice before trusting the journal.
+                    TaskKind::ExtractTo if resume => Output::Default,
                     _ => Output::Computed(out),
                 },
                 keep_free: settings.keep_free,

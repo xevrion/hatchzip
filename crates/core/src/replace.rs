@@ -288,17 +288,37 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
 
 /// Whether two files hold the same bytes.
 fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    compare_files(a, b, || {})
+}
+
+fn compare_files(a: &Path, b: &Path, compared: impl FnOnce()) -> io::Result<bool> {
     use io::Read;
     let (ma, mb) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b)?);
     if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
         return Ok(false);
     }
-    let (mut fa, mut fb) = (fs::File::open(a)?, fs::File::open(b)?);
+    let (mut fa, mut fb) = (
+        platform::open_read_no_follow(a)?,
+        platform::open_read_no_follow(b)?,
+    );
+    let first = platform::file_identity(&fa)?;
+    let second = platform::file_identity(&fb)?;
+    if first.size != second.size {
+        return Ok(false);
+    }
     let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
     loop {
         let n = fa.read(&mut ba)?;
         if n == 0 {
-            return Ok(fb.read(&mut bb[..1])? == 0);
+            if fb.read(&mut bb[..1])? != 0 {
+                return Ok(false);
+            }
+            // A path may now name a different file even though the open
+            // handles still read the same bytes. Keep both if either changed.
+            compared();
+            return Ok(
+                platform::path_identity(a)? == first && platform::path_identity(b)? == second
+            );
         }
         fb.read_exact(&mut bb[..n])?;
         if ba[..n] != bb[..n] {
@@ -636,10 +656,24 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
         }
         // The saved file may have changed since the preflight, including
         // while paused. A failed comparison always preserves both copies.
-        if both
-            && fs::symlink_metadata(&entry).is_ok()
-            && !(r.merge && same_bytes(&from, &entry).unwrap_or(false))
-        {
+        if r.merge && !same_bytes(&from, &entry).unwrap_or(false) {
+            if fs::symlink_metadata(&entry).is_ok() {
+                let beside = move_beside(&entry, &entry)?;
+                moved.push(beside_of(out, rel, &beside));
+            }
+            // A file arriving after the comparison must not be overwritten.
+            platform::rename_no_replace(&from, &to).with_context(|| {
+                format!(
+                    "putting {} back at {}. Check the destination and resume extraction",
+                    platform::shown_path(&from),
+                    platform::shown_path(&to)
+                )
+            })?;
+            engine::crash_point("settle");
+            done.push(rel);
+            continue;
+        }
+        if both && !r.merge && fs::symlink_metadata(&entry).is_ok() {
             let beside = free_name(&entry)?;
             platform::rename_flushed(&entry, &beside, true).with_context(|| {
                 format!(
@@ -649,7 +683,9 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
                 )
             })?;
             moved.push(beside_of(out, rel, &beside));
-        } else if to != entry && fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()) {
+        } else if to != entry
+            && (r.merge || fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()))
+        {
             // A rename over a name that differs only in case keeps the name
             // that was there on APFS, so the extracted copy, which is being
             // dropped, goes first. The person's file is still in the folder
@@ -657,8 +693,13 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
             fs::remove_file(&entry)
                 .with_context(|| format!("removing {}", platform::shown_path(&entry)))?;
         }
-        // A rename over the extracted file replaces it in one step.
-        platform::rename_flushed(&from, &to, true).with_context(|| {
+        // After removing a case variant the name must still be free.
+        let renamed = if r.merge && to != entry {
+            platform::rename_no_replace(&from, &to)
+        } else {
+            platform::rename_flushed(&from, &to, true)
+        };
+        renamed.with_context(|| {
             format!(
                 "moving {} back to {}",
                 platform::shown_path(&from),
@@ -1105,6 +1146,26 @@ mod tests {
         assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
         // Run again after it finished, nothing is left to rename.
         assert_eq!(settle(out, &r, false).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_swap_at_either_name_invalidates_a_byte_match() {
+        for saved in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let a = dir.path().join("saved");
+            let b = dir.path().join("extracted");
+            fs::write(&a, b"same").unwrap();
+            fs::write(&b, b"same").unwrap();
+            let path = if saved { &a } else { &b };
+            assert!(
+                !compare_files(&a, &b, || {
+                    fs::rename(path, dir.path().join("original")).unwrap();
+                    fs::write(path, b"edit").unwrap();
+                })
+                .unwrap()
+            );
+            assert_eq!(fs::read(path).unwrap(), b"edit");
+        }
     }
 
     #[test]

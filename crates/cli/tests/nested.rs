@@ -808,3 +808,49 @@ fn only_compressed_tars_are_offered_not_bare_compressed_files() {
         "a .tar.xz that holds no tar is not offered"
     );
 }
+
+#[test]
+fn a_merge_does_not_extract_identical_nested_archives_already_on_disk() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let inner = zip_bytes(&[("inside.txt", b"mine")]);
+    let files: Files = (0..64)
+        .map(|i| (format!("part{i}.zip"), inner.clone()))
+        .collect();
+    for name in files.keys() {
+        fs::write(out.join(name), &inner).unwrap();
+    }
+    // Deflate every inner ZIP so its index cannot be read as the outer index.
+    let outer = zip_bytes(
+        &files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect::<Vec<_>>(),
+    );
+    let a = dir.join("a.zip");
+    let b = dir.join("b.zip");
+    fs::write(&a, &outer).unwrap();
+    fs::write(&b, &outer).unwrap();
+    assert_ok(&hatchzip(
+        &[
+            "extract",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--nested",
+            "--keep-free",
+            "0",
+            "--yes",
+        ],
+        &[],
+    ));
+    assert_eq!(fs::read_dir(&out).unwrap().count(), files.len());
+    for (name, bytes) in files {
+        assert_eq!(fs::read(out.join(name)).unwrap(), bytes);
+    }
+    assert_consumed(&a);
+    assert_consumed(&b);
+}
