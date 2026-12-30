@@ -1,4 +1,5 @@
 //! Compare the UDIF disk directly with hdiutil output.
+#![cfg(feature = "dmg")]
 #[path = "../src/archive/dmg.rs"]
 mod dmg;
 
@@ -7,6 +8,7 @@ mod dmg;
 /// their metadata differently; both are checked.
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "hdiutil create can hang on macOS runners; the CLI tests use checked-in images"]
 fn udzo_decodes_to_the_same_disk_as_hdiutil() {
     use std::fs::{self, File};
     use std::io::{Read, Seek, SeekFrom};

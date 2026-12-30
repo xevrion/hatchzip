@@ -95,6 +95,8 @@ fn reads_hdiutil_images_without_mounting_them() {
     for bytes in [
         include_bytes!("fixtures/dmg/hfs.dmg").as_slice(),
         include_bytes!("fixtures/dmg/apfs.dmg").as_slice(),
+        include_bytes!("fixtures/dmg/udbz.dmg").as_slice(),
+        include_bytes!("fixtures/dmg/ulmo.dmg").as_slice(),
     ] {
         let tmp = TempDir::new().unwrap();
         let image = tmp.path().join("sample.dmg");

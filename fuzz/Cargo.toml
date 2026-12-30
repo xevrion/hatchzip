@@ -15,7 +15,7 @@ anyhow = "1.0.104"
 crc32fast = "1.5.3"
 # The dmg target compiles the UDIF reader by path, for direct seek checks.
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
-hatchzip-core = { path = "../crates/core" }
+hatchzip-core = { path = "../crates/core", features = ["dmg"] }
 libfuzzer-sys = "0.4.13"
 # The lzma2_restore target drives the patched decoder directly.
 lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std"] }

@@ -48,7 +48,9 @@ fn the_workspace_builds_the_patched_unrar() {
 pub(crate) fn tarzst_xxh64_len() -> usize {
     tarzst::xxh64_saved_len()
 }
+#[cfg(feature = "dmg")]
 mod disk_image;
+#[cfg(feature = "dmg")]
 mod dmg;
 pub mod names;
 #[cfg(feature = "rar")]
@@ -1085,6 +1087,7 @@ pub(crate) fn open_with_names(
         "tar" => tar::open(storage, tail),
         ar::NAME => ar::open(storage, tail),
         iso::NAME => iso::open(storage, tail),
+        #[cfg(feature = "dmg")]
         disk_image::NAME => disk_image::open(storage),
         rpm::NAME => rpm::open(storage, tail),
         #[cfg(feature = "rar")]
@@ -1279,7 +1282,9 @@ pub fn rebuild_index(
         "tar" => (tar::closing(hard_links)?, Vec::new()),
         ar::NAME => (Vec::new(), Vec::new()),
         iso::NAME => iso::rebuild(storage, keep)?,
-        rpm::NAME | disk_image::NAME => (Vec::new(), Vec::new()),
+        rpm::NAME => (Vec::new(), Vec::new()),
+        #[cfg(feature = "dmg")]
+        disk_image::NAME => (Vec::new(), Vec::new()),
         "7z" => {
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;
             (header, vec![(0, start)])
@@ -1329,6 +1334,7 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     let mut r = storage.reader(None);
     let n = read_up_to(&mut r, &mut head)?;
     let head = &head[..n];
+    #[cfg(feature = "dmg")]
     if disk_image::matches(storage, head)? {
         return Ok(disk_image::NAME);
     }
@@ -1703,6 +1709,7 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     let n = read_up_to(&mut fs::File::open(path).ok()?, &mut head).ok()?;
     let head = &head[..n];
     let storage = Storage::open(path, false).ok()?;
+    #[cfg(feature = "dmg")]
     if disk_image::matches(&storage, head).ok()? {
         return Some(disk_image::NAME);
     }
@@ -1883,8 +1890,8 @@ pub fn named_format(path: &Path) -> Option<&'static str> {
         ar::NAME
     } else if name.ends_with(".iso") {
         iso::NAME
-    } else if name.ends_with(".dmg") {
-        disk_image::NAME
+    } else if cfg!(feature = "dmg") && name.ends_with(".dmg") {
+        "dmg"
     } else if name.ends_with(".rpm") {
         rpm::NAME
     } else {

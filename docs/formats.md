@@ -291,7 +291,7 @@ A `.cab` gets the message, "is a cabinet file (.cab)", naming 7-Zip. A `1F 9D`, 
 
 ## Packages and disc images
 
-A Mac disk image (`.dmg`) is recognized by the UDIF `koly` trailer. Use `hatchzip list image.dmg` to see the files and `hatchzip extract image.dmg --keep-archive` to extract them. The image stays intact. No mounting or Apple software is required.
+The CLI and desktop app enable the `dmg` feature of `hatchzip-core`. Android leaves it disabled. A Mac disk image (`.dmg`) is recognized by the UDIF `koly` trailer. Use `hatchzip list image.dmg` to see the files and `hatchzip extract image.dmg --keep-archive` to extract them. The image stays intact. No mounting or Apple software is required.
 
 The reader decodes raw, zero, zlib, bzip2, LZFSE and LZMA (XZ) chunks on demand. It reads HFS+, HFSX and APFS volumes, skipping partition maps and unrelated partitions. A single volume extracts directly into the destination. Multiple volumes get separate folders named `Volume 1`, `Volume 2` and so on. Files retain modes and modification times where supported. Symbolic links follow the same rules as in other archives. Resource forks and extended attributes are not restored. Encrypted images, encrypted APFS volumes, HFS+ hard links and ADC compression are unsupported.
 

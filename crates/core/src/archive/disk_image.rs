@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use apfs::ApfsVolume;
@@ -20,6 +21,10 @@ pub const NAME: &str = "dmg";
 const MAX_BYTES: u64 = 1 << 40;
 const MAX_BUFFER: u64 = 128 << 20;
 const MAX_ENTRIES: usize = 4_000_000;
+// Both readers build a Vec before returning a directory. Bound the decoded
+// metadata they can consume while building it, even if volume counts lie.
+// APFS scans visit a node at most once and may also use its bounded cache.
+const MAX_DIRECTORY_READ: u64 = 64 << 20;
 
 // Encrypted images wrap the UDIF itself. Version 1 ends in cdsaencr,
 // version 2 starts with encrcdsa instead.
@@ -42,6 +47,7 @@ pub fn matches(storage: &Storage, head: &[u8]) -> Result<bool> {
 
 struct Partition<'a> {
     disk: &'a mut Disk<Reader>,
+    budget: Option<&'a AtomicU64>,
     start: u64,
     len: u64,
     pos: u64,
@@ -53,8 +59,19 @@ impl Read for Partition<'_> {
         if n == 0 {
             return Ok(0);
         }
+        if let Some(budget) = self.budget
+            && budget.load(Ordering::Relaxed) < n as u64
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too much directory metadata in disk image",
+            ));
+        }
         self.disk.seek(SeekFrom::Start(self.start + self.pos))?;
         let n = self.disk.read(&mut buf[..n])?;
+        if let Some(budget) = self.budget {
+            budget.fetch_sub(n as u64, Ordering::Relaxed);
+        }
         self.pos += n as u64;
         Ok(n)
     }
@@ -85,13 +102,19 @@ impl Source {
     fn partition(self, disk: &mut Disk<Reader>) -> Partition<'_> {
         Partition {
             disk,
+            budget: None,
             start: self.start,
             len: self.len,
             pos: 0,
         }
     }
-    fn open(self, disk: &mut Disk<Reader>) -> Result<Volume<'_>> {
-        let part = self.partition(disk);
+    fn open<'a>(
+        self,
+        disk: &'a mut Disk<Reader>,
+        budget: Option<&'a AtomicU64>,
+    ) -> Result<Volume<'a>> {
+        let mut part = self.partition(disk);
+        part.budget = budget;
         Ok(match self.slot {
             None => {
                 let mut fs = HfsVolume::open(part)?;
@@ -101,6 +124,7 @@ impl Source {
             Some(slot) => {
                 let mut fs = ApfsVolume::open_volume(part, slot)?;
                 fs.set_max_in_memory(Some(MAX_BUFFER));
+                fs.set_node_cache_limit(8 << 20);
                 Volume::Apfs(Box::new(fs))
             }
         })
@@ -169,10 +193,29 @@ struct Node {
 }
 
 impl Volume<'_> {
-    fn children(&mut self, id: u64, remaining: usize) -> Result<Vec<Node>> {
+    fn check_count(&self, remaining: usize) -> Result<()> {
+        let count = match self {
+            Self::Hfs(fs) => {
+                let h = fs.volume_header();
+                u64::from(h.file_count) + u64::from(h.folder_count)
+            }
+            Self::Apfs(fs) => {
+                let h = fs.volume_info();
+                h.num_files
+                    .saturating_add(h.num_directories)
+                    .saturating_add(h.num_symlinks)
+            }
+        };
+        ensure!(count <= remaining as u64, "too many files in disk image");
+        Ok(())
+    }
+
+    fn children(&mut self, id: u64, remaining: usize, budget: &AtomicU64) -> Result<Vec<Node>> {
         match self {
             Self::Hfs(fs) => {
                 let entries = fs.list_directory_by_id(id as u32)?;
+                // Individual stat calls do not collect a directory.
+                budget.store(u64::MAX, Ordering::Relaxed);
                 ensure!(entries.len() <= remaining, "too many files in disk image");
                 entries
                     .into_iter()
@@ -196,6 +239,8 @@ impl Volume<'_> {
             }
             Self::Apfs(fs) => {
                 let entries = fs.list_directory_by_oid(id)?;
+                // Individual stat calls do not collect a directory.
+                budget.store(u64::MAX, Ordering::Relaxed);
                 ensure!(entries.len() <= remaining, "too many files in disk image");
                 entries
                     .into_iter()
@@ -293,14 +338,17 @@ pub fn open(storage: &Arc<Storage>) -> Result<Opened> {
         } else {
             String::new()
         };
-        let mut volume = source.open(&mut disk)?;
+        let budget = AtomicU64::new(MAX_DIRECTORY_READ);
+        let mut volume = source.open(&mut disk, Some(&budget))?;
+        volume.check_count(MAX_ENTRIES - items.len())?;
         let mut entries = Vec::new();
         // Both file systems give their root directory ID 2.
         let mut dirs = vec![(2, String::new())];
         let mut seen = HashSet::new();
         while let Some((id, parent)) = dirs.pop() {
             ensure!(seen.insert(id), "directory cycle in disk image");
-            for node in volume.children(id, MAX_ENTRIES - items.len())? {
+            budget.store(MAX_DIRECTORY_READ, Ordering::Relaxed);
+            for node in volume.children(id, MAX_ENTRIES - items.len(), &budget)? {
                 // HFS+ stores hard-link backing records in two reserved root
                 // directories, one named with leading NULs. An empty store is
                 // metadata. Never emit a hard link as an empty regular file.
@@ -312,6 +360,7 @@ pub fn open(storage: &Arc<Storage>) -> Result<Opened> {
                     )
                     && let Volume::Hfs(fs) = &mut volume
                 {
+                    budget.store(1 << 20, Ordering::Relaxed);
                     ensure!(
                         fs.list_directory_by_id(node.id as u32)?.is_empty(),
                         "HFS+ hard links in disk images are not supported"
@@ -395,13 +444,46 @@ impl Worker for &Image {
         let mut disk = Disk::open(self.storage.reader(None))?;
         let mut items = unit.items.iter();
         for (source, entries) in &self.volumes {
-            let mut volume = source.open(&mut disk)?;
+            let mut volume = source.open(&mut disk, None)?;
             for &id in entries {
                 let item = items.next().context("missing disk image item")?;
                 volume
                     .extract(id, item, sink)
                     .with_context(|| format!("can't extract '{}'", item.path.display()))?;
             }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_counts_and_directory_reads_are_limited_before_listing() -> Result<()> {
+        for fixture in ["hfs.dmg", "apfs.dmg"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../cli/tests/fixtures/dmg")
+                .join(fixture);
+            let storage = Storage::open(&path, false)?;
+            let mut disk = Disk::open(storage.reader(None))?;
+            let source = sources(&mut disk)?[0];
+            let budget = AtomicU64::new(MAX_DIRECTORY_READ);
+            let mut volume = source.open(&mut disk, Some(&budget))?;
+            assert!(volume.check_count(0).is_err());
+            if let Volume::Apfs(fs) = &mut volume {
+                fs.set_node_cache_limit(0);
+            }
+            budget.store(1, Ordering::Relaxed);
+            let err = volume
+                .children(2, MAX_ENTRIES, &budget)
+                .err()
+                .expect("read cap");
+            assert!(
+                format!("{err:#}").contains("too much directory metadata"),
+                "{err:#}"
+            );
         }
         Ok(())
     }
