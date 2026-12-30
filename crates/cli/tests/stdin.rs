@@ -1342,6 +1342,32 @@ mod unnamed {
     }
 
     #[test]
+    fn a_cut_stream_restores_only_new_implicit_folders() {
+        let tmp = TempDir::new().unwrap();
+        let tar = tar_of_entries(&[
+            ("archived/", tar::EntryType::Directory, 0o710, b""),
+            (
+                "archived/implicit/f",
+                tar::EntryType::Regular,
+                0o644,
+                &[0; 4096],
+            ),
+        ]);
+        for existing in [false, true] {
+            let out = tmp.path().join(if existing { "existing" } else { "new" });
+            if existing {
+                fs::create_dir(&out).unwrap();
+                fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let run = pipe_with_umask(&tar[..1536], &out, "0002", &[]);
+            assert_eq!(run.status.code(), Some(4), "{}", stderr(&run));
+            assert_folder_mode(&out, if existing { 0o755 } else { 0o775 });
+            assert_folder_mode(&out.join("archived"), 0o755);
+            assert_folder_mode(&out.join("archived/implicit"), 0o775);
+        }
+    }
+
+    #[test]
     fn implicit_folders_under_a_shared_output_have_no_metadata_to_warn_about() {
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("out");

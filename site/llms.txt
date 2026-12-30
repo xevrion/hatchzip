@@ -8,6 +8,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 
 ## Install
 
+- NAS: run the CLI in Docker on a local volume (Synology, Unraid, TrueNAS SCALE): https://github.com/xevrion/hatchzip/blob/main/docs/nas.md
 - Desktop app downloads: https://hatchzip.dev/#download (Windows setup, MSI or portable zip, macOS Apple Silicon and Intel, Linux AppImage, .deb and .rpm)
 - Linux and macOS: `curl -fsSL https://raw.githubusercontent.com/xevrion/hatchzip/main/install.sh | sh` (current user, no root; checks SHA-256)
 - Windows (PowerShell): `irm https://raw.githubusercontent.com/xevrion/hatchzip/main/install.ps1 | iex`

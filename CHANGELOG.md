@@ -10,9 +10,9 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
-- **List and extract Mac disk images (`.dmg`)** containing HFS+ or APFS volumes without mounting them. Extraction requires `--keep-archive`.
-
+- **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
+- **List and extract Mac disk images (`.dmg`)** containing HFS+ or APFS volumes without mounting them. Extraction requires `--keep-archive`. (#940)
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)
 - **A note before the first in-place extraction says what a crash does:** archive data is deleted only after what came out of it is saved and read back, a stopped run resumes where it stopped, and Restore archive puts back what is left in most cases. The app shows it once as a prompt, the command line as two lines on a terminal, and Android on the Check screen. With `--verify-first`, the two passes are named "Step 1 of 2" and "Step 2 of 2". (#679)
@@ -164,6 +164,10 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Android: the queue recognises a run that finished before cancellation took effect** and no longer waits indefinitely for a cancelled run to stop. (#721)
 - **Android: the licence list in About matches the Rust libraries the app ships.** (#759, #929)
 - **Arch Linux: software centres no longer list RAR support for the AUR source package.** The binary package still supports RAR. (#768, thanks @garvrao80)
+
+### Docs
+
+- Added a [local benchmark script](docs/benchmarks.md#local-fixture-benchmark) that generates archives, checks extracted file hashes and writes a CSV with time, memory, disk writes and free space.
 
 ### Security
 
