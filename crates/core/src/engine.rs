@@ -8834,8 +8834,8 @@ pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
     avail.saturating_sub((total / 16).clamp(1 << 20, 64 << 20))
 }
 
-/// A journal save that failed for want of space before the new journal
-/// took the old one's place, which is still in force.
+/// Roll back the resume point only if the old journal is still in place.
+/// A folder flush can fail after the new journal has replaced it.
 fn restore_resume_if_not_replaced(
     resume: &mut Option<Resume>,
     prev: Option<Resume>,
@@ -8846,6 +8846,8 @@ fn restore_resume_if_not_replaced(
     }
 }
 
+/// A journal save that failed for want of space before the new journal
+/// took the old one's place, which is still in force.
 fn journal_full(e: &anyhow::Error) -> bool {
     is_disk_full(e) && e.downcast_ref::<fsutil::NotReplaced>().is_some()
 }
