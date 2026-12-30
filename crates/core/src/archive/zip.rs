@@ -23,6 +23,12 @@ use crate::fsutil;
 
 pub mod edit;
 
+#[derive(Clone)]
+enum ZipRefusal {
+    Unlisted(String),
+    Ambiguous,
+}
+
 struct Zip {
     storage: Arc<Storage>,
     meta: Arc<ZipArchiveMetadata>,
@@ -31,7 +37,7 @@ struct Zip {
     /// Which of `passwords` is right, once `settle_password` has found out.
     known: OnceLock<usize>,
     /// Why this archive may only be extracted while it is kept, if so.
-    refusal: Option<String>,
+    refusal: Option<ZipRefusal>,
     /// Why this archive may not be extracted at all, though it can be
     /// listed: a name its index holds twice.
     duplicate: Option<String>,
@@ -158,7 +164,7 @@ pub(crate) fn open(
 /// What [`Zip::refuses_in_place`] and [`Zip::refuses_extraction`] say.
 #[derive(Default)]
 struct Refusals {
-    refusal: Option<String>,
+    refusal: Option<ZipRefusal>,
     duplicate: Option<String>,
 }
 
@@ -189,7 +195,13 @@ fn fresh_checks<R: Read + Seek>(
         let f = zip.by_index_raw(i)?;
         end = end.max(f.data_start().unwrap_or(f.header_start()) + f.compressed_size());
     }
-    Ok((end, Refusals { refusal, duplicate }))
+    Ok((
+        end,
+        Refusals {
+            refusal: refusal.map(ZipRefusal::Unlisted),
+            duplicate,
+        },
+    ))
 }
 
 /// The units of an opened ZIP, plain or split: one per entry.
@@ -624,7 +636,22 @@ fn known_fields(mut extra: &[u8], name: usize) -> bool {
 
 impl Format for Zip {
     fn refuses_in_place(&self) -> Option<String> {
-        self.refusal.clone()
+        match self.refusal.as_ref()? {
+            ZipRefusal::Unlisted(detail) => Some(detail.clone()),
+            ZipRefusal::Ambiguous => Some(
+                "this ZIP ends in more than one readable index, so the real one cannot be told \
+               from one in its comment. Nothing was modified"
+                    .into(),
+            ),
+        }
+    }
+
+    fn in_place_cause(&self, name: &'static str) -> crate::engine::InPlaceLimit {
+        if matches!(self.refusal, Some(ZipRefusal::Ambiguous)) {
+            crate::engine::InPlaceLimit::AmbiguousZipIndex
+        } else {
+            crate::engine::InPlaceLimit::Format(name)
+        }
     }
 
     fn refuses_extraction(&self) -> Option<String> {
@@ -1015,7 +1042,7 @@ fn refuse_lone_segment(storage: &Storage) -> Result<()> {
 fn index_doubt<R: Read + Seek>(
     storage: &Storage,
     zip: &mut ZipArchive<R>,
-) -> Result<Option<String>> {
+) -> Result<Option<ZipRefusal>> {
     let len = storage.original_len();
     let want = len.min(END_SEARCH);
     let base = len - want;
@@ -1032,20 +1059,18 @@ fn index_doubt<R: Read + Seek>(
             None => 0,
         };
         if end_start > 0 || zip.central_directory_start() > zip.offset() {
-            return Ok(Some(
+            return Ok(Some(ZipRefusal::Unlisted(
                 "this ZIP's index names no entries, yet the file holds data before it, so \
                  extracting it in place would only delete it. Nothing was modified"
                     .into(),
-            ));
+            )));
         }
     }
     if candidates.len() < 2 {
         return Ok(None);
     }
-    let two = "this ZIP ends in more than one readable index, so the real one cannot be told \
-               from one in its comment. Nothing was modified";
     if candidates.len() > MAX_END_RECORDS {
-        return Ok(Some(two.into()));
+        return Ok(Some(ZipRefusal::Ambiguous));
     }
     // Every central directory a record claims is read in one go, from the
     // lowest, as far back as a saved tail may reach. A record whose
@@ -1113,7 +1138,7 @@ fn index_doubt<R: Read + Seek>(
                 })
         });
     }
-    Ok((holding.len() > 1).then(|| two.into()))
+    Ok((holding.len() > 1).then_some(ZipRefusal::Ambiguous))
 }
 
 /// Where the central directory the end record at `at` in `t` (which starts

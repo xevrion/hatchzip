@@ -177,6 +177,7 @@
 <pre><code>winget install Xevrion.HatchZip</code></pre>
 <p>Or, with Rust installed: <code>cargo binstall hatchzip</code> downloads the release build, and <code>cargo install hatchzip</code> builds it from source. The command line tool is also on PyPI (<code>pipx install hatchzip</code>, with RAR support, on Linux, macOS and Windows x64) and in a Nix flake (<code>nix run github:xevrion/hatchzip</code>).</p>
 <p>Then run <code>hatchzip check game.zip</code> to see whether it fits, and <code>hatchzip extract game.zip</code> to extract it. <code>hz</code> works as a short name, and <code>man hatchzip</code> has the full manual.</p>
+<p>Before extraction, the app and command line show the output size, available space, space freed on the destination drive, peak space needed, reserve and any shortfall. If in-place extraction is unavailable, they explain why and show the space needed to keep the archive.</p>
 <p><a href="https://github.com/xevrion/hatchzip/releases">All releases</a></p>
 </section>
 

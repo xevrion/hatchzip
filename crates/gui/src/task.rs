@@ -631,6 +631,7 @@ mod tests {
             needed,
             keep_free,
             fits: free >= needed + keep_free,
+            freed: 0,
             free_after: free.saturating_sub(needed),
             keep_archive: false,
             normal_needs: normal,
