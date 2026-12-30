@@ -39,6 +39,8 @@
 //! such as a solid 7z block, is still decoded whole, and what was not
 //! selected is read and discarded.
 
+pub mod nested;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -337,6 +339,10 @@ pub struct Job {
     /// The output folder is one its person goes on using; see
     /// [`Journal::shared`]. Only the part files are this run's then.
     shared: bool,
+    /// An export set can share the destination even before its first collision.
+    pub(crate) merging: bool,
+    pub(crate) owned: crate::ownership::Files,
+    pub(crate) staging: crate::ownership::Staging,
     /// This run may save a damaged entry as far as it decoded and go on,
     /// instead of stopping at it: see [`Job::allow_skip`].
     skip: bool,
@@ -445,17 +451,17 @@ pub(crate) fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Resu
 /// Lets the test suite put a file at an entry's path just before the run
 /// gives its own file that name, as the folder's person might:
 /// `HATCHZIP_APPEAR=<file name>`. Once, and in debug builds only.
-fn appear(dest: &Path) {
+pub(crate) fn appear(dest: &Path) {
     static DONE: AtomicBool = AtomicBool::new(false);
     if !cfg!(debug_assertions) {
         return;
     }
     let named = std::env::var_os("HATCHZIP_APPEAR");
-    if named.is_some()
-        && named.as_deref() == dest.file_name()
+    if named.as_deref().is_some_and(|name| dest.ends_with(name))
         && !DONE.swap(true, Ordering::Relaxed)
+        && let Ok(mut file) = platform::create_new_no_follow(dest)
     {
-        let _ = fs::write(dest, b"appeared while the files were put back");
+        let _ = file.write_all(b"appeared while the files were put back");
     }
 }
 
@@ -1466,6 +1472,9 @@ impl Job {
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
+        job.merging = journal.replace.as_ref().is_some_and(|r| r.merge);
+        job.owned.clone_from(&journal.owned);
+        job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
@@ -1569,6 +1578,9 @@ impl Job {
             case_clashes: Box::default(),
             only: None,
             shared: false,
+            merging: false,
+            owned: Default::default(),
+            staging: Default::default(),
             skip: false,
             skipped: false,
             found: Mutex::default(),
@@ -1698,6 +1710,12 @@ impl Job {
     /// and the run keeps to the plan.
     pub fn plan_skipping_damaged(&mut self) {
         self.skip_planned = true;
+    }
+
+    /// Include creation records in the space check before starting a merge.
+    pub fn plan_merge(&mut self) {
+        self.merging = true;
+        self.journal_bound.take();
     }
 
     /// Lets this run save damaged entries and go on. Only
@@ -2051,7 +2069,23 @@ impl Job {
             // Room for a resume point whatever the units: whether a 7z
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
-            let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            let mut growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            if self.merging {
+                // Input bindings, including header and cut samples.
+                growth = growth.saturating_add(4096 * self.storage.parts().len() as u64);
+                // Four u64s, field names and punctuation, plus the key.
+                for file in self
+                    .units
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| i.kind != Kind::Dir)
+                {
+                    // The batch also reserves a staging name for each file.
+                    growth = growth
+                        .saturating_add(json_len(&file.path).saturating_mul(2))
+                        .saturating_add(224);
+                }
+            }
             if let Some(len) = self.journal_len {
                 // A resumed run's journal holds the lists of files set aside
                 // and folders made already, and the files it extracted are
@@ -3678,6 +3712,7 @@ pub(crate) fn create_part(part: &Path) -> Result<File> {
 /// What a streamed file's resume point, and in a shared folder its entry,
 /// say the file must hold before a run takes it back and writes on.
 struct Taken<'a> {
+    owned: Option<crate::ownership::Created>,
     /// How much of the file the point covers.
     written: u64,
     /// The point lies inside this file, so the run that journaled it had
@@ -3704,7 +3739,10 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     let nothing_there =
         || fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_err();
     if written == 0 && (!at.resumed || nothing_there()) {
-        return create_part(part);
+        return match at.owned {
+            Some(record) => record.open(part),
+            None => create_part(part),
+        };
     }
     let mut checked = false;
     if fs::symlink_metadata(part).is_err()
@@ -3713,6 +3751,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         // The previous run finished the file and renamed it, then stopped
         // before committing. The point it journaled still holds, if what is
         // there now is that file.
+        if let Some(record) = at.owned {
+            record.at(dest)?;
+        }
         let mut compared = None;
         // The mode to put back if the file is not taken back after all.
         let mut had = None;
@@ -3737,7 +3778,13 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
             }
         }
         swap_before_take(dest);
-        if let Err(e) = fs::rename(dest, part) {
+        let moved = if let Some(record) = at.owned {
+            record.at(dest)?;
+            platform::rename_no_replace(dest, part)
+        } else {
+            fs::rename(dest, part)
+        };
+        if let Err(e) = moved {
             let e = anyhow::Error::from(e).context(format!("reopening {}", dest.display()));
             return Err(relock(dest, had, e));
         }
@@ -3748,6 +3795,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     // A file that was finished, or failed its read back at the commit,
     // already has its mode from the archive, which may not let its owner
     // write. Finishing it sets the mode again.
+    if let Some(record) = at.owned {
+        record.at(part)?;
+    }
     if fs::symlink_metadata(part).is_ok_and(|m| m.is_file()) {
         platform::unlock_file(part).with_context(|| format!("reopening {}", part.display()))?;
     }
@@ -3760,6 +3810,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         ),
         Err(e) => return Err(e).with_context(|| format!("reopening {}", part.display())),
     };
+    if let Some(record) = at.owned {
+        record.check(part, &platform::file_identity(&file)?)?;
+    }
     if file.metadata()?.len() < written {
         bail!(
             "{} is shorter than when its progress was saved; the extraction cannot continue",
@@ -4015,6 +4068,7 @@ impl OpenFile {
         drop(self.file);
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
+        job.check_created(&self.item, &self.part)?;
         place(&self.part, &self.dest, job.shared, flush && !defer)?;
         if defer {
             job.defer_flush(&self.item, &self.dest);
@@ -4488,10 +4542,19 @@ impl Run<'_> {
         if let Some(r) = self.journal.replace.as_mut()
             && !r.moved
         {
-            replace::set_aside(&self.job, &out, flush_names)?;
+            replace::set_aside(&self.job, &out, flush_names, r.merge.then_some(&r.both))?;
             r.moved = true;
             self.journal.save(&self.paths)?;
             self.job.started = true;
+            crash_point("after-set-aside");
+        }
+        // Use the shared writer for every merge, including streamed and
+        // pooled files. Its exclusive rename also prevents a full-disk retry
+        // from taking back names that someone else may now own.
+        if self.journal.replace.as_ref().is_some_and(|r| r.merge) {
+            self.job.share();
+            self.job.plan_merge();
+            self.journal.staging.clear();
         }
         let mut next = 0;
         let mut one_at_a_time = false;
@@ -4585,6 +4648,18 @@ impl Run<'_> {
             // so after a batch of several fills it the run goes on as
             // planned instead of stopping at the same batch on every run.
             let end = if one_at_a_time { next + 1 } else { end };
+            if self.job.merging {
+                let files = self.job.units[next..end]
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| {
+                        i.kind == Kind::File
+                            && self.job.selection().is_none_or(|only| picks(only, &i.path))
+                    })
+                    .map(|i| (i.path.clone(), i.size))
+                    .collect::<Vec<_>>();
+                self.prepare_merge(files.into_iter())?;
+            }
             let batch = &self.job.units[next..end];
             let what = describe(batch);
 
@@ -4764,6 +4839,14 @@ impl Run<'_> {
     /// An error from extracting `what`, before any commit: says so when the
     /// disk filled up or antivirus software refused a file.
     fn not_written(&self, e: anyhow::Error, what: &str) -> anyhow::Error {
+        if !self.journal.shared
+            && let Some(InTheWay(path)) = e.downcast_ref::<InTheWay>()
+        {
+            return anyhow!(
+                "{} appeared during extraction and was left in place. Move it away and resume extraction",
+                path.display()
+            );
+        }
         let e = self.say_shared(out_of_space(e, what));
         blocked(e, what, self.journal.resume.is_none())
     }
@@ -4946,6 +5029,11 @@ impl Run<'_> {
             done => done?,
         }
 
+        if self.job.merging {
+            for item in files() {
+                self.job.check_created(item, &out.join(&item.path))?;
+            }
+        }
         self.job.activity.set(Activity::SavingProgress);
         let before = Before {
             committed_len: self.journal.committed_len,
@@ -4977,12 +5065,15 @@ impl Run<'_> {
         }
         // The record of an archive handed over open is written the same
         // way, on the same disk, so it is undone with the journal.
-        let saved = self.note_held().and_then(|()| {
-            if full_at == "held" {
-                fsutil::clear_fail_for_test();
-            }
-            self.journal.save(&self.paths)
-        });
+        let saved = self
+            .journal
+            .note_input(&self.paths, &self.job.storage)
+            .and_then(|()| {
+                if full_at == "held" {
+                    fsutil::clear_fail_for_test();
+                }
+                self.journal.save(&self.paths)
+            });
         if let Err(e) = saved {
             if !journal_full(&e) {
                 return Err(e);
@@ -5229,7 +5320,11 @@ impl Run<'_> {
         }
         // Opened before anything below may delete it: if something is in the
         // way of a new part file, it is not ours to remove.
+        if self.job.merging && started_here {
+            self.prepare_merge(std::iter::once((item.path.clone(), item.size)))?;
+        }
         let taken = Taken {
+            owned: self.job.created(&item.path)?,
             written: at.written,
             resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
@@ -5249,7 +5344,12 @@ impl Run<'_> {
             .stream_file(&item, stream, at, file, &dest, &part, out, stretch)
             .with_context(what);
         let kept = keep && result.as_ref().is_err_and(is_damage);
-        if result.is_err() && started_here && self.journal.resume.is_none() && !kept {
+        if !self.job.merging
+            && result.is_err()
+            && started_here
+            && self.journal.resume.is_none()
+            && !kept
+        {
             // Nothing was punched yet, so the next run starts this file over.
             let _ = fs::remove_file(&part);
         }
@@ -5332,6 +5432,7 @@ impl Run<'_> {
                     };
                     let since = std::mem::replace(stretch, Stretch::after(&point));
                     let since = reads_back.then(|| since.written(item, At::Part, false));
+                    self.checkpoint_merge(&item.path, part, &file, written)?;
                     punching =
                         match self.save_point(&file, part, out, point, stream, punching, since) {
                             Ok(punching) => punching,
@@ -5398,6 +5499,7 @@ impl Run<'_> {
         // From here a crash leaves the finished file under its real name
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
+        self.job.check_created(item, part)?;
         place(part, dest, self.job.shared, flush_names)?;
         let written = reads_back.then(|| stretch.written(item, At::Final, owner_cannot_read(item)));
         Ok(Some(Extracted {
@@ -5447,7 +5549,8 @@ impl Run<'_> {
         self.job.activity.set(Activity::SavingProgress);
         let prev = self.journal.resume.replace(point.clone());
         if let Err(e) = self
-            .note_held()
+            .journal
+            .note_input(&self.paths, &self.job.storage)
             .and_then(|()| self.journal.save(&self.paths))
         {
             restore_resume_if_not_replaced(&mut self.journal.resume, prev, &e);
@@ -5618,6 +5721,7 @@ impl Run<'_> {
                             // back here, by `open_part`, even with none of it
                             // written: its part file is this extraction's.
                             if let Some(pool) = pool
+                                && !self.job.merging
                                 && !resumed
                                 && item.size >= writers::MIN_SIZE
                             {
@@ -5666,7 +5770,14 @@ impl Run<'_> {
                                         })
                                 })
                                 .map(|r| r.crc);
+                            if self.job.merging && !resumed {
+                                self.prepare_merge(std::iter::once((
+                                    item.path.clone(),
+                                    item.size,
+                                )))?;
+                            }
                             let taken = Taken {
+                                owned: self.job.created(&item.path)?,
                                 written: done,
                                 resumed,
                                 head,
@@ -5942,6 +6053,7 @@ impl Run<'_> {
         unit_end: u64,
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
+            self.checkpoint_merge(&f.item.path, &f.part, &f.file, f.written)?;
             flush_so_far(&f.file).context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
@@ -5976,6 +6088,13 @@ impl Run<'_> {
             self.job.activity.set(Activity::ReadingBack);
         }
         read_back(written, self.checking(out), false)?;
+        if self.job.merging {
+            for w in written {
+                if let Some(record) = self.job.created(&w.path)? {
+                    record.at(&w.at(out))?;
+                }
+            }
+        }
 
         self.job.activity.set(Activity::SavingProgress);
         let byte = point.bit / 8;
@@ -5984,7 +6103,7 @@ impl Run<'_> {
         self.job.check_gaps()?;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
-        self.note_held()?;
+        self.journal.note_input(&self.paths, &self.job.storage)?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
@@ -6191,6 +6310,11 @@ impl Run<'_> {
     /// only gets writers while fewer of its units than writers hold large
     /// files.
     fn writers_for(&self, batch: &[Unit], out: &Path) -> usize {
+        // The pool owns its own creation and cleanup. Merges use the
+        // recorded handles on the decoder threads instead.
+        if self.job.merging {
+            return 0;
+        }
         let width = self.job.writers.width(out);
         if width < 2 {
             return 0;
@@ -6319,17 +6443,6 @@ impl Run<'_> {
         Ok((!interrupted).then_some(all))
     }
 
-    /// For an archive handed over open, samples the bytes near where the
-    /// journal about to be saved has got to (see
-    /// [`crate::journal::HeldIdentity::note`]). A kept archive never
-    /// changes, so its sample from the start stands.
-    fn note_held(&self) -> Result<()> {
-        if !self.job.storage.is_held() || self.journal.keep {
-            return Ok(());
-        }
-        crate::journal::HeldIdentity::note(&self.paths, &self.job.storage, &self.journal)
-    }
-
     fn finish(mut self, out: &Path) -> Result<Finished> {
         let activity = &self.job.activity;
         let beside = make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
@@ -6387,6 +6500,7 @@ impl Run<'_> {
         }
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
+        journal.check_merge_input()?;
         storage.remove()?;
         paths.remove()?;
         Ok(done)
@@ -7218,6 +7332,7 @@ fn finish_orphaned_with(
     paths: &Paths,
     archive: Option<&File>,
 ) -> Result<Finished> {
+    journal.check_merge_input()?;
     let volume_bindings = journal.volume_bindings()?;
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
@@ -7277,6 +7392,7 @@ fn finish_orphaned_with(
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep && !journal.held_run {
+        journal.check_merge_input()?;
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
@@ -7339,27 +7455,48 @@ fn make_links_and_settle(
         let links = make_way_for_links(journal, paths, out)?;
         make_final_links(&links, out, true)?;
     } else {
-        // A file the person chose to keep goes back after the links are made,
-        // and over them. One a crashed run already put back, whose copy in the
-        // folder is gone, is not in the way: its link is left out, or the pass
-        // would ask for the person's own file to be moved.
-        let put_back = |rel: &Path| {
-            journal.replace.as_ref().is_some_and(|r| {
-                (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
-                    && !replace::set_aside_holds(out, rel)
-            })
-        };
         let mut links = as_made(&journal.links);
-        links.retain(|l| !put_back(&l.path));
-        make_final_links(&links, out, false)?;
+        if journal.replace.as_ref().is_some_and(|r| r.merge) {
+            // A missing backup can mean the user moved it. Only the saved
+            // transition to settlement proves all links were published.
+            if journal.settling.is_empty() {
+                make_merge_links(&links, journal, paths, out)
+                    .context("finishing links. Check the destination and resume extraction")?;
+                // Every link is durable now. Once settlement starts its target
+                // may be back under the original name, so never redo links.
+                journal.link_stages.clear();
+                for rel in &journal.replace.as_ref().unwrap().both {
+                    let from = replace::folder(out).join(rel);
+                    journal
+                        .settling
+                        .insert(rel.clone(), crate::ownership::reserve(&from)?);
+                }
+                journal.save(paths)?;
+            }
+        } else {
+            // A file the person chose to keep goes back after the links are made,
+            // and over them. One a crashed run already put back, whose copy in the
+            // folder is gone, is not in the way: its link is left out, or the pass
+            // would ask for the person's own file to be moved.
+            let put_back = |rel: &Path| {
+                journal.replace.as_ref().is_some_and(|r| {
+                    (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
+                        && !replace::set_aside_holds(out, rel)
+                })
+            };
+            links.retain(|l| !put_back(&l.path));
+            make_final_links(&links, out, false)?;
+        }
     }
     activity.set(Activity::Finishing);
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     let mut beside = Vec::new();
-    if let Some(r) = &journal.replace {
-        beside = replace::settle(out, r, journal.shared)?;
-        if journal.shared {
+    if let Some(r) = &journal.replace
+        && !(r.merge && r.both.is_empty())
+    {
+        beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
+        if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {
             replace::remove(out)?;
@@ -7405,7 +7542,7 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// links so a resumed run can finish them.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
     let made = if shared {
-        make_each(links, out, &|link| make_new_link(link, out))
+        make_each(links, out, |link| make_new_link(link, out))
     } else {
         make_links(links, out)
     };
@@ -7422,7 +7559,7 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, out, &|link| make_link(link, out))
+    make_each(links, out, |link| make_link(link, out))
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -7464,6 +7601,7 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     }
     if !newcomers.is_empty() {
         let r = journal.replace.get_or_insert(crate::journal::Replace {
+            merge: false,
             moved: true,
             keep: Vec::new(),
             both: Vec::new(),
@@ -7480,7 +7618,238 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     Ok(todo)
 }
 
-fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
+/// A retry may find a finished link or a copy that stopped before publication.
+/// Neither a matching target nor a matching prefix identifies its creator.
+pub(crate) fn make_merge_links(
+    links: &[Link],
+    journal: &mut Journal,
+    paths: &Paths,
+    out: &Path,
+) -> Result<()> {
+    make_each(links, out, |link| {
+        make_merge_link(link, journal, paths, out)
+    })
+}
+
+fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
+    use crate::ownership::Created;
+    let path = out.join(&link.path);
+    let conflict = || {
+        anyhow!(
+            "{} or its part name is in use. Move the other file away and resume extraction",
+            path.display()
+        )
+    };
+    if link_on_the_way(out, &link.path).is_some()
+        || (link.hard && link_on_the_way(out, &link.target).is_some())
+    {
+        return Err(conflict());
+    }
+    let part = part_path(&path);
+    let recorded = journal.owned.get(&link.path).copied();
+    let pending = fs::symlink_metadata(&part).is_ok();
+    let target = out.join(&link.target);
+    if fs::symlink_metadata(&path).is_ok() {
+        let record = recorded.ok_or_else(conflict)?;
+        record.at(&path)?;
+        let matches = if link.hard {
+            platform::same_file(&path, &target) || same_content(&path, &target)
+        } else {
+            platform::symlink_is_ours(&path, &link.target)
+        };
+        if pending || !matches {
+            return Err(conflict());
+        }
+        return Ok(());
+    }
+    if pending && recorded.is_none() {
+        return Err(conflict());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+
+    // The link target is already in journal.links. Reserve a private name
+    // before creating anything, so the public name is never visible until
+    // its identity is durable. A fallback copy uses the same reservation.
+    let text = !link.hard && platform::TEXT_LINKS;
+    let stage = if !pending {
+        let nonce = match journal.link_stages.get(&link.path) {
+            Some(&nonce) => nonce,
+            None => {
+                let nonce = crate::ownership::reserve(&path)?;
+                journal.link_stages.insert(link.path.clone(), nonce);
+                journal.save(paths)?;
+                nonce
+            }
+        };
+        let stage = crate::ownership::stage_path(&path, nonce);
+        let exists = fs::symlink_metadata(&stage).is_ok();
+        if exists && let Some(record) = recorded {
+            record.at(&stage)?;
+        }
+        let native = if link.hard {
+            let source = journal
+                .owned
+                .get(&link.target)
+                .context("hard link target was not recorded")?;
+            source.at(&target)?;
+            if exists {
+                let native = platform::same_file(&stage, &target);
+                if native {
+                    source.at(&stage)?;
+                }
+                native
+            } else {
+                let staged = Link {
+                    path: link.path.with_file_name(stage.file_name().unwrap()),
+                    ..link.clone()
+                };
+                match hard_link(out, &staged) {
+                    Ok(()) => {
+                        source.at(&stage)?;
+                        true
+                    }
+                    Err(e)
+                        if platform::no_hard_links(&e)
+                            || test_knob("HATCHZIP_NO_HARD_LINKS").is_some() =>
+                    {
+                        false
+                    }
+                    Err(e) => return Err(e).context("creating a hard link"),
+                }
+            }
+        } else if !text {
+            if exists {
+                if !platform::symlink_is_ours(&stage, &link.target) {
+                    return Err(conflict());
+                }
+            } else {
+                platform::create_symlink_new(&stage, &link.target)?;
+            }
+            true
+        } else {
+            false
+        };
+        if native {
+            crash_point("merge-link-created");
+            let id = platform::path_identity(&stage)?;
+            let record = Created::new(id, id.size);
+            journal.owned.insert(link.path.clone(), record);
+            journal.save(paths)?;
+            record.at(&stage)?;
+            platform::rename_no_replace(&stage, &path)?;
+            record.at(&path)?;
+            return Ok(());
+        }
+        Some((stage, exists))
+    } else {
+        None
+    };
+    let mut source = if link.hard {
+        let file = platform::open_read_no_follow(&target)?;
+        journal
+            .owned
+            .get(&link.target)
+            .context("hard link target was not recorded")?
+            .check(&target, &platform::file_identity(&file)?)?;
+        Some(file)
+    } else {
+        if !text {
+            return Err(conflict());
+        }
+        None
+    };
+    let bytes = link.target.to_string_lossy();
+    let size = match &source {
+        Some(file) => file.metadata()?.len(),
+        None => bytes.len() as u64,
+    };
+    let (mut file, record) = if pending {
+        let record = recorded.ok_or_else(conflict)?;
+        // A finished copy may already have inherited a read-only mode.
+        // Never change its permissions to reopen it. Check the same identity,
+        // single name and bytes as for a writable part before publishing.
+        let (mut file, read_only) = match platform::open_existing_no_follow(&part) {
+            Ok(file) => (file, false),
+            Err(e) if link.hard && e.kind() == io::ErrorKind::PermissionDenied => {
+                (platform::open_read_no_follow(&part)?, true)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let id = platform::file_identity(&file)?;
+        record.check(&part, &id)?;
+        // A native hard link moved to the part name must never become a
+        // writable copy of its own target. Resume only a private prefix.
+        if platform::names(&part, &file.metadata()?)? != 1 || id.size > size {
+            return Err(conflict());
+        }
+        if let Some(from) = &mut source {
+            if platform::same_file(&part, &target) || !holds_start_of(&part, &target, false) {
+                return Err(conflict());
+            }
+            if read_only {
+                if id.size != size {
+                    return Err(conflict());
+                }
+                // The copy was flushed before applying its final mode.
+                source = None;
+            } else {
+                from.seek(SeekFrom::Start(id.size))?;
+            }
+        } else {
+            let mut prefix = vec![0; id.size as usize];
+            file.read_exact(&mut prefix)?;
+            if !bytes.as_bytes().starts_with(&prefix) {
+                return Err(conflict());
+            }
+        }
+        file.seek(SeekFrom::Start(id.size))?;
+        (file, record)
+    } else {
+        let (stage, exists) = stage.context("missing link reservation")?;
+        let file = if exists {
+            let file = platform::open_existing_no_follow(&stage)?;
+            let meta = file.metadata()?;
+            if meta.len() != 0 || platform::names(&stage, &meta)? != 1 {
+                return Err(conflict());
+            }
+            file
+        } else {
+            create_part(&stage)?
+        };
+        crash_point("merge-link-created");
+        let record = Created::new(platform::file_identity(&file)?, size);
+        journal.owned.insert(link.path.clone(), record);
+        journal.save(paths)?;
+        drop(file);
+        record.at(&stage)?;
+        platform::rename_no_replace(&stage, &part)?;
+        (record.open(&part)?, record)
+    };
+    if let Some(from) = &mut source {
+        copy_in_chunks(from, &mut file)?;
+        let permissions = from.metadata()?.permissions();
+        // Group or other write bits do not mean the owner can reopen it.
+        platform::flush_link_copy(&file)?;
+        file.set_permissions(permissions)?;
+        platform::flush_link_copy(&file)?;
+    } else if text {
+        let offset = file.stream_position()? as usize;
+        file.write_all(&bytes.as_bytes()[offset..])?;
+        platform::flush_link_copy(&file)?;
+    }
+    drop(file);
+    crash_point("merge-link-copy");
+    if record.at(&part)?.size != size {
+        return Err(conflict());
+    }
+    platform::rename_no_replace(&part, &path)?;
+    record.at(&path)?;
+    Ok(())
+}
+
+fn make_each(links: &[Link], out: &Path, mut make: impl FnMut(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
@@ -8152,7 +8521,10 @@ impl DiskSink<'_> {
             fs::create_dir_all(parent)?;
         }
         // Only a part file this call created is removed on failure.
-        let dst = create_part(&part)?;
+        let dst = match job.created(&item.path)? {
+            Some(record) => record.open(&part)?,
+            None => create_part(&part)?,
+        };
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &part, &mut tally) {
             return self.failed(index, item, e, &tally, &dest, &part);
@@ -8161,8 +8533,11 @@ impl DiskSink<'_> {
         // that name as well.
         let defer = platform::defers_flush(item.mode);
         let flush = self.flush_names && !defer;
+        job.check_created(item, &part)?;
         if let Err(e) = place(&part, &dest, self.shared, flush) {
-            let _ = fs::remove_file(&part);
+            if !job.merging {
+                let _ = fs::remove_file(&part);
+            }
             return Err(e);
         }
         if defer {
@@ -8233,7 +8608,7 @@ impl DiskSink<'_> {
             Ok(())
         });
         match (saved, &mut self.written) {
-            (None, _) => {
+            (None, _) if !job.merging => {
                 let _ = fs::remove_file(part);
             }
             // The read back holds the file against what was counted
@@ -10659,6 +11034,7 @@ mod tests {
             fs::set_permissions(at, fs::Permissions::from_mode(0o444)).unwrap();
             let stop = AtomicBool::new(false);
             let taken = Taken {
+                owned: None,
                 written: 5,
                 resumed: true,
                 head: Some(crc32fast::hash(b"hello")),

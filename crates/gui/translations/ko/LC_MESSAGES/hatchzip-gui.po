@@ -1195,6 +1195,19 @@ msgstr "옵션"
 msgid "You have {}."
 msgstr "현재 버전은 {}입니다."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "한 폴더에 압축 풀기"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "이름이 같고 내용이 다른 파일은 모두 보관합니다."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "압축 파일 {}개, 폴더 한 개"
+
 msgid "Preparing output"
 msgstr "출력 준비 중"
 
@@ -1302,3 +1315,12 @@ msgstr "이름 없는 항목"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "그 외 {}개 항목."
+
+msgid "{} is missing."
+msgstr "{} 파일이 없습니다."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} 파일이 {}의 병합 기록과 일치하지 않습니다. 원본 압축 파일을 제자리에 놓거나 기록을 다른 곳으로 옮긴 후 같은 명령을 다시 실행하세요."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} 파일의 병합 기록({})이 손상되었습니다. 백업에서 기록을 복원하거나 기록을 다른 곳으로 옮긴 후 같은 명령을 다시 실행하세요."

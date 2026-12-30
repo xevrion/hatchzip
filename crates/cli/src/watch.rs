@@ -467,7 +467,7 @@ fn inspect(
         archive,
         Some(output.to_owned()),
         None,
-        false,
+        crate::Access::Read,
         secret.clone(),
         false,
         session::Volumes {

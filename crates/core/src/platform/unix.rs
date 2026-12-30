@@ -865,6 +865,9 @@ pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::R
     if now != *compared {
         return Ok(false);
     }
+    // Unix has no unlink by open file handle. The directory descriptor
+    // pins the parent, but a concurrent swap of the last name between
+    // fstatat and unlinkat is still possible, including during merge cleanup.
     // SAFETY: as above. Without `AT_REMOVEDIR` a folder is never removed.
     if unsafe { libc::unlinkat(dir.as_raw_fd(), last.as_ptr(), 0) } != 0 {
         return Err(io::Error::last_os_error());

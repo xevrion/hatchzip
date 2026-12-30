@@ -26,6 +26,8 @@ pub(crate) fn create_edit_file(path: &Path) -> std::io::Result<fs::File> {
 #[cfg(windows)]
 pub(crate) use windows::create_new_no_follow as create_edit_file;
 
+pub(crate) const TEXT_LINKS: bool = cfg!(windows);
+
 /// Unix advisory locks alone miss downloaders that never take a lock.
 /// Ask before opening the file ourselves, so a Linux lease can succeed.
 pub(crate) fn watch_open(path: &Path) -> std::io::Result<Option<fs::File>> {
