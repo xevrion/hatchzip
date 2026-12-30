@@ -123,13 +123,13 @@ The archive is read in full before anything is changed. Can take as long as read
 | Field | Meaning |
 |---|---|
 | `archive` | The archive |
-| `activity` | Optional current operation, or `null` on the final sample |
+| `activity` | Optional current operation. Only the final sample of a successful extraction has `activity: null`. On error or Ctrl+C, the last sample retains the last activity. |
 | `bytes_done` | Uncompressed bytes written so far, counting earlier runs. Never more than `total_bytes` |
 | `total_bytes` | As in `planned` |
 | `archive_bytes_left` | Bytes of the archive still on disk. The archive's size when it is kept |
 | `archive_bytes_freed` | Bytes of the archive removed so far, by this run and earlier ones. `0` when it is kept |
 
-The current `activity` can be `preparing`, `checking_stream` (checking a compressed stream before freeing its data), `decoding_and_writing`, `flushing`, `reading_back`, `saving_progress`, `freeing_space`, `making_links`, `setting_folders` (times and permissions) or `finishing`. Decoding and writing can overlap. Samples continue while the byte counts stand still. Short operations can fall between samples. Ignore unknown values and accept older builds that omit the field. Wait for `done` or `error` even if all bytes have been decoded.
+The current `activity` can be `preparing`, `checking_stream` (checking a compressed stream before freeing its data), `decoding_and_writing`, `flushing`, `checking_files` (checking file types and sizes), `reading_back`, `saving_progress`, `rolling_back` (removing uncommitted files after the disk fills up), `freeing_space`, `making_links`, `setting_folders` (times and permissions) or `finishing`. Decoding and writing can overlap. Samples continue while the byte counts stand still. Short operations can fall between samples. Ignore unknown values and accept older builds that omit the field. Wait for `done` or `error` even if all bytes have been decoded.
 
 `bytes_done` counts data as it is decoded, and the archive is freed in batches behind it, so `archive_bytes_freed` moves in steps. A run that resumes mid-file may count some bytes again; `bytes_done` is for a progress bar, not for accounting.
 

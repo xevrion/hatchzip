@@ -52,6 +52,8 @@ export global Messages {
     public function activity-prepare() -> string { return @tr("Preparing output"); }
     public function activity-decode() -> string { return @tr("Decoding and writing files"); }
     public function activity-flush() -> string { return @tr("Flushing files to disk"); }
+    public function activity-files() -> string { return @tr("Checking extracted files"); }
+    public function activity-rollback() -> string { return @tr("Removing uncommitted files"); }
     public function activity-read-back() -> string { return @tr("Reading files back to check them"); }
     public function activity-save() -> string { return @tr("Saving progress to disk"); }
     public function activity-free() -> string { return @tr("Freeing archive space"); }
@@ -112,7 +114,7 @@ export global Messages {
     public function task-test-result(n: int, count: string) -> string { return @tr("Test passed: 1 entry verified." | "Test passed: {} entries verified." % n, count); }
     public function task-no-space(short: string) -> string { return @tr("Insufficient disk space. {} more is required.", short); }
 
-    public function task-rate(speed: string, time: string) -> string { return @tr("{}/s, {} remaining", speed, time); }
+    public function task-rate(speed: string, time: string) -> string { return @tr("{}/s, about {} remaining", speed, time); }
     public function time-short() -> string { return @tr("less than 5 seconds"); }
     public function time-seconds(n: int, number: string) -> string { return @tr("{} second" | "{} seconds" % n, number); }
     public function time-minutes(n: int, number: string) -> string { return @tr("{} minute" | "{} minutes" % n, number); }

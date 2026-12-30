@@ -698,7 +698,7 @@ mod tests {
         );
         assert_eq!(t.available, Some(0));
         assert_eq!(t.view.amounts, "1.0 GB of 4.0 GB");
-        assert_eq!(t.view.rate, "100.0 MB/s, 30 seconds remaining");
+        assert_eq!(t.view.rate, "100.0 MB/s, about 30 seconds remaining");
         assert_eq!(t.view.archive_left, "Archive remaining: 3.0 GB");
 
         assert!(t.request_pause());

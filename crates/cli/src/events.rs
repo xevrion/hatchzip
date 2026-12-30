@@ -381,6 +381,8 @@ fn describe(activity: Activity) -> &'static str {
         Activity::Preparing => "Preparing output",
         Activity::DecodingAndWriting => "Decoding and writing files",
         Activity::Flushing => "Flushing files to disk",
+        Activity::CheckingFiles => "Checking extracted files",
+        Activity::RollingBack => "Removing uncommitted files",
         Activity::ReadingBack => "Reading files back to check them",
         Activity::SavingProgress => "Saving progress to disk",
         Activity::FreeingSpace => "Freeing archive space",
@@ -409,6 +411,16 @@ mod tests {
                 "Decoding and writing files",
             ),
             (Activity::Flushing, "flushing", "Flushing files to disk"),
+            (
+                Activity::CheckingFiles,
+                "checking_files",
+                "Checking extracted files",
+            ),
+            (
+                Activity::RollingBack,
+                "rolling_back",
+                "Removing uncommitted files",
+            ),
             (
                 Activity::ReadingBack,
                 "reading_back",

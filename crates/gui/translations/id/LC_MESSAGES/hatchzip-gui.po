@@ -421,8 +421,8 @@ msgstr "Menunggu disk"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Menunggu ruang kosong: kosongkan {} lagi untuk melanjutkan. Progres tersimpan."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, sisa {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, tersisa sekitar {}"
 
 msgid "less than 5 seconds"
 msgstr "kurang dari 5 detik"
@@ -1203,6 +1203,12 @@ msgstr "Mengurai dan menulis berkas"
 
 msgid "Flushing files to disk"
 msgstr "Menulis berkas dari penyangga ke disk"
+
+msgid "Checking extracted files"
+msgstr "Memeriksa berkas hasil ekstraksi"
+
+msgid "Removing uncommitted files"
+msgstr "Menghapus berkas yang belum tercatat"
 
 msgid "Reading files back to check them"
 msgstr "Membaca ulang berkas untuk memeriksanya"

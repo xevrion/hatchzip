@@ -4190,8 +4190,10 @@ pub enum Activity {
     CheckingStream,
     DecodingAndWriting,
     Flushing,
+    CheckingFiles,
     ReadingBack,
     SavingProgress,
+    RollingBack,
     FreeingSpace,
     MakingLinks,
     SettingFolders,
@@ -4903,6 +4905,7 @@ impl Run<'_> {
         // skipped: some of its archive is already freed, so some of its
         // output may have no other copy, and a rerun resumes past it.
         if self.journal.resume.is_none() && written.len() != files().count() {
+            self.job.activity.set(Activity::CheckingFiles);
             // There the knob goes by the batch. Never both: twice would
             // undo a replacement.
             if written.is_empty() {
@@ -6122,6 +6125,7 @@ impl Run<'_> {
     /// the way of the unit's next try.
     fn drop_batch(&self, start: usize, end: usize, out: &Path) -> bool {
         debug_assert!(!self.job.shared);
+        self.job.activity.set(Activity::RollingBack);
         self.job
             .unflushed
             .lock()
@@ -10908,23 +10912,22 @@ mod space_errors {
 }
 
 #[cfg(test)]
-mod gap_tests {
+mod run_tests {
     use super::*;
 
-    fn run_job(job: Job, journal: Journal, p1: &Path) -> Result<Outcome> {
-        let stop = AtomicBool::new(false);
+    fn run(job: Job, journal: Journal, path: &Path) -> Run<'static> {
+        static STOP: AtomicBool = AtomicBool::new(false);
         Run {
             job,
             journal,
-            paths: Paths::for_archive(p1),
-            stop: &stop,
+            paths: Paths::for_archive(path),
+            stop: &STOP,
             progress: Progress {
                 on_bytes: Box::new(|_| {}),
                 on_commit: Box::new(|_| {}),
             },
             keep_free: 0,
         }
-        .execute()
     }
 
     fn tar_with(name: &str, data: &[u8]) -> Vec<u8> {
@@ -10935,6 +10938,51 @@ mod gap_tests {
         h.set_cksum();
         b.append_data(&mut h, name, data).unwrap();
         b.into_inner().unwrap()
+    }
+
+    fn extracted_batch(dir: &Path, keep: bool) -> Result<(Run<'static>, Extracted)> {
+        let path = dir.join("a.tar");
+        fs::write(&path, tar_with("a.bin", b"data"))?;
+        let out = dir.join("out");
+        let job = Job::open(&path, !keep, None, Arc::new(Reads::default()))?;
+        let journal =
+            crate::session::begin(&job, &Paths::for_archive(&path), out.clone(), keep, None)?;
+        let run = run(job, journal, &path);
+        fs::create_dir_all(&out)?;
+        let batch = run.extract_batch(&run.job.units, &out)?.unwrap();
+        Ok((run, batch))
+    }
+
+    // Check the monitor directly because rollback can fall between CLI samples.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn dropping_a_batch_reports_rollback_after_a_failed_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut run, batch) = extracted_batch(dir.path(), false)?;
+        let out = dir.path().join("out");
+        let end = run.job.units.len();
+        fsutil::fail_next_replace_for_test(true);
+        let err = run.commit(0, end, batch, false, &out).unwrap_err();
+        assert!(journal_full(&err), "{err:#}");
+        assert_eq!(run.job.activity.current(), Activity::SavingProgress);
+        assert!(run.drop_batch(0, end, &out));
+        assert_eq!(run.job.activity.current(), Activity::RollingBack);
+        assert!(!out.join("a.bin").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_archive_reports_file_checks_when_a_file_is_short() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut run, batch) = extracted_batch(dir.path(), true)?;
+        let out = dir.path().join("out");
+        fs::write(out.join("a.bin"), b"x")?;
+        assert!(
+            run.commit(0, run.job.units.len(), batch, false, &out)
+                .is_err()
+        );
+        assert_eq!(run.job.activity.current(), Activity::CheckingFiles);
+        Ok(())
     }
 
     #[test]
@@ -10974,7 +11022,8 @@ mod gap_tests {
         let journal = crate::session::begin(&job, &paths, out.clone(), false, None)?;
         fs::rename(&p2, &hidden)?;
 
-        let err = run_job(job, journal, &p1)
+        let err = run(job, journal, &p1)
+            .execute()
             .err()
             .expect("missing second volume must fail before committing");
         assert!(
@@ -10989,7 +11038,10 @@ mod gap_tests {
 
         fs::rename(&hidden, &p2)?;
         let job = Job::resume(&saved, tail, true, None, Arc::new(Reads::default()))?;
-        assert!(matches!(run_job(job, saved, &p1)?, Outcome::Finished(_)));
+        assert!(matches!(
+            run(job, saved, &p1).execute()?,
+            Outcome::Finished(_)
+        ));
         assert_eq!(fs::read(out.join("big.bin"))?, data);
         Ok(())
     }

@@ -436,8 +436,8 @@ msgstr "في انتظار القرص"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "في انتظار مساحة حرة: حرّر {} إضافية للمتابعة. تم حفظ التقدم."
 
-msgid "{}/s, {} remaining"
-msgstr "{0}/s، المتبقي {1}"
+msgid "{}/s, about {} remaining"
+msgstr "{0}/s، المتبقي نحو {1}"
 
 msgid "less than 5 seconds"
 msgstr "أقل من 5 ثوانٍ"
@@ -1343,6 +1343,12 @@ msgstr "جارٍ فك ترميز الملفات وكتابتها"
 
 msgid "Flushing files to disk"
 msgstr "جارٍ حفظ الملفات على القرص"
+
+msgid "Checking extracted files"
+msgstr "جارٍ التحقق من الملفات المستخرجة"
+
+msgid "Removing uncommitted files"
+msgstr "جارٍ حذف الملفات التي لم يُسجّل تقدّمها"
 
 msgid "Reading files back to check them"
 msgstr "جارٍ قراءة الملفات مجددًا للتحقق منها"

@@ -294,11 +294,11 @@ impl Rate {
         (secs >= 1.0).then(|| b1.saturating_sub(b0) as f64 / secs)
     }
 
-    /// "120.5 MB/s, 3 minutes remaining"
+    /// "120.5 MB/s, about 3 minutes remaining"
     pub fn describe(&self, left: u64) -> String {
         match self.per_second() {
             Some(r) if r >= 1.0 => format!(
-                "{}/s, {} remaining",
+                "{}/s, about {} remaining",
                 human(r as u64),
                 duration(Duration::from_secs_f64(left as f64 / r))
             ),
@@ -581,6 +581,8 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
             Activity::Preparing => messages.invoke_activity_prepare(),
             Activity::DecodingAndWriting => messages.invoke_activity_decode(),
             Activity::Flushing => messages.invoke_activity_flush(),
+            Activity::CheckingFiles => messages.invoke_activity_files(),
+            Activity::RollingBack => messages.invoke_activity_rollback(),
             Activity::ReadingBack => messages.invoke_activity_read_back(),
             Activity::SavingProgress => messages.invoke_activity_save(),
             Activity::FreeingSpace => messages.invoke_activity_free(),
@@ -681,7 +683,7 @@ mod tests {
         assert_eq!(rate.per_second(), Some(100_000_000.0));
         assert_eq!(
             rate.describe(6_000_000_000),
-            "100.0 MB/s, 1 minute remaining"
+            "100.0 MB/s, about 1 minute remaining"
         );
     }
 

@@ -424,8 +424,8 @@ msgstr "Ожидание диска"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Ожидание свободного места: освободите ещё {}, чтобы продолжить. Прогресс сохранён."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, осталось: {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/с, осталось примерно {}"
 
 msgid "less than 5 seconds"
 msgstr "менее 5 секунд"
@@ -1262,6 +1262,12 @@ msgstr "Декодирование и запись файлов"
 
 msgid "Flushing files to disk"
 msgstr "Сброс файлов на диск"
+
+msgid "Checking extracted files"
+msgstr "Проверка извлечённых файлов"
+
+msgid "Removing uncommitted files"
+msgstr "Удаление файлов, ещё не записанных в журнал"
 
 msgid "Reading files back to check them"
 msgstr "Повторное чтение файлов для проверки"
