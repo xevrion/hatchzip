@@ -581,12 +581,26 @@ The desktop app uses the same list under Settings, Passwords, off by default. Tu
 ### Archives inside an archive
 
 ```sh
+hatchzip list bundle.zip --nested
+hatchzip list bundle.zip --nested=2 --json
+hatchzip list bundle.zip --nested-all
+```
+
+`list --nested` shows paths such as `bundle.zip!/inner.7z!/file.txt` without writing files or changing the archive. It looks inside ZIP, 7z, tar and compressed tar files, up to three levels by default. Use `--nested=DEPTH` for one to eight levels. `--nested-all` also looks inside ZIP-based documents and packages with the extensions `.docx`, `.xlsx`, `.jar`, `.apk` and `.epub`.
+
+HatchZip reads tar entries as streams. Nested ZIP and 7z archives share a 64 MiB buffer for seeking. When a ZIP fits, HatchZip reads its central directory to distinguish Unix symbolic links from files. Larger ZIPs are read as streams. If a local header lacks the attributes needed to tell the two apart, the kind is shown as unknown. A streamed ZIP entry with no local size can stop that branch. A 7z archive that does not fit is skipped.
+
+The nested walk allows 4 GiB of reads across decoding layers, 30 seconds, 100,000 entries, 16 MiB of paths and up to 200 times expansion. The initial compressed tar scan has its own byte, time and entry limits. The listing names the limit that stopped inspection. The summary counts the outer archive alone.
+
+To extract the archives inside as well, use the separate, one-level extraction option.
+
+```sh
 hatchzip extract bundle.zip --nested
 ```
 
 With `--nested`, once the archives given are extracted, HatchZip looks among the files they wrote for archives and extracts those too, each into its own folder next to it. A file counts as an archive only when its name has an archive extension and its contents start with that format's signature, so a `.jar` or a `.docx` is left alone. A `.tar.xz`, `.tar.zst`, `.tar.gz` or `.tar.bz2` has to start with a tar header; a bare `.xz`, `.zst`, `.gz` or `.bz2` is never extracted, even one holding a tar: those are mostly logs, man pages and web assets, and extracting one in place removes a file gzip may not write again byte for byte. It goes one level deep: archives inside those are not looked for. A split set counts once, by its first volume. Only files the run wrote are considered, never files that were already in the output folder. `--keep-both` and `--skip-existing` apply to the nested archives as well; `--replace` does not, so a nested archive never replaces a file.
 
-HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app does not have this option.
+HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app offers to extract the archives it found on the completion screen.
 
 ### From a pipe
 
@@ -893,6 +907,8 @@ Fields that are unavailable are present as `null`, rather than omitted. For a re
 | `modified_at` | Modification time in RFC 3339 UTC, or `null` |
 | `encrypted` | Whether the entry is encrypted |
 | `hard_link_target` | Target path for a hard link, otherwise `null` |
+
+With `list --nested --json`, `path` is a display chain separated by `!/`. Treat it as a label, never as an output path. A streamed ZIP entry whose type cannot be determined has `kind` set to `unknown`. Each entry also has a `depth` (zero for an entry in the outer archive) and, when inspection failed or hit a limit, a `nested_skip` string explaining why. Archive metadata still describes the outer archive.
 
 Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replacement character, matching the paths HatchZip extracts.
 
