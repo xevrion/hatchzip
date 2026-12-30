@@ -139,6 +139,11 @@ pub trait SolidStream: Send + Sync {
     fn heads(&self) -> &[u64] {
         &[]
     }
+    /// A solid RAR keeps its volume identities through the last deletion,
+    /// including when it fit without ever taking a point.
+    fn rar_volumes(&self) -> Option<&rar_volumes::Volumes> {
+        None
+    }
     /// What a point adds to the journal at most, besides what a gzip point
     /// takes: see `engine::Job::journal_bound`.
     fn point_bound(&self) -> u64 {

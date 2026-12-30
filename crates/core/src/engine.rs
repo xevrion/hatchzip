@@ -4929,6 +4929,17 @@ impl Run<'_> {
             done => done?,
         }
 
+        // Record a solid RAR even when it fits in one pass. After a crash
+        // the locked handle is gone and the name alone proves nothing.
+        let volumes_out = if self.journal.keep {
+            None
+        } else {
+            self.job
+                .solid_of(start)
+                .and_then(|solid| solid.rar_volumes())
+                .map(|volumes| volumes.for_cleanup(&self.job.storage, self.journal.rar_point()))
+                .transpose()?
+        };
         let before = Before {
             committed_len: self.journal.committed_len,
             links: self.journal.links.len(),
@@ -4946,14 +4957,7 @@ impl Run<'_> {
         self.journal.damaged.extend(damaged);
         // A streamed unit's point is spent once the unit itself is claimed;
         // both change in the same atomic write.
-        // What tells a solid RAR's volumes from others under their names
-        // stays until they are deleted. A single file is known by the
-        // handle this run holds.
-        self.journal.volumes_out = self
-            .journal
-            .rar_point()
-            .filter(|_| self.job.storage.parts().len() > 1)
-            .cloned();
+        self.journal.volumes_out = volumes_out;
         self.journal.resume = None;
         self.journal.done = end == self.job.units.len();
         self.job.resume = None;
@@ -7103,7 +7107,9 @@ fn write_state(path: &Path, write: archive::StateWriter<'_>) -> Result<()> {
     // the check must catch.
     if cfg!(debug_assertions) && std::env::var_os("HATCHZIP_SPOIL_STATE").is_some() {
         let mut spoiled = fs::read(path)?;
-        if let Some(b) = spoiled.last_mut() {
+        if std::env::var("HATCHZIP_SPOIL_STATE").as_deref() == Ok("append") {
+            spoiled.push(1);
+        } else if let Some(b) = spoiled.last_mut() {
             *b ^= 1;
         }
         fs::write(path, spoiled)?;

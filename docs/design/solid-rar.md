@@ -75,7 +75,7 @@ The extracting pass checks every checksum again, and a point covers only files t
 ## 5. A point, step by step
 
 1. **Snapshot.** Save the decoder to the snapshot file the journal does not name (`<archive>.hatchzip-state-0` or `-1`), through a temporary name, flushed, with its SHA-256 computed on the way. The window is written in 1 MiB pieces, with no copy of it in memory.
-2. **Check it.** Read the file back into a second decoder. Its length and SHA-256 must match, saving the second decoder again must give the same SHA-256, and it must decode the next compressed file's first 1 MiB to the SHA-256 recorded in section 4. Then it is closed.
+2. **Check it.** Read the file back into a second decoder. The snapshot file must end exactly where the decoder stops reading. Its length and SHA-256 must match, saving the second decoder again must give the same SHA-256, and it must decode the next compressed file's first 1 MiB to the SHA-256 recorded in section 4. Then it is closed.
 3. **Files.** Flush the output files and folders, and read the files back.
 4. **Journal.** Record the point: the archive byte, the snapshot file with its length and SHA-256, the window size, the length and SHA-256 of the output checked in step 2, and the SHA-256 of each piece about to be punched (section 6).
 5. **Punch** up to the point, piece by piece.
@@ -227,7 +227,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 - **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
 - **Pieces are whole units of what the file system frees at once** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
 - **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
-- **After the last commit the journal keeps the record of a set's volumes**, still at version 21, until they are deleted, so a run killed in between checks each one again.
+- **The last commit records every volume at version 21**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. A replacement or a volume without that final digest is left in place and named in the warning.
 - **Archives an app hands over open are refused**, until step 3 does the shared descriptors.
 
 ## Decided

@@ -1353,7 +1353,6 @@ impl Storage {
     }
 
     /// Volume `v` open for reading, never through a link.
-    #[cfg(feature = "rar")]
     pub(crate) fn volume_for_reading(&self, v: usize) -> io::Result<File> {
         if v == 0 {
             return self.first().try_clone();

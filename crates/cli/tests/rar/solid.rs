@@ -245,7 +245,7 @@ fn killed_at_every_step(
             // own, until they are deleted.
             let j = journal(&archive);
             let own = j["volumes_out"].as_array().map(Vec::len);
-            assert_eq!(own, (before.len() > 1).then_some(before.len()), "{j}");
+            assert_eq!(own, Some(before.len()), "{j}");
             assert_eq!(j["version"] == 21, own.is_some(), "{j}");
         } else {
             check_killed(&archive, &before, step == "stream-after-punch", &what);
@@ -895,4 +895,57 @@ fn a_kept_solid_rar_takes_no_points() {
         assert_no_side_files(&archive);
         fs::remove_dir_all(&out).unwrap();
     }
+}
+
+#[test]
+fn final_cleanup_preserves_a_replacement_archive() {
+    for (cut, stream) in [(Cut::One, true), (Cut::One, false), (Cut::Across, false)] {
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, cut);
+        let out = tmp.path().join("out");
+        let killed = if stream {
+            crash(&archive, &out, "after-journal", 0, &[])
+        } else {
+            extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "after-journal")])
+        };
+        assert!(aborted(&killed), "{}", stderr(&killed));
+        let other = tmp.path().join("other");
+        fs::write(&other, b"unrelated file").unwrap();
+        fs::rename(&other, &archive).unwrap();
+        let end = run(&archive, &out, &[]);
+        assert_eq!(fs::read(&archive).unwrap(), b"unrelated file");
+        assert!(stderr(&end).contains("left in place"), "{}", stderr(&end));
+        assert_tree(&out, &files);
+    }
+}
+
+#[test]
+fn final_cleanup_preserves_an_overwritten_tail() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    assert!(aborted(&crash(&archive, &out, "after-journal", 0, &[])));
+    let before = snapshot_dir(tmp.path());
+    let (path, old) = before.last().unwrap();
+    let mut changed = old.clone();
+    let at = changed.len() - 10;
+    changed[at] ^= 1;
+    fs::write(path, &changed).unwrap();
+    let end = run(&archive, &out, &[]);
+    assert!(fs::read(path).unwrap() == changed);
+    assert!(stderr(&end).contains("left in place"), "{}", stderr(&end));
+    assert_tree(&out, &files);
+}
+
+#[test]
+fn a_snapshot_with_an_appended_byte_stops_before_punching() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let before = snapshot_dir(tmp.path());
+    let out = tmp.path().join("out");
+    let stopped = run(&archive, &out, &[("HATCHZIP_SPOIL_STATE", "append")]);
+    assert!(!stopped.status.success());
+    assert_unchanged(&before);
+    assert!(journal(&archive)["resume"].is_null());
+    finished(&archive, &out, &files, "retry", &run(&archive, &out, &[]));
 }

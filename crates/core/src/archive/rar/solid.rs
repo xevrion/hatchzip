@@ -285,13 +285,15 @@ impl Record {
         }
         let mut volumes = Vec::with_capacity(parts.len());
         for (v, part) in parts.iter().enumerate() {
-            let id = match ids.get(v) {
-                Some(Some(VolumeId::Number { file, .. })) => Some(*file),
-                _ => None,
+            let (id, device) = match ids.get(v) {
+                Some(Some(VolumeId::Number { file, volume })) => (Some(*file), Some(*volume)),
+                _ => (None, None),
             };
             let volume = match (parsed.heads.get(&v), before.and_then(|b| b.0.get(v))) {
                 (Some(&kept), _) => Volume {
                     id,
+                    device,
+                    remaining_sha256: Vec::new(),
                     kept,
                     kept_sha256: Sha256::digest(bytes(part.start..part.start + kept)?).to_vec(),
                     headers_sha256: Vec::new(),
@@ -585,6 +587,10 @@ mod real {
 
         fn heads(&self) -> &[u64] {
             &self.heads
+        }
+
+        fn rar_volumes(&self) -> Option<&Volumes> {
+            Some(&self.core.record.volumes)
         }
 
         fn point_bound(&self) -> u64 {
@@ -1039,8 +1045,13 @@ mod real {
                 len: 0,
                 sha: Sha256::new(),
             };
+            // The decoder reads exactly the advertised bytes. A longer
+            // snapshot would be rejected on resume, even with a valid prefix.
+            if from.from.get_ref().metadata()?.len() != saved.0 {
+                return Ok(false);
+            }
             second.session.load_state(saved.0, dict, &mut from)?;
-            if (from.len, from.sha.finalize().to_vec()) != *saved {
+            if from.read(&mut [0])? != 0 || (from.len, from.sha.finalize().to_vec()) != *saved {
                 return Ok(false);
             }
             let mut again = Sums::over(io::sink());

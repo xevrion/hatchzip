@@ -43,6 +43,12 @@ pub struct Volume {
     /// The file's number, where the file system keeps one for good.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<u64>,
+    /// The final commit covers every byte outside the recorded pieces,
+    /// including alignment gaps and the last unpunched file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
+    pub remaining_sha256: Vec<u8>,
     /// How long the volume's own first headers are, its signature to its
     /// main header. They are never freed: UnRAR opens no volume without.
     pub kept: u64,
@@ -105,7 +111,10 @@ impl Volume {
     /// every freed piece.
     pub(crate) fn is(&self, file: &File, len: u64) -> io::Result<bool> {
         let found = platform::file_identity(file)?;
-        if found.size != len || self.id.is_some_and(|id| id != found.file) {
+        if found.size != len
+            || self.id.is_some_and(|id| id != found.file)
+            || self.device.is_some_and(|device| device != found.volume)
+        {
             return Ok(false);
         }
         if !self.keeps_headers(file)? {
@@ -118,6 +127,23 @@ impl Volume {
             }
         }
         Ok(true)
+    }
+
+    fn remaining(&self, file: &File, len: u64) -> io::Result<Vec<u8>> {
+        let mut sha = Sha256::new();
+        let mut buf = vec![0; BUF];
+        // The pieces form one contiguous range, or none at all.
+        let (first, last) = self.ends.last().map_or((0, 0), |&end| (self.from, end));
+        for range in [0..first, last..len] {
+            let mut at = range.start;
+            while at < range.end {
+                let n = (range.end - at).min(BUF as u64) as usize;
+                platform::read_exact_at(file, &mut buf[..n], at)?;
+                sha.update(&buf[..n]);
+                at += n as u64;
+            }
+        }
+        Ok(sha.finalize().to_vec())
     }
 
     /// Whether the headers that are never freed are still what they were.
@@ -303,6 +329,34 @@ impl Volumes {
         Ok(true)
     }
 
+    /// Bind the final journal to the files that are about to be removed.
+    /// A replacement must never acquire the original volume's identity.
+    pub(crate) fn for_cleanup(&self, storage: &Storage, point: Option<&Self>) -> Result<Self> {
+        let mut records = self.clone();
+        if let Some(point) = point {
+            records.carry(point);
+        }
+        for (v, (entry, part)) in records.0.iter_mut().zip(storage.parts()).enumerate() {
+            if entry.left {
+                continue;
+            }
+            let file = storage
+                .volume_for_reading(v)
+                .with_context(|| format!("opening {}", part.path.display()))?;
+            if !entry
+                .is(&file, part.len)
+                .with_context(|| format!("checking {}", part.path.display()))?
+            {
+                entry.left = true;
+                continue;
+            }
+            entry.remaining_sha256 = entry
+                .remaining(&file, part.len)
+                .with_context(|| format!("checking {}", part.path.display()))?;
+        }
+        Ok(records)
+    }
+
     /// Deletes the volumes from the last to `lowest`, once every file of the
     /// set is out. Each is looked at right before: one that is not the run's
     /// is left in place and named in what this returns.
@@ -333,7 +387,13 @@ fn remove_if_own(entry: &Volume, path: &Path, len: u64) -> Result<bool> {
     let Ok(checked) = platform::file_identity(&file) else {
         return Ok(false);
     };
-    if !entry.is(&file, len).unwrap_or(false) {
+    // Preview journals without a final digest cannot prove ownership.
+    if entry.remaining_sha256.len() != SUM
+        || !entry.is(&file, len).unwrap_or(false)
+        || !entry
+            .remaining(&file, len)
+            .is_ok_and(|sum| sum == entry.remaining_sha256)
+    {
         return Ok(false);
     }
     drop(file);
@@ -395,6 +455,8 @@ mod tests {
         let storage = Storage::from_parts(&paths, true).unwrap();
         let volumes = paths.iter().zip(&bytes).map(|((path, _), b)| Volume {
             id: Some(platform::path_identity(path).unwrap().file),
+            device: Some(platform::path_identity(path).unwrap().volume),
+            remaining_sha256: Vec::new(),
             kept: 100,
             kept_sha256: Sha256::digest(&b[..100]).to_vec(),
             headers_sha256: Vec::new(),
@@ -486,6 +548,7 @@ mod tests {
         let (dir, storage, mut volumes, bytes) = set();
         volumes.add_freed(&storage, 10 * UNIT, UNIT).unwrap();
         let parts = storage.record();
+        let volumes = volumes.for_cleanup(&storage, None).unwrap();
         drop(storage);
         let [one, two] = ["set.part1.rar", "set.part2.rar"].map(|n| dir.path().join(n));
         write_at(&two, 2 * UNIT, b"someone else's");
