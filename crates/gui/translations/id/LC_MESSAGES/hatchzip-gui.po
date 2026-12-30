@@ -1253,3 +1253,16 @@ msgstr "Pulihkan yang dapat dibaca"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "Pemulihan menyimpan berkas utuh di folder baru di samping ZIP tanpa mengubah arsip."
+
+msgid "Recovery cancelled."
+msgstr "Pemulihan dibatalkan."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Beberapa berkas yang dipulihkan tidak memiliki tanda unduhan arsip."
+
+msgid "Unnamed entry"
+msgstr "Entri tanpa nama"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Dan {} item lainnya."

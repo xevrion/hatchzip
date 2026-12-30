@@ -1287,3 +1287,17 @@ msgstr "Återställ det som går att läsa"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "Återställningen sparar hela filer i en ny mapp bredvid ZIP-filen och lämnar arkivet oförändrat."
+
+msgid "Recovery cancelled."
+msgstr "Återställningen avbröts."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Vissa återställda filer saknar arkivets nedladdningsmarkering."
+
+msgid "Unnamed entry"
+msgstr "Namnlös post"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Och ytterligare {} post."
+msgstr[1] "Och ytterligare {} poster."

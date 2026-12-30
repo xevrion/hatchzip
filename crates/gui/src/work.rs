@@ -248,7 +248,7 @@ pub enum Update {
         /// Bytes of archive the run freed: its size, unless it was kept.
         freed: u64,
     },
-    Recovered(hatchzip_core::salvage::Salvaged),
+    Recovered(crate::recovery::Report),
     Tested(usize),
     /// The archive is whole again, holding this many entries; the ones
     /// already extracted stay in the folder. `kept`: it never stopped being
@@ -307,8 +307,10 @@ pub fn run(
             archive,
             keep_free,
             suffix,
-        } => crate::recovery::run(archive, *keep_free, suffix)
-            .map(|done| send(Update::Recovered(done))),
+        } => crate::recovery::run(archive, *keep_free, suffix, &|| {
+            counters.stop.load(Ordering::Relaxed)
+        })
+        .map(|done| send(Update::Recovered(done))),
         Request::Extract {
             archive,
             output,

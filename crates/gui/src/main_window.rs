@@ -61,6 +61,17 @@ fn picker_extensions() -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn archive_dialog(window: &slint::Window, messages: &Messages) -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new()
+        .set_title(messages.invoke_open_archive_title().as_str())
+        .add_filter(
+            messages.invoke_archives_filter().as_str(),
+            &picker_extensions(),
+        )
+        .add_filter(messages.invoke_all_files_filter().as_str(), &["*"])
+        .set_parent(&window.window_handle())
+}
+
 /// An archive opened read-only for looking at. It takes no lock, so another
 /// HatchZip can still extract it; extraction reopens it for writing.
 struct Loaded {
@@ -899,7 +910,7 @@ pub fn settings_window() -> Option<SettingsWindow> {
 /// What the helper starts again after installing, and replaces when the
 /// install is one file: the AppImage the app runs from, not the program
 /// inside its temporary mount; elsewhere the app's own program.
-fn relaunch_target() -> std::io::Result<PathBuf> {
+pub(crate) fn relaunch_target() -> std::io::Result<PathBuf> {
     platform::appimage().map_or_else(std::env::current_exe, Ok)
 }
 
@@ -2712,17 +2723,7 @@ impl App {
             return;
         }
         let ui = self.ui();
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title(ui.global::<Messages>().invoke_open_archive_title().as_str())
-            .add_filter(
-                ui.global::<Messages>().invoke_archives_filter().as_str(),
-                &picker_extensions(),
-            )
-            .add_filter(
-                ui.global::<Messages>().invoke_all_files_filter().as_str(),
-                &["*"],
-            )
-            .set_parent(&ui.window().window_handle());
+        let mut dialog = archive_dialog(ui.window(), &ui.global::<Messages>());
         if let Some(dir) = self.archive.borrow().as_ref().and_then(|a| a.parent()) {
             dialog = dialog.set_directory(dir);
         }

@@ -393,7 +393,16 @@ impl Runner {
     /// Runs the last request again: after a pause, a failure or freeing
     /// space. The engine picks up from its journal.
     pub fn retry(&self) {
-        if self.running() || self.request.borrow().is_none() {
+        // A later download may now open cleanly. Never replay an in-place
+        // extraction from a read-only recovery offer.
+        if self.running()
+            || self.request.borrow().is_none()
+            || self
+                .task
+                .borrow()
+                .as_ref()
+                .is_some_and(|t| t.view.recoverable || t.view.recovering)
+        {
             return;
         }
         self.launch(|_| {});
@@ -589,6 +598,24 @@ fn record(outcomes: &mut Vec<Outcome>, outcome: Outcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_or_closing_recovery_signals_the_worker() {
+        for close in [false, true] {
+            let runner = Runner::install(|_| {});
+            let mut task = Task::extract("a.zip", None, true);
+            task.view.recovering = true;
+            *runner.task.borrow_mut() = Some(task);
+            if close {
+                assert!(!runner.may_close());
+            } else {
+                runner.pause();
+            }
+            assert!(runner.counters.stop.load(Ordering::Relaxed));
+            assert!(runner.task.borrow().as_ref().unwrap().view.cancelling);
+            assert_eq!(runner.quit_when_stopped.get(), close);
+        }
+    }
 
     #[test]
     fn clearing_the_queue_forgets_the_rest() {

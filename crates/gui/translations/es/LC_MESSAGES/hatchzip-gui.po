@@ -1287,3 +1287,17 @@ msgstr "Recuperar lo que se pueda leer"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "La recuperación guarda los archivos completos en una carpeta nueva junto al ZIP sin modificarlo."
+
+msgid "Recovery cancelled."
+msgstr "Recuperación cancelada."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Algunos archivos recuperados no tienen la marca de descarga del archivo comprimido."
+
+msgid "Unnamed entry"
+msgstr "Entrada sin nombre"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Y {} elemento más."
+msgstr[1] "Y {} elementos más."

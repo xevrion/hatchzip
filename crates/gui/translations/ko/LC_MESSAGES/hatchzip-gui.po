@@ -1253,3 +1253,16 @@ msgstr "읽을 수 있는 내용 복구"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "ZIP 옆의 새 폴더에 온전한 파일을 저장하며 압축 파일은 변경하지 않습니다."
+
+msgid "Recovery cancelled."
+msgstr "복구가 취소되었습니다."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "일부 복구된 파일에 압축 파일의 다운로드 표시가 없습니다."
+
+msgid "Unnamed entry"
+msgstr "이름 없는 항목"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "그 외 {}개 항목."

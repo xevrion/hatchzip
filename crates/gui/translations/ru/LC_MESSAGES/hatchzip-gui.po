@@ -1316,3 +1316,18 @@ msgstr "Восстановить всё, что можно прочитать"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "Целые файлы сохраняются в новой папке рядом с ZIP. Архив остаётся без изменений."
+
+msgid "Recovery cancelled."
+msgstr "Восстановление отменено."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Некоторые восстановленные файлы не получили метку загрузки архива."
+
+msgid "Unnamed entry"
+msgstr "Запись без имени"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "И ещё {} элемент."
+msgstr[1] "И ещё {} элемента."
+msgstr[2] "И ещё {} элементов."

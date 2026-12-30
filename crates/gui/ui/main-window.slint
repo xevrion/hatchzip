@@ -750,6 +750,14 @@ export component MainWindow inherits Window {
             horizontal-alignment: Theme.text-lead;
         }
         if root.task.phase == Phase.checking: Busy { text: root.task.busy; }
+        if root.task.phase == Phase.checking: HorizontalLayout {
+            alignment: end;
+            Button {
+                text: @tr("Cancel");
+                enabled: !root.task.cancelling;
+                clicked => { root.pause(); }
+            }
+        }
         if root.task.phase != Phase.checking: Outcome { task: root.task; }
         if root.task.detail != "": Text {
             text: root.task.detail;
@@ -818,12 +826,12 @@ export component MainWindow inherits Window {
         }
         // A ZIP's names refused as they were read: another encoding may
         // read them as names that can be files here.
-        if root.names-index >= 0: Text {
+        if !root.can-recover && root.names-index >= 0: Text {
             text: @tr("The file names may read differently in another encoding. Pick one to open the archive with it.");
             wrap: word-wrap;
             horizontal-alignment: center;
         }
-        if root.names-index >= 0: FlexboxLayout {
+        if !root.can-recover && root.names-index >= 0: FlexboxLayout {
             flex-direction: Theme.flow;
             flex-wrap: no-wrap;
             alignment: center;
@@ -1426,6 +1434,7 @@ export component MainWindow inherits Window {
                             give-back => {
                                 root.give-back();
                             }
+                            open-another => { root.open-archive(); }
                             recover => { root.recover(); }
                             skip-damaged => {
                                 root.skip-damaged();

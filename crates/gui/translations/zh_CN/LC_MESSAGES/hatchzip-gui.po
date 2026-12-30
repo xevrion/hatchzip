@@ -1258,3 +1258,16 @@ msgstr "恢复可读取的内容"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "恢复时会将完整的文件保存到 ZIP 旁的新文件夹中，原压缩包保持不变。"
+
+msgid "Recovery cancelled."
+msgstr "恢复已取消。"
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "部分恢复的文件未保留压缩包的下载标记。"
+
+msgid "Unnamed entry"
+msgstr "未命名条目"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "另有 {} 项。"

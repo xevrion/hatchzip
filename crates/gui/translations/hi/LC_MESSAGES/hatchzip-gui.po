@@ -1287,3 +1287,17 @@ msgstr "जो पढ़ा जा सके उसे वापस पाएँ
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "पूरी फ़ाइलें ZIP के पास एक नए फ़ोल्डर में सहेजी जाती हैं। आर्काइव में कोई बदलाव नहीं होता।"
+
+msgid "Recovery cancelled."
+msgstr "पुनर्प्राप्ति रद्द कर दी गई।"
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "कुछ पुनर्प्राप्त फ़ाइलों में आर्काइव का डाउनलोड चिह्न नहीं है।"
+
+msgid "Unnamed entry"
+msgstr "बिना नाम की प्रविष्टि"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "और {} आइटम।"
+msgstr[1] "और {} आइटम।"

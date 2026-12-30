@@ -1403,3 +1403,21 @@ msgstr "استرداد ما يمكن قراءته"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "يحفظ الاسترداد الملفات الكاملة في مجلد جديد بجوار ملف ZIP دون تغيير الأرشيف."
+
+msgid "Recovery cancelled."
+msgstr "أُلغي الاسترداد."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "تفتقر بعض الملفات المستردة إلى علامة تنزيل الأرشيف."
+
+msgid "Unnamed entry"
+msgstr "إدخال بلا اسم"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "لا عناصر أخرى."
+msgstr[1] "وعنصر آخر."
+msgstr[2] "وعنصران آخران."
+msgstr[3] "و{} عناصر أخرى."
+msgstr[4] "و{} عنصرًا آخر."
+msgstr[5] "و{} عنصر آخر."

@@ -1287,3 +1287,17 @@ msgstr "Okunabilenleri kurtar"
 
 msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
 msgstr "Kurtarma, tam dosyaları ZIP'in yanındaki yeni bir klasöre kaydeder ve arşivi değiştirmez."
+
+msgid "Recovery cancelled."
+msgstr "Kurtarma iptal edildi."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Bazı kurtarılan dosyalarda arşivin indirme işareti yok."
+
+msgid "Unnamed entry"
+msgstr "Adsız girdi"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Ve {} öğe daha."
+msgstr[1] "Ve {} öğe daha."

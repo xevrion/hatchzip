@@ -83,7 +83,7 @@ pub struct Task {
     /// The files the run wrote, which each job for `nested` checks its
     /// archive against again.
     pub written: Written,
-    pub recovery: Option<hatchzip_core::salvage::Salvaged>,
+    pub recovery: Option<crate::recovery::Report>,
     /// The entries a run that went past damage saved as far as they
     /// decoded, and where the list of them was left.
     pub damaged: Vec<DamagedEntry>,
@@ -292,6 +292,10 @@ impl Task {
     /// pause; checking and testing only read, so closing the window is how
     /// to stop those.
     pub fn request_pause(&mut self) -> bool {
+        if self.view.recovering && self.view.phase == Phase::Checking {
+            self.view.cancelling = true;
+            return true;
+        }
         if !matches!(self.view.phase, Phase::Working | Phase::WaitingSpace) {
             return false;
         }
@@ -543,7 +547,7 @@ impl Task {
                     f.message
                 }
                 .into();
-                v.can_retry = !self.is_test;
+                v.can_retry = !self.is_test && !f.recoverable && !v.recovering;
                 self.resumable = f.resumable;
             }
         }

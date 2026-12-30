@@ -129,9 +129,12 @@ fn recovery_flow(scheme: ColorScheme, tag: &str) {
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, seen_safety_note(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
-    ui.window().set_size(LogicalSize::new(980.0, 660.0));
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
     bytes[at + 8] ^= 1;
-    for (cut, number, reason) in [(true, 2, "ends before"), (false, 3, "checksum")] {
+    for (cut, number, reason) in [
+        (true, 2, "last.txt ends before the file is complete."),
+        (false, 3, "last.txt failed its checksum."),
+    ] {
         let original = if cut { &bytes[..at + 5] } else { &bytes[..] };
         fs::write(&archive, original).unwrap();
         (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
@@ -167,11 +170,10 @@ fn recovery_flow(scheme: ColorScheme, tag: &str) {
             "1 file recovered whole. The archive was not changed."
         );
         assert_eq!(task.damaged_summary, "1 entry skipped");
-        assert!(
-            task.damaged_list.contains("last.txt") && task.damaged_list.contains(reason),
-            "{}",
-            task.damaged_list
-        );
+        assert_eq!(task.recovery_lines.row_count(), 1);
+        assert_eq!(task.recovery_lines.row_data(0).unwrap().name, "last.txt");
+        inside_window(&ui, reason);
+        assert!(task.damaged_where.contains("hatchzip-damaged-entries.txt"));
         assert_eq!(task.damaged_where.contains("index"), cut);
         inside_window(&ui, "Open folder");
         let out = dir.path().join(format!("photos (recovered) ({number})"));
@@ -199,15 +201,30 @@ fn recovery_flow(scheme: ColorScheme, tag: &str) {
     };
     let (ui, start) = task_window::build(one(TaskKind::ExtractTo, &archive), settings).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
-    ui.window().set_size(LogicalSize::new(500.0, 360.0));
+    ui.window().set_size(LogicalSize::new(420.0, 300.0));
     start();
     let w = ui.as_weak();
     wait_until("verification to stop", move || {
         w.unwrap().get_task().phase == Phase::Failed
     });
     inside_window(&ui, "Recover what can be read");
+    inside_window(&ui, "Open another archive…");
+    assert!(!ui.get_task().can_retry);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Retry")
+            .next()
+            .is_none()
+    );
+    let mut fixed = bytes.clone();
+    fixed[at + 8] ^= 1;
+    fs::write(&archive, &fixed).unwrap();
+    ui.invoke_resume();
+    assert_eq!(ui.get_task().phase, Phase::Failed);
+    assert_eq!(fs::read(&archive).unwrap(), fixed);
+    fs::write(&archive, &bytes).unwrap();
     shot(ui.window(), &format!("{tag}-recovery-check"));
     ui.invoke_recover();
+    inside_window(&ui, "Cancel");
     let w = ui.as_weak();
     wait_until("recovery in the task window", move || {
         w.unwrap().get_task().phase == Phase::Done
