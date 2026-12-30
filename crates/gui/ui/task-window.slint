@@ -34,6 +34,8 @@ export component TaskWindow inherits Window {
     callback hide-support();
     callback give-back();
     callback lower-reserve();
+    callback open-archive();
+    callback recover();
     callback skip-damaged();
     callback password-ok(string, bool);
     callback password-cancel();
@@ -221,6 +223,8 @@ export component TaskWindow inherits Window {
             lower-reserve => {
                 root.lower-reserve();
             }
+            open-another => { root.open-archive(); }
+            recover => { root.recover(); }
             skip-damaged => {
                 root.skip-damaged();
             }

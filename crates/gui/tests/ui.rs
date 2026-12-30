@@ -106,6 +106,139 @@ fn shot(window: &slint::Window, name: &str) {
         .unwrap();
 }
 
+fn recovery_flow(scheme: ColorScheme, tag: &str) {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("photos.zip");
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("album/good.txt", stored).unwrap();
+    writer.write_all(b"complete file").unwrap();
+    writer.start_file("last.txt", stored).unwrap();
+    writer.write_all(b"last payload").unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    let at = bytes
+        .windows(12)
+        .position(|w| w == b"last payload")
+        .unwrap();
+    let first = dir.path().join("photos (recovered)");
+    fs::create_dir(&first).unwrap();
+    fs::write(first.join("mine"), b"keep").unwrap();
+
+    let drops = Drops::default();
+    let ui = main_window::build(None, &drops, seen_safety_note(), None).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    bytes[at + 8] ^= 1;
+    for (cut, number, reason) in [
+        (true, 2, "last.txt ends before the file is complete."),
+        (false, 3, "last.txt failed its checksum."),
+    ] {
+        let original = if cut { &bytes[..at + 5] } else { &bytes[..] };
+        fs::write(&archive, original).unwrap();
+        (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+        let w = ui.as_weak();
+        wait_until("the damaged ZIP to open or fail", move || {
+            let ui = w.unwrap();
+            ui.get_screen() == Screen::Error
+                || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+        });
+        if cut {
+            assert_eq!(ui.get_screen(), Screen::Error);
+            assert!(ui.get_can_recover(), "{}", ui.get_error_text());
+            shot(ui.window(), &format!("{tag}-recovery-offer"));
+        } else {
+            assert_eq!(ui.get_screen(), Screen::Opened);
+            ui.invoke_test();
+            let w = ui.as_weak();
+            wait_until("the checksum failure", move || {
+                w.unwrap().get_task().phase == Phase::Failed
+            });
+            assert!(ui.get_task().recoverable, "{}", ui.get_task().message);
+        }
+        click_control(&ui, "Recover what can be read");
+        let w = ui.as_weak();
+        wait_until("ZIP recovery", move || {
+            matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+        });
+        assert_eq!(ui.get_screen(), Screen::Recovery);
+        let task = ui.get_task();
+        assert_eq!(task.phase, Phase::Done, "{}", task.reason);
+        assert_eq!(
+            task.message,
+            "1 file recovered whole. The archive was not changed."
+        );
+        assert_eq!(task.damaged_summary, "1 entry skipped");
+        assert_eq!(task.recovery_lines.row_count(), 1);
+        assert_eq!(task.recovery_lines.row_data(0).unwrap().name, "last.txt");
+        inside_window(&ui, reason);
+        assert!(task.damaged_where.contains("hatchzip-damaged-entries.txt"));
+        assert_eq!(task.damaged_where.contains("index"), cut);
+        inside_window(&ui, "Open folder");
+        let out = dir.path().join(format!("photos (recovered) ({number})"));
+        assert!(task.detail.contains(out.to_str().unwrap()));
+        assert_eq!(
+            fs::read(out.join("album/good.txt")).unwrap(),
+            b"complete file"
+        );
+        assert!(!out.join("last.txt").exists());
+        assert!(!out.join("last.txt.hatchzip-part").exists());
+        assert_eq!(fs::read(first.join("mine")).unwrap(), b"keep");
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert!(!session::locate(&archive).unwrap().1.exists());
+        if cut {
+            shot(ui.window(), &format!("{tag}-recovery-result"));
+        }
+    }
+    ui.hide().unwrap();
+
+    // The right-click window checks first. A recovery must leave the
+    // archive in place even though this extraction would have removed it.
+    let settings = Settings {
+        verify_first: true,
+        ..stay_open()
+    };
+    let (ui, start) = task_window::build(one(TaskKind::ExtractTo, &archive), settings).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(420.0, 300.0));
+    start();
+    let w = ui.as_weak();
+    wait_until("verification to stop", move || {
+        w.unwrap().get_task().phase == Phase::Failed
+    });
+    inside_window(&ui, "Recover what can be read");
+    inside_window(&ui, "Open another archive…");
+    assert!(!ui.get_task().can_retry);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Retry")
+            .next()
+            .is_none()
+    );
+    let mut fixed = bytes.clone();
+    fixed[at + 8] ^= 1;
+    fs::write(&archive, &fixed).unwrap();
+    ui.invoke_resume();
+    assert_eq!(ui.get_task().phase, Phase::Failed);
+    assert_eq!(fs::read(&archive).unwrap(), fixed);
+    fs::write(&archive, &bytes).unwrap();
+    shot(ui.window(), &format!("{tag}-recovery-check"));
+    ui.invoke_recover();
+    inside_window(&ui, "Cancel");
+    let w = ui.as_weak();
+    wait_until("recovery in the task window", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    inside_window(&ui, "Open folder");
+    shot(ui.window(), &format!("{tag}-recovery-task"));
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    assert_eq!(
+        fs::read(dir.path().join("photos (recovered) (4)/album/good.txt")).unwrap(),
+        b"complete file"
+    );
+    ui.hide().unwrap();
+}
+
 fn main_window_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let archive = make_zip(dir.path());
@@ -3178,6 +3311,7 @@ fn windows_end_to_end() {
 
     for (scheme, tag) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
         minimum_layout_flow(scheme, tag);
+        recovery_flow(scheme, tag);
         main_window_flow(scheme, tag);
         names_flow(scheme, tag);
         names_guards_flow();

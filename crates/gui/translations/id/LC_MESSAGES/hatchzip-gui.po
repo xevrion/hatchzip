@@ -1243,3 +1243,75 @@ msgstr "Menyelesaikan ekstraksi"
 
 msgid "Checking archive data"
 msgstr "Memeriksa data arsip"
+
+msgid "Recovery from {}"
+msgstr "Pemulihan dari {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP rusak atau tidak lengkap."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Memulihkan berkas utuh ke folder baru…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "Pemulihan terhenti. Arsip tidak diubah."
+
+msgid "(recovered)"
+msgstr "(dipulihkan)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "Indeks ZIP hilang. Mungkin ada entri lain yang hilang."
+
+msgid "{} ends before the file is complete."
+msgstr "ZIP berakhir sebelum {} lengkap."
+
+msgid "{} failed its checksum."
+msgstr "Checksum {} tidak cocok."
+
+msgid "{} could not be decoded."
+msgstr "{} tidak dapat didekode."
+
+msgid "{} is encrypted."
+msgstr "{} dienkripsi."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} menggunakan metode kompresi {} yang tidak didukung."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "Jalur {} tidak aman atau tidak valid."
+
+msgid "A file already exists at the destination for {}."
+msgstr "Sudah ada berkas di tujuan {}."
+
+msgid "The link {} could not be created."
+msgstr "Tautan {} tidak dapat dibuat."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Data tidak terbaca pada bita {} ({} bita)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "{} berkas dipulihkan secara utuh. Arsip tidak diubah."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} entri dilewati"
+
+msgid "Recover what can be read"
+msgstr "Pulihkan yang dapat dibaca"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "Pemulihan menyimpan berkas utuh di folder baru di samping ZIP tanpa mengubah arsip."
+
+msgid "Recovery cancelled."
+msgstr "Pemulihan dibatalkan."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Beberapa berkas yang dipulihkan tidak memiliki tanda unduhan arsip."
+
+msgid "Unnamed entry"
+msgstr "Entri tanpa nama"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Dan {} item lainnya."
