@@ -1096,7 +1096,8 @@ fn merge_resume_checks_the_header_before_a_pending_cut() {
     assert!(aborted(&run));
     let progress: serde_json::Value =
         serde_json::from_slice(&fs::read(a.with_extension("zip.hatchzip")).unwrap()).unwrap();
-    assert_eq!(progress["done"], false);
+    let cut = progress["committed_len"].as_u64().unwrap();
+    assert!(cut > 0 && cut < fs::metadata(&a).unwrap().len());
     let original = fs::read(&a).unwrap();
     let mut changed = original.clone();
     changed[0] ^= 1;
