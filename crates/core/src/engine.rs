@@ -4443,7 +4443,7 @@ impl Run<'_> {
         if let Some(r) = self.journal.replace.as_mut()
             && !r.moved
         {
-            replace::set_aside(&self.job, &out, flush_names)?;
+            replace::set_aside(&self.job, &out, flush_names, r.merge.then_some(&r.both))?;
             r.moved = true;
             self.journal.save(&self.paths)?;
             self.job.started = true;
@@ -7381,6 +7381,7 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     }
     if !newcomers.is_empty() {
         let r = journal.replace.get_or_insert(crate::journal::Replace {
+            merge: false,
             moved: true,
             keep: Vec::new(),
             both: Vec::new(),

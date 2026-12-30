@@ -418,6 +418,10 @@ pub struct Journal {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Replace {
+    /// A merged set keeps both unless the two files still match at
+    /// settlement. Older readers ignore this and safely keep both.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge: bool,
     /// Every file at the path of an entry left to do is in the replaced
     /// files folder. Until then nothing is extracted, so whatever sits at
     /// those paths is still the person's.
@@ -2387,6 +2391,7 @@ mod tests {
 
     fn replace(moved: bool) -> Replace {
         Replace {
+            merge: false,
             moved,
             keep: Vec::new(),
             both: Vec::new(),

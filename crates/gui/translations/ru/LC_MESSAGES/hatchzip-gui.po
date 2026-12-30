@@ -1253,3 +1253,18 @@ msgstr "Параметры"
 
 msgid "You have {}."
 msgstr "У вас версия {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Извлечь в одну папку"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Разные файлы с одинаковым именем сохраняются рядом."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} архив, одна папка"
+msgstr[1] "{} архива, одна папка"
+msgstr[2] "{} архивов, одна папка"

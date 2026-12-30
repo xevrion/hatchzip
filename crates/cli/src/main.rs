@@ -2775,7 +2775,7 @@ fn already_exist(n: usize) -> String {
 
 /// Refuses files in the way of a run without `--replace`. Nothing was
 /// touched yet.
-fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
+fn refuse_existing(out: &Path, found: &[PathBuf], merge: bool) -> anyhow::Error {
     let first = hatchzip_core::replace::on_disk(out, &found[0]);
     let what = match found.len() {
         1 => format!("{} already exists", shown_path(&first)),
@@ -2786,9 +2786,15 @@ fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
             if n == 2 { "file" } else { "files" }
         ),
     };
-    anyhow::anyhow!(
-        "{what}. Use --replace to replace existing files, or choose another destination"
-    )
+    if merge {
+        anyhow::anyhow!(
+            "{what}. The contents do not match. Use --keep-both to keep both versions or choose another destination"
+        )
+    } else {
+        anyhow::anyhow!(
+            "{what}. Use --replace to replace existing files, or choose another destination"
+        )
+    }
 }
 
 /// Restores `archive`, asking for the password of a RAR with encrypted file
@@ -3792,6 +3798,11 @@ fn extract(
     opts: &Options,
 ) -> Result<Ended> {
     events::archive(archive);
+    let merge = opts.several
+        && output.is_some()
+        && !opts.replace
+        && !opts.skip_existing
+        && !opts.skip_damaged;
     let keep_free = opts.keep_free;
     let no_space = Ok(Ended::Stopped {
         code: EXIT_NO_SPACE,
@@ -3960,11 +3971,17 @@ fn extract(
             let found = session::existing(&job, &out)?;
             // The files at these paths are the person's, not the archive's,
             // so --nested must not take them for extracted archives.
-            if opts.skip_existing || opts.keep_both {
+            if merge || opts.skip_existing || opts.keep_both {
                 kept.clone_from(&found);
             }
             if !found.is_empty() && !opts.replace && !opts.skip_existing && !opts.keep_both {
-                return Err(refuse_existing(&out, &found));
+                if !merge {
+                    return Err(refuse_existing(&out, &found, false));
+                }
+                let different = session::differing(&job, &out, &found)?;
+                if !different.is_empty() {
+                    return Err(refuse_existing(&out, &different, true));
+                }
             }
             if opts.skip_damaged {
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
@@ -3980,6 +3997,8 @@ fn extract(
                     "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
                     existing_files(found.len())
                 );
+            } else if !found.is_empty() && merge {
+                say!("  Matching files are kept once. Different copies are kept side by side.");
             } else if !found.is_empty() && opts.keep_both {
                 say!("  {DIM}note: {}{DIM:#}", keeping_both(found.len()));
             } else if !found.is_empty() {
@@ -4084,7 +4103,7 @@ fn extract(
             }
             let (keep, both) = if opts.skip_existing {
                 (found, Vec::new())
-            } else if opts.keep_both {
+            } else if merge || opts.keep_both {
                 (Vec::new(), found)
             } else {
                 (Vec::new(), Vec::new())
@@ -4092,7 +4111,11 @@ fn extract(
             let choices = hatchzip_core::replace::Choices { keep, both };
             let replace =
                 (opts.replace || opts.skip_existing || opts.keep_both).then_some(&choices);
-            let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            let mut journal = if merge {
+                session::begin_merge(&job, &paths, out, opts.keep, choices.both)?
+            } else {
+                session::begin(&job, &paths, out, opts.keep, replace)?
+            };
             if noted {
                 hatchzip_core::support::safety_note_seen();
             }

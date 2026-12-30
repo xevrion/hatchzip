@@ -263,7 +263,7 @@ impl Task {
         }
     }
 
-    fn set_output(&mut self, output: &Path) {
+    pub(crate) fn set_output(&mut self, output: &Path) {
         self.view.detail = format!("Destination: {}", output.display()).into();
         self.output = Some(output.to_path_buf());
     }

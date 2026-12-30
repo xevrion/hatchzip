@@ -380,3 +380,129 @@ fn a_hard_linked_archive_is_refused_in_place_under_either_name() {
         assert!(!tmp.path().join("a").exists() && !tmp.path().join("b").exists());
     }
 }
+
+const ALBUM: &str = "Takeout/Google Photos/Album";
+
+fn export_zip(dir: &Path, name: &str, photo: &[u8]) -> PathBuf {
+    zip_of(
+        dir,
+        &format!("{name}.zip"),
+        &Files::from([
+            (format!("{ALBUM}/{name}.txt"), name.as_bytes().to_vec()),
+            (format!("{ALBUM}/photo.jpg"), photo.to_vec()),
+            (format!("{ALBUM}/metadata.json"), b"same".to_vec()),
+        ]),
+    )
+}
+
+#[test]
+fn merged_sets_only_collapse_exact_matches() {
+    for flag in ["", "--keep-both", "--skip-existing", "--replace"] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let a = export_zip(dir, "a", b"first");
+        let b = export_zip(dir, "b", b"first");
+        let c = export_zip(dir, "c", b"third");
+        let before = snapshot(&c);
+        let out = dir.join("out");
+        let mut args = vec![
+            "extract",
+            arg(&a),
+            arg(&b),
+            arg(&c),
+            "-o",
+            arg(&out),
+            "-y",
+            "--keep-free",
+            "0",
+        ];
+        if !flag.is_empty() {
+            args.push(flag);
+        }
+        let run = hatchzip(&args, &[]);
+        assert_consumed(&a);
+        assert_consumed(&b);
+        let mut expected = Files::from([
+            (format!("{ALBUM}/a.txt"), b"a".to_vec()),
+            (format!("{ALBUM}/b.txt"), b"b".to_vec()),
+            (format!("{ALBUM}/photo.jpg"), b"first".to_vec()),
+            (format!("{ALBUM}/metadata.json"), b"same".to_vec()),
+        ]);
+        if flag.is_empty() {
+            assert_eq!(run.status.code(), Some(1), "{}", text(&run));
+            assert!(text(&run).contains("--keep-both"));
+            assert_unchanged(&before);
+            assert_no_side_files(&c);
+        } else {
+            assert_ok(&run);
+            assert_consumed(&c);
+            expected.insert(format!("{ALBUM}/c.txt"), b"c".to_vec());
+            if flag == "--keep-both" {
+                expected.insert(format!("{ALBUM}/photo (2).jpg"), b"third".to_vec());
+            } else if flag == "--replace" {
+                expected.insert(format!("{ALBUM}/photo.jpg"), b"third".to_vec());
+            }
+        }
+        assert_tree(&out, &expected);
+    }
+}
+
+#[test]
+fn merged_set_resumes_after_the_previous_zip_is_gone() {
+    for point in ["set-aside", "settle"] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let a = export_zip(dir, "a", b"first");
+        let b = export_zip(dir, "b", b"first");
+        let out = dir.join("out");
+        let run = hatchzip(
+            &[
+                "extract",
+                arg(&a),
+                arg(&b),
+                "-o",
+                arg(&out),
+                "-y",
+                "--keep-free",
+                "0",
+            ],
+            &[("HATCHZIP_CRASH_AT", point), ("HATCHZIP_CRASH_AFTER", "0")],
+        );
+        assert!(!run.status.success(), "{point}");
+        assert_consumed(&a);
+        assert!(b.exists());
+        let aside = out.join(".hatchzip-replaced");
+        // Even a file changed while the extraction is stopped must survive.
+        let mut expected = Files::from([
+            (format!("{ALBUM}/a.txt"), b"a".to_vec()),
+            (format!("{ALBUM}/b.txt"), b"b".to_vec()),
+            (format!("{ALBUM}/photo.jpg"), b"first".to_vec()),
+            (format!("{ALBUM}/metadata.json"), b"same".to_vec()),
+        ]);
+        if point == "set-aside" {
+            let name = ["metadata.json", "photo.jpg"]
+                .into_iter()
+                .find(|n| aside.join(ALBUM).join(n).exists())
+                .unwrap();
+            let rel = format!("{ALBUM}/{name}");
+            fs::write(aside.join(&rel), b"edited").unwrap();
+            let original = expected.insert(rel, b"edited".to_vec()).unwrap();
+            expected.insert(format!("{ALBUM}/{}", name.replace('.', " (2).")), original);
+        }
+        assert_ok(&hatchzip(
+            &[
+                "extract",
+                arg(&b),
+                "-o",
+                arg(&out),
+                "-y",
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        ));
+        assert_tree(&out, &expected);
+        assert_consumed(&b);
+        assert!(!aside.exists());
+    }
+}

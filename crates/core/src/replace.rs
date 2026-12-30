@@ -147,7 +147,12 @@ fn case_pair(paths: &[PathBuf]) -> Option<(&Path, &Path)> {
 /// Moves every file at the path of an entry of `job` into the folder, then
 /// flushes the moves. A resume runs it again until the journal says it is
 /// done; a file already moved is no longer at its path, so it moves once.
-pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> {
+pub(crate) fn set_aside(
+    job: &Job,
+    out: &Path,
+    flush_names: bool,
+    merging: Option<&[PathBuf]>,
+) -> Result<()> {
     let aside = folder(out);
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
@@ -167,7 +172,14 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
     // apart would not find it, so there it waits under the entry's name.
     let own_names = platform::ignores_case(&aside);
     let mut names = Names::default();
+    let allowed = merging.map(|paths| paths.iter().collect::<HashSet<_>>());
     for rel in found(job, out) {
+        if allowed.as_ref().is_some_and(|paths| !paths.contains(&rel)) {
+            bail!(
+                "{} appeared after the space check. Move it away and resume extraction",
+                platform::shown_path(&out.join(rel))
+            );
+        }
         let from = out.join(&rel);
         let to = match own_names {
             true => aside.join(&rel).with_file_name(names.on_disk(&from)),
@@ -622,7 +634,12 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
-        if both && fs::symlink_metadata(&entry).is_ok() {
+        // The saved file may have changed since the preflight, including
+        // while paused. A failed comparison always preserves both copies.
+        if both
+            && fs::symlink_metadata(&entry).is_ok()
+            && !(r.merge && same_bytes(&from, &entry).unwrap_or(false))
+        {
             let beside = free_name(&entry)?;
             platform::rename_flushed(&entry, &beside, true).with_context(|| {
                 format!(
@@ -1051,6 +1068,7 @@ mod tests {
         fs::write(folder(out).join("d/b.txt"), b"mine").unwrap();
         fs::write(out.join("d/b.txt"), b"extracted").unwrap();
         let r = Replace {
+            merge: false,
             moved: true,
             keep: vec![],
             both: vec![PathBuf::from("d/b.txt")],
@@ -1071,6 +1089,7 @@ mod tests {
         fs::write(out.join("b.txt"), b"extracted").unwrap();
         fs::write(out.join("b (2).txt"), b"older").unwrap();
         let r = Replace {
+            merge: false,
             moved: true,
             keep: vec![],
             both: vec![PathBuf::from("b.txt")],
@@ -1175,6 +1194,21 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_never_moves_a_file_missing_from_its_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = sample_zip(tmp.path());
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
+        fs::write(out.join("top.txt"), b"new arrival").unwrap();
+        let allowed = paths(&["sub/deep.bin"]);
+        let error = set_aside(&job, &out, true, Some(&allowed)).unwrap_err();
+        assert!(error.to_string().contains("top.txt"));
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"new arrival");
+        assert!(!folder(&out).join("top.txt").exists());
+    }
+
+    #[test]
     fn set_aside_then_put_back_restores_contents_and_times() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = sample_zip(tmp.path());
@@ -1195,7 +1229,7 @@ mod tests {
         assert_eq!(found, paths(&["sub/deep.bin", "top.txt"]));
         check(&job, &out, &found).unwrap();
 
-        set_aside(&job, &out, true).unwrap();
+        set_aside(&job, &out, true, None).unwrap();
         let aside = folder(&out);
         assert!(fs::symlink_metadata(out.join("top.txt")).is_err());
         assert!(fs::symlink_metadata(out.join("sub/deep.bin")).is_err());
@@ -1208,7 +1242,7 @@ mod tests {
             b"not in the archive"
         );
         // A second run, as a resume does, finds nothing left to move.
-        set_aside(&job, &out, true).unwrap();
+        set_aside(&job, &out, true, None).unwrap();
         assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
 
         assert_eq!(put_back(&out, None).unwrap(), 0);
@@ -1230,7 +1264,7 @@ mod tests {
         let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
         existing(&out, "top.txt", b"mine", when);
         let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
-        set_aside(&job, &out, true).unwrap();
+        set_aside(&job, &out, true, None).unwrap();
         fs::write(out.join("top.txt"), b"extracted").unwrap();
 
         assert_eq!(put_back(&out, None).unwrap(), 1);
@@ -1262,6 +1296,7 @@ mod tests {
         let moved = settle(
             &out,
             &Replace {
+                merge: false,
                 moved: true,
                 keep: vec![],
                 both: vec![PathBuf::from(&name)],

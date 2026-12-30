@@ -1334,3 +1334,21 @@ msgstr "الخيارات"
 
 msgid "You have {}."
 msgstr "لديك الإصدار {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "استخراج في مجلد واحد"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "تُحفظ الملفات المختلفة التي تحمل الاسم نفسه جنبًا إلى جنب."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} أرشيف، مجلد واحد"
+msgstr[1] "أرشيف واحد، مجلد واحد"
+msgstr[2] "أرشيفان، مجلد واحد"
+msgstr[3] "{} أرشيفات، مجلد واحد"
+msgstr[4] "{} أرشيفًا، مجلد واحد"
+msgstr[5] "{} أرشيف، مجلد واحد"

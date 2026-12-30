@@ -1838,6 +1838,27 @@ pub fn existing(job: &Job, out: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// Existing paths that cannot be proved to hold the same regular file.
+/// Compare the decoded bytes before allowing a merge without --keep-both.
+pub fn differing(job: &Job, out: &Path, found: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files: HashSet<_> = found.iter().cloned().collect();
+    for item in job.units.iter().flat_map(|u| &u.items) {
+        if files.contains(&item.path)
+            && (item.kind != crate::archive::Kind::File
+                || !fs::symlink_metadata(out.join(&item.path))
+                    .is_ok_and(|m| m.is_file() && m.len() == item.size))
+        {
+            files.remove(&item.path);
+        }
+    }
+    let same = job.compare_existing(out, &files)?;
+    Ok(found
+        .iter()
+        .filter(|p| !same.contains_key(*p))
+        .cloned()
+        .collect())
+}
+
 /// Whether everything in the archive sits under one name at its top, one
 /// folder or a single file. "Extract here" puts such an archive next to
 /// itself; anything else would scatter loose files, so it gets a folder.
@@ -2335,7 +2356,7 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, keep_archive, replace, false, false)
+    begin_with(job, paths, output, keep_archive, replace, Start::Normal)
 }
 
 /// [`begin`] in place for a front end that deletes the archive itself, as
@@ -2352,7 +2373,7 @@ pub fn begin_leaving_archive(
     output: PathBuf,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, false, replace, false, true)
+    begin_with(job, paths, output, false, replace, Start::Leave)
 }
 
 /// [`begin`] for an extraction into a folder its person goes on using, as a
@@ -2363,7 +2384,7 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
     if !job.shared() {
         bail!("this extraction was not opened for a folder that is in use");
     }
-    begin_with(job, paths, output, false, None, true, false)
+    begin_with(job, paths, output, false, None, Start::Shared)
 }
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
@@ -2475,6 +2496,7 @@ pub(crate) fn reconcile(
     }
     crate::replace::check_with(job, &out, &aside, journal.replace.is_some())?;
     let r = journal.replace.get_or_insert(crate::journal::Replace {
+        merge: false,
         moved: true,
         keep: Vec::new(),
         both: Vec::new(),
@@ -2497,15 +2519,47 @@ pub(crate) fn reconcile(
     Ok(count(journal))
 }
 
+/// Keep both versions of conflicts in a set, checking for identical
+/// content once both files are on disk. No path is authorized for replacement.
+pub fn begin_merge(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    keep_archive: bool,
+    both: Vec<PathBuf>,
+) -> Result<Journal> {
+    let choices = crate::replace::Choices {
+        keep: Vec::new(),
+        both,
+    };
+    begin_with(
+        job,
+        paths,
+        output,
+        keep_archive,
+        Some(&choices),
+        Start::Merge,
+    )
+}
+
+#[derive(PartialEq)]
+enum Start {
+    Normal,
+    Leave,
+    Shared,
+    Merge,
+}
+
 fn begin_with(
     job: &Job,
     paths: &Paths,
     output: PathBuf,
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
-    shared: bool,
-    leave_archive: bool,
+    start: Start,
 ) -> Result<Journal> {
+    let shared = start == Start::Shared;
+    let leave_archive = start == Start::Leave;
     // Before anything is written, the record in the profile included.
     if let Some(why) = job.extraction_refusal() {
         bail!("{why}. The archive was not modified");
@@ -2550,6 +2604,17 @@ fn begin_with(
         true => Vec::new(),
         false => existing(job, &output)?,
     };
+    if start == Start::Merge
+        && let Some(choices) = replace
+    {
+        let allowed: HashSet<_> = choices.both.iter().collect();
+        if let Some(new) = found.iter().find(|p| !allowed.contains(*p)) {
+            bail!(
+                "{} appeared after the space check. Check the destination and try again",
+                output.join(new).display()
+            );
+        }
+    }
     if let Some(first) = found.first()
         && replace.is_none()
     {
@@ -2604,16 +2669,18 @@ fn begin_with(
     }
     // A choice for a file that has gone since it was made has nothing to
     // keep.
+    let found: HashSet<_> = found.into_iter().collect();
     let only_found = |paths: &[PathBuf]| -> Vec<PathBuf> {
         paths
             .iter()
-            .filter(|p| found.contains(p))
+            .filter(|p| found.contains(*p))
             .cloned()
             .collect()
     };
     let replace = replace
         .filter(|_| !found.is_empty())
         .map(|c| crate::journal::Replace {
+            merge: start == Start::Merge,
             moved: false,
             keep: only_found(&c.keep),
             both: only_found(&c.both),

@@ -1226,3 +1226,17 @@ msgstr "Alternativ"
 
 msgid "You have {}."
 msgstr "Du har version {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Packa upp i en mapp"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Olika filer med samma namn sparas bredvid varandra."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arkiv, en mapp"
+msgstr[1] "{} arkiv, en mapp"

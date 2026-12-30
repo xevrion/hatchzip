@@ -1194,3 +1194,16 @@ msgstr "Opsi"
 
 msgid "You have {}."
 msgstr "Versi Anda {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Ekstrak ke satu folder"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "File berbeda dengan nama yang sama akan disimpan berdampingan."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arsip, satu folder"

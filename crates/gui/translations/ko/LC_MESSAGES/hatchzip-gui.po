@@ -1194,3 +1194,16 @@ msgstr "옵션"
 
 msgid "You have {}."
 msgstr "현재 버전은 {}입니다."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "한 폴더에 압축 풀기"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "이름이 같고 내용이 다른 파일은 모두 보관합니다."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "압축 파일 {}개, 폴더 한 개"

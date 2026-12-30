@@ -71,6 +71,8 @@ pub enum Request {
         /// goes on the way its journal says, whatever this is.
         keep_archive: bool,
         password: Option<String>,
+        /// A single export set always keeps differing copies side by side.
+        merge: bool,
         /// "Extract here": next to the archive when it has one folder or file
         /// at its top, in a folder named after it otherwise. `output` is
         /// then unused.
@@ -300,6 +302,7 @@ pub fn run(
             verify_first,
             keep_archive,
             password,
+            merge,
             here,
             existing,
             only,
@@ -328,6 +331,7 @@ pub fn run(
                         verify_first: *verify_first,
                         // The entries left out stay in the archive.
                         keep_archive: *keep_archive || only.is_some(),
+                        merge: *merge,
                         here: *here,
                         existing: *existing,
                         only: only.clone(),
@@ -482,6 +486,7 @@ struct Choices<'a> {
     keep_free: u64,
     verify_first: bool,
     keep_archive: bool,
+    merge: bool,
     here: bool,
     existing: Existing,
     only: Option<Vec<PathBuf>>,
@@ -514,6 +519,7 @@ fn extract(
         keep_free,
         verify_first,
         keep_archive,
+        merge,
         here,
         existing,
         only,
@@ -665,7 +671,7 @@ fn extract(
                 );
             }
             let found = session::existing(&job, &out)?;
-            let choices = if found.is_empty() {
+            let choices = if merge || found.is_empty() {
                 None
             } else {
                 match existing {
@@ -696,10 +702,14 @@ fn extract(
                     }),
                 }
             };
-            kept = choices
-                .as_ref()
-                .map(|c| c.keep.iter().chain(c.both.iter()).cloned().collect())
-                .unwrap_or_default();
+            kept = if merge {
+                found.clone()
+            } else {
+                choices
+                    .as_ref()
+                    .map(|c| c.keep.iter().chain(c.both.iter()).cloned().collect())
+                    .unwrap_or_default()
+            };
             let plan = session::plan(&job, &out, false, keep_free, keep_archive)?;
             if !plan.fits {
                 send(Update::NoSpace(plan));
@@ -726,7 +736,8 @@ fn extract(
             // settle would not put it back. Refuse before the journal exists,
             // while nothing has been moved or extracted.
             let now = session::existing(&job, &out)?;
-            if now.iter().any(|path| !found.contains(path)) {
+            let offered: HashSet<_> = found.iter().collect();
+            if now.iter().any(|path| !offered.contains(path)) {
                 send(Update::Failed(Failure {
                     message: String::new(),
                     resumable: false,
@@ -737,7 +748,11 @@ fn extract(
                 }));
                 return Ok(Ran::Ended);
             }
-            let journal = session::begin(&job, &paths, out, keep_archive, choices.as_ref())?;
+            let journal = if merge {
+                session::begin_merge(&job, &paths, out, keep_archive, found)?
+            } else {
+                session::begin(&job, &paths, out, keep_archive, choices.as_ref())?
+            };
             (job, journal)
         }
     };
@@ -1039,6 +1054,7 @@ mod tests {
             verify_first: false,
             keep_archive: false,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -1783,6 +1799,7 @@ mod tests {
             verify_first,
             keep_archive: false,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -1801,6 +1818,7 @@ mod tests {
             verify_first: false,
             keep_archive: true,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -2393,6 +2411,7 @@ mod tests {
             verify_first: false,
             keep_archive: false,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
