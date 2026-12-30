@@ -961,3 +961,151 @@ fn merge_recovery_reports_a_damaged_tail_record() {
         assert_consumed(&b);
     }
 }
+
+#[test]
+fn merge_resume_checks_the_input_before_finishing() {
+    for both in [false, true] {
+        for point in [
+            "after-journal",
+            "merge-claimed",
+            "merge-published",
+            "settle",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            let a = export_zip(dir, "a", b"first");
+            let b = export_zip(dir, "b", b"first");
+            let out = dir.join("out");
+            let mut args = vec![
+                "extract",
+                arg(&a),
+                arg(&b),
+                "-o",
+                arg(&out),
+                "-y",
+                "--keep-free",
+                "0",
+            ];
+            if both {
+                args.push("--keep-both");
+            }
+            let run = hatchzip(&args, &[("HATCHZIP_CRASH_AT", point)]);
+            assert!(aborted(&run), "{run:?}");
+            let pending = if a.exists() { &a } else { &b };
+            let saved = dir.join("saved");
+            fs::rename(pending, &saved).unwrap();
+            let replacement = export_zip(dir, "other", b"unrelated");
+            fs::rename(replacement, pending).unwrap();
+            let before = fs::read(pending).unwrap();
+            let journal = pending.with_extension("zip.hatchzip");
+            let progress = fs::read(&journal).unwrap();
+            let refused = extract(pending, &out, &[]);
+            assert!(!refused.status.success(), "{point} {both}");
+            assert_eq!(fs::read(pending).unwrap(), before);
+            assert_eq!(fs::read(&journal).unwrap(), progress);
+            fs::remove_file(pending).unwrap();
+            fs::rename(saved, pending).unwrap();
+            if point == "after-journal" {
+                let original = fs::read(pending).unwrap();
+                let mut changed = original.clone();
+                changed[0] ^= 1;
+                fs::write(pending, &changed).unwrap();
+                assert!(!extract(pending, &out, &[]).status.success());
+                assert_eq!(fs::read(pending).unwrap(), changed);
+                fs::write(pending, original).unwrap();
+            }
+            assert_ok(&extract(pending, &out, &[]));
+            assert_consumed(pending);
+        }
+    }
+}
+
+#[test]
+fn merge_tail_checks_identity_and_cleans_up_after_resume() {
+    for point in ["between-archives", "merge-claimed"] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let a = export_zip(dir, "a", b"first");
+        let b = export_zip(dir, "b", b"first");
+        let out = dir.join("out");
+        let state = dir.join("state");
+        let env = ("HATCHZIP_STATE_DIR", arg(&state));
+        let mut args = vec![
+            "extract",
+            arg(&a),
+            arg(&b),
+            "-o",
+            arg(&out),
+            "-y",
+            "--keep-both",
+            "--keep-free",
+            "0",
+        ];
+        assert!(aborted(&hatchzip(
+            &args,
+            &[env, ("HATCHZIP_CRASH_AT", point)]
+        )));
+        args.remove(1);
+        let record = fs::read_dir(state.join("merge-tails"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        if point == "between-archives" {
+            let good = fs::read(&record).unwrap();
+            let mut json: serde_json::Value = serde_json::from_slice(&good).unwrap();
+            json["identity"]["size"] = 0.into();
+            fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+            let before = fs::read(&b).unwrap();
+            let run = hatchzip(&args, &[env]);
+            assert!(!run.status.success());
+            assert!(text(&run).contains(record.file_name().unwrap().to_str().unwrap()));
+            assert_eq!(fs::read(&b).unwrap(), before);
+            fs::write(&record, good).unwrap();
+        }
+        assert_ok(&hatchzip(&args, &[env]));
+        assert!(!record.exists());
+    }
+}
+
+#[test]
+fn merge_resume_checks_the_header_before_a_pending_cut() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let a = export_zip(dir, "a", b"first");
+    let b = export_zip(dir, "b", b"first");
+    let out = dir.join("out");
+    let args = [
+        "extract",
+        arg(&a),
+        arg(&b),
+        "-o",
+        arg(&out),
+        "-y",
+        "--keep-free",
+        "0",
+    ];
+    let run = hatchzip(
+        &args,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(aborted(&run));
+    let progress: serde_json::Value =
+        serde_json::from_slice(&fs::read(a.with_extension("zip.hatchzip")).unwrap()).unwrap();
+    assert_eq!(progress["done"], false);
+    let original = fs::read(&a).unwrap();
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    fs::write(&a, &changed).unwrap();
+    let refused = hatchzip(&args, &[]);
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(&a).unwrap(), changed);
+    fs::write(&a, original).unwrap();
+    assert_ok(&hatchzip(&args, &[]));
+    assert_consumed(&a);
+    assert_consumed(&b);
+}

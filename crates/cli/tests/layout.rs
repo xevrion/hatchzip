@@ -2138,3 +2138,29 @@ fn merge_recovery_publishes_a_read_only_fallback_copy() {
     assert!(fs::metadata(link).unwrap().permissions().readonly());
     assert!(!out.join("h.hatchzip-part").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn merge_resume_accepts_a_complete_copy_without_owner_write() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o464, 0o446] {
+        let tmp = TempDir::new().unwrap();
+        let (archive, out) = pending_merge_link(tmp.path(), false);
+        fs::set_permissions(out.join("a.bin"), fs::Permissions::from_mode(mode)).unwrap();
+        let run = extract(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_NO_HARD_LINKS", "1"),
+                ("HATCHZIP_CRASH_AT", "merge-link-copy"),
+            ],
+        );
+        assert!(aborted(&run));
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(fs::read(out.join("h")).unwrap(), linked_bytes());
+        assert_eq!(
+            fs::metadata(out.join("h")).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+}

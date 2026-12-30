@@ -325,6 +325,9 @@ pub struct Journal {
     /// it started; see [`crate::replace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<Replace>,
+    /// The input of an in-place merge, including the samples for this cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) merge_input: Option<HeldIdentity>,
     /// Creation records do not claim that file contents are durable.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) owned: crate::ownership::Files,
@@ -657,14 +660,14 @@ impl Paths {
 /// it changes it, so that a later run handed a file can tell whether it is
 /// the same one. The front end reopens the document it recorded; this
 /// checks what it got, in the order `docs/android.md` gives, and refuses on
-/// the first field that does not match. The device number is recorded but
-/// not compared: Android's shared storage gives the same file another one
-/// after a restart.
+/// the first field that does not match. A path-based merge uses the same
+/// checks and also compares the device number. Android's shared storage
+/// can give a document handed over open another device number on restart.
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct HeldIdentity {
     /// The inode number, or the file ID on Windows.
     file: u64,
-    /// The device or volume number. Never compared, see above.
+    /// The device or volume number, compared only for path-based merges.
     volume: u64,
     /// The archive's first bytes as they were, which survive the cuts from
     /// the end; see [`VolumeBinding`].
@@ -788,6 +791,20 @@ impl HeldIdentity {
         Ok(identity)
     }
 
+    fn capture_merge(storage: &Storage) -> Result<Self> {
+        let mut identity = Self::capture(storage)?;
+        // Ordinary split archives open later volumes by name on demand.
+        for part in storage.parts().iter().skip(1) {
+            let file = crate::platform::open_read_no_follow(&part.path)
+                .with_context(|| format!("identifying {}", part.path.display()))?;
+            identity.later.push(LaterVolume {
+                file: crate::platform::file_identity(&file)?.file,
+                binding: VolumeBinding::capture(&file)?,
+            });
+        }
+        Ok(identity)
+    }
+
     fn sample(&self, storage: &Storage, range: Option<(u64, u64)>) -> Result<Option<Sample>> {
         let Some((at, end)) = range else {
             return Ok(None);
@@ -888,6 +905,9 @@ impl HeldIdentity {
         };
         let reading = || format!("reading {name}");
         let id = crate::platform::file_identity(file).with_context(reading)?;
+        if journal.merge_input.is_some() && id.volume != self.volume {
+            return Err(not_it("it is on a different volume".into()));
+        }
         if id.file != self.file {
             return Err(not_it(format!(
                 "its file number is {}, not {}",
@@ -1073,7 +1093,9 @@ impl HeldIdentity {
                 None => {}
                 // Nothing is left to extract from it: a file there now is
                 // not the run's, and is left alone.
-                Some(_) if needed == 0 => *slot = None,
+                Some(_) if needed == 0 && (journal.merge_input.is_none() || slot.is_none()) => {
+                    *slot = None
+                }
                 Some(_) if slot.is_none() => {
                     return Err(crate::archive::MissingVolume::new(name.clone()).into());
                 }
@@ -1235,6 +1257,53 @@ fn version_for(
 }
 
 impl Journal {
+    // Save both sides of the cut in the same atomic write as the new length.
+    // A crash may leave the archive either side of that truncation.
+    pub(crate) fn note_input(&mut self, paths: &Paths, storage: &Storage) -> Result<()> {
+        if storage.is_held() && !self.keep {
+            return HeldIdentity::note(paths, storage, self);
+        }
+        if let Some(id) = &mut self.merge_input {
+            let cut = self.committed_len;
+            let first = self.parts[0].1;
+            id.near = id.sample(storage, near_range(false, first, cut, self.resume.as_ref()))?;
+            let end = storage
+                .first_len()?
+                .min(first)
+                .min(cut.saturating_add(NEAR));
+            id.above = id.sample(storage, (cut < end).then_some((cut, end)))?;
+        }
+        Ok(())
+    }
+
+    /// Even after the last commit the name may hold a different archive.
+    /// Check before resuming output work as well as before removing the input.
+    pub(crate) fn check_merge_input(&self) -> Result<()> {
+        if self.keep || !self.replace.as_ref().is_some_and(|r| r.merge) {
+            return Ok(());
+        }
+        let id = self.merge_input.as_ref().context(
+            "missing archive identity in the merge journal. Keep the archive and its progress files together. Nothing was modified"
+        )?;
+        let parts = self.active_parts();
+        let open = |path: &Path| -> Result<Option<fs::File>> {
+            match crate::platform::open_read_no_follow(path) {
+                Ok(file) => Ok(Some(file)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
+            }
+        };
+        if let Some(file) = open(&parts[0].0)? {
+            id.check(&file, self)?;
+        }
+        let mut later = parts
+            .iter()
+            .skip(1)
+            .map(|(p, _)| open(p))
+            .collect::<Result<Vec<_>>>()?;
+        id.check_later(&mut later, self)
+    }
+
     pub(crate) fn selected_volumes(&self) -> bool {
         matches!(
             self.version,
@@ -1292,7 +1361,10 @@ impl Journal {
                  file it is handed again. Nothing was modified",
                 self.parts[0].0.display()
             ),
-            None => Storage::from_parts(self.active_parts(), writable),
+            None => {
+                self.check_merge_input()?;
+                Storage::from_parts(self.active_parts(), writable)
+            }
         }
     }
 
@@ -1514,6 +1586,11 @@ impl Journal {
             done: false,
             restoring: None,
             keep: plan.keep,
+            merge_input: if plan.replace.as_ref().is_some_and(|r| r.merge) && !plan.keep {
+                Some(HeldIdentity::capture_merge(storage)?)
+            } else {
+                None
+            },
             replace: plan.replace,
             owned: Default::default(),
             staging: Default::default(),

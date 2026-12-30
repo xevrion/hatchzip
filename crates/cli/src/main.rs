@@ -3497,7 +3497,9 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     if let Some(tail) = &tail {
         if opts.several {
             tail.remember()?;
-        } else {
+        } else if !locate(&archives[0])?.1.exists() {
+            // Once this member starts, its journal owns recovery. Its length
+            // and timestamps can no longer match the pre-extraction record.
             opts.merge_tail = tail.matches()?;
         }
     }
@@ -3539,11 +3541,6 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                     && opts.several
                 {
                     std::process::abort();
-                }
-                if i + 1 == archives.len()
-                    && let Some(tail) = &tail
-                {
-                    tail.forget();
                 }
                 done += 1;
                 freed += f;

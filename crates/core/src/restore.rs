@@ -430,6 +430,9 @@ fn restore_loaded(
             held.identity.note_append(keep, &index.append);
             held.identity.save(paths)?;
         }
+        if let Some(id) = &mut journal.merge_input {
+            id.note_append(keep, &index.append);
+        }
         job.storage.note_overwritten(&undo);
         journal.restoring = Some(undo);
         journal.save(paths)?;

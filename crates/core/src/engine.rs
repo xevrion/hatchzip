@@ -2069,6 +2069,8 @@ impl Job {
             // points got, and the plan must not.
             let mut growth = journal_bound_of(&self.units, true, skip, parts, longest);
             if self.merging {
+                // Input bindings, including header and cut samples.
+                growth = growth.saturating_add(4096 * self.storage.parts().len() as u64);
                 // Four u64s, field names and punctuation, plus the key.
                 for file in self
                     .units
@@ -5061,12 +5063,15 @@ impl Run<'_> {
         }
         // The record of an archive handed over open is written the same
         // way, on the same disk, so it is undone with the journal.
-        let saved = self.note_held().and_then(|()| {
-            if full_at == "held" {
-                fsutil::clear_fail_for_test();
-            }
-            self.journal.save(&self.paths)
-        });
+        let saved = self
+            .journal
+            .note_input(&self.paths, &self.job.storage)
+            .and_then(|()| {
+                if full_at == "held" {
+                    fsutil::clear_fail_for_test();
+                }
+                self.journal.save(&self.paths)
+            });
         if let Err(e) = saved {
             if !journal_full(&e) {
                 return Err(e);
@@ -5542,7 +5547,8 @@ impl Run<'_> {
         self.job.activity.set(Activity::SavingProgress);
         let prev = self.journal.resume.replace(point.clone());
         if let Err(e) = self
-            .note_held()
+            .journal
+            .note_input(&self.paths, &self.job.storage)
             .and_then(|()| self.journal.save(&self.paths))
         {
             restore_resume_if_not_replaced(&mut self.journal.resume, prev, &e);
@@ -6095,7 +6101,7 @@ impl Run<'_> {
         self.job.check_gaps()?;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
-        self.note_held()?;
+        self.journal.note_input(&self.paths, &self.job.storage)?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
@@ -6435,17 +6441,6 @@ impl Run<'_> {
         Ok((!interrupted).then_some(all))
     }
 
-    /// For an archive handed over open, samples the bytes near where the
-    /// journal about to be saved has got to (see
-    /// [`crate::journal::HeldIdentity::note`]). A kept archive never
-    /// changes, so its sample from the start stands.
-    fn note_held(&self) -> Result<()> {
-        if !self.job.storage.is_held() || self.journal.keep {
-            return Ok(());
-        }
-        crate::journal::HeldIdentity::note(&self.paths, &self.job.storage, &self.journal)
-    }
-
     fn finish(mut self, out: &Path) -> Result<Finished> {
         let activity = &self.job.activity;
         let beside = make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
@@ -6503,6 +6498,7 @@ impl Run<'_> {
         }
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
+        journal.check_merge_input()?;
         storage.remove()?;
         paths.remove()?;
         Ok(done)
@@ -7334,6 +7330,7 @@ fn finish_orphaned_with(
     paths: &Paths,
     archive: Option<&File>,
 ) -> Result<Finished> {
+    journal.check_merge_input()?;
     let volume_bindings = journal.volume_bindings()?;
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
@@ -7393,6 +7390,7 @@ fn finish_orphaned_with(
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep && !journal.held_run {
+        journal.check_merge_input()?;
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
@@ -7789,7 +7787,7 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
                 return Err(conflict());
             }
             if read_only {
-                if id.size != size || !file.metadata()?.permissions().readonly() {
+                if id.size != size {
                     return Err(conflict());
                 }
                 // The copy was flushed before applying its final mode.
@@ -7830,10 +7828,8 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     if let Some(from) = &mut source {
         copy_in_chunks(from, &mut file)?;
         let permissions = from.metadata()?.permissions();
-        if permissions.readonly() {
-            // A retry may only be able to open the completed copy for reading.
-            platform::flush_link_copy(&file)?;
-        }
+        // Group or other write bits do not mean the owner can reopen it.
+        platform::flush_link_copy(&file)?;
         file.set_permissions(permissions)?;
         platform::flush_link_copy(&file)?;
     } else if text {

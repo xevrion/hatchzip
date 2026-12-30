@@ -259,8 +259,9 @@ pub(crate) fn remember_volume_replacements(
 pub(crate) fn forget(archive: &Path) {
     for h in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
         if let Some(file) = file_for(h)
-            && let Some((path, _)) = read_at(file, archive)
+            && let Some((path, record)) = read_at(file, archive)
         {
+            MergeTail::forget(archive, &record.output);
             let _ = fs::remove_file(path);
         }
     }
@@ -461,14 +462,14 @@ impl MergeTail {
         })
     }
 
-    fn path(&self) -> Option<PathBuf> {
-        let hash = crc32fast::hash(&self.archive);
+    fn path(archive: &[u8]) -> Option<PathBuf> {
+        let hash = crc32fast::hash(archive);
         let root = test_dir().or_else(state_dir)?;
         Some(root.join("merge-tails").join(format!("{hash:08x}.json")))
     }
 
     pub fn remember(&self) -> Result<()> {
-        let Some(path) = self.path() else {
+        let Some(path) = Self::path(&self.archive) else {
             return Ok(());
         };
         fs::create_dir_all(path.parent().unwrap())
@@ -478,7 +479,7 @@ impl MergeTail {
     }
 
     pub fn matches(&self) -> Result<bool> {
-        let Some(path) = self.path() else {
+        let Some(path) = Self::path(&self.archive) else {
             return Ok(false);
         };
         let bytes =
@@ -496,12 +497,27 @@ impl MergeTail {
             "damaged merge record at {}. To continue the merge, restore this record from a backup and retry. To start a separate extraction, move the record aside and choose an empty output folder",
             path.display()
         ))?;
-        Ok(&saved == self)
+        if saved.archive != self.archive || saved.output != self.output {
+            return Ok(false);
+        }
+        if saved.identity != self.identity {
+            anyhow::bail!(
+                "the archive does not match the merge record at {}. Put the original archive and record back before retrying, or move the record aside and extract separately into an empty folder",
+                path.display()
+            );
+        }
+        Ok(true)
     }
 
-    pub fn forget(&self) {
-        if self.matches().unwrap_or(false)
-            && let Some(path) = self.path()
+    /// A resumed archive may already be gone. Match the completed paths,
+    /// since the original file length and timestamps change during extraction.
+    fn forget(archive: &Path, output: &Path) {
+        let key = platform::path_key(archive);
+        if let Some(path) = Self::path(&key)
+            && let Ok(bytes) = fs::read(&path)
+            && let Ok(saved) = serde_json::from_slice::<Self>(&bytes)
+            && saved.archive == key
+            && saved.output == platform::path_key(output)
         {
             let _ = fs::remove_file(path);
         }

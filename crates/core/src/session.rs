@@ -979,6 +979,7 @@ fn open_any(
                 primary.display()
             );
         }
+        journal.check_merge_input()?;
         if journal.restoring.is_some() {
             if !writable {
                 bail!(
