@@ -90,6 +90,10 @@ pub(super) struct Entry {
     /// The source as it was when it was read. A record only: a resume
     /// compares bytes, never this.
     pub source: Identity,
+    /// Held packs bind each contiguous region of the committed prefix to
+    /// its record, including the local header as well as compressed bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_hash: Option<[u8; 32]>,
 }
 
 /// A folder as it was before the run removed anything from it. Its entry is
@@ -235,6 +239,10 @@ pub(super) struct Journal {
     pub own: Option<Own>,
     /// The archive's name once it is complete.
     pub archive: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_inode: Option<u64>,
+    #[serde(skip)]
+    continuity: Cell<Option<(Identity, u32)>>,
     method: String,
     level: u32,
     /// Every ZIP64 field is written, for the tests.
@@ -358,7 +366,26 @@ pub(super) fn inside(name: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
+const TAIL: usize = 4096;
+
+fn journal_stamp(file: &mut std::fs::File) -> io::Result<(Identity, u32)> {
+    let id = platform::settled_identity(file, platform::file_identity(file)?);
+    let mut buf = [0; TAIL];
+    let n = id.size.min(TAIL as u64) as usize;
+    file.seek(SeekFrom::Start(id.size - n as u64))?;
+    file.read_exact(&mut buf[..n])?;
+    Ok((id, crc32fast::hash(&buf[..n])))
+}
+
 impl Journal {
+    pub fn check_continuity(&self, path: &Path) -> Result<Identity> {
+        let id = platform::path_identity(path)?;
+        if self.continuity.get().map(|s| s.0) != Some(id) {
+            bail!("The pack journal changed. Put the original back before continuing");
+        }
+        Ok(id)
+    }
+
     /// The pack takes only `items` of its folder, each a name directly in
     /// it, and leaves the folder itself.
     pub fn with_items(mut self, items: Vec<String>) -> Self {
@@ -392,6 +419,8 @@ impl Journal {
             source: source.to_path_buf(),
             source_id,
             archive: archive.to_path_buf(),
+            work_inode: None,
+            continuity: Cell::new(None),
             method: method.into(),
             level,
             zip64,
@@ -425,7 +454,20 @@ impl Journal {
         self.replayed.set(false);
         let mut bytes = serde_json::to_vec(self)?;
         bytes.push(b'\n');
-        fsutil::write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))?;
+        if self.work_inode.is_some() {
+            fsutil::write_atomic_with_suffix(path, &bytes, &format!(".{}.tmp", new_id()))?;
+            let mut file = platform::open_read_no_follow(path)?;
+            let stamp = journal_stamp(&mut file)?;
+            if stamp.0.size != bytes.len() as u64
+                || stamp.1 != crc32fast::hash(&bytes[bytes.len().saturating_sub(TAIL)..])
+            {
+                bail!("The pack journal changed while saving. Nothing more was removed");
+            }
+            self.continuity.set(Some(stamp));
+        } else {
+            fsutil::write_atomic(path, &bytes)
+                .with_context(|| format!("saving {}", path.display()))?;
+        }
         self.log_end.set(Some(bytes.len() as u64));
         fail_after_save(path)
     }
@@ -448,6 +490,9 @@ impl Journal {
     /// file's records end.
     pub fn append(&self, path: &Path, from: (usize, usize)) -> Result<()> {
         let Some(end) = self.log_end.take() else {
+            if self.work_inode.is_some() {
+                bail!("Reopen the unfinished pack before committing another batch");
+            }
             return self.save(path);
         };
         let mut bytes = Vec::new();
@@ -472,6 +517,14 @@ impl Journal {
         }
         let write = || -> io::Result<()> {
             let mut f = platform::open_existing_no_follow(path)?;
+            if self.work_inode.is_some() {
+                let stamp = journal_stamp(&mut f)?;
+                if Some(stamp) != self.continuity.get() || stamp.0.size != end {
+                    return Err(io::Error::other(
+                        "the pack journal was replaced or changed. Put the original back before continuing",
+                    ));
+                }
+            }
             // A record torn by an earlier crash, which no load acted on,
             // is not left between the records that are and these.
             f.set_len(end)?;
@@ -484,7 +537,17 @@ impl Journal {
                 std::process::abort();
             }
             f.write_all(&bytes)?;
-            f.sync_all()
+            f.sync_all()?;
+            if self.work_inode.is_some() {
+                let stamp = journal_stamp(&mut f)?;
+                if stamp.0.size != end + bytes.len() as u64
+                    || platform::path_identity(path)? != stamp.0
+                {
+                    return Err(io::Error::other("the pack journal changed during commit"));
+                }
+                self.continuity.set(Some(stamp));
+            }
+            Ok(())
         };
         write().with_context(|| format!("saving {}", path.display()))?;
         self.log_end.set(Some(end + bytes.len() as u64));
@@ -690,6 +753,7 @@ mod tests {
             mtime: Some(1_700_000_000),
             zip64: false,
             encrypted: false,
+            stored_hash: None,
             source: Identity {
                 size: compressed,
                 mtime: (0, 0),

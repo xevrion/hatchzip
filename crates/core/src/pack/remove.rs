@@ -1140,6 +1140,7 @@ fn packed(e: &Entry, r: &Record, id: Identity) -> journal::Entry {
         mtime: journal::secs(e.mtime),
         zip64: r.zip64_sizes,
         encrypted: r.aes,
+        stored_hash: None,
         source: id,
     }
 }

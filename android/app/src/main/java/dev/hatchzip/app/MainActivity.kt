@@ -382,6 +382,10 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     }
     val startPack: (PackAction) -> Unit = { action ->
         startIfIdle {
+            if (app.packs.state.value.job?.allowed(app.pro.state.value.owned) == false) {
+                nav.push(Screen.Pro)
+                return@startIfIdle
+            }
             if (nav.stack.last().screen != Screen.Pack) nav.push(Screen.Pack)
             if (Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -469,7 +473,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
                 queue = queue,
-                onOpenQueue = showQueue,
+                onOpenQueue = { startIfIdle { showQueue() } },
                 onContinueQueue = {
                     startIfIdle {
                         app.queue.start()
@@ -591,7 +595,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                         // A single run going (from Check) is shown instead.
-                        app.runs.startIfIdle(showGoing) { app.queue.start() }
+                        startIfIdle { app.queue.start() }
                     },
                     onPause = app::pause,
                     onStop = {

@@ -238,6 +238,7 @@
     <string name="pack_and_remove">Упаковать и удалить</string>
     <string name="pack_keep">Упаковать и сохранить оригиналы</string>
     <string name="pack_files">Файлов: %1$d · %2$s</string>
+    <string name="pack_both">Восстановлено с номером в имени для сохранения обеих копий: %1$d</string>
     <string name="pack_removed">Удалено файлов: %1$d</string>
     <string name="pack_skipped">Пропущено объектов: %1$d. Это корзина, незавершённые или служебные файлы и объекты без права удаления.</string>
     <string name="pack_changed">Файл %1$s изменился и оставлен на месте.</string>

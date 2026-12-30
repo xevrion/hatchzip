@@ -11,7 +11,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+internal fun Exception.packProblem(fallback: String) = (this as? PackFailure)?.message ?: fallback
+
 internal enum class PackAction { Continue, Finish, Restore }
+
+internal fun PackJob.requiredGrants(action: PackAction) =
+    if (action == PackAction.Continue) grants else listOfNotNull(outputTree)
+
+internal fun Grants.canTakePackGrant(uri: String) = holds(uri) || count() < Queue.MAX_GRANTS
+
+internal fun PackJob.canRestoreHere(probe: (String) -> Boolean): Boolean =
+    documents.asSequence().filterNot { it.directory }.map { File(it.name).extension }.distinct().all {
+        val suffix = if (it.isEmpty()) "" else ".$it"
+        probe(suffix) && probe("$suffix.hatchzip-part")
+    }
 
 internal data class PackState(
     val job: PackJob? = null,
@@ -49,11 +62,11 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
         if (loaded) return
         loaded = true
         try {
-            val job = PackJob.load(record)?.takeUnless { it.settled() && record.delete() }
+            val job = PackJob.load(record)?.takeUnless { (!it.resume || it.settled()) && record.delete() }
             job?.grants?.forEach(GrantsInUse::hold)
             state.value = PackState(job, missingGrant = job?.grants?.firstOrNull { !app.grants.holds(it) })
         } catch (e: Exception) {
-            state.value = PackState(problem = e.message)
+            state.value = PackState(problem = e.packProblem(app.getString(R.string.progress_stopped)))
         }
     }
 
@@ -93,6 +106,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                     GrantsInUse.hold(key)
                     held = true
                 }
+                check(app.grants.canTakePackGrant(key)) { app.getString(R.string.pack_primary) }
                 resolver.takePersistableUriPermission(uri, GRANT_READ_WRITE)
                 check(app.grants.holds(key))
                 if (renewing) {
@@ -108,7 +122,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                 }
             } catch (e: Exception) {
                 if (held) release(key)
-                state.value = previous.copy(problem = e.message ?: app.getString(R.string.pack_primary))
+                state.value = previous.copy(problem = e.packProblem(app.getString(R.string.pack_primary)))
             }
         }
     }
@@ -124,6 +138,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                 var updated = job.copy(remove = remove, compress = compress)
                 if (destination != null || defaultFolder) {
                     if (destination != null) {
+                        check(app.grants.canTakePackGrant(destination.toString())) { app.getString(R.string.check_folder_unwritable) }
                         chosen = app.documents.takeFolder(destination.toString())
                         require(chosen?.primary == true) { app.getString(R.string.check_folder_unwritable) }
                         GrantsInUse.hold(chosen.treeUri)
@@ -136,7 +151,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                 if (destination != null || defaultFolder) job.outputTree?.let(::release)
             } catch (e: Exception) {
                 chosen?.let { if (it.primary) release(it.treeUri) else app.grants.releaseChosen(it, app.engine) }
-                state.value = previous.copy(problem = e.message)
+                state.value = previous.copy(problem = e.packProblem(app.getString(R.string.check_folder_unwritable)))
             }
         }
     }
@@ -163,7 +178,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
         val job = previous.job ?: return
         if (previous.busy || previous.running || previous.done || app.runs.running != null ||
             app.queue.working.value || app.queue.state.value?.going == true) return
-        if (!job.resume && !Pro.allows(ProFeature.Pack, app.pro.state.value.owned)) return
+        if (!job.allowed(app.pro.state.value.owned)) return
         state.value = previous.copy(running = true, problem = null, pausing = false)
         if (!ExtractionService.start(app)) {
             state.value = previous.copy(problem = app.getString(R.string.progress_stopped))
@@ -174,23 +189,30 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
             var opened = false
             try {
                 initialize()
-                val missing = job.grants.firstOrNull { !app.grants.holds(it) }
+                val missing = job.requiredGrants(action).firstOrNull { !app.grants.holds(it) }
                 if (missing != null) {
                     state.value = previous.copy(missingGrant = missing)
                     return@launch
                 }
                 val tree = PackDocuments(resolver, Uri.parse(job.tree))
-                if (job.resume && job.restoring == null) {
-                    active = job.relisted(tree.list(File(outputParent())).documents)
+                val settle = action != PackAction.Continue
+                var unlisted = false
+                if (job.resume) {
+                    val listing = when {
+                        !settle -> tree.list(File(outputParent()))
+                        job.restoring != null || !app.grants.holds(job.tree) -> null
+                        else -> runCatching { tree.list(File(outputParent())) }.getOrNull()
+                    }
+                    if (listing == null) unlisted = true else active = job.relisted(listing.documents)
                 }
                 if (action == PackAction.Restore && active.restoring == null) {
                     active = active.copy(restoring = restoreFolder(active))
                 }
-                if (!job.resume || active.restoring != job.restoring) active.save(record)
-                val settle = action != PackAction.Continue
-                packCall(if (settle) "packSettle" else "packStart", active.encode())
+                if (!job.resume) active.save(record)
+                packCall(if (settle) "packSettle" else "packStart", active.encode(unlisted))
                 opened = true
                 active = active.copy(resume = true)
+                if (!job.resume) active.save(record)
                 state.update { it.copy(job = active) }
                 if (!settle) {
                     val complete = tree.drive(active, { state.value.pausing }) { report ->
@@ -207,13 +229,12 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                 active.grants.forEach(::release)
                 state.update { it.copy(done = true, report = report as JSONObject) }
             } catch (e: Exception) {
-                if (!job.resume && !opened && !File(job.archive + ".hatchzip-pack").exists() &&
-                    !File(job.archive + ".hatchzip-packing").exists()) record.delete()
+                if (!job.resume && !opened && !File(job.archive + ".hatchzip-pack").exists()) record.delete()
                 val stopped = state.value.pausing
                 state.value = state.value.copy(
-                    job = active.copy(resume = record.isFile),
+                    job = (if (opened) active else job).copy(resume = record.isFile),
                     missingGrant = active.grants.firstOrNull { !app.grants.holds(it) },
-                    problem = if (stopped) null else e.message ?: app.getString(R.string.progress_stopped),
+                    problem = if (stopped) null else e.packProblem(app.getString(R.string.progress_stopped)),
                 )
             } finally {
                 try {
@@ -230,14 +251,14 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
      * allow photos in DCIM but refuse other file types in the same folder. */
     private fun restoreFolder(job: PackJob): String {
         val source = File(job.source)
-        val writable = job.documents.filterNot { it.directory }.map { File(it.name).extension }.distinct().all { ext ->
-            runCatching {
-                val probe = File.createTempFile("hatchzip-", ".$ext", source)
-                probe.delete()
-            }.getOrDefault(false)
+        fun writable(directory: File) = job.canRestoreHere { suffix ->
+            runCatching { File.createTempFile("hatchzip-", suffix, directory).delete() }.getOrDefault(false)
         }
-        if (writable) return source.path
+        if (app.grants.holds(job.tree) && writable(source)) return source.path
         val parent = File(outputParent())
+        check((parent.isDirectory || parent.mkdirs()) && writable(parent)) {
+            app.getString(R.string.check_folder_unwritable)
+        }
         var folder = File(parent, source.name)
         var n = 2
         while (folder.exists()) folder = File(parent, "${source.name} (${n++})")

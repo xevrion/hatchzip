@@ -92,7 +92,7 @@ mod tests {
         let m = path.metadata().unwrap();
         json!({"id":"12345678901234567890123456789012","source":source,"archive":dir.join("Camera.zip"),
         "compress":!remove,"remove":remove,"resume":false,"documents":[{
-            "name":"a.jpg","directory":false,"present":true,"size":m.len(),
+            "name":"a.jpg","directory":false,"present":true,"size":m.len(),"inode":m.ino(),
             "modified":m.mtime()*1000+m.mtime_nsec()/1_000_000
         }]})
     }
@@ -190,6 +190,70 @@ mod tests {
     }
 
     #[test]
+    fn settle_without_the_source_tree() {
+        for restore in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let mut req = request(dir, true);
+            let b = Bridge::new(dir.join("state"));
+            b.pack("packStart", &req.to_string(), None).unwrap();
+            feed(&b, &dir.join("Camera/a.jpg"));
+            b.pack("packClose", "", None).unwrap();
+            fs::rename(dir.join("Camera"), dir.join("unavailable")).unwrap();
+            req["resume"] = json!(true);
+            req["unlisted"] = json!(true);
+            b.pack("packSettle", &req.to_string(), None).unwrap();
+            if restore {
+                let out = dir.join("restored");
+                b.pack("packRestore", out.to_str().unwrap(), None).unwrap();
+                assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"original photo");
+            } else {
+                b.pack("packFinish", "", None).unwrap();
+                check_zip(dir);
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_listing_cannot_authorize_cutting_an_unexplained_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        let journal = dir.join("Camera.zip.hatchzip-pack");
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let src = dir.join("Camera/a.jpg");
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        let stale = fs::read(&journal).unwrap();
+        feed(&b, &src);
+        fs::remove_file(src).unwrap();
+        b.pack("packClose", "", None).unwrap();
+        let only_copy = fs::read(&work).unwrap();
+        fs::write(&journal, stale).unwrap();
+        req["resume"] = json!(true);
+        req["unlisted"] = json!(true);
+        assert!(b.pack("packSettle", &req.to_string(), None).is_err());
+        assert_eq!(fs::read(work).unwrap(), only_copy);
+    }
+
+    #[test]
+    fn restore_counts_numbered_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let src = dir.join("Camera/a.jpg");
+        let req = request(dir, false);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        feed(&b, &src);
+        fs::write(&src, b"new photo").unwrap();
+        let report = b
+            .pack("packRestore", dir.join("Camera").to_str().unwrap(), None)
+            .unwrap();
+        assert_eq!(report["both"], 1);
+        assert_eq!(fs::read(src).unwrap(), b"new photo");
+    }
+
+    #[test]
     fn a_corrupt_committed_entry_stops_before_removal() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -208,11 +272,135 @@ mod tests {
         );
         b.pack("packClose", "", None).unwrap();
         req["resume"] = json!(true);
-        b.pack("packStart", &req.to_string(), None).unwrap();
-        b.pack("packFeed", "a.jpg", Some(File::open(&src).unwrap()))
-            .unwrap();
-        assert!(b.pack("packRemovable", "", None).is_err());
+        assert!(
+            b.pack("packStart", &req.to_string(), None)
+                .unwrap_err()
+                .message
+                .contains("a.jpg")
+        );
         assert_eq!(fs::read(src).unwrap(), b"original photo");
+    }
+
+    #[test]
+    fn journal_must_still_be_ours_at_commit() {
+        for change in ["replace", "truncate", "rewrite"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let req = request(dir, true);
+            let src = dir.join("Camera/a.jpg");
+            let b = Bridge::new(dir.join("state"));
+            b.pack("packStart", &req.to_string(), None).unwrap();
+            let path = dir.join("Camera.zip.hatchzip-pack");
+            let modified = path.metadata().unwrap().modified().unwrap();
+            let mut bytes = fs::read(&path).unwrap();
+            match change {
+                "replace" => fs::rename(&path, dir.join("old")).unwrap(),
+                "truncate" => bytes.clear(),
+                _ => *bytes.last_mut().unwrap() ^= 1,
+            }
+            fs::write(&path, &bytes).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+            b.pack("packFeed", "a.jpg", Some(File::open(&src).unwrap()))
+                .unwrap();
+            assert!(b.pack("packRemovable", "", None).is_err(), "{change}");
+            assert_eq!(fs::read(path).unwrap(), bytes);
+            assert_eq!(fs::read(src).unwrap(), b"original photo");
+        }
+    }
+
+    #[test]
+    fn never_cut_a_replacement_even_with_the_same_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        feed(&b, &dir.join("Camera/a.jpg"));
+        b.pack("packClose", "", None).unwrap();
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let mut replacement = fs::read(&work).unwrap();
+        replacement.resize(1000, 42);
+        fs::rename(&work, dir.join("old")).unwrap();
+        fs::write(&work, &replacement).unwrap();
+        req["resume"] = json!(true);
+        assert!(b.pack("packStart", &req.to_string(), None).is_err());
+        assert_eq!(fs::read(work).unwrap(), replacement);
+    }
+
+    #[test]
+    fn damage_after_removal_prevents_finish_and_resume() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let src = dir.join("Camera/a.jpg");
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(feed(&b, &src), json!(["a.jpg"]));
+        fs::remove_file(src).unwrap();
+        b.pack("packRemoved", "[null]", None).unwrap();
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let mut bytes = fs::read(&work).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&work, &bytes).unwrap();
+        req["resume"] = json!(true);
+        req["documents"][0]["present"] = json!(false);
+        for op in ["packFinish", "packStart", "packSettle"] {
+            assert!(
+                b.pack(op, &req.to_string(), None)
+                    .unwrap_err()
+                    .message
+                    .contains("a.jpg")
+            );
+            assert!(dir.join("Camera.zip.hatchzip-pack").is_file());
+            assert_eq!(fs::read(&work).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn selection_identity_matters_even_before_first_feed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let req = request(dir, true);
+        let src = dir.join("Camera/a.jpg");
+        let modified = src.metadata().unwrap().modified().unwrap();
+        fs::rename(&src, dir.join("old")).unwrap();
+        fs::write(&src, b"different shot").unwrap();
+        File::options()
+            .write(true)
+            .open(&src)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(feed(&b, &src), json!([]));
+        assert_eq!(
+            b.pack("packNeeds", "", None).unwrap()["report"]["kept"],
+            json!([["a.jpg", "changed"]])
+        );
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn selection_alone_cannot_settle_and_temp_is_never_claimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        let path = dir.join("Camera.zip.hatchzip-pack.tmp");
+        fs::write(&path, b"unrelated").unwrap();
+        assert!(b.pack("packSettle", &req.to_string(), None).is_err());
+        req["resume"] = json!(true);
+        assert!(b.pack("packStart", &req.to_string(), None).is_err());
+        assert!(!dir.join("Camera.zip.hatchzip-packing").exists());
+        req["resume"] = json!(false);
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"unrelated");
     }
 
     #[test]

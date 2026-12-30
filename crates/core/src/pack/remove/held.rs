@@ -8,6 +8,7 @@ pub struct Document {
     pub name: String,
     pub size: u64,
     pub modified: i64,
+    pub inode: u64,
     pub directory: bool,
     /// In the original listing and still in the folder at resume.
     pub present: bool,
@@ -23,6 +24,10 @@ pub struct Request {
     pub remove: bool,
     pub compress: bool,
     pub resume: bool,
+    /// A saved selection cannot prove the originals of an uncommitted
+    /// batch are still present. Only a fresh listing can do that.
+    #[serde(default)]
+    pub unlisted: bool,
 }
 
 #[derive(Serialize)]
@@ -34,6 +39,7 @@ pub struct Space {
 #[derive(Default, Serialize)]
 pub struct Report {
     pub packed: usize,
+    pub both: u64,
     pub removed: usize,
     pub freed: u64,
     pub size: u64,
@@ -65,6 +71,62 @@ impl Seek for Input<'_> {
         .ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.offset)
     }
+}
+
+/// Each entry covers exactly the interval up to the next local header.
+/// A torn append therefore still authenticates every byte it commits.
+fn stored_hash(mut file: &File, start: u64, end: u64) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    file.seek(SeekFrom::Start(start))?;
+    let mut hash = Sha256::new();
+    let mut remaining = end.checked_sub(start).context("invalid pack offsets")?;
+    let mut buf = vec![0; 128 * 1024];
+    while remaining > 0 {
+        let n = remaining.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])?;
+        hash.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hash.finalize().into())
+}
+
+fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
+    if j.work_inode != Some(platform::file_identity(file)?.file) {
+        bail!("The unfinished archive was replaced. Put the original file back before continuing");
+    }
+    let mut damaged = vec![];
+    let mut start = 0;
+    for (i, e) in j.entries.iter().enumerate() {
+        let end = j
+            .entries
+            .get(i + 1)
+            .map_or(j.committed_len, |next| next.offset);
+        let valid = || -> Result<bool> {
+            let data = read_header(file, e)?;
+            if e.offset != start
+                || data.checked_add(e.compressed) != Some(end)
+                || e.stored_hash != Some(stored_hash(file, start, end)?)
+            {
+                return Ok(false);
+            }
+            decode_and_compare(file, e, data, None, None)?;
+            Ok(true)
+        };
+        if !valid().unwrap_or(false) {
+            damaged.push(e.name.as_str());
+        }
+        start = end;
+    }
+    if !damaged.is_empty() {
+        bail!(
+            "Damaged packed files: {}. Keep the archive and its journal",
+            damaged.join(", ")
+        );
+    }
+    if start != j.committed_len {
+        bail!("The pack journal does not cover the committed archive");
+    }
+    Ok(())
 }
 
 pub struct Pack {
@@ -135,9 +197,10 @@ impl Request {
             }
             return Ok((p, j, true));
         }
-        let empty_work =
-            self.resume && fs::symlink_metadata(&p.work).is_ok_and(|m| m.is_file() && m.len() == 0);
-        if present(&p.archive)? || (!empty_work && present(&p.work)?) {
+        if self.resume {
+            bail!("The pack journal is missing. Put it back before continuing");
+        }
+        if present(&p.archive)? || present(&p.work)? {
             bail!(
                 "{} is already in use. Keep the archive and check its journal",
                 p.archive.display()
@@ -158,7 +221,7 @@ impl Request {
             folders,
             None,
         );
-        Ok((p, j, empty_work))
+        Ok((p, j, false))
     }
 
     fn reserve(&self) -> u64 {
@@ -173,7 +236,9 @@ impl Request {
                 .map(|d| d.name.len() as u64),
             false,
         );
-        index + 2 * log
+        // Include the JSON byte array for each held entry's SHA-256.
+        let hashes = self.documents.iter().filter(|d| !d.directory).count() as u64 * 144;
+        index + 2 * (log + hashes)
     }
 
     pub fn plan(&self) -> Result<Space> {
@@ -201,6 +266,9 @@ impl Request {
     /// Finish and restore never request any source removals.
     pub fn start(self, finish_only: bool) -> Result<Pack> {
         let (p, mut j, resuming) = self.prepare()?;
+        if finish_only && !resuming {
+            bail!("Packing never started. The original files are still in the folder");
+        }
         if !finish_only && !resuming {
             let space = self.plan()?;
             if space.needed > space.free {
@@ -226,6 +294,12 @@ impl Request {
         let mut todo = vec![];
         let mut listing = HashMap::new();
         for d in self.documents.into_iter().filter(|d| !d.directory) {
+            if self.unlisted {
+                if !finish_only {
+                    bail!("Select the source folder again to continue packing");
+                }
+                continue;
+            }
             if d.present {
                 listing.insert(d.name.clone(), d.size);
                 if !finish_only && !j.done && (self.remove || !committed.contains_key(&d.name)) {
@@ -247,6 +321,14 @@ impl Request {
         }
         todo.sort_by_key(|d| !committed.contains_key(&d.name));
         let (lock, writer) = if j.done {
+            if !j.restoring {
+                let path = if present(&p.work)? {
+                    &p.work
+                } else {
+                    &p.archive
+                };
+                verify_prefix(&platform::open_read_no_follow(path)?, &j)?;
+            }
             (None, None)
         } else {
             let file = if resuming {
@@ -271,6 +353,14 @@ impl Request {
                 bail!(
                     "The unfinished archive is shorter than its journal. Put it back before continuing"
                 );
+            }
+            if resuming {
+                verify_prefix(&lock, &j)?;
+            } else {
+                if len != 0 {
+                    bail!("The unfinished archive is not empty. Keep it and choose a fresh name");
+                }
+                j.work_inode = Some(platform::file_identity(&lock)?.file);
             }
             check_tail(&lock, &p, &j, len, Some(&listing))?;
             cut(&lock, &p.work, j.committed_len)?;
@@ -379,7 +469,11 @@ impl Pack {
                 .0
                 .saturating_mul(1000)
                 .saturating_add(i64::from(id.mtime.1 / 1_000_000));
-            if !file.metadata()?.is_file() || id.size != d.size || millis != d.modified {
+            if !file.metadata()?.is_file()
+                || id.file != d.inode
+                || id.size != d.size
+                || millis != d.modified
+            {
                 self.report.kept.push((name, "changed".into()));
                 continue;
             }
@@ -432,6 +526,7 @@ impl Pack {
                     mtime: journal::secs(meta.mtime),
                     zip64: r.zip64_sizes,
                     encrypted: false,
+                    stored_hash: None,
                     source: id,
                 }
             };
@@ -444,7 +539,7 @@ impl Pack {
         crash_point("pack-after-flush");
         let before = (j.entries.len(), j.kept.len());
         let mut verified = vec![];
-        for (entry, file, id) in pending {
+        for (mut entry, file, id) in pending {
             let mut input = Input {
                 file: &file,
                 offset: 0,
@@ -464,6 +559,12 @@ impl Pack {
                 verified.push((entry.name.clone(), id));
             }
             if !self.committed.contains_key(&entry.name) {
+                entry.stored_hash = Some(stored_hash(
+                    archive,
+                    entry.offset,
+                    data.checked_add(entry.compressed)
+                        .context("invalid entry size")?,
+                )?);
                 j.entries.push(entry);
             }
         }
@@ -474,7 +575,7 @@ impl Pack {
         j.committed_len = writer.mark().0;
         j.append(&self.places.journal, before)?;
         crash_point("pack-after-journal");
-        self.durable = Some((written, platform::path_identity(&self.places.journal)?));
+        self.durable = Some((written, j.check_continuity(&self.places.journal)?));
         self.removable = verified;
         self.next += count;
         self.report.packed = j.entries.len();
@@ -534,6 +635,8 @@ impl Pack {
             if platform::path_identity(&p.work)? != platform::file_identity(writer.file())? {
                 bail!("The unfinished archive moved. Put it back before continuing");
             }
+            self.journal.check_continuity(&p.journal)?;
+            verify_prefix(writer.file(), &self.journal)?;
             let mut run = Run {
                 places: p,
                 method: self.journal.method(),
@@ -548,20 +651,27 @@ impl Pack {
             };
             run.finish_archive("pack")?;
             self.journal = run.journal;
+        } else if !self.journal.restoring {
+            // A kill can leave the index durable but the rename pending.
+            let path = if present(&p.work)? {
+                &p.work
+            } else {
+                &p.archive
+            };
+            verify_prefix(&platform::open_read_no_follow(path)?, &self.journal)?;
         }
         drop(self.lock);
         let j = self.journal;
         self.report.size = j.final_len.context("the archive has no index")?;
         if let Some(into) = restore {
-            if let RestoreOutcome::Paused =
-                super::restore(&p.archive, Some(into), None, 0, stop, &mut || {
-                    crate::engine::Progress {
-                        on_bytes: Box::new(|_| {}),
-                        on_commit: Box::new(|_| {}),
-                    }
-                })?
-            {
-                return Err(Stopped.into());
+            match super::restore(&p.archive, Some(into), None, 0, stop, &mut || {
+                crate::engine::Progress {
+                    on_bytes: Box::new(|_| {}),
+                    on_commit: Box::new(|_| {}),
+                }
+            })? {
+                RestoreOutcome::Paused => return Err(Stopped.into()),
+                RestoreOutcome::Finished(restored) => self.report.both = restored.both,
             }
         } else {
             if j.restoring {

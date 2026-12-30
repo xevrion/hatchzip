@@ -22,7 +22,7 @@ internal fun packArchive(parent: File, name: String): File {
     while (true) {
         val stem = if (number == 1) name else "$name ($number)"
         val zip = File(parent, "$stem.zip")
-        if (listOf("", ".hatchzip-pack", ".hatchzip-packing", ".hatchzip").none { File(zip.path + it).exists() }) return zip
+        if (listOf("", ".hatchzip-pack", ".hatchzip-pack.tmp", ".hatchzip-packing", ".hatchzip").none { File(zip.path + it).exists() }) return zip
         number++
     }
 }
@@ -38,10 +38,11 @@ internal data class PackDocument(
     val size: Long,
     val modified: Long,
     val directory: Boolean,
+    val inode: Long,
     val present: Boolean = true,
 ) {
     fun json() = JSONObject().put("name", name).put("id", id).put("size", size)
-        .put("modified", modified).put("directory", directory).put("present", present)
+        .put("inode", inode).put("modified", modified).put("directory", directory).put("present", present)
 }
 
 internal data class PackJob(
@@ -58,11 +59,13 @@ internal data class PackJob(
     val restoring: String? = null,
     val finalizing: Boolean = false,
 ) {
+    fun allowed(owned: Boolean) = resume || Pro.allows(ProFeature.Pack, owned)
     val grants get() = listOfNotNull(tree, outputTree)
     val count get() = documents.count { !it.directory }
     val bytes get() = documents.sumOf { it.size }
 
-    fun encode(): String = JSONObject().put("tree", tree).put("source", source).put("archive", archive)
+    fun encode(unlisted: Boolean = false): String = JSONObject().put("unlisted", unlisted)
+        .put("tree", tree).put("source", source).put("archive", archive)
         .put("id", id).put("remove", remove).put("compress", compress).put("skipped", skipped)
         .put("finalizing", finalizing).put("resume", resume).put("outputTree", outputTree).put("restoring", restoring)
         .put("documents", JSONArray(documents.map { it.json() })).toString()
@@ -103,9 +106,10 @@ internal data class PackJob(
                 List(rows.length()) { i ->
                     val row = rows.getJSONObject(i)
                     PackDocument(row.getString("name"), row.getString("id"), row.getLong("size"),
-                        row.getLong("modified"), row.getBoolean("directory"), row.getBoolean("present"))
+                        row.getLong("modified"), row.getBoolean("directory"), row.getLong("inode"), row.getBoolean("present"))
                 },
-                o.getInt("skipped"), o.getString("id"), o.getBoolean("remove"), o.getBoolean("compress"), true,
+                o.getInt("skipped"), o.getString("id"), o.getBoolean("remove"), o.getBoolean("compress"),
+                o.getBoolean("resume") || File(o.getString("archive") + ".hatchzip-pack").isFile,
                 o.optString("outputTree").ifEmpty { null }, o.optString("restoring").ifEmpty { null },
                 o.optBoolean("finalizing"),
             )
@@ -113,9 +117,11 @@ internal data class PackJob(
     }
 }
 
+internal class PackFailure(message: String) : Exception(message)
+
 internal fun packCall(op: String, arg: String = "", fd: Int = -1): Any {
     val result = JSONObject(Native.pack(op, arg, fd))
-    if (result.has("err")) error(result.getJSONObject("err").getString("message"))
+    if (result.has("err")) throw PackFailure(result.getJSONObject("err").getString("message"))
     return result.get("ok")
 }
 
@@ -153,7 +159,11 @@ internal class PackDocuments(private val resolver: ContentResolver, private val 
                     }
                     val relative = prefix + name
                     if (directory) pending.add(child to "$relative/")
-                    files += PackDocument(relative, child, if (directory) 0 else cursor.getLong(3), cursor.getLong(4), directory)
+                    val inode = if (directory) 0L else open(child).use {
+                        android.system.Os.fstat(it.fileDescriptor).st_ino
+                    }
+                    files += PackDocument(relative, child, if (directory) 0 else cursor.getLong(3),
+                        cursor.getLong(4), directory, inode)
                 }
             }
         }

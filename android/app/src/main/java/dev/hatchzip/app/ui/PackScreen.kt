@@ -3,6 +3,7 @@ package dev.hatchzip.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import dev.hatchzip.app.PackAction
 import dev.hatchzip.app.PackController
 import dev.hatchzip.app.PackState
@@ -28,10 +30,11 @@ internal fun PackCard(state: PackState, start: (PackAction) -> Unit, show: () ->
         Text(state.work)
         when {
             state.running -> BigButton(stringResource(R.string.pack_progress), show)
-            state.missingGrant != null -> BigButton(stringResource(R.string.pack_regrant), pick)
+            state.missingGrant != null && state.missingGrant == job.outputTree -> BigButton(stringResource(R.string.pack_regrant), pick)
             else -> {
                 if (job.restoring == null) {
-                    BigButton(stringResource(R.string.action_continue), { start(PackAction.Continue) })
+                    if (state.missingGrant != null) BigButton(stringResource(R.string.pack_regrant), pick)
+                    else BigButton(stringResource(R.string.action_continue), { start(PackAction.Continue) })
                     BigButton(stringResource(R.string.pack_finish), { start(PackAction.Finish) }, emphasis = Emphasis.Tonal)
                 }
                 BigButton(stringResource(R.string.action_restore), { start(PackAction.Restore) }, emphasis = Emphasis.Outlined)
@@ -41,10 +44,11 @@ internal fun PackCard(state: PackState, start: (PackAction) -> Unit, show: () ->
 }
 
 @Composable
-private fun Option(label: Int, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+internal fun PackOption(label: Int, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(label), Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = change)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -92,6 +96,8 @@ internal fun PackScreen(
                 Text(stringResource(R.string.progress_freed, formatBytes(report?.optLong("freed") ?: 0L, locale)))
                 if (state.done) {
                     Text(stringResource(R.string.pack_removed, report?.optInt("removed") ?: 0))
+                    val both = report?.optInt("both") ?: 0
+                    if (both > 0) Text(stringResource(R.string.pack_both, both))
                     if (job.restoring == null) Text(formatBytes(report?.optLong("size") ?: 0L, locale))
                     report?.optJSONArray("kept")?.let { kept ->
                         repeat(kept.length()) { i ->
@@ -122,8 +128,8 @@ internal fun PackScreen(
                 if (job.outputTree != null) TextButton(onClick = {
                     controller.options(job.remove, job.compress, defaultFolder = true)
                 }) { Text(stringResource(R.string.check_default_folder)) }
-                Option(R.string.pack_compress, job.compress) { controller.options(job.remove, it) }
-                Option(R.string.pack_remove, job.remove) { controller.options(it, job.compress) }
+                PackOption(R.string.pack_compress, job.compress) { controller.options(job.remove, it) }
+                PackOption(R.string.pack_remove, job.remove) { controller.options(it, job.compress) }
             }
             Section {
                 Fact(stringResource(R.string.check_free), formatBytes(state.free, locale))

@@ -216,15 +216,22 @@ pub fn existing_ancestor(path: &Path) -> PathBuf {
 /// Write `bytes` to `path` so that after a crash the file holds either the
 /// old contents or the new ones, never a mix.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with_suffix(path, bytes, ".tmp")
+}
+
+/// A held pack shares its destination with other apps. Use a fresh suffix
+/// there so an existing temporary file is never claimed as ours.
+pub(crate) fn write_atomic_with_suffix(path: &Path, bytes: &[u8], suffix: &str) -> Result<()> {
     // `game.zip.hatchzip.tmp`: every file its own temporary name, under its
     // own. Swapping the extension gave the journal and the saved tail the
     // same one, `game.zip.tmp`, a name that may well be someone else's.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(suffix);
     let tmp = PathBuf::from(tmp);
     // Left by a crash, or put there by someone else. Removing a link
     // removes only the link.
-    if let Err(e) = fs::remove_file(&tmp)
+    if suffix == ".tmp"
+        && let Err(e) = fs::remove_file(&tmp)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         return Err(e).with_context(|| format!("removing {}", platform::shown_path(&tmp)));

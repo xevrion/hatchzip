@@ -63,6 +63,7 @@ class HatchZipApp : Application() {
             Dispatchers.IO,
             processScope,
             startService = { ExtractionService.start(this) },
+            packing = { packs.state.value.running },
         ) { ExtractionService.showQueueEnd(this, it) }
     }
 

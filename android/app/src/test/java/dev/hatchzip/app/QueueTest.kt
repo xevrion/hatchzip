@@ -174,11 +174,12 @@ class QueueControllerTest {
         documents: DocumentOpener,
         engine: Engine = engine(),
         store: QueueStore = this@QueueControllerTest.store,
+        packing: () -> Boolean = { false },
     ): App {
         val finished = mutableListOf<Queue>()
         lateinit var queue: QueueController
         val runs = RunController(engine, grants, dispatcher, backgroundScope, deleteEmptied = documents::deleteIfEmptied) { queue.settled(it) }
-        queue = QueueController(engine, grants, documents, outputs, runs, store, dispatcher, backgroundScope) { finished += it }
+        queue = QueueController(engine, grants, documents, outputs, runs, store, dispatcher, backgroundScope, packing = packing) { finished += it }
         return App(engine, runs, queue, finished)
     }
 
@@ -202,6 +203,25 @@ class QueueControllerTest {
         Dispatchers.resetMain()
         GrantsInUse.clear()
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun pausedQueueCannotResumeWhilePacking() = runTest(dispatcher) {
+        val grants = TestGrants()
+        var packing = false
+        val app = app(grants, TestDocumentOpener(grants, descriptors), packing = { packing })
+        assertTrue(app.queue.create(listOf(uri("a.zip"), uri("b.zip"))))
+        app.queue.start()
+        app.queue.pause()
+        settle()
+        packing = true
+        app.queue.start()
+        assertTrue(app.queue.state.value!!.paused)
+        assertFalse(app.queue.working.value)
+        packing = false
+        app.queue.start()
+        settle()
+        assertTrue(app.queue.state.value!!.finished)
     }
 
     @Test

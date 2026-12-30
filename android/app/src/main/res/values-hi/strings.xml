@@ -214,6 +214,7 @@
     <string name="pack_and_remove">पैक करके हटाएँ</string>
     <string name="pack_keep">पैक करें और मूल फ़ाइलें रखें</string>
     <string name="pack_files">फ़ाइलें: %1$d · %2$s</string>
+    <string name="pack_both">दोनों प्रतियाँ रखने के लिए क्रमांकित नामों से बहाल की गई फ़ाइलें: %1$d</string>
     <string name="pack_removed">हटाई गई फ़ाइलें: %1$d</string>
     <string name="pack_skipped">ट्रैश, लंबित, छिपे मीडिया मेटाडेटा या न हटाए जा सकने वाले %1$d आइटम छोड़े गए।</string>
     <string name="pack_changed">%1$s बदल गई थी, इसलिए इसे रखा गया।</string>
