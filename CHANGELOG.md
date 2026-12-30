@@ -21,6 +21,10 @@ When a version is tagged, the release workflow publishes its section below as th
 
 - The same HatchZip icon on Windows, Linux, Android and the website as on macOS.
 
+### Fixed
+
+- An extraction with `--keep-both` or `--skip-existing` can now resume after putting an existing file back at the target of a hard link.
+
 ## [0.2.1] - 2026-12-30
 
 ### Added

@@ -794,6 +794,67 @@ fn a_skipped_file_at_a_link_path_resumes() {
     assert_consumed(&archive);
 }
 
+#[test]
+fn a_hard_link_survives_putting_its_target_back() {
+    for choice in ["--keep-both", "--skip-existing", "--replace"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("links.tar");
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut file = tar::Header::new_gnu();
+        file.set_size(7);
+        file.set_mode(0o644);
+        tar.append_data(&mut file, "a", &b"archive"[..]).unwrap();
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Link);
+        link.set_size(0);
+        link.set_mode(0o644);
+        tar.append_link(&mut link, "b", "a").unwrap();
+        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("a"), b"mine").unwrap();
+
+        let args = ["extract", choice, "--yes", "--keep-free", "0"];
+        let first = run(
+            &args,
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "settle"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        if choice == "--replace" {
+            // Nothing goes back, so this run never hits the crash point.
+            assert_ok(&first);
+        } else {
+            assert!(!first.status.success());
+            assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+            assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+            assert_ok(&run(&args, &archive, &out, &[]));
+            assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+        }
+        assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+        if choice != "--skip-existing" {
+            let target = if choice == "--keep-both" {
+                "a (2)"
+            } else {
+                "a"
+            };
+            assert_eq!(fs::read(out.join(target)).unwrap(), b"archive");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let ino = |name: &str| fs::metadata(out.join(name)).unwrap().ino();
+                assert_eq!(ino("b"), ino(target));
+            }
+        }
+        assert!(!out.join(ASIDE).exists());
+        assert_consumed(&archive);
+    }
+}
+
 fn keep_both(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output {
     run(
         &["extract", "--keep-both", "--keep-free", "0", "--yes"],

@@ -7484,7 +7484,11 @@ fn make_links_and_settle(
                         && !replace::set_aside_holds(out, rel)
                 })
             };
-            links.retain(|l| !put_back(&l.path));
+            // Settlement starts only after every link is durable. A hard link
+            // still names the extracted file after Keep both renames it, or
+            // Skip drops its original name. The old target now names the
+            // person's file, so neither compare against it nor link to it.
+            links.retain(|l| !(put_back(&l.path) || l.hard && put_back(&l.target)));
             make_final_links(&links, out, false)?;
         }
     }
