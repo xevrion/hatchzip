@@ -1227,6 +1227,20 @@ msgstr "Opciones"
 msgid "You have {}."
 msgstr "Tiene la versión {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Extraer en una sola carpeta"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Los ficheros distintos con el mismo nombre se conservan uno al lado del otro."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} archivo, una carpeta"
+msgstr[1] "{} archivos, una carpeta"
+
 msgid "Preparing output"
 msgstr "Preparando la salida"
 
@@ -1337,3 +1351,12 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Y {} elemento más."
 msgstr[1] "Y {} elementos más."
+
+msgid "{} is missing."
+msgstr "Falta {}."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} no coincide con el registro de combinación en {}. Vuelve a colocar el archivo original o mueve el registro a otro lugar y ejecuta de nuevo el mismo comando."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "El registro de combinación de {} en {} está dañado. Restaura el registro desde una copia de seguridad o muévelo a otro lugar y ejecuta de nuevo el mismo comando."
