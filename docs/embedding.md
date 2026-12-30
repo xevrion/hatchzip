@@ -123,10 +123,13 @@ The archive is read in full before anything is changed. Can take as long as read
 | Field | Meaning |
 |---|---|
 | `archive` | The archive |
+| `activity` | Optional current operation, or `null` on the final sample |
 | `bytes_done` | Uncompressed bytes written so far, counting earlier runs. Never more than `total_bytes` |
 | `total_bytes` | As in `planned` |
 | `archive_bytes_left` | Bytes of the archive still on disk. The archive's size when it is kept |
 | `archive_bytes_freed` | Bytes of the archive removed so far, by this run and earlier ones. `0` when it is kept |
+
+The current `activity` can be `preparing`, `checking_stream` (checking a compressed stream before freeing its data), `decoding_and_writing`, `flushing`, `reading_back`, `saving_progress`, `freeing_space`, `making_links`, `setting_folders` (times and permissions) or `finishing`. Decoding and writing can overlap. Samples continue while the byte counts stand still. Short operations can fall between samples. Ignore unknown values and accept older builds that omit the field. Wait for `done` or `error` even if all bytes have been decoded.
 
 `bytes_done` counts data as it is decoded, and the archive is freed in batches behind it, so `archive_bytes_freed` moves in steps. A run that resumes mid-file may count some bytes again; `bytes_done` is for a progress bar, not for accounting.
 
@@ -187,8 +190,8 @@ A ZIP of 20,006 bytes of files (a 20,000-byte random file and a 6-byte text file
 
 ```json
 {"schema":1,"event":"planned","archive":"game.zip","state":"fresh","format":"zip","total_bytes":20006,"remaining_bytes":20006,"available_bytes":579302068224,"reserved_bytes":2000000000,"needed_bytes":29961,"in_place_needed_bytes":29961,"archive_kept_needed_bytes":35081,"archive_kept":false,"fits":true}
-{"schema":1,"event":"extracting","archive":"game.zip","bytes_done":0,"total_bytes":20006,"archive_bytes_left":20478,"archive_bytes_freed":0}
-{"schema":1,"event":"extracting","archive":"game.zip","bytes_done":20006,"total_bytes":20006,"archive_bytes_left":0,"archive_bytes_freed":20478}
+{"schema":1,"event":"extracting","archive":"game.zip","activity":"preparing","bytes_done":0,"total_bytes":20006,"archive_bytes_left":20478,"archive_bytes_freed":0}
+{"schema":1,"event":"extracting","archive":"game.zip","activity":null,"bytes_done":20006,"total_bytes":20006,"archive_bytes_left":0,"archive_bytes_freed":20478}
 {"schema":1,"event":"done","archive":"game.zip","output":"/Users/me/demo/game","archive_kept":false,"damaged_entries":0}
 {"schema":1,"event":"exit","exit_code":0,"kind":"success"}
 ```

@@ -4114,18 +4114,16 @@ fn extract(
     // What the run frees by the end, for the thank-you line. A kept
     // archive frees nothing.
     let freed = if keep { 0 } else { job.storage.original_len() };
-    let bar = progress_bar(
+    let bar = styled_bar(
         journal.total_size,
         if checked_first {
             "Step 2/2 extracting"
         } else {
             "Extracting"
         },
+        "{prefix} [{bar:24}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}\n{msg}",
     );
     bar.set_position(journal.total_size.saturating_sub(job.remaining_size()));
-    if !keep {
-        bar.set_message(format!("archive: {}", human(journal.committed_len)));
-    }
 
     let output = journal.output.clone();
     let count = job.item_count();
@@ -4144,7 +4142,7 @@ fn extract(
         .filter(|i| i.kind == hatchzip_core::archive::Kind::File)
         .map(|i| i.path.clone())
         .collect();
-    let (b1, b2) = (bar.clone(), bar.clone());
+    let b1 = bar.clone();
     let ticker = Arc::new(events::Ticker::new(
         journal.total_size,
         journal.total_size.saturating_sub(job.remaining_size()),
@@ -4154,6 +4152,7 @@ fn extract(
     ));
     let (t1, t2) = (ticker.clone(), ticker.clone());
     let mut job = job;
+    job.monitor(ticker.activity.clone());
     job.set_writers(opts.writers);
     if opts.converting.is_some() {
         // The conversion gives it to the ZIP instead.
@@ -4170,13 +4169,12 @@ fn extract(
                 t1.bytes(n);
             }),
             on_commit: Box::new(move |len| {
-                b2.set_message(format!("archive: {}", human(len)));
                 t2.commit(len);
             }),
         },
         keep_free,
     };
-    let outcome = run.execute();
+    let outcome = ticker.follow(&bar, || run.execute());
     bar.finish_and_clear();
 
     match outcome {
@@ -4547,16 +4545,22 @@ fn confirm(archive: &str, output: &Path, skip_damaged: Option<bool>) -> Result<(
 }
 
 fn progress_bar(total: u64, prefix: &'static str) -> ProgressBar {
+    styled_bar(
+        total,
+        prefix,
+        "{prefix} [{bar:32}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}  eta {eta}  {msg}",
+    )
+}
+
+fn styled_bar(total: u64, prefix: &'static str, template: &str) -> ProgressBar {
     if QUIET.load(Ordering::Relaxed) || events::on() {
         return ProgressBar::hidden();
     }
     let bar = ProgressBar::new(total);
     bar.set_style(
-        ProgressStyle::with_template(
-            "{prefix} [{bar:32}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}  eta {eta}  {msg}",
-        )
-        .expect("valid template")
-        .progress_chars("=> "),
+        ProgressStyle::with_template(template)
+            .expect("valid template")
+            .progress_chars("=> "),
     );
     bar.set_prefix(prefix);
     bar.enable_steady_tick(Duration::from_millis(200));

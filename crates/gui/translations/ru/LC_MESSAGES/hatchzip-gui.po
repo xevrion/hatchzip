@@ -1253,3 +1253,33 @@ msgstr "Параметры"
 
 msgid "You have {}."
 msgstr "У вас версия {}."
+
+msgid "Preparing output"
+msgstr "Подготовка к записи"
+
+msgid "Decoding and writing files"
+msgstr "Декодирование и запись файлов"
+
+msgid "Flushing files to disk"
+msgstr "Сброс файлов на диск"
+
+msgid "Reading files back to check them"
+msgstr "Повторное чтение файлов для проверки"
+
+msgid "Saving progress to disk"
+msgstr "Сохранение хода извлечения на диск"
+
+msgid "Freeing archive space"
+msgstr "Освобождение места, занятого архивом"
+
+msgid "Creating links"
+msgstr "Создание ссылок"
+
+msgid "Setting folder times and permissions"
+msgstr "Установка времени и прав доступа для папок"
+
+msgid "Finishing extraction"
+msgstr "Завершение извлечения"
+
+msgid "Checking archive data"
+msgstr "Проверка данных архива"

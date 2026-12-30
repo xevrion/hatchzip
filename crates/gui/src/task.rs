@@ -64,6 +64,7 @@ pub struct Task {
     /// starts or is given back. `None` hides it.
     pub space: Option<(String, String)>,
     pub output: Option<PathBuf>,
+    pub activity: hatchzip_core::engine::Activity,
     pub progress_bytes: Option<(u64, u64)>,
     pub remaining_archive_bytes: Option<u64>,
     pub original: u64,
@@ -185,6 +186,7 @@ impl Task {
             plan: PlanView::default(),
             space: None,
             output: None,
+            activity: Default::default(),
             progress_bytes: None,
             remaining_archive_bytes: None,
             original: 0,
@@ -388,6 +390,7 @@ impl Task {
             }
             Update::Working { output, keep } => {
                 v.phase = Phase::Working;
+                self.activity = Default::default();
                 if self.checked_first {
                     v.message = "Step 2 of 2: extracting. The archive passed the check.".into();
                 }
@@ -571,6 +574,7 @@ impl Task {
         }
         let done = counters.done.load(Ordering::Relaxed);
         let total = counters.total.load(Ordering::Relaxed).max(1);
+        self.activity = counters.activity.current();
         self.rate.add(now, done);
         self.rate_estimate = self.rate.per_second().filter(|&r| r >= 1.0).map(|r| {
             (

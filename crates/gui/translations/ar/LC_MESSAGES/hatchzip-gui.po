@@ -1334,3 +1334,33 @@ msgstr "الخيارات"
 
 msgid "You have {}."
 msgstr "لديك الإصدار {}."
+
+msgid "Preparing output"
+msgstr "جارٍ تحضير المخرجات"
+
+msgid "Decoding and writing files"
+msgstr "جارٍ فك ترميز الملفات وكتابتها"
+
+msgid "Flushing files to disk"
+msgstr "جارٍ حفظ الملفات على القرص"
+
+msgid "Reading files back to check them"
+msgstr "جارٍ قراءة الملفات مجددًا للتحقق منها"
+
+msgid "Saving progress to disk"
+msgstr "جارٍ حفظ التقدم على القرص"
+
+msgid "Freeing archive space"
+msgstr "جارٍ تحرير المساحة التي يشغلها الأرشيف"
+
+msgid "Creating links"
+msgstr "جارٍ إنشاء الروابط"
+
+msgid "Setting folder times and permissions"
+msgstr "جارٍ ضبط أوقات المجلدات وأذوناتها"
+
+msgid "Finishing extraction"
+msgstr "جارٍ إنهاء الاستخراج"
+
+msgid "Checking archive data"
+msgstr "جارٍ التحقق من بيانات الأرشيف"

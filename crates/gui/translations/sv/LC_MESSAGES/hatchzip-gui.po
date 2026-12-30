@@ -1226,3 +1226,33 @@ msgstr "Alternativ"
 
 msgid "You have {}."
 msgstr "Du har version {}."
+
+msgid "Preparing output"
+msgstr "Förbereder utdata"
+
+msgid "Decoding and writing files"
+msgstr "Avkodar och skriver filer"
+
+msgid "Flushing files to disk"
+msgstr "Skriver buffrade filer till disk"
+
+msgid "Reading files back to check them"
+msgstr "Läser filerna igen för kontroll"
+
+msgid "Saving progress to disk"
+msgstr "Sparar förloppet på disk"
+
+msgid "Freeing archive space"
+msgstr "Frigör utrymme från arkivet"
+
+msgid "Creating links"
+msgstr "Skapar länkar"
+
+msgid "Setting folder times and permissions"
+msgstr "Ställer in tider och behörigheter för mappar"
+
+msgid "Finishing extraction"
+msgstr "Slutför uppackningen"
+
+msgid "Checking archive data"
+msgstr "Kontrollerar arkivdata"

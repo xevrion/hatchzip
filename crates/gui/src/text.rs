@@ -574,6 +574,29 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
         };
         view.rate = messages.invoke_task_rate(human(speed).into(), duration.into());
     }
+    if view.phase == crate::Phase::Working {
+        use hatchzip_core::engine::Activity;
+        view.activity = match task.activity {
+            Activity::CheckingStream => messages.invoke_activity_check(),
+            Activity::Preparing => messages.invoke_activity_prepare(),
+            Activity::DecodingAndWriting => messages.invoke_activity_decode(),
+            Activity::Flushing => messages.invoke_activity_flush(),
+            Activity::ReadingBack => messages.invoke_activity_read_back(),
+            Activity::SavingProgress => messages.invoke_activity_save(),
+            Activity::FreeingSpace => messages.invoke_activity_free(),
+            Activity::MakingLinks => messages.invoke_activity_links(),
+            Activity::SettingFolders => messages.invoke_activity_folders(),
+            Activity::Finishing => messages.invoke_activity_finish(),
+        };
+        // A byte-based estimate cannot time the work after the last byte.
+        if task.waiting_for_disk()
+            || task
+                .progress_bytes
+                .is_some_and(|(done, total)| done >= total)
+        {
+            view.rate = Default::default();
+        }
+    }
     view.step = match &task.queue {
         crate::task::Queue::Single => SharedString::new(),
         crate::task::Queue::Of { at, of } => {

@@ -1194,3 +1194,33 @@ msgstr "Opsi"
 
 msgid "You have {}."
 msgstr "Versi Anda {}."
+
+msgid "Preparing output"
+msgstr "Menyiapkan keluaran"
+
+msgid "Decoding and writing files"
+msgstr "Mengurai dan menulis berkas"
+
+msgid "Flushing files to disk"
+msgstr "Menulis berkas dari penyangga ke disk"
+
+msgid "Reading files back to check them"
+msgstr "Membaca ulang berkas untuk memeriksanya"
+
+msgid "Saving progress to disk"
+msgstr "Menyimpan progres ke disk"
+
+msgid "Freeing archive space"
+msgstr "Mengosongkan ruang yang digunakan arsip"
+
+msgid "Creating links"
+msgstr "Membuat tautan"
+
+msgid "Setting folder times and permissions"
+msgstr "Mengatur waktu dan izin folder"
+
+msgid "Finishing extraction"
+msgstr "Menyelesaikan ekstraksi"
+
+msgid "Checking archive data"
+msgstr "Memeriksa data arsip"

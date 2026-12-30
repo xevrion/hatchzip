@@ -1226,3 +1226,33 @@ msgstr "विकल्प"
 
 msgid "You have {}."
 msgstr "आपके पास संस्करण {} है।"
+
+msgid "Preparing output"
+msgstr "आउटपुट तैयार किया जा रहा है"
+
+msgid "Decoding and writing files"
+msgstr "फ़ाइलें डिकोड करके लिखी जा रही हैं"
+
+msgid "Flushing files to disk"
+msgstr "फ़ाइलें डिस्क पर सहेजी जा रही हैं"
+
+msgid "Reading files back to check them"
+msgstr "जाँच के लिए फ़ाइलें फिर से पढ़ी जा रही हैं"
+
+msgid "Saving progress to disk"
+msgstr "प्रगति डिस्क पर सहेजी जा रही है"
+
+msgid "Freeing archive space"
+msgstr "आर्काइव की जगह खाली की जा रही है"
+
+msgid "Creating links"
+msgstr "लिंक बनाए जा रहे हैं"
+
+msgid "Setting folder times and permissions"
+msgstr "फ़ोल्डर के समय और अनुमतियाँ सेट की जा रही हैं"
+
+msgid "Finishing extraction"
+msgstr "निष्कर्षण पूरा किया जा रहा है"
+
+msgid "Checking archive data"
+msgstr "आर्काइव डेटा की जाँच की जा रही है"
