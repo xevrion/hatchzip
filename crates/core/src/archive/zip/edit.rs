@@ -434,7 +434,40 @@ impl EditOwner {
     }
 }
 
-fn cleanup_staging(stage: &Path, record: &Path, original: platform::Identity) -> Result<bool> {
+// Once the trailer is gone, the digest binds the finished bytes to this
+// edit. Append this separately so a torn write leaves the first line usable.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct Completed {
+    len: u64,
+    sha256: [u8; 32],
+}
+
+impl Completed {
+    fn read(file: &File, len: u64, stop: &AtomicBool) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let mut reader = ZipBytes { file, len, pos: 0 };
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        while reader.pos < len {
+            check_stop(stop)?;
+            let n = reader
+                .read(&mut buffer)
+                .context("reading verified ZIP for cleanup")?;
+            hash.update(&buffer[..n]);
+        }
+        Ok(Self {
+            len,
+            sha256: hash.finalize().into(),
+        })
+    }
+}
+
+fn cleanup_staging(
+    stage: &Path,
+    temp: &Path,
+    record: &Path,
+    original: platform::Identity,
+) -> Result<bool> {
     let file = match platform::open_read_no_follow(stage) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -455,6 +488,13 @@ fn cleanup_staging(stage: &Path, record: &Path, original: platform::Identity) ->
                         && read_at(&file, size - TOKEN_LEN as u64, TOKEN_LEN)? == token),
             why
         );
+        // The no-replace fallback links the new name before unlinking the
+        // old one. Retire just the old link and let normal cleanup verify
+        // the published copy, leaving its ownership record intact.
+        if id.file != 0 && platform::path_identity(temp).is_ok_and(|other| other == id) {
+            remove_record(stage, id)?;
+            return Ok(false);
+        }
         let expected = serde_json::to_vec(&owner)?;
         // A crash can leave a prefix of the record at its private name.
         // The public name is only ever installed with the whole record.
@@ -493,13 +533,15 @@ pub fn cleanup(path: &Path) -> Result<()> {
     let why =
         "cannot confirm HatchZip created this temporary file. Leave it in place or move it aside";
     let original = platform::file_identity(&lock)?;
-    if cleanup_staging(&staging_path(path, original)?, &record, original)? {
+    if cleanup_staging(&staging_path(path, original)?, &temp, &record, original)? {
         return Ok(());
     }
     let marker = platform::open_read_no_follow(&record).context(why)?;
     let marker_id = platform::file_identity(&marker)?;
     ensure!(marker_id.size <= 4096, why);
-    let owner: EditOwner = serde_json::from_reader(marker.take(4096)).context(why)?;
+    let data = read_at(&marker, 0, marker_id.size as usize)?;
+    let mut lines = data.splitn(2, |b| *b == b'\n');
+    let owner: EditOwner = serde_json::from_slice(lines.next().context(why)?).context(why)?;
     let matches = |id: platform::Identity, file: &File| {
         owner.file != 0
             && owner.file == id.file
@@ -509,15 +551,20 @@ pub fn cleanup(path: &Path) -> Result<()> {
     match platform::open_read_no_follow(&temp) {
         Ok(file) => {
             let id = platform::file_identity(&file)?;
-            ensure!(id.size == owner.size && id.size >= TOKEN_LEN as u64, why);
-            let token = read_at(&file, id.size - TOKEN_LEN as u64, TOKEN_LEN)?;
-            ensure!(
-                token == owner.token
-                    && original == owner.original
-                    && matches(id, &file)
-                    && platform::path_identity(&temp)? == id,
-                why
-            );
+            ensure!(original == owner.original && matches(id, &file), why);
+            if id.size == owner.size && id.size >= TOKEN_LEN as u64 {
+                let token = read_at(&file, id.size - TOKEN_LEN as u64, TOKEN_LEN)?;
+                ensure!(token == owner.token, why);
+            } else {
+                let completed: Completed =
+                    serde_json::from_slice(lines.next().context(why)?).context(why)?;
+                ensure!(
+                    completed.len == id.size
+                        && completed == Completed::read(&file, id.size, &AtomicBool::new(false))?,
+                    why
+                );
+            }
+            ensure!(platform::path_identity(&temp)? == id, why);
             fs::remove_file(&temp).with_context(|| format!("removing {}", temp.display()))?;
         }
         // The process can also stop between replacement and retiring the record.
@@ -681,7 +728,7 @@ pub fn edit(
         );
     }
     let stage = staging_path(path, original)?;
-    let mut out = platform::create_new_no_follow(&stage).with_context(|| {
+    let mut out = platform::create_edit_file(&stage).with_context(|| {
         format!(
             "preparing {}. Use edit --cleanup for an interrupted edit",
             temp.display()
@@ -706,7 +753,7 @@ pub fn edit(
         out.sync_all().context("flushing ownership trailer")?;
         engine::crash_point("edit-trailer");
         let marker = ownership.insert(
-            platform::create_new_no_follow(&pending).context("creating edit ownership record")?,
+            platform::create_edit_file(&pending).context("creating edit ownership record")?,
         );
         engine::crash_point("edit-marker");
         marker
@@ -804,6 +851,18 @@ pub fn edit(
         written
             .verify(&output, len, password, stop)
             .context("checking edited ZIP")?;
+        let completed = Completed::read(&output, len, stop)?;
+        marker
+            .write_all(b"\n")
+            .context("starting completed edit record")?;
+        engine::crash_point("edit-completing");
+        marker
+            .write_all(&serde_json::to_vec(&completed)?)
+            .context("recording verified ZIP")?;
+        marker
+            .sync_all()
+            .context("flushing completed edit record")?;
+        engine::crash_point("edit-complete");
         ensure!(
             platform::path_identity(path)? == original
                 && platform::path_identity(&temp)? == identity,
@@ -813,7 +872,9 @@ pub fn edit(
         output
             .set_len(len)
             .context("removing edit ownership trailer")?;
+        engine::crash_point("edit-truncated");
         output.sync_all().context("flushing final ZIP length")?;
+        engine::crash_point("edit-before-rename");
         ensure!(
             platform::path_identity(&temp)? == platform::file_identity(&output)?
                 && platform::path_identity(path)? == original,

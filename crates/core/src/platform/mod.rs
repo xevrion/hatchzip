@@ -6,6 +6,26 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// An inherited Linux ACL can grant access as soon as the name exists.
+/// Mode 0600 masks all named entries until the inherited ACL is removed.
+#[cfg(unix)]
+pub(crate) fn create_edit_file(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    linux::clear_edit_acl(&file)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) use windows::create_new_no_follow as create_edit_file;
+
 /// Unix advisory locks alone miss downloaders that never take a lock.
 /// Ask before opening the file ourselves, so a Linux lease can succeed.
 pub(crate) fn watch_open(path: &Path) -> std::io::Result<Option<fs::File>> {

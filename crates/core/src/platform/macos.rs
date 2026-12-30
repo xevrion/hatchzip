@@ -55,7 +55,7 @@ pub(crate) fn edit_metadata_size(path: &Path, original: &File) -> io::Result<u64
 }
 
 pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
-    super::unix::edit_permissions(original, copy)?;
+    copy.set_permissions(super::unix::edit_owner(original, copy)?)?;
     // SAFETY: both descriptors stay open. Only metadata is requested, so
     // the ZIP data and record offsets are unaffected.
     let flags = libc::COPYFILE_XATTR | libc::COPYFILE_ACL;

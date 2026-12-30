@@ -458,6 +458,10 @@ fn every_edit_preparation_crash_is_cleanable() {
         "edit-owned",
         "edit-ready",
         "edit-copy",
+        "edit-completing",
+        "edit-complete",
+        "edit-truncated",
+        "edit-before-rename",
     ] {
         let stopped = hatchzip(
             &["edit", s(&path), "--rename", "keep=new", "--yes"],
@@ -466,7 +470,15 @@ fn every_edit_preparation_crash_is_cleanable() {
         assert!(common::aborted(&stopped), "{point}: {stopped:?}");
         assert_eq!(
             temp.exists(),
-            matches!(point, "edit-ready" | "edit-copy"),
+            matches!(
+                point,
+                "edit-ready"
+                    | "edit-copy"
+                    | "edit-completing"
+                    | "edit-complete"
+                    | "edit-truncated"
+                    | "edit-before-rename"
+            ),
             "{point}"
         );
         assert_eq!(fs::read(&path).unwrap(), before);
@@ -474,4 +486,50 @@ fn every_edit_preparation_crash_is_cleanable() {
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "{point}");
     }
+}
+
+#[test]
+fn cleanup_handles_both_links_during_publication() {
+    let d = tempdir().unwrap();
+    let path = zip_of_stored(d.path(), "game.zip", &[("keep".into(), vec![1])].into());
+    let before = fs::read(&path).unwrap();
+    let temp = hatchzip_core::archive::edit::temporary(&path);
+    let stopped = hatchzip(
+        &["edit", s(&path), "--rename", "keep=new", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "edit-owned")],
+    );
+    assert!(common::aborted(&stopped));
+    let stage = fs::read_dir(d.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "init"))
+        .unwrap();
+    fs::hard_link(stage, &temp).unwrap();
+    assert_ok(&hatchzip(&["edit", s(&path), "--cleanup", "--yes"], &[]));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn cleanup_requires_the_verified_bytes_after_truncation() {
+    let d = tempdir().unwrap();
+    let path = zip_of_stored(d.path(), "game.zip", &[("keep".into(), vec![1])].into());
+    let before = fs::read(&path).unwrap();
+    let temp = hatchzip_core::archive::edit::temporary(&path);
+    let stopped = hatchzip(
+        &["edit", s(&path), "--rename", "keep=new", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "edit-before-rename")],
+    );
+    assert!(common::aborted(&stopped));
+    let mut bytes = fs::read(&temp).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&temp, &bytes).unwrap();
+    let cleanup = ["edit", s(&path), "--cleanup", "--yes"];
+    assert!(!hatchzip(&cleanup, &[]).status.success());
+    assert_eq!(fs::read(&temp).unwrap(), bytes);
+    bytes[0] ^= 1;
+    fs::write(&temp, bytes).unwrap();
+    assert_ok(&hatchzip(&cleanup, &[]));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
 }

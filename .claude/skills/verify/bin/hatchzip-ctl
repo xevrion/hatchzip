@@ -574,10 +574,13 @@ def drive_edit(r: Run) -> dict:
         r.run("preview", cmd + ["--dry-run"])
         r.check("preview leaves the ZIP untouched", archive.read_bytes() == before and not temp.exists())
         for point in ("edit-created", "edit-header", "edit-trailer", "edit-marker",
-                      "edit-record", "edit-owned", "edit-ready"):
+                      "edit-record", "edit-owned", "edit-ready", "edit-completing",
+                      "edit-complete", "edit-truncated", "edit-before-rename"):
             names = set(r.work.iterdir())
             r.run("stop at " + point, cmd, {"HATCHZIP_CRASH_AT": point}, expect="nonzero")
             r.check(point + " left preparation files", set(r.work.iterdir()) != names)
+            if point == "edit-owned" and os.name == "posix":
+                os.link(next(r.work.glob(".hatchzip-edit-*.init")), temp)
             r.run("cleanup " + point, [str(binary()), "edit", archive, "--cleanup", "--yes"])
             r.check(point + " cleanup restored original folder",
                     set(r.work.iterdir()) == names and archive.read_bytes() == before)

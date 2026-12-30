@@ -38,7 +38,7 @@ pub(crate) fn edit_metadata_size(_path: &Path, original: &File) -> io::Result<u6
     edit_attributes(original, None)
 }
 
-pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+pub(super) fn clear_edit_acl(copy: &File) -> io::Result<()> {
     use xattr::FileExt;
     // Chmod can unmask named entries inherited from the parent. Remove
     // them before applying permissions, then install only the ZIP's ACL.
@@ -48,9 +48,15 @@ pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::R
         }
         _ => {}
     }
-    super::unix::edit_permissions(original, copy)?;
-    edit_attributes(original, Some(copy))?;
     Ok(())
+}
+
+pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    let permissions = super::unix::edit_owner(original, copy)?;
+    // With an extended ACL the group bits are a mask, not the owning
+    // group's permissions. Never expose them as a plain group mode.
+    edit_attributes(original, Some(copy))?;
+    copy.set_permissions(permissions)
 }
 
 fn edit_attributes(original: &File, copy: Option<&File>) -> io::Result<u64> {
@@ -2081,7 +2087,8 @@ mod tests {
     fn edit_removes_a_named_acl_missing_from_the_original() {
         use xattr::FileExt;
         let original = tempfile::tempfile().unwrap();
-        let copy = tempfile::tempfile().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
         // Linux POSIX ACL v2, with a named user in addition to the mode bits.
         let mut acl = 2u32.to_le_bytes().to_vec();
         for (tag, permissions, id) in [
@@ -2095,12 +2102,16 @@ mod tests {
             acl.extend(permissions.to_le_bytes());
             acl.extend(id.to_le_bytes());
         }
-        if let Err(e) = copy.set_xattr(super::ACCESS_ACL, &acl) {
+        if let Err(e) = parent.set_xattr("system.posix_acl_default", &acl) {
             if e.raw_os_error() == Some(libc::ENOTSUP) {
                 return;
             }
             panic!("setting test ACL: {e}");
         }
+        use std::os::unix::fs::PermissionsExt;
+        let copy = super::super::create_edit_file(&dir.path().join("stage")).unwrap();
+        assert_eq!(copy.metadata().unwrap().permissions().mode() & 0o077, 0);
+        assert!(copy.get_xattr(super::ACCESS_ACL).unwrap().is_none());
         super::edit_metadata(std::path::Path::new("."), &original, &copy).unwrap();
         assert_eq!(
             copy.get_xattr(super::ACCESS_ACL).unwrap(),
