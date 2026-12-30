@@ -559,6 +559,13 @@ pub enum Command {
         /// when listing entries
         #[arg(long)]
         rename_trailing: bool,
+        /// Look inside archives without extracting (default depth 3, maximum 8)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "3",
+            value_name = "DEPTH", value_parser = clap::value_parser!(u8).range(1..=8))]
+        nested: Option<u8>,
+        /// Also look inside DOCX, XLSX, JAR, APK and EPUB files (implies --nested)
+        #[arg(long)]
+        nested_all: bool,
         /// Emit the archive inventory as JSON
         #[arg(long)]
         json: bool,

@@ -10,6 +10,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)

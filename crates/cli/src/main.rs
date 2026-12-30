@@ -27,6 +27,7 @@ use hatchzip_core::archive::{
     BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, NameRefused,
     PasswordNeeded, Restarts, WrongPassword,
 };
+use hatchzip_core::engine::nested;
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
@@ -299,6 +300,12 @@ fn prompt_password_as(prompt: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
+enum Access {
+    Read,
+    Write,
+    List(Option<nested::Options>),
+}
+
 /// Opens the archive, asking for a password when it is encrypted and none
 /// was given, and again (up to three times) when one was wrong. A password
 /// typed for an earlier archive of the same command is tried first, without
@@ -307,7 +314,7 @@ fn open(
     archive: &Path,
     output: Option<PathBuf>,
     only: Option<&[PathBuf]>,
-    writable: bool,
+    access: Access,
     secret: Secret,
     rename_trailing: bool,
     volumes: session::Volumes,
@@ -321,6 +328,9 @@ fn open(
     }
     let (primary, paths) = locate(archive)?;
     let reads = Arc::new(Reads::default());
+    if let Access::List(Some(_)) = access {
+        reads.set_budget(nested::scan_budget());
+    }
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
     let mut earlier = secret.typed.borrow().clone();
@@ -339,7 +349,7 @@ fn open(
         &paths,
         output,
         only,
-        writable,
+        matches!(access, Access::Write),
         secret.password.clone(),
         session::OpenOptions {
             names: secret.name_encoding,
@@ -581,14 +591,22 @@ fn run(mut command: Command) -> Result<u8> {
             archives,
             secret,
             rename_trailing,
+            nested,
+            nested_all,
             json: as_json,
         } => {
             let archives = distinct(&archives)?;
+            let nested = nested
+                .or(nested_all.then_some(3))
+                .map(|depth| nested::Options {
+                    depth,
+                    all: nested_all,
+                });
             if as_json {
-                list_json_all(&archives, secret, rename_trailing)
+                list_json_all(&archives, secret, rename_trailing, nested)
             } else {
                 Ok(each(&archives, true, |a| {
-                    list(a, secret.clone(), rename_trailing)
+                    list(a, secret.clone(), rename_trailing, nested)
                 }))
             }
         }
@@ -1252,7 +1270,7 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
             archive,
             target.output.clone(),
             None,
-            false,
+            Access::Read,
             target.secret.clone(),
             rename_trailing,
             session::Volumes {
@@ -1604,7 +1622,7 @@ fn check(
         archive,
         output,
         None,
-        false,
+        Access::Read,
         secret,
         rename_trailing,
         volumes,
@@ -1736,12 +1754,17 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
     }
 }
 
-fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
+fn list(
+    archive: &Path,
+    secret: Secret,
+    rename_trailing: bool,
+    nested: Option<nested::Options>,
+) -> Result<u8> {
     let (job, journal) = match open(
         archive,
         None,
         None,
-        false,
+        Access::List(nested),
         secret,
         rename_trailing,
         Default::default(),
@@ -1753,7 +1776,7 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
         State::Orphan(_) => bail!("no entries remain in this archive"),
     };
     println!("{BOLD}{:>10}  Name{BOLD:#}", "Size");
-    for item in job.units.iter().rev().flat_map(|u| &u.items) {
+    let print_item = |item: &hatchzip_core::archive::Item| {
         let path = one_line(&item.path);
         match &item.kind {
             Kind::Dir => println!("{:>10}  {path}/", ""),
@@ -1762,6 +1785,18 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
             Kind::HardLink(t) => {
                 println!("{:>10}  {path} {DIM}(link to {}){DIM:#}", "", one_line(t))
             }
+        }
+    };
+    if let Some(options) = nested {
+        for entry in job.list_nested(archive, options)? {
+            print_item(&entry.item);
+            if let Some(reason) = entry.skipped {
+                println!("            (skipped: {})", one_line(reason));
+            }
+        }
+    } else {
+        for item in job.units.iter().rev().flat_map(|u| &u.items) {
+            print_item(item);
         }
     }
     say!(
@@ -1798,7 +1833,12 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
     Ok(0)
 }
 
-fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) -> Result<u8> {
+fn list_json_all(
+    archives: &[PathBuf],
+    secret: Secret,
+    rename_trailing: bool,
+    nested: Option<nested::Options>,
+) -> Result<u8> {
     let mut results = Vec::with_capacity(archives.len());
     let mut first_code = 0;
 
@@ -1807,16 +1847,16 @@ fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) ->
             archive,
             None,
             None,
-            false,
+            Access::List(nested),
             secret.clone(),
             rename_trailing,
             Default::default(),
         ) {
             Ok((State::Fresh(job, _), _)) => {
-                (list_json_job(archive, job, json::ArchiveState::Fresh), 0)
+                list_json_job(archive, job, json::ArchiveState::Fresh, nested)
             }
             Ok((State::Resume(job, _), _)) => {
-                (list_json_job(archive, job, json::ArchiveState::Resuming), 0)
+                list_json_job(archive, job, json::ArchiveState::Resuming, nested)
             }
             Ok((State::Orphan(journal), _)) => {
                 let error = anyhow::anyhow!("no entries remain in this archive");
@@ -1877,35 +1917,66 @@ fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) ->
     Ok(first_code)
 }
 
-fn list_json_job(archive: &Path, job: Job, state: json::ArchiveState) -> json::ListArchive {
-    let entries = job
-        .units
-        .iter()
-        .rev()
-        .flat_map(|unit| {
-            unit.items
+fn list_json_job(
+    archive: &Path,
+    job: Job,
+    state: json::ArchiveState,
+    nested: Option<nested::Options>,
+) -> (json::ListArchive, u8) {
+    let mut error = None;
+    let mut code = 0;
+    let entries = if let Some(options) = nested {
+        match job.list_nested(archive, options) {
+            Ok(rows) => Some(
+                rows.into_iter()
+                    .map(|row| {
+                        let mut entry = json::ListEntry::from_item(&row.item, row.encrypted);
+                        entry.depth = Some(row.depth);
+                        entry.nested_skip = row.skipped;
+                        entry
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                code = fail(&e);
+                error = Some(format!("{e:#}"));
+                None
+            }
+        }
+    } else {
+        Some(
+            job.units
                 .iter()
-                .map(move |item| json::ListEntry::from_item(item, unit.encrypted))
-        })
-        .collect();
+                .rev()
+                .flat_map(|unit| {
+                    unit.items
+                        .iter()
+                        .map(move |item| json::ListEntry::from_item(item, unit.encrypted))
+                })
+                .collect(),
+        )
+    };
 
     let archive_size_bytes = match state {
         json::ArchiveState::Fresh => Some(job.storage.original_len()),
         json::ArchiveState::Resuming => None,
     };
 
-    json::ListArchive {
-        archive: json::ArchiveMetadata {
-            archive_path: json::archive_path(archive),
-            state: Some(state),
-            format: Some(job.format_name.to_string()),
-            archive_size_bytes,
-            entry_count: Some(job.item_count()),
-            remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+    (
+        json::ListArchive {
+            archive: json::ArchiveMetadata {
+                archive_path: json::archive_path(archive),
+                state: Some(state),
+                format: Some(job.format_name.to_string()),
+                archive_size_bytes,
+                entry_count: Some(job.item_count()),
+                remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+            },
+            entries,
+            error,
         },
-        entries: Some(entries),
-        error: None,
-    }
+        code,
+    )
 }
 
 fn test_command(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
@@ -1913,7 +1984,7 @@ fn test_command(archive: &Path, secret: Secret, rename_trailing: bool) -> Result
         archive,
         None,
         None,
-        false,
+        Access::Read,
         secret,
         rename_trailing,
         Default::default(),
@@ -3761,7 +3832,7 @@ fn chosen(
         archive,
         output.cloned(),
         None,
-        false,
+        Access::Read,
         secret.clone(),
         opts.rename_trailing,
         volumes,
@@ -3824,7 +3895,7 @@ fn extract(
         archive,
         output,
         only.as_deref(),
-        true,
+        Access::Write,
         secret,
         opts.rename_trailing,
         volumes,

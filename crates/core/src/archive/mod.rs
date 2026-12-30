@@ -54,7 +54,7 @@ mod rar;
 mod raw;
 pub mod resumable;
 mod rpm;
-mod sevenz;
+pub(crate) mod sevenz;
 mod sevenz_bcj2;
 mod sevenz_filter;
 mod sevenz_walk;

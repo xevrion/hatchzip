@@ -53,6 +53,10 @@ pub struct ListArchive {
 
 #[derive(Serialize)]
 pub struct ListEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nested_skip: Option<String>,
     pub path: String,
     pub kind: EntryKind,
     pub size_bytes: u64,
@@ -81,6 +85,8 @@ impl ListEntry {
         };
 
         Self {
+            depth: None,
+            nested_skip: None,
             path: member_path(&item.path),
             kind,
             size_bytes: item.size,

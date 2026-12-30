@@ -808,3 +808,145 @@ fn only_compressed_tars_are_offered_not_bare_compressed_files() {
         "a .tar.xz that holds no tar is not offered"
     );
 }
+
+fn listed(path: &Path, flags: &[&str]) -> String {
+    let mut args = vec!["list", path.to_str().unwrap()];
+    args.extend_from_slice(flags);
+    let output = hatchzip(&args, &[]);
+    assert_ok(&output);
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn list_nested_zip_in_zip_in_tar_is_read_only() {
+    let tmp = TempDir::new().unwrap();
+    let inner = zip_bytes(&[("leaf.txt", b"hello")]);
+    let middle = zip_bytes(&[("inner.zip", &inner)]);
+    let original = tar_bytes_of(&Files::from([("folder/middle.zip".into(), middle)]));
+    let path = tmp.path().join("outer.tar");
+    fs::write(&path, &original).unwrap();
+    let chain = "outer.tar!/folder/middle.zip!/inner.zip!/leaf.txt";
+    assert!(listed(&path, &["--nested"]).contains(chain));
+    assert!(!listed(&path, &[]).contains("inner.zip"));
+    let one = listed(&path, &["--nested=1"]);
+    assert!(one.contains("middle.zip!/inner.zip"));
+    assert!(!one.contains("leaf.txt"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&listed(&path, &["--nested", "--json"])).unwrap();
+    assert_eq!(doc["version"], 1);
+    let archive = &doc["archives"][0];
+    let rows = archive["entries"].as_array().unwrap();
+    let leaf = rows
+        .iter()
+        .find(|e| e["path"].as_str().unwrap().ends_with(chain))
+        .unwrap();
+    assert_eq!(leaf["depth"], 2);
+    assert_eq!(leaf["kind"], "file");
+    assert_eq!(leaf["size_bytes"], 5);
+    assert!(leaf.get("nested_skip").is_none());
+    assert_eq!(
+        archive["entry_count"],
+        rows.iter().filter(|e| e["depth"] == 0).count()
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn list_nested_limits_depth_and_requires_explicit_package_opt_in() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("bundle.zip");
+    let inner = zip_bytes(&[("leaf.txt", b"content")]);
+    let files =
+        ["a.docx", "b.XLSX", "c.jar", "d.apk", "e.epub"].map(|name| (name, inner.as_slice()));
+    fs::write(&path, zip_bytes(&files)).unwrap();
+    assert!(!listed(&path, &["--nested"]).contains("leaf.txt"));
+    let all = listed(&path, &["--nested-all"]);
+    for (name, _) in files {
+        assert!(all.contains(&format!("{name}!/leaf.txt")));
+    }
+    let mut deep = inner;
+    for _ in 0..4 {
+        deep = zip_bytes(&[("next.zip", &deep)]);
+    }
+    fs::write(&path, deep).unwrap();
+    let default = listed(&path, &["--nested"]);
+    assert!(default.contains(&"next.zip!/".repeat(3)));
+    assert!(!default.contains("leaf.txt"));
+    assert!(listed(&path, &["--nested=8"]).contains("leaf.txt"));
+    for flag in ["--nested=0", "--nested=9"] {
+        assert_eq!(
+            hatchzip(&["list", flag, path.to_str().unwrap()], &[])
+                .status
+                .code(),
+            Some(2)
+        );
+    }
+}
+
+#[test]
+fn list_nested_reports_a_bomb_and_continues_with_its_sibling() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("bundle.zip");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(
+        "bomb.tar",
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    zip.write_all(&vec![0; 2 * 1024 * 1024]).unwrap();
+    zip.start_file(
+        "good.zip",
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    zip.write_all(&zip_bytes(&[("leaf", b"ok")])).unwrap();
+    fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&listed(&path, &["--nested", "--json"])).unwrap();
+    let rows = doc["archives"][0]["entries"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|e| e["nested_skip"] == "expansion ratio limit reached")
+    );
+    assert!(
+        rows.iter()
+            .any(|e| e["path"].as_str().unwrap().ends_with("good.zip!/leaf"))
+    );
+}
+
+#[test]
+fn list_nested_streams_tar_and_seeks_in_memory_for_seven_zip() {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("bundle.zip");
+    let tar = tar_bytes_of(&Files::from([("leaf.txt".into(), b"ok".to_vec())]));
+    let mut seven = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    seven
+        .push_archive_entry(ArchiveEntry::new_file("inner.tar"), Some(tar.as_slice()))
+        .unwrap();
+    let bytes = seven.finish().unwrap().into_inner();
+    fs::write(&path, zip_bytes(&[("middle.7z", &bytes)])).unwrap();
+    let output = listed(&path, &["--nested"]);
+    assert!(
+        output.contains("bundle.zip!/middle.7z!/inner.tar!/leaf.txt"),
+        "{output}"
+    );
+}
+
+#[test]
+fn list_nested_skips_a_seekable_member_over_the_memory_cap() {
+    // Make a sparse fixture so exercising the boundary costs only the headers.
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("outer.tar");
+    let mut file = fs::File::create(&path).unwrap();
+    let mut header = tar::Header::new_gnu();
+    header.set_path("large.7z").unwrap();
+    header.set_mode(0o644);
+    header.set_size(64 * 1024 * 1024 + 1);
+    header.set_cksum();
+    file.write_all(header.as_bytes()).unwrap();
+    file.set_len(64 * 1024 * 1024 + 2048).unwrap();
+    drop(file);
+    assert!(listed(&path, &["--nested"]).contains("too large to look inside without extracting"));
+}

@@ -132,7 +132,7 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
         &places.archive,
         Some(places.work.clone()),
         None,
-        false,
+        Access::Read,
         args.secret.clone(),
         false,
         volumes,
