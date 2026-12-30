@@ -429,15 +429,17 @@ impl Job {
             for item in &unit.items {
                 walk.push(&prefix, item.clone(), unit.encrypted, 0)?;
             }
-            let Some(candidate) = unit
+            let mut candidates = unit
                 .items
                 .iter()
-                .position(|item| options.format(item).is_some())
-            else {
+                .enumerate()
+                .filter_map(|(index, item)| options.format(item).map(|format| (index, format)))
+                .peekable();
+            let Some(&(candidate, format)) = candidates.peek() else {
                 continue;
             };
             if unit.items.len() == 1
-                && options.format(&unit.items[candidate]) == Some(Format::Seven)
+                && format == Format::Seven
                 && unit.items[candidate].size > BUFFER
             {
                 walk.entries[start].skipped = Some(TOO_LARGE.into());
@@ -452,7 +454,10 @@ impl Job {
                 .iter()
                 .fold(0u64, |n, item| n.saturating_add(item.size));
             if size > limit {
-                walk.entries[start + candidate].skipped = Some(EXPANSION.into());
+                // A solid stream has one expansion limit for all its members.
+                for (index, _) in candidates {
+                    walk.entries[start + index].skipped = Some(EXPANSION.into());
+                }
                 continue;
             }
             let decoder = match &mut worker {

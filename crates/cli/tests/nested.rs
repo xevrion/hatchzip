@@ -1009,3 +1009,45 @@ fn list_nested_tar_sizes_hard_links_even_when_the_target_follows() {
     assert_eq!(link["size_bytes"], 5);
     assert_eq!(link["hard_link_target"], "target");
 }
+
+#[test]
+fn list_nested_marks_every_archive_in_a_skipped_solid_stream() {
+    let tmp = TempDir::new().unwrap();
+    // Stored ZIP payloads compress together with the surrounding tar.
+    let inner = zip_of_stored(
+        tmp.path(),
+        "inner.zip",
+        &Files::from([("zeros".into(), vec![0; 1024 * 1024])]),
+    );
+    let bytes = fs::read(inner).unwrap();
+    let path = targz_of(
+        tmp.path(),
+        "bundle.tar.gz",
+        &Files::from([
+            ("a.zip".into(), bytes.clone()),
+            ("notes.txt".into(), b"ordinary file".to_vec()),
+            ("report.docx".into(), bytes.clone()),
+            ("z.zip".into(), bytes),
+        ]),
+    );
+    let reason = "expansion ratio limit reached";
+    let doc: serde_json::Value =
+        serde_json::from_str(&listed(&path, &["--nested", "--json"])).unwrap();
+    let rows = doc["archives"][0]["entries"].as_array().unwrap();
+    for name in ["a.zip", "z.zip"] {
+        let row = rows
+            .iter()
+            .find(|row| row["path"].as_str().unwrap().ends_with(name))
+            .unwrap();
+        assert_eq!(row["nested_skip"], reason, "{name}");
+    }
+    assert!(rows.iter().all(|row| row["depth"] == 0));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.get("nested_skip").is_some())
+            .count(),
+        2
+    );
+    assert_eq!(listed(&path, &["--nested"]).matches(reason).count(), 2);
+    assert_eq!(listed(&path, &["--nested-all"]).matches(reason).count(), 3);
+}
