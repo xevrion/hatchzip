@@ -292,11 +292,8 @@ msgstr "Введите пароль для {}."
 msgid "Available"
 msgstr "Доступно"
 
-msgid "Required, archive removed"
-msgstr "Нужно (архив удаляется)"
-
-msgid "Required, archive kept"
-msgstr "Нужно (архив сохраняется)"
+msgid "Peak space needed"
+msgstr "Пиковая потребность"
 
 msgid "Reserved"
 msgstr "Резерв"
@@ -424,8 +421,8 @@ msgstr "Ожидание диска"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Ожидание свободного места: освободите ещё {}, чтобы продолжить. Прогресс сохранён."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, осталось: {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/с, осталось примерно {}"
 
 msgid "less than 5 seconds"
 msgstr "менее 5 секунд"
@@ -1253,3 +1250,183 @@ msgstr "Параметры"
 
 msgid "You have {}."
 msgstr "У вас версия {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Извлечь в одну папку"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Разные файлы с одинаковым именем сохраняются рядом."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} архив, одна папка"
+msgstr[1] "{} архива, одна папка"
+msgstr[2] "{} архивов, одна папка"
+
+msgid "Preparing output"
+msgstr "Подготовка к записи"
+
+msgid "Decoding and writing files"
+msgstr "Декодирование и запись файлов"
+
+msgid "Flushing files to disk"
+msgstr "Сброс файлов на диск"
+
+msgid "Checking extracted files"
+msgstr "Проверка извлечённых файлов"
+
+msgid "Removing uncommitted files"
+msgstr "Удаление файлов, ещё не записанных в журнал"
+
+msgid "Reading files back to check them"
+msgstr "Повторное чтение файлов для проверки"
+
+msgid "Saving progress to disk"
+msgstr "Сохранение хода извлечения на диск"
+
+msgid "Freeing archive space"
+msgstr "Освобождение места, занятого архивом"
+
+msgid "Creating links"
+msgstr "Создание ссылок"
+
+msgid "Setting folder times and permissions"
+msgstr "Установка времени и прав доступа для папок"
+
+msgid "Finishing extraction"
+msgstr "Завершение извлечения"
+
+msgid "Checking archive data"
+msgstr "Проверка данных архива"
+
+msgid "Recovery from {}"
+msgstr "Восстановление из {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP повреждён или неполон."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Восстановление целых файлов в новую папку…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "Восстановление остановлено. Архив не изменён."
+
+msgid "(recovered)"
+msgstr "(восстановлено)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "Нет индекса ZIP. Возможно, отсутствуют и другие записи."
+
+msgid "{} ends before the file is complete."
+msgstr "ZIP обрывается до конца файла {}."
+
+msgid "{} failed its checksum."
+msgstr "Контрольная сумма {} не совпадает."
+
+msgid "{} could not be decoded."
+msgstr "Не удалось декодировать {}."
+
+msgid "{} is encrypted."
+msgstr "Файл {} зашифрован."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "Файл {} использует неподдерживаемый метод сжатия {}."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "Путь {} небезопасен или недопустим."
+
+msgid "A file already exists at the destination for {}."
+msgstr "В месте назначения для {} уже есть файл."
+
+msgid "The link {} could not be created."
+msgstr "Не удалось создать ссылку {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Нечитаемые данные с байта {} ({} байт)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "Полностью восстановлен {} файл. Архив не изменён."
+msgstr[1] "Полностью восстановлено {} файла. Архив не изменён."
+msgstr[2] "Полностью восстановлено {} файлов. Архив не изменён."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "Пропущена {} запись"
+msgstr[1] "Пропущено {} записи"
+msgstr[2] "Пропущено {} записей"
+
+msgid "Recover what can be read"
+msgstr "Восстановить всё, что можно прочитать"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "Целые файлы сохраняются в новой папке рядом с ZIP. Архив остаётся без изменений."
+
+msgid "Recovery cancelled."
+msgstr "Восстановление отменено."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Некоторые восстановленные файлы не получили метку загрузки архива."
+
+msgid "Unnamed entry"
+msgstr "Запись без имени"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "И ещё {} элемент."
+msgstr[1] "И ещё {} элемента."
+msgstr[2] "И ещё {} элементов."
+
+msgid "Does this fit?"
+msgstr "Хватит ли места?"
+
+msgid "Fits in place"
+msgstr "Можно распаковать на месте"
+
+msgid "Fits with a copy"
+msgstr "Можно сохранить архив"
+
+msgid "Output size"
+msgstr "Размер после распаковки"
+
+msgid "Freed on destination"
+msgstr "Освободится на диске назначения"
+
+msgid "The parts cannot be identified reliably"
+msgstr "Нельзя надёжно определить части архива"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "При удалении данных архива опустеет и другая жёсткая ссылка"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Этот непрерывный архив RAR нужно распаковать за один проход"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Удаление tar уничтожит другой архив за меткой конца"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Все файлы RPM хранятся в одном сжатом потоке"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "Структура образа диска не позволяет безопасно удалять файлы по одному"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "При удалении ZIP потеряются записи вне списка"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Этот сжатый поток нельзя проверять и освобождать по частям"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "В ZIP несколько читаемых индексов, и определить верный невозможно"
+
+msgid "{} is missing."
+msgstr "Файл {} отсутствует."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} не соответствует записи об объединении в {}. Верните исходный архив на место или переместите запись в другое место и повторите ту же команду."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Запись об объединении для {} в {} повреждена. Восстановите запись из резервной копии или переместите её в другое место и повторите ту же команду."

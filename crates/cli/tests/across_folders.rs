@@ -114,6 +114,26 @@ fn a_split_zip_across_folders_is_extracted_and_every_part_freed() {
     let tmp = TempDir::new().unwrap();
     let (first, parts) = split_zip_across(tmp.path());
     let out = tmp.path().join("out");
+    let args = [
+        "check",
+        "--parts",
+        "--keep-archive",
+        "--keep-free",
+        "0",
+        first.to_str().unwrap(),
+        parts[1].to_str().unwrap(),
+    ];
+    let preview = hatchzip(&args, &[]);
+    assert_ok(&preview);
+    assert!(!String::from_utf8_lossy(&preview.stdout).contains("in-place unavailable"));
+    let mut json = args.to_vec();
+    json.push("--json");
+    let preview = hatchzip(&json, &[]);
+    assert_ok(&preview);
+    let doc: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let plan = &doc["archives"][0]["space_plan"];
+    assert!(plan["in_place_refusal_reason"].is_null());
+    assert!(plan["fit"]["in_place_refusal_reason"].is_null());
     let done = run(&[&first, &parts[1]], &out, &[]);
     assert_ok(&done);
     assert_tree(&out, &files());

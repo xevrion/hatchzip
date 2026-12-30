@@ -129,7 +129,8 @@ Exit status:
   6    the extraction completed, but with --skip-damaged it went past damaged entries,
        which are listed and were not extracted whole; with --salvage, entries were lost
        or the archive ends before its index
-  130  paused with Ctrl+C; run the same command to resume (cleanup starts over)
+  130  paused with Ctrl+C or declined an edit. For edit, list the ZIP before retrying.
+       Resume an extraction with the same command (cleanup starts over)
 With several archives, the status is that of the first archive that did not succeed.
 
 Encrypted archives (ZIP with ZipCrypto or AES, 7z with AES): HatchZip prompts for \
@@ -146,6 +147,22 @@ prompt, each checked the same way.";
 // Each subcommand's own examples, in the same layout as AFTER_LONG_HELP:
 // the command, then what it does from column 40, or on the next line when
 // the command is longer.
+const EDIT_EXAMPLES: &str = "\
+Examples:
+  hatchzip edit photos.zip --add cover.jpg=album/cover.jpg
+                                       Add cover.jpg inside the album folder
+  hatchzip edit photos.zip --remove old.jpg --dry-run
+                                       Preview the removal without changing the ZIP
+  hatchzip edit photos.zip --rename draft.jpg=final.jpg
+                                       Rename an entry and verify the new ZIP before replacement";
+
+const WATCH_EXAMPLES: &str = "\
+Examples:
+  hatchzip watch Downloads             Extract completed downloads and keep the archives
+  hatchzip watch Downloads --once      Record changes and process ready archives on a timer
+  hatchzip watch Downloads -o Unpacked --settle 60
+                                       Wait a minute and use one folder per archive";
+
 const EXTRACT_EXAMPLES: &str = "\
 Examples:
   hatchzip extract game.zip            Extract to ./game, removing game.zip during extraction
@@ -255,6 +272,12 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Edit a single ZIP, replacing it only after verifying the new copy
+    #[command(after_long_help = EDIT_EXAMPLES)]
+    Edit(Edit),
+    /// Extract completed downloads in a folder, always keeping archives
+    #[command(after_long_help = WATCH_EXAMPLES)]
+    Watch(Watch),
     /// Extract an archive, removing it progressively
     #[command(
         visible_alias = "x",
@@ -559,6 +582,13 @@ pub enum Command {
         /// when listing entries
         #[arg(long)]
         rename_trailing: bool,
+        /// Look inside archives without extracting (default depth 3, maximum 8)
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "3",
+            value_name = "DEPTH", value_parser = clap::value_parser!(u8).range(1..=8))]
+        nested: Option<u8>,
+        /// Also look inside DOCX, XLSX, JAR, APK and EPUB files (implies --nested)
+        #[arg(long)]
+        nested_all: bool,
         /// Emit the archive inventory as JSON
         #[arg(long)]
         json: bool,
@@ -1083,7 +1113,7 @@ pub struct Replace {
     pub keep_both: bool,
 }
 
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Default)]
 pub struct Secret {
     /// Password for an encrypted archive. If omitted, HatchZip prompts for it
     /// with hidden input, which is preferred: this value is visible to other
@@ -1134,6 +1164,30 @@ pub struct Secret {
 
 fn parse_name_encoding(s: &str) -> Result<NameEncoding, String> {
     s.parse()
+}
+
+#[derive(Args)]
+pub struct Watch {
+    /// Download folder to scan, without descending into subfolders
+    #[arg(value_hint = ValueHint::DirPath)]
+    pub folder: PathBuf,
+    /// Parent folder for one subfolder per archive
+    #[arg(short, long, value_hint = ValueHint::DirPath)]
+    pub output: Option<PathBuf>,
+    /// Seconds all volumes must stay unchanged since first seen or last change
+    #[arg(long, default_value_t = 30)]
+    pub settle: u64,
+    /// Record observations, extract ready archives and exit
+    #[arg(long)]
+    pub once: bool,
+    /// Read a password from this file. Watch never prompts
+    #[arg(long, value_hint = ValueHint::FilePath)]
+    pub password_file: Option<PathBuf>,
+    /// Try passwords saved with hatchzip passwords add
+    #[arg(long)]
+    pub saved_passwords: bool,
+    #[command(flatten)]
+    pub space: Space,
 }
 
 #[derive(Args)]
@@ -1242,4 +1296,40 @@ mod tests {
             assert!(parse_size(absurd).is_err(), "{absurd}");
         }
     }
+}
+
+#[derive(Args)]
+pub struct Edit {
+    /// A single-volume ZIP. Leave room beside it for the edited ZIP
+    pub zip: PathBuf,
+    /// Append regular files, defaulting to each file's last path component
+    #[arg(long, value_name="PATH[=NAME]", num_args=1..)]
+    pub add: Vec<String>,
+    /// Remove matching entries and folder contents. Quote * and ? within names, ** across folders
+    #[arg(long, value_name="NAME_OR_GLOB", num_args=1..)]
+    pub remove: Vec<PathBuf>,
+    /// Change an exact entry name, using / between components
+    #[arg(long, value_name="OLD=NEW", num_args=1..)]
+    pub rename: Vec<String>,
+    /// Check the input and print the plan without writing anything
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Confirm replacement or cleanup without prompting
+    #[arg(short, long)]
+    pub yes: bool,
+    /// Disk space to leave free while writing the replacement
+    #[arg(long, value_name = "SIZE", default_value = "2GB", value_parser = parse_size)]
+    pub keep_free: u64,
+    /// Delete the .hatchzip-edit file left by an interrupted edit
+    #[arg(long, conflicts_with_all=["add","remove","rename","dry_run"])]
+    pub cleanup: bool,
+    /// Unlock encrypted entries and encrypt additions to encrypted ZIPs. Visible to other programs
+    #[arg(short,long, conflicts_with_all=["password_file","password_stdin"])]
+    pub password: Option<String>,
+    /// Read the ZIP password from a file
+    #[arg(long, conflicts_with = "password_stdin")]
+    pub password_file: Option<PathBuf>,
+    /// Read the ZIP password from standard input
+    #[arg(long)]
+    pub password_stdin: bool,
 }

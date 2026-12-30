@@ -33,7 +33,7 @@ unsafe extern "system" {
 
 /// Whether an open or a read failed because another program has the file
 /// open without sharing it, or holds a lock on its bytes.
-fn is_held(e: &io::Error) -> bool {
+pub(crate) fn is_held(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error(),
         Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
@@ -2384,6 +2384,18 @@ fn reparse_tag(path: &Path) -> Option<u32> {
     unsafe { FindClose(find) };
     // `dwReserved0` is the tag when the entry is a reparse point.
     Some(data.dwReserved0)
+}
+
+pub(crate) fn edit_metadata_size(path: &Path, _original: &File) -> io::Result<u64> {
+    Ok(download_mark(path)?.map_or(0, |mark| mark.len() as u64))
+}
+
+pub(crate) fn edit_metadata(path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    copy.set_permissions(original.metadata()?.permissions())?;
+    if let Some(mark) = download_mark(path)? {
+        mark_download(copy, &mark)?;
+    }
+    Ok(())
 }
 
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of

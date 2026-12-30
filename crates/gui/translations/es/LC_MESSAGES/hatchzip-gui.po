@@ -294,11 +294,8 @@ msgstr "Introduce la contraseña de {}."
 msgid "Available"
 msgstr "Disponible"
 
-msgid "Required, archive removed"
-msgstr "Necesario (archivo eliminado)"
-
-msgid "Required, archive kept"
-msgstr "Necesario (archivo conservado)"
+msgid "Peak space needed"
+msgstr "Espacio máximo necesario"
 
 msgid "Reserved"
 msgstr "Reservado"
@@ -424,8 +421,8 @@ msgstr "Esperando al disco"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Esperando espacio libre: libera {} más para continuar. El progreso está guardado."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, quedan {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, quedan aproximadamente {}"
 
 msgid "less than 5 seconds"
 msgstr "menos de 5 segundos"
@@ -1226,3 +1223,179 @@ msgstr "Opciones"
 
 msgid "You have {}."
 msgstr "Tiene la versión {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Extraer en una sola carpeta"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Los ficheros distintos con el mismo nombre se conservan uno al lado del otro."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} archivo, una carpeta"
+msgstr[1] "{} archivos, una carpeta"
+
+msgid "Preparing output"
+msgstr "Preparando la salida"
+
+msgid "Decoding and writing files"
+msgstr "Decodificando y escribiendo archivos"
+
+msgid "Flushing files to disk"
+msgstr "Guardando los archivos en el disco"
+
+msgid "Checking extracted files"
+msgstr "Comprobando los archivos extraídos"
+
+msgid "Removing uncommitted files"
+msgstr "Eliminando los archivos aún no registrados"
+
+msgid "Reading files back to check them"
+msgstr "Volviendo a leer los archivos para comprobarlos"
+
+msgid "Saving progress to disk"
+msgstr "Guardando el progreso en el disco"
+
+msgid "Freeing archive space"
+msgstr "Liberando el espacio del archivo comprimido"
+
+msgid "Creating links"
+msgstr "Creando enlaces"
+
+msgid "Setting folder times and permissions"
+msgstr "Ajustando las fechas y los permisos de las carpetas"
+
+msgid "Finishing extraction"
+msgstr "Finalizando la extracción"
+
+msgid "Checking archive data"
+msgstr "Comprobando los datos del archivo comprimido"
+
+msgid "Recovery from {}"
+msgstr "Recuperación de {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "El ZIP está dañado o incompleto."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Recuperando archivos completos en una carpeta nueva…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "La recuperación se detuvo. El archivo comprimido no se modificó."
+
+msgid "(recovered)"
+msgstr "(recuperado)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "Falta el índice del ZIP. Es posible que falten más entradas."
+
+msgid "{} ends before the file is complete."
+msgstr "El ZIP termina antes de que se complete {}."
+
+msgid "{} failed its checksum."
+msgstr "La suma de comprobación de {} no coincide."
+
+msgid "{} could not be decoded."
+msgstr "No se pudo decodificar {}."
+
+msgid "{} is encrypted."
+msgstr "{} está cifrado."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} usa el método de compresión {} que no se admite."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "La ruta de {} no es válida o segura."
+
+msgid "A file already exists at the destination for {}."
+msgstr "Ya existe un archivo en el destino de {}."
+
+msgid "The link {} could not be created."
+msgstr "No se pudo crear el enlace {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Datos ilegibles en el byte {} ({} bytes)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "Se recuperó {} archivo completo. El archivo comprimido no se modificó."
+msgstr[1] "Se recuperaron {} archivos completos. El archivo comprimido no se modificó."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} entrada omitida"
+msgstr[1] "{} entradas omitidas"
+
+msgid "Recover what can be read"
+msgstr "Recuperar lo que se pueda leer"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "La recuperación guarda los archivos completos en una carpeta nueva junto al ZIP sin modificarlo."
+
+msgid "Recovery cancelled."
+msgstr "Recuperación cancelada."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Algunos archivos recuperados no tienen la marca de descarga del archivo comprimido."
+
+msgid "Unnamed entry"
+msgstr "Entrada sin nombre"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Y {} elemento más."
+msgstr[1] "Y {} elementos más."
+
+msgid "Does this fit?"
+msgstr "¿Hay espacio suficiente?"
+
+msgid "Fits in place"
+msgstr "Cabe al extraer en el sitio"
+
+msgid "Fits with a copy"
+msgstr "Cabe conservando el archivo"
+
+msgid "Output size"
+msgstr "Tamaño de salida"
+
+msgid "Freed on destination"
+msgstr "Liberado en el destino"
+
+msgid "The parts cannot be identified reliably"
+msgstr "No se pueden identificar las partes con certeza"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Eliminar los datos del archivo también vaciaría otro enlace físico"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Este RAR sólido debe descomprimirse de una sola vez"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Eliminar este tar borraría otro archivo tras su marca de fin"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Este RPM guarda todos los archivos en un solo flujo comprimido"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "La estructura de la imagen de disco impide eliminar archivos individuales de forma segura"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Eliminar este ZIP haría que se perdieran entradas no enumeradas"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Este flujo comprimido no se puede verificar y liberar por partes"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "Este ZIP tiene varios índices legibles y no se sabe cuál es el correcto"
+
+msgid "{} is missing."
+msgstr "Falta {}."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} no coincide con el registro de combinación en {}. Vuelve a colocar el archivo original o mueve el registro a otro lugar y ejecuta de nuevo el mismo comando."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "El registro de combinación de {} en {} está dañado. Restaura el registro desde una copia de seguridad o muévelo a otro lugar y ejecuta de nuevo el mismo comando."

@@ -10,7 +10,27 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
+- **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.
+- **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
+- **Extract Google Takeout and other ZIP sets into one folder.** The desktop app detects numbered ZIPs or a shared top folder. With several archives and `-o`, the command line accepts byte-identical files at the same path and stops on differences unless a conflict option is given.
+- **HatchZip on the first Windows 11 right-click menu** for archives and folders when installed from the Microsoft Store or an installer with the signed Explorer extension. The classic menu remains available under **Show more options**.
+- **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.
+- The [Steam Deck guide](https://hatchzip.dev/steam-deck.html) explains where to find downloads and how to extract a game on a microSD card.
+- **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
+
+### Changed
+
+- The same HatchZip icon on Windows, Linux, Android and the website as on macOS.
+
+## [0.2.1] - 2026-12-30
+
+### Added
+
+- **Extraction progress shows the current operation** in the desktop app, the terminal and the optional `activity` field of `--progress-json`, including disk flushes, read-back checks and final folder updates.
+- **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
+- **Watch a download folder** with `hatchzip watch FOLDER`. The command waits for downloads to settle, always keeps archives and records each result. Use `--once` for a scheduled scan. Run `hatchzip extract` manually for in-place extraction once a download is complete.
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)
 - **A note before the first in-place extraction says what a crash does:** archive data is deleted only after what came out of it is saved and read back, a stopped run resumes where it stopped, and Restore archive puts back what is left in most cases. The app shows it once as a prompt, the command line as two lines on a terminal, and Android on the Check screen. With `--verify-first`, the two passes are named "Step 1 of 2" and "Step 2 of 2". (#679)
@@ -162,6 +182,10 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Android: the queue recognises a run that finished before cancellation took effect** and no longer waits indefinitely for a cancelled run to stop. (#721)
 - **Android: the licence list in About matches the Rust libraries the app ships.** (#759, #929)
 - **Arch Linux: software centres no longer list RAR support for the AUR source package.** The binary package still supports RAR. (#768, thanks @garvrao80)
+
+### Docs
+
+- Added a [local benchmark script](docs/benchmarks.md#local-fixture-benchmark) that generates archives, checks extracted file hashes and writes a CSV with time, memory, disk writes and free space.
 
 ### Security
 

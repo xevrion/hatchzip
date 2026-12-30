@@ -1,0 +1,54 @@
+name: osv-scanner
+
+# Advisories for the workspace and updater lockfiles from the OSV database,
+# next to cargo-deny's RustSec check. Accepted risks live in osv-scanner.toml;
+# runs when a lockfile or that list changes, on main, and weekly for new
+# advisories.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.lock'
+      - 'updater/Cargo.lock'
+      - 'osv-scanner.toml'
+      - '.github/workflows/osv-scanner.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Cargo.lock'
+      - 'updater/Cargo.lock'
+      - 'osv-scanner.toml'
+      - '.github/workflows/osv-scanner.yml'
+  schedule:
+    - cron: '47 5 * * 1'
+  workflow_dispatch:
+
+# Each job asks for exactly what it needs below.
+permissions: {}
+
+jobs:
+  scan-scheduled:
+    name: osv-scanner (main)
+    if: github.event_name != 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      scan-args: |-
+        --lockfile=Cargo.lock
+        --lockfile=updater/Cargo.lock
+
+  scan-pr:
+    name: osv-scanner (pull request)
+    if: github.event_name == 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      scan-args: |-
+        --lockfile=Cargo.lock
+        --lockfile=updater/Cargo.lock

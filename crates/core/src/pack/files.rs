@@ -13,10 +13,11 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use super::threads::{self, Queue, Work};
 use super::writer::{Meta, Method, Open, PIECE, Packed, Stopped, Writer};
@@ -74,6 +75,57 @@ pub(super) fn add(
     read: &mut dyn FnMut(u64),
 ) -> Result<()> {
     add_on(threads::threads(), w, entries, method, files, stop, read)
+}
+
+/// Adds one file that is already open, for a caller that writes a ZIP of
+/// its own. It has to still be `id` once all of it is read. An error leaves
+/// the writer unfit to go on with.
+pub(crate) fn add_open(
+    w: &mut Writer,
+    meta: &Meta,
+    path: &Path,
+    src: File,
+    id: Identity,
+    method: Method,
+    stop: &AtomicBool,
+) -> Result<()> {
+    let entry = Entry {
+        name: meta.name.to_owned(),
+        path: path.to_owned(),
+        kind: Kind::File(id.size),
+        mode: meta.mode,
+        mtime: meta.mtime,
+        id: Some(id),
+        keep: None,
+    };
+    let mut one = One(Some(src));
+    add(w, &[entry], method, &mut one, stop, &mut |_| {})
+}
+
+/// The file of [`add_open`]. Leaving it out is an error.
+struct One(Option<File>);
+
+impl Files for One {
+    fn open(&mut self, e: &Entry) -> Result<Opened, String> {
+        let src = self.0.take().ok_or("it was already added")?;
+        Ok(Opened { src, id: e.id })
+    }
+
+    fn unchanged(&mut self, _: &Entry, file: &Opened) -> Result<(), String> {
+        match platform::file_identity(&file.src) {
+            Ok(now) if Some(now) == file.id => Ok(()),
+            Ok(_) => Err("it changed while being added".into()),
+            Err(err) => Err(format!("it could not be checked again: {err}")),
+        }
+    }
+
+    fn add_other(&mut self, _: &mut Writer, _: &Entry) -> Result<()> {
+        bail!("it is not a file")
+    }
+
+    fn added(&mut self, _: &mut Writer, _: &Entry, how: How) -> Result<()> {
+        how.map(|_| ()).map_err(anyhow::Error::msg)
+    }
 }
 
 fn add_on(
@@ -385,7 +437,6 @@ impl Reader<'_> {
 pub(super) mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::path::Path;
 
     type OnRead = Box<dyn FnMut(&Entry)>;
 
@@ -682,6 +733,49 @@ pub(super) mod tests {
                         assert!(got == *data, "{} differs", e.name);
                     }
                 }
+            }
+        }
+    }
+
+    /// A file added on its own is refused when it is not what the caller saw,
+    /// whether it is one job, several, or read again to be stored.
+    #[test]
+    fn an_open_file_that_changed_is_not_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sizes = [
+            ("small", text(5_000, 1)),
+            ("large", text(2 * P + 9, 2)),
+            ("noise", noise(P + 9, 3)),
+        ];
+        for (name, data) in sizes {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, &data).unwrap();
+            let id = platform::path_identity(&path).unwrap();
+            let mut before = id;
+            before.mtime.0 -= 1;
+            for (id, taken) in [(id, true), (before, false)] {
+                let archive = tmp.path().join("a.zip");
+                let mut w = Writer::new(File::create(&archive).unwrap(), false);
+                let meta = Meta {
+                    name,
+                    mode: 0o100644,
+                    mtime: None,
+                };
+                let stop = AtomicBool::new(false);
+                let src = File::open(&path).unwrap();
+                let method = Method::Deflate(6);
+                let added = add_open(&mut w, &meta, &path, src, id, method, &stop);
+                if !taken {
+                    let err = format!("{:#}", added.unwrap_err());
+                    assert!(err.contains("changed while being added"), "{name}: {err}");
+                    continue;
+                }
+                added.unwrap();
+                w.finish().unwrap();
+                let mut zip = zip::ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+                let mut got = Vec::new();
+                zip.by_name(name).unwrap().read_to_end(&mut got).unwrap();
+                assert!(got == data, "{name} differs");
             }
         }
     }

@@ -291,11 +291,8 @@ msgstr "{} için şifreyi giriniz."
 msgid "Available"
 msgstr "Kullanılabilir"
 
-msgid "Required, archive removed"
-msgstr "Gerekli, arşiv silindi"
-
-msgid "Required, archive kept"
-msgstr "Gerekli, arşiv dokunulmadı"
+msgid "Peak space needed"
+msgstr "Gereken en yüksek alan"
 
 msgid "Reserved"
 msgstr "Ayrılmış alan"
@@ -421,8 +418,8 @@ msgstr "Disk bekleniyor"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Boş alan bekleniyor: devam etmek için {} daha yer açın. İlerleme kaydedildi."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, {} kaldı"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, yaklaşık {} kaldı"
 
 msgid "less than 5 seconds"
 msgstr "5 saniyeden daha az"
@@ -1226,3 +1223,179 @@ msgstr "Seçenekler"
 
 msgid "You have {}."
 msgstr "Yüklü sürüm {}."
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Tek klasöre çıkar"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Adları aynı, içerikleri farklı dosyalar yan yana saklanır."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arşiv, tek klasör"
+msgstr[1] "{} arşiv, tek klasör"
+
+msgid "Preparing output"
+msgstr "Çıktı hazırlanıyor"
+
+msgid "Decoding and writing files"
+msgstr "Dosyaların kodu çözülüyor ve dosyalar yazılıyor"
+
+msgid "Flushing files to disk"
+msgstr "Dosyalar diske aktarılıyor"
+
+msgid "Checking extracted files"
+msgstr "Çıkarılan dosyalar kontrol ediliyor"
+
+msgid "Removing uncommitted files"
+msgstr "Henüz kaydedilmemiş dosyalar siliniyor"
+
+msgid "Reading files back to check them"
+msgstr "Dosyalar kontrol için yeniden okunuyor"
+
+msgid "Saving progress to disk"
+msgstr "İlerleme diske kaydediliyor"
+
+msgid "Freeing archive space"
+msgstr "Arşivin kapladığı alan boşaltılıyor"
+
+msgid "Creating links"
+msgstr "Bağlantılar oluşturuluyor"
+
+msgid "Setting folder times and permissions"
+msgstr "Klasörlerin zamanları ve izinleri ayarlanıyor"
+
+msgid "Finishing extraction"
+msgstr "Çıkarma tamamlanıyor"
+
+msgid "Checking archive data"
+msgstr "Arşiv verileri kontrol ediliyor"
+
+msgid "Recovery from {}"
+msgstr "{} arşivinden kurtarma"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP hasarlı veya eksik."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Tam dosyalar yeni bir klasöre kurtarılıyor…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "Kurtarma durdu. Arşiv değiştirilmedi."
+
+msgid "(recovered)"
+msgstr "(kurtarıldı)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP dizini eksik. Başka girdiler de eksik olabilir."
+
+msgid "{} ends before the file is complete."
+msgstr "{} tamamlanmadan ZIP sona eriyor."
+
+msgid "{} failed its checksum."
+msgstr "{} için sağlama toplamı eşleşmiyor."
+
+msgid "{} could not be decoded."
+msgstr "{} çözülemedi."
+
+msgid "{} is encrypted."
+msgstr "{} şifreli."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} desteklenmeyen {} sıkıştırma yöntemini kullanıyor."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{} için yol güvenli veya geçerli değil."
+
+msgid "A file already exists at the destination for {}."
+msgstr "{} için hedefte zaten bir dosya var."
+
+msgid "The link {} could not be created."
+msgstr "{} bağlantısı oluşturulamadı."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "{} konumunda okunamayan veri ({} bayt)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "{} dosya eksiksiz kurtarıldı. Arşiv değiştirilmedi."
+msgstr[1] "{} dosya eksiksiz kurtarıldı. Arşiv değiştirilmedi."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} girdi atlandı"
+msgstr[1] "{} girdi atlandı"
+
+msgid "Recover what can be read"
+msgstr "Okunabilenleri kurtar"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "Kurtarma, tam dosyaları ZIP'in yanındaki yeni bir klasöre kaydeder ve arşivi değiştirmez."
+
+msgid "Recovery cancelled."
+msgstr "Kurtarma iptal edildi."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Bazı kurtarılan dosyalarda arşivin indirme işareti yok."
+
+msgid "Unnamed entry"
+msgstr "Adsız girdi"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Ve {} öğe daha."
+msgstr[1] "Ve {} öğe daha."
+
+msgid "Does this fit?"
+msgstr "Yeterli alan var mı?"
+
+msgid "Fits in place"
+msgstr "Yerinde çıkarma için alan yeterli"
+
+msgid "Fits with a copy"
+msgstr "Arşiv korunursa alan yeterli"
+
+msgid "Output size"
+msgstr "Çıktı boyutu"
+
+msgid "Freed on destination"
+msgstr "Hedefte açılacak alan"
+
+msgid "The parts cannot be identified reliably"
+msgstr "Parçalar güvenilir biçimde tanımlanamıyor"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Arşiv verilerini silmek başka bir sabit bağlantıyı da boşaltır"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Bu katı RAR arşivi tek seferde açılmalıdır"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Bu tar silinirse bitiş işaretinden sonraki arşiv de silinir"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Bu RPM tüm dosyaları tek bir sıkıştırılmış akışta saklıyor"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "Disk kalıbının yapısı dosyaların tek tek güvenle silinmesini engelliyor"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Bu ZIP silinirse listelenmeyen girdiler kaybolur"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Bu sıkıştırılmış akış parçalar hâlinde doğrulanıp serbest bırakılamıyor"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "Bu ZIP dosyasında birden fazla okunabilir dizin var ve hangisinin doğru olduğu belirsiz"
+
+msgid "{} is missing."
+msgstr "{} eksik."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} ile {} konumundaki birleştirme kaydı eşleşmiyor. Özgün arşivi geri koyun veya kaydı başka bir yere taşıyıp aynı komutu yeniden çalıştırın."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} için {} konumundaki birleştirme kaydı hasarlı. Kaydı yedekten geri yükleyin veya başka bir yere taşıyıp aynı komutu yeniden çalıştırın."

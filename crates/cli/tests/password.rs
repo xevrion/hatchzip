@@ -916,6 +916,13 @@ fn the_passwords_command_manages_the_list_and_never_prints_one() {
     assert_ok(&run(&["passwords", "remove"], "second secret\n"));
     assert_eq!(saved_count(tmp.path()), "1");
     assert_eq!(run(&["passwords", "add"], "\n").status.code(), Some(1));
+    // A byte order mark is not part of the password, nor a password by itself.
+    assert_ok(&run(&["passwords", "add"], "\u{feff}third secret\r\n"));
+    assert_ok(&run(&["passwords", "remove"], "third secret\n"));
+    assert_eq!(
+        run(&["passwords", "add"], "\u{feff}\n").status.code(),
+        Some(1)
+    );
 
     let cleared = run(&["passwords", "clear"], "");
     assert_ok(&cleared);
@@ -995,4 +1002,31 @@ fn restore_takes_saved_passwords() {
     assert!(!said.contains("ncorrect"), "{said}");
     assert!(!out.join("b.txt").exists());
     assert_no_side_files(&archive);
+}
+
+#[test]
+fn watch_ignores_environment_passwords_and_accepts_a_file() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    let archive = build_zip(dir, &files, Crypto::Aes);
+    let args = [
+        "watch",
+        dir.to_str().unwrap(),
+        "--once",
+        "--settle",
+        "0",
+        "--keep-free",
+        "0",
+    ];
+    let refused = hatchzip(&args, &[("HATCHZIP_PASSWORD", PW)]);
+    assert!(!refused.status.success());
+    assert!(!dir.join("locked").exists());
+    let password = tempfile::NamedTempFile::new().unwrap();
+    fs::write(password.path(), PW).unwrap();
+    fs::rename(archive, dir.join("retry.zip")).unwrap();
+    let mut args = args.to_vec();
+    args.extend(["--password-file", password.path().to_str().unwrap()]);
+    assert_ok(&hatchzip(&args, &[]));
+    assert_tree(&dir.join("retry"), &files);
 }

@@ -1,4 +1,4 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, Button, CheckBox } from "std-widgets.slint";
 import { Messages } from "messages.slint";
 import { Theme } from "theme.slint";
 import { Phase, PlanView, TaskView, Transfer, Progress, Outcome, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SpaceVerdict, SpaceNotes } from "parts.slint";
@@ -16,6 +16,15 @@ export component TaskWindow inherits Window {
     in property <string> replace-note;
     in property <string> replace-rest;
 
+    in property <int> set-count;
+    in property <string> set-folder;
+    in property <bool> choosing-set;
+    in-out property <bool> merge-set: true;
+    callback begin-set(bool);
+    private property <string> heading: root.set-count > 0 && root.merge-set
+        ? @tr("{} archive, one folder" | "{} archives, one folder" % root.set-count, root.set-count)
+        : root.choosing-set ? @tr("Extract") : root.task.heading;
+
     callback pause();
     callback resume();
     callback open-folder();
@@ -25,13 +34,15 @@ export component TaskWindow inherits Window {
     callback hide-support();
     callback give-back();
     callback lower-reserve();
+    callback open-archive();
+    callback recover();
     callback skip-damaged();
     callback password-ok(string, bool);
     callback password-cancel();
     callback replace-answer(int, bool);
     callback replace-cancel();
 
-    title: root.task.heading;
+    title: root.heading;
     preferred-width: 480px;
     preferred-height: 320px;
     min-width: 420px;
@@ -75,15 +86,16 @@ export component TaskWindow inherits Window {
                 spacing: 4px;
                 Text {
                     horizontal-alignment: Theme.text-lead;
-                    text: root.task.heading;
+                    text: root.choosing-set ? root.heading : root.task.heading;
                     font-size: Theme.heading-size;
                     font-weight: Theme.heading-weight;
                     overflow: elide;
                 }
                 Text {
                     horizontal-alignment: Theme.text-lead;
-                    text: root.task.detail;
+                    text: root.choosing-set && root.merge-set ? root.set-folder : root.task.detail;
                     color: Theme.muted;
+                    wrap: root.choosing-set ? TextWrap.char-wrap : TextWrap.no-wrap;
                     overflow: elide;
                 }
                 if root.task.step != "": Text {
@@ -129,7 +141,16 @@ export component TaskWindow inherits Window {
             // the freed total on completion and the live meter while working.
             show-breakdown: root.task.completed-space == "" || !root.short;
         }
-        if root.task.phase == Phase.checking: Busy {
+        if root.choosing-set: CheckBox {
+            text: @tr("Extract into one folder");
+            checked <=> root.merge-set;
+        }
+        if root.choosing-set && root.merge-set: Text {
+            text: @tr("Different files with the same name are kept side by side.");
+            wrap: word-wrap;
+            horizontal-alignment: Theme.text-lead;
+        }
+        if !root.choosing-set && root.task.phase == Phase.checking: Busy {
             text: root.task.busy;
         }
         if root.task.phase == Phase.verifying || root.task.phase == Phase.working || root.task.phase == Phase.pausing || root.task.phase == Phase.paused || root.task.phase == Phase.waiting-space: Progress {
@@ -167,7 +188,13 @@ export component TaskWindow inherits Window {
             vertical-stretch: 1;
         }
 
-        TaskButtons {
+        if root.choosing-set: HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
+            Button { text: @tr("Extract"); clicked => { root.begin-set(root.merge-set); } }
+        }
+        if !root.choosing-set: TaskButtons {
             // The translated actions can be wider than one row on Windows.
             flex-wrap: wrap;
             cross-axis-alignment: center;
@@ -196,6 +223,8 @@ export component TaskWindow inherits Window {
             lower-reserve => {
                 root.lower-reserve();
             }
+            open-another => { root.open-archive(); }
+            recover => { root.recover(); }
             skip-damaged => {
                 root.skip-damaged();
             }

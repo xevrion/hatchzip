@@ -132,7 +132,7 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
         &places.archive,
         Some(places.work.clone()),
         None,
-        false,
+        Access::Read,
         args.secret.clone(),
         false,
         volumes,
@@ -300,6 +300,7 @@ fn pack_journal(places: &Places) -> PathBuf {
 /// conversion.
 fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
     Options {
+        watch: None,
         keep: false,
         implied_keep: false,
         only: None,
@@ -313,6 +314,7 @@ fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
         keep_free: args.keep_free,
         yes: true,
         several: false,
+        merge_tail: false,
         nested: false,
         skip_damaged: false,
         rename_trailing: false,

@@ -25,6 +25,54 @@ pub use super::unix::{
     write_all_at, zip_link_target, zip_mode,
 };
 
+fn list_attributes(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
+    // SAFETY: the caller passes a terminated path and a buffer of `len`.
+    unsafe { libc::listxattr(p, buf, len, libc::XATTR_NOFOLLOW) }
+}
+
+pub(crate) fn edit_metadata_size(path: &Path, original: &File) -> io::Result<u64> {
+    let mut bytes = 0u64;
+    for name in super::unix::xattr_names(path, list_attributes)? {
+        let name = std::ffi::CString::new(name)?;
+        // SAFETY: a null buffer requests the size only, including a
+        // resource fork without reading its contents into memory.
+        let size = unsafe {
+            libc::fgetxattr(
+                original.as_raw_fd(),
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+            )
+        };
+        if size < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        bytes = bytes.saturating_add(size as u64);
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    copy.set_permissions(super::unix::edit_owner(original, copy)?)?;
+    // SAFETY: both descriptors stay open. Only metadata is requested, so
+    // the ZIP data and record offsets are unaffected.
+    let flags = libc::COPYFILE_XATTR | libc::COPYFILE_ACL;
+    if unsafe {
+        libc::fcopyfile(
+            original.as_raw_fd(),
+            copy.as_raw_fd(),
+            std::ptr::null_mut(),
+            flags,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -173,11 +221,7 @@ fn has_acl(path: &Path) -> io::Result<bool> {
 pub fn lost_metadata(path: &Path, meta: &std::fs::Metadata) -> io::Result<Vec<super::Lost>> {
     use std::os::macos::fs::MetadataExt;
 
-    fn list(p: *const libc::c_char, buf: *mut libc::c_char, len: usize) -> isize {
-        // SAFETY: the caller passes a terminated path and a buffer of `len`.
-        unsafe { libc::listxattr(p, buf, len, libc::XATTR_NOFOLLOW) }
-    }
-    let mut names = super::unix::xattr_names(path, list)?;
+    let mut names = super::unix::xattr_names(path, list_attributes)?;
     names.retain(|n| !SYSTEM_XATTRS.contains(&n.as_str()));
     let mut lost: Vec<super::Lost> = Vec::new();
     let mut other = Vec::new();
@@ -775,10 +819,6 @@ fn shared_bytes(file: &File) -> io::Result<Option<(u64, bool)>> {
 /// Found by the file and not by the name it was opened under. This process
 /// is left out. Another user's processes are not seen without root. A
 /// program that only watches the file for changes does not count.
-#[cfg_attr(
-    not(any(test, debug_assertions)),
-    expect(dead_code, reason = "only the debug build's in-place lab asks")
-)]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};

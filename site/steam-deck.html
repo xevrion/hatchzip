@@ -84,7 +84,7 @@
 <h2 id="run">Run the AppImage in desktop mode</h2>
 <ol>
 <li>Switch to desktop mode: press the Steam button, then Power, then <strong>Switch to Desktop</strong>.</li>
-<li>Download <a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage"><code>HatchZip-x86_64.AppImage</code></a> from the <a href="https://github.com/xevrion/hatchzip/releases/latest">latest release on GitHub</a>. Put it where it can stay, such as a folder in your home folder.</li>
+<li>Download <a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage"><code>HatchZip-x86_64.AppImage</code></a> from the <a href="https://github.com/xevrion/hatchzip/releases/latest">latest release on GitHub</a>. Dolphin normally shows browser downloads in <strong>Downloads</strong> (<code>~/Downloads</code>). Move the AppImage somewhere permanent in your home folder. HatchZip is not yet on Flathub.</li>
 <li>Make it executable: in Dolphin, right-click the file, choose <strong>Properties</strong>, then <strong>Permissions</strong>, and tick <strong>Is executable</strong>. Or in Konsole: <code>chmod +x HatchZip-x86_64.AppImage</code>.</li>
 <li>Open it, choose <strong>Open archive…</strong> (or <strong>File &gt; Open…</strong>), pick the archive, and choose <strong>Extract</strong>. HatchZip shows whether the files will fit before it changes anything.</li>
 </ol>
@@ -96,7 +96,7 @@
 
 <section aria-labelledby="drives">
 <h2 id="drives">Internal drive or microSD card</h2>
-<p>Extract onto the drive the archive is on. Removing the archive only frees space on its own drive, so an archive on the card extracted to the internal drive needs the full space there, and HatchZip says so in the space plan.</p>
+<p>For a game on microSD, download the archive directly to the card or move it there from <strong>Downloads</strong> first. Choose a destination folder on the same card. Removing the archive only frees space on its own drive, so an archive on the card extracted to the internal drive needs the full space there, and HatchZip says so in the space plan.</p>
 <p>What HatchZip can free depends on the card's or drive's file system. To see it, run <code>df -T</code> in Konsole followed by the folder, and read the Type column.</p>
 <table class="stack">
 <thead>

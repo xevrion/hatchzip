@@ -380,6 +380,27 @@ fn read_entries(
     let mut made = HashMap::new();
     let mut written = HashSet::new();
     let mut seen = Seen::default();
+    visit_tar(input, |e| {
+        let mut at = Run {
+            out,
+            keep_free,
+            done: &mut *done,
+            links: &mut links,
+            made: &mut made,
+            written: &mut written,
+            seen: &mut seen,
+            unnamed: unnamed.as_mut(),
+        };
+        entry(e, &mut at)
+    })?;
+    Ok((links, made, written))
+}
+
+// Share the bounded long-name and pax handling with read-only nested listing.
+pub(crate) fn visit_tar(
+    input: &mut impl Read,
+    mut visit: impl FnMut(&mut ::tar::Entry<'_, &mut dyn Read>) -> Result<()>,
+) -> Result<()> {
     let mut headers = Vec::new();
     let mut first = true;
     while next_header(input, &mut headers, first)? {
@@ -397,7 +418,8 @@ fn read_entries(
             read: 0,
         };
         let size = {
-            let mut archive = ::tar::Archive::new(io::Cursor::new(&headers).chain(&mut counted));
+            let mut joined = io::Cursor::new(&headers).chain(&mut counted);
+            let mut archive = ::tar::Archive::new(&mut joined as &mut dyn Read);
             let mut records = archive.entries().context("reading the tar")?;
             let mut e = records
                 .next()
@@ -417,23 +439,13 @@ fn read_entries(
                 }
             }
             first = false;
-            let mut at = Run {
-                out,
-                keep_free,
-                done: &mut *done,
-                links: &mut links,
-                made: &mut made,
-                written: &mut written,
-                seen: &mut seen,
-                unnamed: unnamed.as_mut(),
-            };
-            entry(&mut e, &mut at)?;
+            visit(&mut e)?;
             data_size(&mut e)?
         };
         let read = counted.read;
         skip_rest(input, size, read)?;
     }
-    Ok((links, made, written))
+    Ok(())
 }
 
 fn not_a_tar(err: impl std::fmt::Display) -> anyhow::Error {
@@ -635,6 +647,9 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
                         done.folders += 1;
                     }
                 }
+            }
+            if let Some(u) = run.unnamed.as_deref_mut() {
+                u.tree.folder_header(path);
             }
             if let Some(pending) = made.get_mut(path)
                 && let Some(folder) = folders::Folder::from_item(&item)

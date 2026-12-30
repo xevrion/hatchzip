@@ -3,6 +3,7 @@ mod cli;
 mod events;
 mod json;
 mod select;
+mod watch;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use hatchzip_core::archive::{
     BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, NameRefused,
     PasswordNeeded, Restarts, WrongPassword,
 };
+use hatchzip_core::engine::nested;
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
 use hatchzip_core::pack;
@@ -67,6 +69,7 @@ macro_rules! tell {
 
 // After the macros, which it uses.
 mod convert;
+mod edit;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -168,8 +171,7 @@ fn resolve(secret: &mut Secret) -> Result<()> {
             .lock()
             .read_line(&mut line)
             .context("cannot read the password from standard input")?;
-        let password = line.trim_end_matches('\n').trim_end_matches('\r');
-        let password = password.strip_prefix('\u{feff}').unwrap_or(password);
+        let password = password_line(&line);
         if password.is_empty() {
             bail!("--password-stdin found no password on standard input");
         }
@@ -180,6 +182,10 @@ fn resolve(secret: &mut Secret) -> Result<()> {
         };
         secret.password = Some(v.to_string());
     }
+    load_saved(secret)
+}
+
+fn load_saved(secret: &mut Secret) -> Result<()> {
     if secret.saved_passwords {
         let list = SavedPasswords::system()
             .and_then(|s| s.load())
@@ -299,6 +305,12 @@ fn prompt_password_as(prompt: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
+enum Access {
+    Read,
+    Write,
+    List(Option<nested::Options>),
+}
+
 /// Opens the archive, asking for a password when it is encrypted and none
 /// was given, and again (up to three times) when one was wrong. A password
 /// typed for an earlier archive of the same command is tried first, without
@@ -307,10 +319,33 @@ fn open(
     archive: &Path,
     output: Option<PathBuf>,
     only: Option<&[PathBuf]>,
-    writable: bool,
+    access: Access,
     secret: Secret,
     rename_trailing: bool,
     volumes: session::Volumes,
+) -> Result<(State, Paths)> {
+    open_guarded(
+        archive,
+        output,
+        only,
+        access,
+        secret,
+        rename_trailing,
+        volumes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_guarded(
+    archive: &Path,
+    output: Option<PathBuf>,
+    only: Option<&[PathBuf]>,
+    access: Access,
+    secret: Secret,
+    rename_trailing: bool,
+    volumes: session::Volumes,
+    watch: Option<Arc<hatchzip_core::archive::storage::Watch>>,
 ) -> Result<(State, Paths)> {
     // Opened as a file, a folder fails with "Is a directory" and no path.
     if archive.is_dir() {
@@ -320,7 +355,11 @@ fn open(
         );
     }
     let (primary, paths) = locate(archive)?;
-    let reads = Arc::new(Reads::default());
+    let computed = watch.is_some();
+    let reads = Arc::new(watch.map_or_else(Reads::default, Reads::watching));
+    if let Access::List(Some(_)) = access {
+        reads.set_budget(nested::scan_budget());
+    }
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
     let mut earlier = secret.typed.borrow().clone();
@@ -332,14 +371,17 @@ fn open(
     let mut said_slow = false;
     let mut asked = false;
     let can_prompt = can_prompt(&secret);
-    // A folder given here was typed with `-o`.
-    let output = output.map_or(session::Output::Default, session::Output::Named);
+    let output = match output {
+        Some(path) if computed => session::Output::Computed(path),
+        Some(path) => session::Output::Named(path),
+        None => session::Output::Default,
+    };
     let opened = session::open_encrypted_with(
         &primary,
         &paths,
         output,
         only,
-        writable,
+        matches!(access, Access::Write),
         secret.password.clone(),
         session::OpenOptions {
             names: secret.name_encoding,
@@ -515,6 +557,8 @@ fn run_command(mut command: Command) -> Result<u8> {
         _ => {}
     }
     match command {
+        Command::Watch(args) => watch::run(args),
+        Command::Edit(args) => edit::run(args),
         Command::Extract {
             target,
             keep,
@@ -549,6 +593,7 @@ fn run_command(mut command: Command) -> Result<u8> {
                 }));
             }
             let opts = Options {
+                watch: None,
                 // The entries left out stay in the archive, so it is kept.
                 keep: keep.keep_archive || !only.is_empty() || !exclude.is_empty(),
                 implied_keep: !keep.keep_archive && (!only.is_empty() || !exclude.is_empty()),
@@ -563,6 +608,7 @@ fn run_command(mut command: Command) -> Result<u8> {
                 keep_free: space.keep_free,
                 yes,
                 several: false,
+                merge_tail: false,
                 nested,
                 skip_damaged,
                 rename_trailing,
@@ -591,14 +637,22 @@ fn run_command(mut command: Command) -> Result<u8> {
             archives,
             secret,
             rename_trailing,
+            nested,
+            nested_all,
             json: as_json,
         } => {
             let archives = distinct(&archives)?;
+            let nested = nested
+                .or(nested_all.then_some(3))
+                .map(|depth| nested::Options {
+                    depth,
+                    all: nested_all,
+                });
             if as_json {
-                list_json_all(&archives, secret, rename_trailing)
+                list_json_all(&archives, secret, rename_trailing, nested)
             } else {
                 Ok(each(&archives, true, |a| {
-                    list(a, secret.clone(), rename_trailing)
+                    list(a, secret.clone(), rename_trailing, nested)
                 }))
             }
         }
@@ -957,12 +1011,19 @@ fn read_secret() -> Result<String> {
             .lock()
             .read_line(&mut line)
             .context("cannot read the password from standard input")?;
-        line.trim_end_matches(['\r', '\n']).to_string()
+        password_line(&line).to_string()
     };
     if password.is_empty() {
         bail!("no password was given. Nothing was changed");
     }
     Ok(password)
+}
+
+/// The password on a line of standard input: without the line ending, and
+/// without the byte order mark that PowerShell and some editors write first.
+fn password_line(line: &str) -> &str {
+    let line = line.trim_end_matches(['\r', '\n']);
+    line.strip_prefix('\u{feff}').unwrap_or(line)
 }
 
 /// With `--parts`, the first part as the one archive, and the other parts
@@ -1078,19 +1139,20 @@ fn report_short(
     keep_free: u64,
     keep: bool,
 ) -> Result<Planned> {
-    let plan = session::plan(job, out, journal.is_some(), keep_free, keep)?;
+    let refusal = job.in_place_refusal();
+    // A refused mode has no useful peak. Preview the alternative without
+    // changing which mode the caller may start.
+    let preview_keep = keep || (journal.is_none() && refusal.is_some());
+    let plan = session::plan(job, out, journal.is_some(), keep_free, preview_keep)?;
     let left = job.remaining_size();
-    let more = plan
-        .needed
-        .saturating_add(plan.keep_free)
-        .saturating_sub(plan.free);
+    let more = plan.shortfall();
     events::planned(events::Plan {
         resuming: journal.is_some(),
         format: job.format_name,
         total: journal.map_or(left, |j| j.total_size),
         remaining: left,
         plan: &plan,
-        refused: job.in_place_refusal().is_some(),
+        refusal: refusal.clone(),
     });
 
     say!(
@@ -1111,9 +1173,13 @@ fn report_short(
     say_names(job);
     say_renamed(job);
     say!("  available                    {}", human(plan.free));
+    say!("  freed on destination         {}", human(plan.freed));
+    if keep && let Some(why) = &refusal {
+        say!("  in-place unavailable         {why}");
+    }
     if plan.keep_archive {
         say!(
-            "  required                     {BOLD}{}{BOLD:#} {DIM}(+{} reserved){DIM:#}",
+            "  required                     {BOLD}{}{BOLD:#} peak {DIM}(+{} reserved){DIM:#}",
             human(plan.needed),
             human(plan.keep_free)
         );
@@ -1126,7 +1192,7 @@ fn report_short(
             human(plan.normal_needs)
         );
         say!(
-            "  required                     {BOLD}{}{BOLD:#} {DIM}(+{} reserved){DIM:#}",
+            "  required                     {BOLD}{}{BOLD:#} peak {DIM}(+{} reserved){DIM:#}",
             human(plan.needed),
             human(plan.keep_free)
         );
@@ -1159,6 +1225,14 @@ fn report_short(
         }
     }
     if plan.fits {
+        say!(
+            "  Does this fit?               {}",
+            if plan.keep_archive {
+                "Fits with a copy"
+            } else {
+                "Fits in place"
+            }
+        );
         say!("  available after              {}", human(plan.free_after));
         if !plan.keep_archive && plan.either && plan.normal_fits() {
             say!(
@@ -1167,11 +1241,12 @@ fn report_short(
         }
     } else {
         let short = human(more);
+        say!("  Does this fit?               Does not fit ({short} short)");
         tell!(
             "{ERROR}Insufficient disk space:{ERROR:#} {short} more is required. Free up space or lower --keep-free."
         );
         events::note_error(format!("insufficient disk space: {short} more is required"));
-        if plan.keep_archive && plan.either && plan.in_place_fits() {
+        if refusal.is_none() && plan.keep_archive && plan.either && plan.in_place_fits() {
             tell!(
                 "Without --keep-archive, the archive is removed during extraction and only {} is required.",
                 human(plan.in_place_needs)
@@ -1193,6 +1268,11 @@ fn report_short(
         if let Some(file) = plan.file_bound {
             tell!("{}", file_bound_reason(file, &short));
         }
+    }
+    // Once the progress stream reports a shortfall, the caller must
+    // return no_space even when keeping the archive is the only option.
+    if journal.is_none() && (plan.fits || !events::on()) {
+        in_place_possible(refusal.as_deref(), keep)?;
     }
     Ok(Planned {
         fits: plan.fits,
@@ -1263,7 +1343,7 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
             archive,
             target.output.clone(),
             None,
-            false,
+            Access::Read,
             target.secret.clone(),
             rename_trailing,
             session::Volumes {
@@ -1283,12 +1363,18 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
 
                 let refusal = job.in_place_refusal();
 
-                match session::plan(&job, &out, false, space.keep_free, keep) {
+                match session::plan(
+                    &job,
+                    &out,
+                    false,
+                    space.keep_free,
+                    keep || refusal.is_some(),
+                ) {
                     Ok(plan) => {
                         // Only once there is a plan to report with it: the
                         // search reads the large blocks' packed data.
                         let blocks = solid_blocks(&job, keep);
-                        let code = match in_place_possible(&job, keep) {
+                        let code = match in_place_possible(refusal.as_deref(), keep) {
                             Err(error) => fail(&error),
                             Ok(()) if plan.fits => 0,
                             Ok(()) => EXIT_NO_SPACE,
@@ -1298,6 +1384,11 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
                             json::CheckArchive {
                                 archive: metadata,
                                 space_plan: Some(json::CheckSpacePlan {
+                                    fit: json::Fit::new(
+                                        &plan,
+                                        job.remaining_size(),
+                                        refusal.clone(),
+                                    ),
                                     needed_bytes: plan.needed,
                                     in_place_needed_bytes: refusal
                                         .is_none()
@@ -1352,6 +1443,11 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
                                     json::CheckArchive {
                                         archive: metadata,
                                         space_plan: Some(json::CheckSpacePlan {
+                                            fit: json::Fit::new(
+                                                &plan,
+                                                journal.total_size,
+                                                refusal.clone(),
+                                            ),
                                             needed_bytes: plan.needed,
                                             in_place_needed_bytes: (!keep).then_some(plan.needed),
                                             archive_kept_needed_bytes: keep.then_some(plan.needed),
@@ -1615,14 +1711,13 @@ fn check(
         archive,
         output,
         None,
-        false,
+        Access::Read,
         secret,
         rename_trailing,
         volumes,
     )?;
     let fits = match state {
         State::Fresh(job, out) => {
-            in_place_possible(&job, keep)?;
             let fits = report(&job, &out, None, space.keep_free, keep)?;
             say_restarts(&job, keep);
             // Anything that would stop replacing them, extract reports.
@@ -1737,8 +1832,8 @@ fn say_restarts(job: &Job, keep: bool) {
 
 /// Refuses, before anything is touched, an archive that can only be
 /// extracted while it is kept, such as a solid RAR, unless it is.
-fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
-    match job.in_place_refusal() {
+fn in_place_possible(refusal: Option<&str>, keep: bool) -> Result<()> {
+    match refusal {
         Some(why) if !keep => bail!(
             "{why}. Run the command again with --keep-archive to extract it and keep the archive, \
              or extract it with another program"
@@ -1747,12 +1842,17 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
     }
 }
 
-fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
+fn list(
+    archive: &Path,
+    secret: Secret,
+    rename_trailing: bool,
+    nested: Option<nested::Options>,
+) -> Result<u8> {
     let (job, journal) = match open(
         archive,
         None,
         None,
-        false,
+        Access::List(nested),
         secret,
         rename_trailing,
         Default::default(),
@@ -1764,7 +1864,7 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
         State::Orphan(_) => bail!("no entries remain in this archive"),
     };
     println!("{BOLD}{:>10}  Name{BOLD:#}", "Size");
-    for item in job.units.iter().rev().flat_map(|u| &u.items) {
+    let print_item = |item: &hatchzip_core::archive::Item| {
         let path = one_line(&item.path);
         match &item.kind {
             Kind::Dir => println!("{:>10}  {path}/", ""),
@@ -1773,6 +1873,26 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
             Kind::HardLink(t) => {
                 println!("{:>10}  {path} {DIM}(link to {}){DIM:#}", "", one_line(t))
             }
+        }
+    };
+    if let Some(options) = nested {
+        for entry in job.list_nested(archive, options)? {
+            if entry.unknown_kind {
+                println!(
+                    "{:>10}  {} {DIM}(unknown kind){DIM:#}",
+                    human(entry.item.size),
+                    one_line(&entry.item.path)
+                );
+            } else {
+                print_item(&entry.item);
+            }
+            if let Some(reason) = entry.skipped {
+                println!("            (skipped: {})", one_line(reason));
+            }
+        }
+    } else {
+        for item in job.units.iter().rev().flat_map(|u| &u.items) {
+            print_item(item);
         }
     }
     say!(
@@ -1809,7 +1929,12 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
     Ok(0)
 }
 
-fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) -> Result<u8> {
+fn list_json_all(
+    archives: &[PathBuf],
+    secret: Secret,
+    rename_trailing: bool,
+    nested: Option<nested::Options>,
+) -> Result<u8> {
     let mut results = Vec::with_capacity(archives.len());
     let mut first_code = 0;
 
@@ -1818,16 +1943,16 @@ fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) ->
             archive,
             None,
             None,
-            false,
+            Access::List(nested),
             secret.clone(),
             rename_trailing,
             Default::default(),
         ) {
             Ok((State::Fresh(job, _), _)) => {
-                (list_json_job(archive, job, json::ArchiveState::Fresh), 0)
+                list_json_job(archive, job, json::ArchiveState::Fresh, nested)
             }
             Ok((State::Resume(job, _), _)) => {
-                (list_json_job(archive, job, json::ArchiveState::Resuming), 0)
+                list_json_job(archive, job, json::ArchiveState::Resuming, nested)
             }
             Ok((State::Orphan(journal), _)) => {
                 let error = anyhow::anyhow!("no entries remain in this archive");
@@ -1888,35 +2013,69 @@ fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) ->
     Ok(first_code)
 }
 
-fn list_json_job(archive: &Path, job: Job, state: json::ArchiveState) -> json::ListArchive {
-    let entries = job
-        .units
-        .iter()
-        .rev()
-        .flat_map(|unit| {
-            unit.items
+fn list_json_job(
+    archive: &Path,
+    job: Job,
+    state: json::ArchiveState,
+    nested: Option<nested::Options>,
+) -> (json::ListArchive, u8) {
+    let mut error = None;
+    let mut code = 0;
+    let entries = if let Some(options) = nested {
+        match job.list_nested(archive, options) {
+            Ok(rows) => Some(
+                rows.into_iter()
+                    .map(|row| {
+                        let mut entry = json::ListEntry::from_item(&row.item, row.encrypted);
+                        if row.unknown_kind {
+                            entry.kind = json::EntryKind::Unknown;
+                        }
+                        entry.depth = Some(row.depth);
+                        entry.nested_skip = row.skipped;
+                        entry
+                    })
+                    .collect(),
+            ),
+            Err(e) => {
+                code = fail(&e);
+                error = Some(format!("{e:#}"));
+                None
+            }
+        }
+    } else {
+        Some(
+            job.units
                 .iter()
-                .map(move |item| json::ListEntry::from_item(item, unit.encrypted))
-        })
-        .collect();
+                .rev()
+                .flat_map(|unit| {
+                    unit.items
+                        .iter()
+                        .map(move |item| json::ListEntry::from_item(item, unit.encrypted))
+                })
+                .collect(),
+        )
+    };
 
     let archive_size_bytes = match state {
         json::ArchiveState::Fresh => Some(job.storage.original_len()),
         json::ArchiveState::Resuming => None,
     };
 
-    json::ListArchive {
-        archive: json::ArchiveMetadata {
-            archive_path: json::archive_path(archive),
-            state: Some(state),
-            format: Some(job.format_name.to_string()),
-            archive_size_bytes,
-            entry_count: Some(job.item_count()),
-            remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+    (
+        json::ListArchive {
+            archive: json::ArchiveMetadata {
+                archive_path: json::archive_path(archive),
+                state: Some(state),
+                format: Some(job.format_name.to_string()),
+                archive_size_bytes,
+                entry_count: Some(job.item_count()),
+                remaining_uncompressed_size_bytes: Some(job.remaining_size()),
+            },
+            entries,
+            error,
         },
-        entries: Some(entries),
-        error: None,
-    }
+        code,
+    )
 }
 
 fn test_command(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
@@ -1924,7 +2083,7 @@ fn test_command(archive: &Path, secret: Secret, rename_trailing: bool) -> Result
         archive,
         None,
         None,
-        false,
+        Access::Read,
         secret,
         rename_trailing,
         Default::default(),
@@ -2786,7 +2945,7 @@ fn already_exist(n: usize) -> String {
 
 /// Refuses files in the way of a run without `--replace`. Nothing was
 /// touched yet.
-fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
+fn refuse_existing(out: &Path, found: &[PathBuf], merge: bool) -> anyhow::Error {
     let first = hatchzip_core::replace::on_disk(out, &found[0]);
     let what = match found.len() {
         1 => format!("{} already exists", shown_path(&first)),
@@ -2797,9 +2956,15 @@ fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
             if n == 2 { "file" } else { "files" }
         ),
     };
-    anyhow::anyhow!(
-        "{what}. Use --replace to replace existing files, or choose another destination"
-    )
+    if merge {
+        anyhow::anyhow!(
+            "{what}. The contents do not match. Use --keep-both to keep both versions or choose another destination"
+        )
+    } else {
+        anyhow::anyhow!(
+            "{what}. Use --replace to replace existing files, or choose another destination"
+        )
+    }
 }
 
 /// Restores `archive`, asking for the password of a RAR with encrypted file
@@ -3361,8 +3526,9 @@ fn wait_time(d: Duration) -> String {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Options {
+    watch: Option<Arc<hatchzip_core::archive::storage::Watch>>,
     keep: bool,
     /// The archive is kept because of `--only` or `--exclude`, not
     /// `--keep-archive`.
@@ -3385,6 +3551,7 @@ struct Options {
     yes: bool,
     /// Several archives: the summary says how to continue, not each one.
     several: bool,
+    merge_tail: bool,
     /// After extracting, find the archives inside and extract them too.
     nested: bool,
     /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
@@ -3444,6 +3611,21 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     })
     .context("installing Ctrl+C handler")?;
 
+    let merge_output = target
+        .output
+        .as_ref()
+        .filter(|_| {
+            !opts.replace
+                && !opts.skip_existing
+                && !opts.skip_damaged
+                && opts.only.is_none()
+                && opts.exclude.is_empty()
+        })
+        .cloned()
+        .map(session::Output::Named);
+    if let Some(output) = &merge_output {
+        opts.merge_tail = session::prepare_merge_set(&archives, output)?;
+    }
     let mut done = 0;
     let mut freed = 0;
     // Completed, but not with everything: the status says so at the end.
@@ -3451,6 +3633,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     let mut outputs: Vec<PathBuf> = Vec::new();
     let mut nested_candidates: Vec<PathBuf> = Vec::new();
     for (i, archive) in archives.iter().enumerate() {
+        // A large preceding archive may have taken hours to extract.
+        if i > 0
+            && let Some(output) = &merge_output
+        {
+            session::prepare_merge_set(std::slice::from_ref(archive), output)?;
+        }
         if opts.several {
             if i > 0 {
                 say!();
@@ -3477,6 +3665,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 damaged,
                 freed: f,
             } => {
+                if cfg!(debug_assertions)
+                    && std::env::var("HATCHZIP_CRASH_AT").as_deref() == Ok("between-archives")
+                    && opts.several
+                {
+                    std::process::abort();
+                }
                 done += 1;
                 freed += f;
                 any_damaged |= damaged;
@@ -3772,7 +3966,7 @@ fn chosen(
         archive,
         output.cloned(),
         None,
-        false,
+        Access::Read,
         secret.clone(),
         opts.rename_trailing,
         volumes,
@@ -3803,6 +3997,11 @@ fn extract(
     opts: &Options,
 ) -> Result<Ended> {
     events::archive(archive);
+    let merge = (opts.several || opts.merge_tail)
+        && output.is_some()
+        && !opts.replace
+        && !opts.skip_existing
+        && !opts.skip_damaged;
     let keep_free = opts.keep_free;
     let no_space = Ok(Ended::Stopped {
         code: EXIT_NO_SPACE,
@@ -3831,16 +4030,17 @@ fn extract(
         keep: opts.keep,
     };
     let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
-    let (state, paths) = open(
+    let (state, paths) = open_guarded(
         archive,
         output,
         only.as_deref(),
-        true,
+        Access::Write,
         secret,
         opts.rename_trailing,
         volumes,
+        opts.watch.clone(),
     )?;
-    let mut kept: Vec<PathBuf> = Vec::new();
+    let mut kept = std::collections::HashSet::new();
     // With --verify-first the bar fills twice, so each pass is named and
     // the second doesn't read as a restart (issue #154).
     let mut checked_first = false;
@@ -3956,7 +4156,6 @@ fn extract(
             if let Some(c) = &opts.converting {
                 c.planned.check(&job)?;
             }
-            in_place_possible(&job, opts.keep)?;
             if opts.implied_keep {
                 say!(
                     "Only the selected entries are extracted, so the archive is kept ({} implies \
@@ -3971,15 +4170,26 @@ fn extract(
             let found = session::existing(&job, &out)?;
             // The files at these paths are the person's, not the archive's,
             // so --nested must not take them for extracted archives.
-            if opts.skip_existing || opts.keep_both {
-                kept.clone_from(&found);
+            if merge || opts.skip_existing || opts.keep_both {
+                kept.extend(found.iter().cloned());
             }
             if !found.is_empty() && !opts.replace && !opts.skip_existing && !opts.keep_both {
-                return Err(refuse_existing(&out, &found));
+                // Replacing output cannot make an unsafe archive removable.
+                in_place_possible(job.in_place_refusal().as_deref(), opts.keep)?;
+                if !merge {
+                    return Err(refuse_existing(&out, &found, false));
+                }
+                let different = session::differing(&job, &out, &found)?;
+                if !different.is_empty() {
+                    return Err(refuse_existing(&out, &different, true));
+                }
             }
             if opts.skip_damaged {
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
                 job.plan_skipping_damaged();
+            }
+            if merge {
+                job.plan_merge();
             }
             let plan = report_short(&job, &out, None, keep_free, opts.keep)?;
             if !plan.fits {
@@ -3991,6 +4201,8 @@ fn extract(
                     "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
                     existing_files(found.len())
                 );
+            } else if !found.is_empty() && merge {
+                say!("  Matching files are kept once. Different copies are kept side by side.");
             } else if !found.is_empty() && opts.keep_both {
                 say!("  {DIM}note: {}{DIM:#}", keeping_both(found.len()));
             } else if !found.is_empty() {
@@ -4095,7 +4307,7 @@ fn extract(
             }
             let (keep, both) = if opts.skip_existing {
                 (found, Vec::new())
-            } else if opts.keep_both {
+            } else if merge || opts.keep_both {
                 (Vec::new(), found)
             } else {
                 (Vec::new(), Vec::new())
@@ -4103,7 +4315,11 @@ fn extract(
             let choices = hatchzip_core::replace::Choices { keep, both };
             let replace =
                 (opts.replace || opts.skip_existing || opts.keep_both).then_some(&choices);
-            let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            let mut journal = if merge {
+                session::begin_merge(&job, &paths, out, opts.keep, choices.both)?
+            } else {
+                session::begin(&job, &paths, out, opts.keep, replace)?
+            };
             if noted {
                 hatchzip_core::support::safety_note_seen();
             }
@@ -4125,18 +4341,16 @@ fn extract(
     // What the run frees by the end, for the thank-you line. A kept
     // archive frees nothing.
     let freed = if keep { 0 } else { job.storage.original_len() };
-    let bar = progress_bar(
+    let bar = styled_bar(
         journal.total_size,
         if checked_first {
             "Step 2/2 extracting"
         } else {
             "Extracting"
         },
+        "{prefix} [{bar:24}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}\n{msg}",
     );
     bar.set_position(journal.total_size.saturating_sub(job.remaining_size()));
-    if !keep {
-        bar.set_message(format!("archive: {}", human(journal.committed_len)));
-    }
 
     let output = journal.output.clone();
     let count = job.item_count();
@@ -4155,7 +4369,7 @@ fn extract(
         .filter(|i| i.kind == hatchzip_core::archive::Kind::File)
         .map(|i| i.path.clone())
         .collect();
-    let (b1, b2) = (bar.clone(), bar.clone());
+    let b1 = bar.clone();
     let ticker = Arc::new(events::Ticker::new(
         journal.total_size,
         journal.total_size.saturating_sub(job.remaining_size()),
@@ -4165,6 +4379,7 @@ fn extract(
     ));
     let (t1, t2) = (ticker.clone(), ticker.clone());
     let mut job = job;
+    job.monitor(ticker.activity.clone());
     job.set_writers(opts.writers);
     if opts.converting.is_some() {
         // The conversion gives it to the ZIP instead.
@@ -4181,13 +4396,12 @@ fn extract(
                 t1.bytes(n);
             }),
             on_commit: Box::new(move |len| {
-                b2.set_message(format!("archive: {}", human(len)));
                 t2.commit(len);
             }),
         },
         keep_free,
     };
-    let outcome = run.execute();
+    let outcome = ticker.follow(&bar, || run.execute());
     bar.finish_and_clear();
 
     match outcome {
@@ -4558,16 +4772,22 @@ fn confirm(archive: &str, output: &Path, skip_damaged: Option<bool>) -> Result<(
 }
 
 fn progress_bar(total: u64, prefix: &'static str) -> ProgressBar {
+    styled_bar(
+        total,
+        prefix,
+        "{prefix} [{bar:32}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}  eta {eta}  {msg}",
+    )
+}
+
+fn styled_bar(total: u64, prefix: &'static str, template: &str) -> ProgressBar {
     if QUIET.load(Ordering::Relaxed) || events::on() {
         return ProgressBar::hidden();
     }
     let bar = ProgressBar::new(total);
     bar.set_style(
-        ProgressStyle::with_template(
-            "{prefix} [{bar:32}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}  eta {eta}  {msg}",
-        )
-        .expect("valid template")
-        .progress_chars("=> "),
+        ProgressStyle::with_template(template)
+            .expect("valid template")
+            .progress_chars("=> "),
     );
     bar.set_prefix(prefix);
     bar.enable_steady_tick(Duration::from_millis(200));

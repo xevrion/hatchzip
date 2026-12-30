@@ -46,6 +46,41 @@ pub fn has_state_dir() -> bool {
     crate::chosen::state_dir().is_some()
 }
 
+pub use crate::chosen::MergeProblem;
+
+/// Check the complete selection before saving any new identities. A journal
+/// supersedes the initial file size and timestamps as soon as extraction
+/// starts. The return value lets a repeated glob resume with one member left.
+pub fn prepare_merge_set(archives: &[PathBuf], output: &Output) -> Result<bool> {
+    let Some(out) = output.path() else {
+        return Ok(false);
+    };
+    let several = archives.len() > 1;
+    let mut pending = Vec::new();
+    let mut continuing = false;
+    for archive in archives {
+        let (primary, paths) = locate(archive)?;
+        if paths.exists() {
+            if several {
+                let (journal, _) = Journal::load(&paths)?;
+                check_output(&journal, &primary, output)?;
+                journal.check_merge_input()?;
+            }
+            continue;
+        }
+        let member = crate::chosen::MergeMember::new(&primary, out)?;
+        if member.matches(&primary)? {
+            continuing = true;
+        } else if several {
+            pending.push(member);
+        }
+    }
+    for member in pending {
+        member.remember()?;
+    }
+    Ok(several || continuing)
+}
+
 /// A complete split set whose parts were located one by one, opened for
 /// listing and testing.
 pub struct VolumeInspection(Job);
@@ -907,8 +942,29 @@ fn open_any(
             paths.journal.display()
         );
     }
-    if paths.exists() {
+    let resuming = paths.exists();
+    if let Some(watch) = &reads.watch
+        && resuming != watch.resume
+    {
+        return Err(storage::DownloadChanged.into());
+    }
+    if resuming {
         let (mut journal, tail) = Journal::load(paths)?;
+        if let Some(watch) = &reads.watch {
+            if !journal.keep
+                || journal.watch_id.as_ref() != Some(&watch.id)
+                || journal.restoring.is_some()
+                || journal.parts.len() != watch.parts.len()
+            {
+                return Err(storage::DownloadChanged.into());
+            }
+            for (path, _) in &journal.parts {
+                if !watch.parts.contains_key(path) {
+                    return Err(storage::DownloadChanged.into());
+                }
+                watch.check_path(path)?;
+            }
+        }
         // Only the front end that started it deletes the archive, so only it
         // can go on with the run or finish it. Anything else would report a
         // finished extraction with the archive and its progress files left.
@@ -956,6 +1012,7 @@ fn open_any(
                 primary.display()
             );
         }
+        journal.check_merge_input()?;
         if journal.restoring.is_some() {
             if !writable {
                 bail!(
@@ -1395,6 +1452,9 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
              extraction first",
             journal.output.display()
         );
+    }
+    if let Output::Computed(path) = given {
+        refuse_linked_default(path)?;
     }
     let named = matches!(given, Output::Named(_));
     let chosen = if journal.selected_volumes() {
@@ -1838,6 +1898,27 @@ pub fn existing(job: &Job, out: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// Existing paths that cannot be proved to hold the same regular file.
+/// Compare the decoded bytes before allowing a merge without --keep-both.
+pub fn differing(job: &Job, out: &Path, found: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files: HashSet<_> = found.iter().cloned().collect();
+    for item in job.units.iter().flat_map(|u| &u.items) {
+        if files.contains(&item.path)
+            && (item.kind != crate::archive::Kind::File
+                || !fs::symlink_metadata(out.join(&item.path))
+                    .is_ok_and(|m| m.is_file() && m.len() == item.size))
+        {
+            files.remove(&item.path);
+        }
+    }
+    let same = job.compare_existing(out, &files)?;
+    Ok(found
+        .iter()
+        .filter(|p| !same.contains_key(*p))
+        .cloned()
+        .collect())
+}
+
 /// Whether everything in the archive sits under one name at its top, one
 /// folder or a single file. "Extract here" puts such an archive next to
 /// itself; anything else would scatter loose files, so it gets a folder.
@@ -1981,6 +2062,8 @@ pub struct SpacePlan {
     pub fits: bool,
     /// Free space once finished, if it fits.
     pub free_after: u64,
+    /// Archive bytes credited on the destination drive by the end of this run.
+    pub freed: u64,
     /// The plan is for an extraction that keeps the archive.
     pub keep_archive: bool,
     /// What an extraction that keeps the archive needs free: every
@@ -2037,6 +2120,12 @@ pub struct FileBound {
 }
 
 impl SpacePlan {
+    pub fn shortfall(&self) -> u64 {
+        self.needed
+            .saturating_add(self.keep_free)
+            .saturating_sub(self.free)
+    }
+
     /// Whether an extraction that keeps the archive would fit too.
     pub fn normal_fits(&self) -> bool {
         self.free >= self.normal_needs.saturating_add(self.keep_free)
@@ -2307,6 +2396,8 @@ pub fn plan(
         keep_free,
         fits,
         free_after: (free as i128 - end).max(0) as u64,
+        // Compare final usage, before free_after is clamped on a tight disk.
+        freed: (normal_end - end).max(0) as u64,
         keep_archive,
         normal_needs,
         in_place_needs,
@@ -2335,7 +2426,7 @@ pub fn begin(
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, keep_archive, replace, false, false)
+    begin_with(job, paths, output, keep_archive, replace, Start::Normal)
 }
 
 /// [`begin`] in place for a front end that deletes the archive itself, as
@@ -2352,7 +2443,7 @@ pub fn begin_leaving_archive(
     output: PathBuf,
     replace: Option<&crate::replace::Choices>,
 ) -> Result<Journal> {
-    begin_with(job, paths, output, false, replace, false, true)
+    begin_with(job, paths, output, false, replace, Start::Leave)
 }
 
 /// [`begin`] for an extraction into a folder its person goes on using, as a
@@ -2363,12 +2454,12 @@ pub(crate) fn begin_shared(job: &Job, paths: &Paths, output: PathBuf) -> Result<
     if !job.shared() {
         bail!("this extraction was not opened for a folder that is in use");
     }
-    begin_with(job, paths, output, false, None, true, false)
+    begin_with(job, paths, output, false, None, Start::Shared)
 }
 
 /// Whether nothing is at `rel` in `out` any more, after removing what is
 /// there if it is still the file `compared` describes.
-fn removed_if_same(
+pub(crate) fn removed_if_same(
     out: &Path,
     rel: &Path,
     compared: &crate::platform::Identity,
@@ -2475,6 +2566,7 @@ pub(crate) fn reconcile(
     }
     crate::replace::check_with(job, &out, &aside, journal.replace.is_some())?;
     let r = journal.replace.get_or_insert(crate::journal::Replace {
+        merge: false,
         moved: true,
         keep: Vec::new(),
         both: Vec::new(),
@@ -2497,15 +2589,47 @@ pub(crate) fn reconcile(
     Ok(count(journal))
 }
 
+/// Keep both versions of conflicts in a set, checking for identical
+/// content once both files are on disk. No path is authorized for replacement.
+pub fn begin_merge(
+    job: &Job,
+    paths: &Paths,
+    output: PathBuf,
+    keep_archive: bool,
+    both: Vec<PathBuf>,
+) -> Result<Journal> {
+    let choices = crate::replace::Choices {
+        keep: Vec::new(),
+        both,
+    };
+    begin_with(
+        job,
+        paths,
+        output,
+        keep_archive,
+        Some(&choices),
+        Start::Merge,
+    )
+}
+
+#[derive(PartialEq)]
+enum Start {
+    Normal,
+    Leave,
+    Shared,
+    Merge,
+}
+
 fn begin_with(
     job: &Job,
     paths: &Paths,
     output: PathBuf,
     keep_archive: bool,
     replace: Option<&crate::replace::Choices>,
-    shared: bool,
-    leave_archive: bool,
+    start: Start,
 ) -> Result<Journal> {
+    let shared = start == Start::Shared;
+    let leave_archive = start == Start::Leave;
     // Before anything is written, the record in the profile included.
     if let Some(why) = job.extraction_refusal() {
         bail!("{why}. The archive was not modified");
@@ -2550,6 +2674,17 @@ fn begin_with(
         true => Vec::new(),
         false => existing(job, &output)?,
     };
+    if start == Start::Merge
+        && let Some(choices) = replace
+    {
+        let allowed: HashSet<_> = choices.both.iter().collect();
+        if let Some(new) = found.iter().find(|p| !allowed.contains(*p)) {
+            bail!(
+                "{} appeared after the space check. Check the destination and try again",
+                output.join(new).display()
+            );
+        }
+    }
     if let Some(first) = found.first()
         && replace.is_none()
     {
@@ -2576,6 +2711,10 @@ fn begin_with(
     }
     if keep_archive {
         job.storage.protect();
+    } else if job.selected_volumes_require_keep() {
+        // A job opened to keep the parts skipped identification. Even if
+        // a fresh in-place open could identify them, this job cannot cut them.
+        bail!("Open the selected volumes for in-place extraction before removing them");
     } else if let Some(why) = job.in_place_refusal() {
         // Front ends say this earlier; this is the last line.
         bail!("{why}. It can be extracted while keeping the archive");
@@ -2604,17 +2743,21 @@ fn begin_with(
     }
     // A choice for a file that has gone since it was made has nothing to
     // keep.
+    let found: HashSet<_> = found.into_iter().collect();
     let only_found = |paths: &[PathBuf]| -> Vec<PathBuf> {
         paths
             .iter()
-            .filter(|p| found.contains(p))
+            .filter(|p| found.contains(*p))
             .cloned()
             .collect()
     };
     let replace = replace
-        .filter(|_| !found.is_empty())
+        // Remember merge mode even when nothing needs to wait aside.
+        // New files can appear while this archive is being extracted.
+        .filter(|_| start == Start::Merge || !found.is_empty())
         .map(|c| crate::journal::Replace {
-            moved: false,
+            merge: start == Start::Merge,
+            moved: found.is_empty(),
             keep: only_found(&c.keep),
             both: only_found(&c.both),
         });
@@ -2854,9 +2997,37 @@ fn clear_output(
             _ => true,
         });
     }
+    // The same file number follows a part to its final name. Only use
+    // paths from the archive, never a removal path supplied by a journal.
+    let mut parts = HashMap::new();
+    if job.merging {
+        job.clear_staging(out)?;
+        let mut candidates = HashMap::new();
+        for item in job.units.iter().flat_map(|u| &u.items) {
+            if let Some(record) = job.owned.get(&item.path) {
+                let dest = out.join(&item.path);
+                candidates.insert(crate::engine::part_path(&dest), record);
+                candidates.insert(dest, record);
+            }
+        }
+        for (path, _) in &found {
+            let Some(record) = candidates.get(path) else {
+                bail!(
+                    "{} was not recorded by this extraction. Move it away and run the same command again. Nothing was removed",
+                    path.display()
+                );
+            };
+            parts.insert(path.clone(), record.at(path)?);
+        }
+        for rel in &named {
+            if let Some(record) = job.created(rel)? {
+                record.at(&out.join(rel))?;
+            }
+        }
+    }
     let checker = compare.unwrap_or(job);
     let (same, unchecked) = if compare.is_some() || !discard {
-        same_as_entries_stopping(checker, out, &named, true, stop)?
+        same_as_entries_stopping(checker, out, &named, !job.merging, stop)?
     } else {
         (HashMap::new(), Vec::new())
     };
@@ -2925,7 +3096,26 @@ fn clear_output(
             );
         }
     }
+    if job.merging {
+        for (rel, id) in &same {
+            if let Some(record) = job.created(rel)? {
+                record.check(&out.join(rel), id)?;
+            }
+        }
+    }
     for (p, _) in found {
+        if job.merging {
+            let rel = p.strip_prefix(out)?;
+            if !removed_if_same(out, rel, &parts[&p])
+                .with_context(|| format!("removing stale {}", p.display()))?
+            {
+                bail!(
+                    "{} changed. Move it away and resume extraction",
+                    p.display()
+                );
+            }
+            continue;
+        }
         fs::remove_file(&p).with_context(|| format!("removing stale {}", p.display()))?;
     }
     let mut left = Left::default();
@@ -3207,6 +3397,22 @@ mod tests {
 
         let in_place = plan(&job, &out, false, 0, false).unwrap();
         assert!(!in_place.keep_archive);
+        assert_eq!(keep.freed, 0);
+        assert_eq!(
+            in_place.freed,
+            job.storage
+                .original_len()
+                .saturating_sub(in_place.shared - in_place.snapshot)
+        );
+        let mut tight = plan(&job, &out, false, 0, false).unwrap();
+        tight.free = tight.needed;
+        assert!(tight.in_place_fits());
+        assert_eq!(tight.shortfall(), 0);
+        tight.keep_free = 1;
+        assert!(!tight.in_place_fits());
+        assert_eq!(tight.shortfall(), 1);
+        tight.keep_free = u64::MAX;
+        assert_eq!(tight.shortfall(), u64::MAX - tight.free);
         assert_eq!(in_place.normal_needs, keep.needed);
         assert_eq!(in_place.in_place_needs, in_place.needed);
         assert_eq!(keep.in_place_needs, in_place.needed);

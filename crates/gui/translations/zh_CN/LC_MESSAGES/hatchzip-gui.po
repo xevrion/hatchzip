@@ -293,11 +293,8 @@ msgstr "请输入 {} 的密码。"
 msgid "Available"
 msgstr "可用"
 
-msgid "Required, archive removed"
-msgstr "所需（删除压缩包时）"
-
-msgid "Required, archive kept"
-msgstr "所需（保留压缩包时）"
+msgid "Peak space needed"
+msgstr "峰值所需空间"
 
 msgid "Reserved"
 msgstr "预留"
@@ -421,8 +418,8 @@ msgstr "正在等待磁盘"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "正在等待可用空间：再释放 {} 即可继续。进度已保存。"
 
-msgid "{}/s, {} remaining"
-msgstr "{}/秒，剩余 {}"
+msgid "{}/s, about {} remaining"
+msgstr "{}/秒，预计还需 {}"
 
 msgid "less than 5 seconds"
 msgstr "不到 5 秒"
@@ -1199,3 +1196,175 @@ msgstr "选项"
 
 msgid "You have {}."
 msgstr "当前版本为 {}。"
+
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "解压到同一个文件夹"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "同名但内容不同的文件都会保留。"
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} 个压缩包，一个文件夹"
+
+msgid "Preparing output"
+msgstr "正在准备输出"
+
+msgid "Decoding and writing files"
+msgstr "正在解码并写入文件"
+
+msgid "Flushing files to disk"
+msgstr "正在将文件刷新到磁盘"
+
+msgid "Checking extracted files"
+msgstr "正在检查已解压的文件"
+
+msgid "Removing uncommitted files"
+msgstr "正在删除尚未记录的文件"
+
+msgid "Reading files back to check them"
+msgstr "正在回读文件以进行校验"
+
+msgid "Saving progress to disk"
+msgstr "正在将进度保存到磁盘"
+
+msgid "Freeing archive space"
+msgstr "正在释放压缩包占用的空间"
+
+msgid "Creating links"
+msgstr "正在创建链接"
+
+msgid "Setting folder times and permissions"
+msgstr "正在设置文件夹时间和权限"
+
+msgid "Finishing extraction"
+msgstr "正在完成解压"
+
+msgid "Checking archive data"
+msgstr "正在校验压缩包数据"
+
+msgid "Recovery from {}"
+msgstr "从 {} 恢复"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP 已损坏或不完整。"
+
+msgid "Recovering complete files into a new folder…"
+msgstr "正在将完整的文件恢复到新文件夹…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "恢复已停止。压缩包未改动。"
+
+msgid "(recovered)"
+msgstr "(已恢复)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP 索引缺失，可能还有其他条目丢失。"
+
+msgid "{} ends before the file is complete."
+msgstr "ZIP 在文件 {} 结束前已截断。"
+
+msgid "{} failed its checksum."
+msgstr "{} 的校验和不匹配。"
+
+msgid "{} could not be decoded."
+msgstr "无法解码 {}。"
+
+msgid "{} is encrypted."
+msgstr "{} 已加密。"
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} 使用了不支持的压缩方法 {}。"
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{} 的路径不安全或无效。"
+
+msgid "A file already exists at the destination for {}."
+msgstr "{} 的目标位置已有文件。"
+
+msgid "The link {} could not be created."
+msgstr "无法创建链接 {}。"
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "从第 {} 字节开始的数据无法读取（共 {} 字节）。"
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "已完整恢复 {} 个文件。压缩包未改动。"
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "已跳过 {} 个条目"
+
+msgid "Recover what can be read"
+msgstr "恢复可读取的内容"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "恢复时会将完整的文件保存到 ZIP 旁的新文件夹中，原压缩包保持不变。"
+
+msgid "Recovery cancelled."
+msgstr "恢复已取消。"
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "部分恢复的文件未保留压缩包的下载标记。"
+
+msgid "Unnamed entry"
+msgstr "未命名条目"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "另有 {} 项。"
+
+msgid "Does this fit?"
+msgstr "空间够用吗？"
+
+msgid "Fits in place"
+msgstr "可以原地解压"
+
+msgid "Fits with a copy"
+msgstr "可以保留压缩包解压"
+
+msgid "Output size"
+msgstr "解压后大小"
+
+msgid "Freed on destination"
+msgstr "目标盘可释放"
+
+msgid "The parts cannot be identified reliably"
+msgstr "无法可靠识别分卷"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "删除压缩包数据也会清空另一个硬链接"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "此固实 RAR 必须一次性解码"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "删除此 tar 会一并删除结束标记后的另一个压缩包"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "此 RPM 将所有文件存储在同一个压缩流中"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "此磁盘映像的布局不允许安全地逐个删除文件"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "删除此 ZIP 会丢失未列出的条目"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "此压缩流无法分段验证并释放空间"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "此 ZIP 包含多个可读取的索引，无法确定哪一个正确"
+
+msgid "{} is missing."
+msgstr "找不到 {}。"
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} 与 {} 中的合并记录不符。请将原压缩包放回原处，或移走该记录后重新运行相同的命令。"
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} 的合并记录（位于 {}）已损坏。请从备份恢复该记录，或移走该记录后重新运行相同的命令。"

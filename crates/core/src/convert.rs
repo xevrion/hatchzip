@@ -1198,6 +1198,7 @@ mod tests {
             needed: len,
             keep_free: 0,
             fits: true,
+            freed: 0,
             free_after: 1024,
             keep_archive: false,
             normal_needs: len,

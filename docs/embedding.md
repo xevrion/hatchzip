@@ -91,7 +91,7 @@ The last line is `exit`. It is missing only when the process was killed, or afte
 
 #### `planned`
 
-The space plan, once the archive is opened and before anything is changed.
+The space plan, once the archive is opened and before anything is changed. If in-place extraction is refused, the plan describes keeping the archive. A request to remove it still ends with an error even if that alternative fits. If the alternative also runs short, the progress stream reports `no_space` and exits with status 3. The preview includes `available_after_bytes` when the plan fits and `null` otherwise. Check `fit.in_place_refusal_reason` for the reason.
 
 | Field | Meaning |
 |---|---|
@@ -106,7 +106,8 @@ The space plan, once the archive is opened and before anything is changed.
 | `in_place_needed_bytes` | Same, for extracting in place; `null` when that mode cannot be used |
 | `archive_kept_needed_bytes` | Same, for keeping the archive; `null` when that mode cannot be used |
 | `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`, except where only a macOS snapshot holds them, which macOS normally deletes by itself when space runs short. `0` when the system does not tell |
-| `archive_kept` | Whether this run keeps the archive |
+| `fit` | The same [fit preview](../README.md#machine-readable-output-json) as `check --json` reports in `space_plan.fit` |
+| `archive_kept` | Whether the preview keeps the archive |
 | `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and this run changed nothing; a resumed run that waits for space sends `waiting_for_space` instead |
 
 #### `checking`
@@ -123,10 +124,13 @@ The archive is read in full before anything is changed. Can take as long as read
 | Field | Meaning |
 |---|---|
 | `archive` | The archive |
+| `activity` | Optional current operation. Only the final sample of a successful extraction has `activity: null`. On error or Ctrl+C, the last sample retains the last activity. |
 | `bytes_done` | Uncompressed bytes written so far, counting earlier runs. Never more than `total_bytes` |
 | `total_bytes` | As in `planned` |
 | `archive_bytes_left` | Bytes of the archive still on disk. The archive's size when it is kept |
 | `archive_bytes_freed` | Bytes of the archive removed so far, by this run and earlier ones. `0` when it is kept |
+
+The current `activity` can be `preparing`, `checking_stream` (checking a compressed stream before freeing its data), `decoding_and_writing`, `flushing`, `checking_files` (checking file types and sizes), `reading_back`, `saving_progress`, `rolling_back` (removing uncommitted files after the disk fills up), `freeing_space`, `making_links`, `setting_folders` (times and permissions) or `finishing`. Decoding and writing can overlap. Samples continue while the byte counts stand still. Short operations can fall between samples. Ignore unknown values and accept older builds that omit the field. Wait for `done` or `error` even if all bytes have been decoded.
 
 `bytes_done` counts data as it is decoded, and the archive is freed in batches behind it, so `archive_bytes_freed` moves in steps. A run that resumes mid-file may count some bytes again; `bytes_done` is for a progress bar, not for accounting.
 
@@ -187,8 +191,8 @@ A ZIP of 20,006 bytes of files (a 20,000-byte random file and a 6-byte text file
 
 ```json
 {"schema":1,"event":"planned","archive":"game.zip","state":"fresh","format":"zip","total_bytes":20006,"remaining_bytes":20006,"available_bytes":579302068224,"reserved_bytes":2000000000,"needed_bytes":29961,"in_place_needed_bytes":29961,"archive_kept_needed_bytes":35081,"archive_kept":false,"fits":true}
-{"schema":1,"event":"extracting","archive":"game.zip","bytes_done":0,"total_bytes":20006,"archive_bytes_left":20478,"archive_bytes_freed":0}
-{"schema":1,"event":"extracting","archive":"game.zip","bytes_done":20006,"total_bytes":20006,"archive_bytes_left":0,"archive_bytes_freed":20478}
+{"schema":1,"event":"extracting","archive":"game.zip","activity":"preparing","bytes_done":0,"total_bytes":20006,"archive_bytes_left":20478,"archive_bytes_freed":0}
+{"schema":1,"event":"extracting","archive":"game.zip","activity":null,"bytes_done":20006,"total_bytes":20006,"archive_bytes_left":0,"archive_bytes_freed":20478}
 {"schema":1,"event":"done","archive":"game.zip","output":"/Users/me/demo/game","archive_kept":false,"damaged_entries":0}
 {"schema":1,"event":"exit","exit_code":0,"kind":"success"}
 ```

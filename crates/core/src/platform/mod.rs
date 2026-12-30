@@ -6,6 +6,58 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// An inherited Linux ACL can grant access as soon as the name exists.
+/// Mode 0600 masks all named entries until the inherited ACL is removed.
+#[cfg(unix)]
+pub(crate) fn create_edit_file(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    linux::clear_edit_acl(&file)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) use windows::create_new_no_follow as create_edit_file;
+
+/// NTFS tunneling can give a renamed file the prior occupant's creation
+/// time. On Windows, rely on the volume, file ID and edit token or digest.
+pub(crate) fn edit_creation_matches(
+    file: &fs::File,
+    recorded: Option<std::time::SystemTime>,
+) -> bool {
+    cfg!(windows) || recorded == file.metadata().ok().and_then(|m| m.created().ok())
+}
+
+pub(crate) const TEXT_LINKS: bool = cfg!(windows);
+
+/// Unix advisory locks alone miss downloaders that never take a lock.
+/// Ask before opening the file ourselves, so a Linux lease can succeed.
+pub(crate) fn watch_open(path: &Path) -> std::io::Result<Option<fs::File>> {
+    #[cfg(unix)]
+    if matches!(open_elsewhere(path)?, OpenElsewhere::Yes(_)) {
+        return Ok(None);
+    }
+    match open_source(path) {
+        Err(e) if watch_busy(&e) => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+fn watch_busy(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    if windows::is_held(e) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::WouldBlock
+}
+
 pub(crate) type FileId = [u64; 2];
 
 /// Only whole allocation units of an output file may become holes. On
@@ -102,6 +154,27 @@ pub(crate) use unix::create_symlink_new as create_salvaged_symlink;
 
 #[cfg(not(windows))]
 pub use fs4::available_space;
+
+/// The total size of the file system holding `path`, zero when it can't be
+/// read. On Windows the query goes through a directory handle, as
+/// `allocation_unit` does, so it resolves the destination itself.
+pub(crate) fn total_space(path: &Path) -> u64 {
+    #[cfg(windows)]
+    if let Ok((_, total)) = windows::directory_space(path) {
+        return total;
+    }
+    fs4::total_space(path).unwrap_or(0)
+}
+
+/// `path` as text with `/` between components, so a Windows path compares
+/// with the `/`-separated names a journal records.
+pub(crate) fn forward_slashes(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    return text.replace('\\', "/");
+    #[cfg(not(windows))]
+    text.into_owned()
+}
 
 /// What is at a path inside a [`PipeTree`], without following a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,7 +286,11 @@ mod no_pipe_tree {
             match *self {}
         }
 
-        pub fn restore_root(&self) -> io::Result<()> {
+        pub fn folder_header(&mut self, _rel: &Path) {
+            match *self {}
+        }
+
+        pub fn restore_root(&mut self) -> io::Result<()> {
             match *self {}
         }
     }

@@ -28,31 +28,9 @@ Google's rules:
 - "Don't use text or graphic elements to indicate ranking", or to promote
   deals, or to show a Play program.
 
-What exists: `assets/icon/png/hatchzip-512.png`, 512 x 512 RGBA, 3 KB,
-rendered from `assets/icon/hatchzip.svg` by `assets/icon/build.py`. It meets
-the size and format, but not the shape: the desktop icon fills the whole
-canvas edge to edge with a transparent background around the lid, and the
-lid's ends sit in the top corners. Play rounds the corners with a radius of
-30% of 512 px (about 154 px), which would cut off the ends of the lid and the
-bottom corners of the box, and the transparent parts would show Play's
-background.
-
-Made: [graphics/icon-512.png](graphics/icon-512.png), 512 x 512, 32-bit PNG
-(RGBA, fully opaque), 2 KB, rendered by [make-icon.sh](make-icon.sh). A
-full square with an opaque background and the launcher icon's drawing inset
-so nothing falls in the rounded corners:
-
-- Background `#fafafa`, the background of `site/img/og.png`, so the yellow
-  lid and the dark box both stand out. (`#1a1a1a` would hide the box;
-  `#f2b705` would hide the lid.)
-- The 16 px drawing at 20x (320 px), centred, so it keeps the grid's whole
-  pixel edges; it starts 96 px in from each side. The rounded corner's
-  circle has its centre at (154, 154), about 82 px from (96, 96), so the
-  drawing's corners stay inside the mask.
-- Render it the way `packaging/msstore/make-assets.py` renders the Store
-  logos: a small script in this folder that wraps the SVG on a filled
-  square and calls `rsvg-convert`. Commit the PNG, so nothing in packaging
-  needs librsvg.
+[graphics/icon-512.png](graphics/icon-512.png) is a fully opaque 32-bit PNG.
+[make-icon.sh](make-icon.sh) centres the master SVG on the launcher's
+`#fafafa` background. Run it before regenerating the feature graphic.
 
 Check the result in Play Console's listing preview, which shows the mask.
 
@@ -72,7 +50,7 @@ without alpha, rendered from [feature-graphic.svg](feature-graphic.svg) by
 [make-feature-graphic.sh](make-feature-graphic.sh) (`rsvg-convert` and
 ImageMagick):
 
-- `#fafafa` background, the icon at 12x (so its edges stay on whole pixels),
+- `#fafafa` background, the Play icon,
   the word HatchZip, and one line under it: "Extract archives in place, on
   your phone."
 - The text is set in the system's Helvetica or Arial; `og.png` has no source
@@ -138,14 +116,11 @@ match. The app's icon is an Android adaptive icon,
 `res/drawable/`:
 
 - `ic_launcher_background.xml`: `#fafafa`.
-- `ic_launcher_foreground.xml`: `assets/icon/hatchzip.svg` at 2.75 dp a grid
-  unit, 44 dp square, centred on the 108 dp canvas. That is 11 px a unit at
-  xxxhdpi, so the edges stay on whole pixels there, and the drawing's corners
-  are 31 dp from the centre, inside the 66 dp circle every launcher mask
-  keeps.
+- `ic_launcher_foreground.xml` uses the paths and gradients from
+  `assets/icon/hatchzip.svg`, centred in the 66 dp safe circle.
 - `ic_launcher_monochrome.xml`: the same shape in one colour with the letters
   cut out, for themed icons on Android 13 and later.
 
 minSdk is 30, so `anydpi-v26` covers every device and there are no PNG
 mipmaps. The notification icon, `res/drawable/ic_stat_hatchzip.xml`, is
-`assets/icon/hatchzip-24.svg` in white with the letters cut out.
+the same silhouette in white with the letters cut out.

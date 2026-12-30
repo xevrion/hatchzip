@@ -64,6 +64,7 @@ pub struct Task {
     /// starts or is given back. `None` hides it.
     pub space: Option<(String, String)>,
     pub output: Option<PathBuf>,
+    pub activity: hatchzip_core::engine::Activity,
     pub progress_bytes: Option<(u64, u64)>,
     pub remaining_archive_bytes: Option<u64>,
     pub original: u64,
@@ -83,6 +84,7 @@ pub struct Task {
     /// The files the run wrote, which each job for `nested` checks its
     /// archive against again.
     pub written: Written,
+    pub recovery: Option<crate::recovery::Report>,
     /// The entries a run that went past damage saved as far as they
     /// decoded, and where the list of them was left.
     pub damaged: Vec<DamagedEntry>,
@@ -94,6 +96,7 @@ pub struct Task {
     /// run refused instead of replacing one nobody chose for. The window has
     /// its own translated sentence.
     pub appeared: bool,
+    pub merge_problem: Option<hatchzip_core::session::MergeProblem>,
     /// The part of a split set that holds the damaged data the run stopped
     /// at, where it lies in one part.
     pub damaged_part: Option<String>,
@@ -185,6 +188,7 @@ impl Task {
             plan: PlanView::default(),
             space: None,
             output: None,
+            activity: Default::default(),
             progress_bytes: None,
             remaining_archive_bytes: None,
             original: 0,
@@ -203,6 +207,8 @@ impl Task {
             damaged_list: None,
             cancelled: false,
             appeared: false,
+            recovery: None,
+            merge_problem: None,
             damaged_part: None,
             lower_reserve: None,
             queue: Queue::Single,
@@ -263,7 +269,7 @@ impl Task {
         }
     }
 
-    fn set_output(&mut self, output: &Path) {
+    pub(crate) fn set_output(&mut self, output: &Path) {
         self.view.detail = format!("Destination: {}", output.display()).into();
         self.output = Some(output.to_path_buf());
     }
@@ -283,13 +289,17 @@ impl Task {
     /// An extraction that finished. A test's or a restore's result is what
     /// the person is waiting to read, so neither counts.
     pub fn extracted(&self) -> bool {
-        !self.is_test && !self.restoring && self.view.phase == Phase::Done
+        !self.view.recovering && !self.is_test && !self.restoring && self.view.phase == Phase::Done
     }
 
     /// Only a run that is writing, or waiting for space to write, can
     /// pause; checking and testing only read, so closing the window is how
     /// to stop those.
     pub fn request_pause(&mut self) -> bool {
+        if self.view.recovering && self.view.phase == Phase::Checking {
+            self.view.cancelling = true;
+            return true;
+        }
         if !matches!(self.view.phase, Phase::Working | Phase::WaitingSpace) {
             return false;
         }
@@ -310,6 +320,7 @@ impl Task {
         v.message = "".into();
         v.can_retry = false;
         v.damaged_offer = false;
+        v.recoverable = false;
         v.can_open_folder = false;
         v.lower_reserve = false;
         v.reserve_amount = "".into();
@@ -340,6 +351,7 @@ impl Task {
                 // A retry starts over: the refusal belongs to the run that
                 // stopped, not to this one or its result.
                 self.appeared = false;
+                self.merge_problem = None;
                 self.damaged_part = None;
                 self.checked_first = false;
                 v.fraction = 0.0;
@@ -388,6 +400,7 @@ impl Task {
             }
             Update::Working { output, keep } => {
                 v.phase = Phase::Working;
+                self.activity = Default::default();
                 if self.checked_first {
                     v.message = "Step 2 of 2: extracting. The archive passed the check.".into();
                 }
@@ -452,6 +465,12 @@ impl Task {
                 .into();
                 v.can_open_folder = true;
                 self.set_output(&output);
+            }
+            Update::Recovered(done) => {
+                v.phase = Phase::Done;
+                v.can_open_folder = true;
+                self.output = Some(done.output.clone());
+                self.recovery = Some(done);
             }
             Update::Tested(entries) => {
                 self.tested_entries = Some(entries);
@@ -519,8 +538,10 @@ impl Task {
             Update::Failed(f) => {
                 self.cancelled = f.cancelled;
                 self.appeared = f.appeared;
+                self.merge_problem = f.merge_problem;
                 self.damaged_part = f.damaged_part.clone();
                 v.damaged_offer = f.damaged;
+                v.recoverable = f.recoverable;
                 self.resumable_failure = f.resumable.then(|| f.message.clone());
                 v.phase = Phase::Failed;
                 v.rate = "".into();
@@ -533,7 +554,7 @@ impl Task {
                     f.message
                 }
                 .into();
-                v.can_retry = !self.is_test;
+                v.can_retry = !self.is_test && !f.recoverable && !v.recovering;
                 self.resumable = f.resumable;
             }
         }
@@ -571,6 +592,7 @@ impl Task {
         }
         let done = counters.done.load(Ordering::Relaxed);
         let total = counters.total.load(Ordering::Relaxed).max(1);
+        self.activity = counters.activity.current();
         self.rate.add(now, done);
         self.rate_estimate = self.rate.per_second().filter(|&r| r >= 1.0).map(|r| {
             (
@@ -609,6 +631,7 @@ mod tests {
             needed,
             keep_free,
             fits: free >= needed + keep_free,
+            freed: 0,
             free_after: free.saturating_sub(needed),
             keep_archive: false,
             normal_needs: normal,
@@ -694,7 +717,7 @@ mod tests {
         );
         assert_eq!(t.available, Some(0));
         assert_eq!(t.view.amounts, "1.0 GB of 4.0 GB");
-        assert_eq!(t.view.rate, "100.0 MB/s, 30 seconds remaining");
+        assert_eq!(t.view.rate, "100.0 MB/s, about 30 seconds remaining");
         assert_eq!(t.view.archive_left, "Archive remaining: 3.0 GB");
 
         assert!(t.request_pause());
@@ -754,6 +777,8 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert!(!t.view.can_give_back);
@@ -1031,6 +1056,8 @@ mod tests {
             cancelled: false,
             appeared: true,
             damaged: false,
+            recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert!(t.appeared);
@@ -1068,6 +1095,8 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert_eq!(t.view.phase, Phase::Failed);
@@ -1085,6 +1114,8 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            recoverable: false,
+            merge_problem: None,
             damaged_part: None,
         }));
         assert!(!t.view.can_retry);

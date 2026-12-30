@@ -32,6 +32,54 @@ pub use super::unix::{
     zip_mode,
 };
 
+const ACCESS_ACL: &str = "system.posix_acl_access";
+
+pub(crate) fn edit_metadata_size(_path: &Path, original: &File) -> io::Result<u64> {
+    edit_attributes(original, None)
+}
+
+pub(super) fn clear_edit_acl(copy: &File) -> io::Result<()> {
+    use xattr::FileExt;
+    // Chmod can unmask named entries inherited from the parent. Remove
+    // them before applying permissions, then install only the ZIP's ACL.
+    match copy.remove_xattr(ACCESS_ACL) {
+        Err(e) if !matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => {
+            return Err(e);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    let permissions = super::unix::edit_owner(original, copy)?;
+    // With an extended ACL the group bits are a mask, not the owning
+    // group's permissions. Never expose them as a plain group mode.
+    edit_attributes(original, Some(copy))?;
+    copy.set_permissions(permissions)
+}
+
+fn edit_attributes(original: &File, copy: Option<&File>) -> io::Result<u64> {
+    use xattr::FileExt;
+    let mut bytes = 0u64;
+    let names = match original.list_xattr() {
+        Ok(names) => names,
+        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    for name in names {
+        if (name.as_encoded_bytes().starts_with(b"user.") || name == ACCESS_ACL)
+            && let Some(value) = original.get_xattr(&name)?
+        {
+            bytes = bytes.saturating_add(value.len() as u64);
+            if let Some(copy) = copy {
+                copy.set_xattr(&name, &value)?;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -691,10 +739,6 @@ fn shared_extents(file: &File) -> io::Result<super::Held> {
 ///
 /// The names come from `/proc`, which shows only this user's processes.
 /// Where there is no lease, finding one there still answers yes.
-#[cfg_attr(
-    not(any(test, debug_assertions)),
-    expect(dead_code, reason = "only the debug build's in-place lab asks")
-)]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;
     // Of fcntl.h; the libc crate lacks it here.
@@ -1064,6 +1108,12 @@ mod pipe {
         pin: Option<OwnedFd>,
     }
 
+    enum Created {
+        Unprotected,
+        Implicit,
+        Archived,
+    }
+
     /// The output folder of one `extract -` run on Linux.
     pub struct PipeTree {
         root: OwnedFd,
@@ -1078,7 +1128,7 @@ mod pipe {
         seen: HashMap<PathBuf, Ident>,
         /// Folders this run created, and whether their parent kept anyone
         /// else from putting another folder in their place.
-        created: HashMap<PathBuf, bool>,
+        created: HashMap<PathBuf, Created>,
         /// Volumes below the output already checked to take files with no
         /// name.
         volumes: HashSet<Volume>,
@@ -1101,7 +1151,34 @@ mod pipe {
         direct: bool,
     }
 
+    impl Drop for PipeTree {
+        fn drop(&mut self) {
+            if self.default_mode.is_none() {
+                return;
+            }
+            // A stopped run has no complete metadata to apply. Give back
+            // write access only on implicit folders, keeping the original error.
+            let mut paths: Vec<_> = self
+                .created
+                .iter()
+                .filter(|(_, kind)| matches!(kind, Created::Implicit))
+                .map(|(path, _)| path.clone())
+                .collect();
+            paths.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+            for path in paths {
+                let _ = self.set_folder(&path, None, None);
+            }
+            let _ = self.restore_root();
+        }
+    }
+
     impl PipeTree {
+        pub fn folder_header(&mut self, rel: &Path) {
+            if let Some(kind @ Created::Implicit) = self.created.get_mut(rel) {
+                *kind = Created::Archived;
+            }
+        }
+
         /// Creates `out` if needed, opens it following any link in the path
         /// as given, and decides whether it can use files with no name there.
         /// `None` only when it positively can't: the file system or kernel
@@ -1384,7 +1461,10 @@ mod pipe {
             archived_mode: Option<u32>,
             mtime: Option<(i64, u32)>,
         ) -> io::Result<FolderMeta> {
-            if self.created.get(rel) != Some(&true) {
+            if !matches!(
+                self.created.get(rel),
+                Some(Created::Implicit | Created::Archived)
+            ) {
                 return Ok(FolderMeta::NotOwned);
             }
             let dir = match self.folder(rel, false, &mut Vec::new()) {
@@ -1431,8 +1511,10 @@ mod pipe {
         }
 
         /// Give write access back to the output itself last.
-        pub fn restore_root(&self) -> io::Result<()> {
-            restore_output(self.root.as_raw_fd(), self.created_root, self.default_mode)
+        pub fn restore_root(&mut self) -> io::Result<()> {
+            restore_output(self.root.as_raw_fd(), self.created_root, self.default_mode)?;
+            self.default_mode = None;
+            Ok(())
         }
 
         /// `linkat` from an open file to `rel`, which never replaces.
@@ -1537,7 +1619,12 @@ mod pipe {
                     self.volumes.insert(st.volume);
                 }
                 if fresh {
-                    self.created.insert(at.clone(), protects(parent.0));
+                    let kind = if protects(parent.0) {
+                        Created::Implicit
+                    } else {
+                        Created::Unprotected
+                    };
+                    self.created.insert(at.clone(), kind);
                     made.push(at.clone());
                 }
                 let raw = fd.as_raw_fd();
@@ -2009,6 +2096,42 @@ pub(crate) fn data_ranges(file: &File, start: u64, end: u64) -> io::Result<Vec<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edit_removes_a_named_acl_missing_from_the_original() {
+        use xattr::FileExt;
+        let original = tempfile::tempfile().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        // Linux POSIX ACL v2, with a named user in addition to the mode bits.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions, id) in [
+            (1u16, 6u16, u32::MAX),
+            (2, 4, 12345),
+            (4, 4, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(permissions.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        if let Err(e) = parent.set_xattr("system.posix_acl_default", &acl) {
+            if e.raw_os_error() == Some(libc::ENOTSUP) {
+                return;
+            }
+            panic!("setting test ACL: {e}");
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let copy = super::super::create_edit_file(&dir.path().join("stage")).unwrap();
+        assert_eq!(copy.metadata().unwrap().permissions().mode() & 0o077, 0);
+        assert!(copy.get_xattr(super::ACCESS_ACL).unwrap().is_none());
+        super::edit_metadata(std::path::Path::new("."), &original, &copy).unwrap();
+        assert_eq!(
+            copy.get_xattr(super::ACCESS_ACL).unwrap(),
+            original.get_xattr(super::ACCESS_ACL).unwrap()
+        );
+    }
+
     /// Runs on whatever holds the temporary folder: `TMPDIR` on btrfs or XFS
     /// shows the sharing, ext4 that there is none.
     #[test]

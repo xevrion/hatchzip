@@ -120,7 +120,10 @@ const EXPLICIT_NAMES_VERSION: u32 = 19;
 /// entries under their original names, splitting the output and missing
 /// uncommitted or streamed files.
 const RENAMED_VERSION: u32 = 20;
-const READABLE: [u32; 19] = [
+// Older readers can move a file that appeared after the journal was
+// written without recording it among the copies to put back.
+const MERGE_VERSION: u32 = 21;
+const READABLE: [u32; 20] = [
     2,
     3,
     4,
@@ -140,6 +143,7 @@ const READABLE: [u32; 19] = [
     LEAVE_INSIDE_VERSION,
     EXPLICIT_NAMES_VERSION,
     RENAMED_VERSION,
+    MERGE_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -276,6 +280,9 @@ pub enum Damage {
 
 #[derive(Serialize, Deserialize)]
 pub struct Journal {
+    /// Stable across atomic journal replacements, unlike the journal inode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_id: Option<String>,
     pub version: u32,
     pub format: String,
     /// Every part of the archive with its original length.
@@ -318,6 +325,20 @@ pub struct Journal {
     /// it started; see [`crate::replace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<Replace>,
+    /// The input of an in-place merge, including the samples for this cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) merge_input: Option<HeldIdentity>,
+    /// Creation records do not claim that file contents are durable.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) owned: crate::ownership::Files,
+    /// Reservations for this batch only, saved before creating any empty files.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) staging: crate::ownership::Staging,
+    /// Reserved names for links and for the final comparison pass.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) link_stages: crate::ownership::Staging,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) settling: crate::ownership::Staging,
     /// The folders, inside the output, where entries' names differ only in
     /// case. A resume and a restore ask about them again, not trusting the
     /// answer from when the run began; see [`crate::session::check_recorded_case`].
@@ -418,6 +439,10 @@ pub struct Journal {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Replace {
+    /// A merged set keeps both unless the two files still match at
+    /// settlement. Only readers of MERGE_VERSION can resume it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge: bool,
     /// Every file at the path of an entry left to do is in the replaced
     /// files folder. Until then nothing is extracted, so whatever sits at
     /// those paths is still the person's.
@@ -635,14 +660,14 @@ impl Paths {
 /// it changes it, so that a later run handed a file can tell whether it is
 /// the same one. The front end reopens the document it recorded; this
 /// checks what it got, in the order `docs/android.md` gives, and refuses on
-/// the first field that does not match. The device number is recorded but
-/// not compared: Android's shared storage gives the same file another one
-/// after a restart.
+/// the first field that does not match. A path-based merge uses the same
+/// checks and also compares the device number. Android's shared storage
+/// can give a document handed over open another device number on restart.
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct HeldIdentity {
     /// The inode number, or the file ID on Windows.
     file: u64,
-    /// The device or volume number. Never compared, see above.
+    /// The device or volume number, compared only for path-based merges.
     volume: u64,
     /// The archive's first bytes as they were, which survive the cuts from
     /// the end; see [`VolumeBinding`].
@@ -766,6 +791,20 @@ impl HeldIdentity {
         Ok(identity)
     }
 
+    fn capture_merge(storage: &Storage) -> Result<Self> {
+        let mut identity = Self::capture(storage)?;
+        // Ordinary split archives open later volumes by name on demand.
+        for part in storage.parts().iter().skip(1) {
+            let file = crate::platform::open_read_no_follow(&part.path)
+                .with_context(|| format!("identifying {}", part.path.display()))?;
+            identity.later.push(LaterVolume {
+                file: crate::platform::file_identity(&file)?.file,
+                binding: VolumeBinding::capture(&file)?,
+            });
+        }
+        Ok(identity)
+    }
+
     fn sample(&self, storage: &Storage, range: Option<(u64, u64)>) -> Result<Option<Sample>> {
         let Some((at, end)) = range else {
             return Ok(None);
@@ -866,6 +905,9 @@ impl HeldIdentity {
         };
         let reading = || format!("reading {name}");
         let id = crate::platform::file_identity(file).with_context(reading)?;
+        if journal.merge_input.is_some() && id.volume != self.volume {
+            return Err(not_it("it is on a different volume".into()));
+        }
         if id.file != self.file {
             return Err(not_it(format!(
                 "its file number is {}, not {}",
@@ -1051,7 +1093,9 @@ impl HeldIdentity {
                 None => {}
                 // Nothing is left to extract from it: a file there now is
                 // not the run's, and is left alone.
-                Some(_) if needed == 0 => *slot = None,
+                Some(_) if needed == 0 && (journal.merge_input.is_none() || slot.is_none()) => {
+                    *slot = None
+                }
                 Some(_) if slot.is_none() => {
                     return Err(crate::archive::MissingVolume::new(name.clone()).into());
                 }
@@ -1213,6 +1257,53 @@ fn version_for(
 }
 
 impl Journal {
+    // Save both sides of the cut in the same atomic write as the new length.
+    // A crash may leave the archive either side of that truncation.
+    pub(crate) fn note_input(&mut self, paths: &Paths, storage: &Storage) -> Result<()> {
+        if storage.is_held() && !self.keep {
+            return HeldIdentity::note(paths, storage, self);
+        }
+        if let Some(id) = &mut self.merge_input {
+            let cut = self.committed_len;
+            let first = self.parts[0].1;
+            id.near = id.sample(storage, near_range(false, first, cut, self.resume.as_ref()))?;
+            let end = storage
+                .first_len()?
+                .min(first)
+                .min(cut.saturating_add(NEAR));
+            id.above = id.sample(storage, (cut < end).then_some((cut, end)))?;
+        }
+        Ok(())
+    }
+
+    /// Even after the last commit the name may hold a different archive.
+    /// Check before resuming output work as well as before removing the input.
+    pub(crate) fn check_merge_input(&self) -> Result<()> {
+        if self.keep || !self.replace.as_ref().is_some_and(|r| r.merge) {
+            return Ok(());
+        }
+        let id = self.merge_input.as_ref().context(
+            "missing archive identity in the merge journal. Keep the archive and its progress files together. Nothing was modified"
+        )?;
+        let parts = self.active_parts();
+        let open = |path: &Path| -> Result<Option<fs::File>> {
+            match crate::platform::open_read_no_follow(path) {
+                Ok(file) => Ok(Some(file)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e).with_context(|| format!("checking {}", path.display())),
+            }
+        };
+        if let Some(file) = open(&parts[0].0)? {
+            id.check(&file, self)?;
+        }
+        let mut later = parts
+            .iter()
+            .skip(1)
+            .map(|(p, _)| open(p))
+            .collect::<Result<Vec<_>>>()?;
+        id.check_later(&mut later, self)
+    }
+
     pub(crate) fn selected_volumes(&self) -> bool {
         matches!(
             self.version,
@@ -1270,7 +1361,10 @@ impl Journal {
                  file it is handed again. Nothing was modified",
                 self.parts[0].0.display()
             ),
-            None => Storage::from_parts(self.active_parts(), writable),
+            None => {
+                self.check_merge_input()?;
+                Storage::from_parts(self.active_parts(), writable)
+            }
         }
     }
 
@@ -1433,6 +1527,7 @@ impl Journal {
                 );
             }
             if plan.shared
+                || plan.replace.as_ref().is_some_and(|r| r.merge)
                 || (rar && plan.tail_start != storage.original_len())
                 || !paths.beside_archive()
                 || !fsutil::same_path(&paths.archive, storage.primary())
@@ -1476,6 +1571,7 @@ impl Journal {
         fsutil::write_atomic(&paths.tail, &tail)?;
         let folders = crate::folders::save(&paths.folders, &plan.folders)?;
         let journal = Self {
+            watch_id: storage.reads().watch.as_ref().map(|w| w.id.clone()),
             version,
             format: plan.format.to_string(),
             parts,
@@ -1490,7 +1586,16 @@ impl Journal {
             done: false,
             restoring: None,
             keep: plan.keep,
+            merge_input: if plan.replace.as_ref().is_some_and(|r| r.merge) && !plan.keep {
+                Some(HeldIdentity::capture_merge(storage)?)
+            } else {
+                None
+            },
             replace: plan.replace,
+            owned: Default::default(),
+            staging: Default::default(),
+            link_stages: Default::default(),
+            settling: Default::default(),
             case_folders: plan.case_folders,
             case_beyond_ascii: plan.case_beyond_ascii,
             folders,
@@ -1570,10 +1675,21 @@ impl Journal {
         // run (version 20 is newer than both 15 and 17, so builds that read
         // it know both resume points too).
         let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
-        let renamed_file = version == RENAMED_VERSION;
+        let merge = version == MERGE_VERSION;
+        if merge != journal.replace.as_ref().is_some_and(|r| r.merge)
+            || (merge
+                && (journal.shared
+                    || journal
+                        .replace
+                        .as_ref()
+                        .is_some_and(|r| !r.keep.is_empty() || (!r.moved && r.both.is_empty()))))
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        let supports_points = version == RENAMED_VERSION || merge;
         let sevenz_point = journal.sevenz_point();
         if sevenz_point
-            != (version == SEVENZ_POINT_VERSION || ((leaves || renamed_file) && sevenz_point))
+            != (version == SEVENZ_POINT_VERSION || ((leaves || supports_points) && sevenz_point))
             || (sevenz_point && journal.format != "7z")
         {
             bail!("{} is damaged", paths.journal.display());
@@ -1586,7 +1702,7 @@ impl Journal {
         if inside_point
             != (version == INSIDE_POINT_VERSION
                 || version == LEAVE_INSIDE_VERSION
-                || (renamed_file && inside_point))
+                || (supports_points && inside_point))
             || (inside_point
                 && !matches!(journal.format.as_str(), "tar.xz" | "xz" | "tar.zst" | "zst"))
         {
@@ -1607,7 +1723,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || leaves {
+        let version = if sevenz_point || inside_point || leaves || merge {
             journal.version_now()
         } else {
             version
@@ -1743,7 +1859,9 @@ impl Journal {
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.leave_archive && self.inside_point() {
+        let version = if self.replace.as_ref().is_some_and(|r| r.merge) {
+            MERGE_VERSION
+        } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
         } else if self.leave_archive {
             LEAVE_ARCHIVE_VERSION
@@ -2007,6 +2125,23 @@ mod tests {
         identity.above = Some(sample(u64::MAX, 1));
         let file = fs::File::open(&paths.archive).unwrap();
         identity.check(&file, &journal).unwrap();
+    }
+
+    #[test]
+    fn merge_journals_require_the_new_reader_before_and_after_moving_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        for moved in [false, true] {
+            let fields =
+                format!(r#","replace":{{"merge":true,"moved":{moved},"both":["photo.jpg"]}}"#);
+            assert!(Journal::load(&write_with(tmp.path(), CHOOSE_VERSION, &fields)).is_err());
+            let paths = write_with(tmp.path(), MERGE_VERSION, &fields);
+            let (journal, _) = Journal::load(&paths).unwrap();
+            journal.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], MERGE_VERSION);
+        }
+        assert!(Journal::load(&write(tmp.path(), MERGE_VERSION)).is_err());
     }
 
     fn write(dir: &Path, version: u32) -> Paths {
@@ -2387,6 +2522,7 @@ mod tests {
 
     fn replace(moved: bool) -> Replace {
         Replace {
+            merge: false,
             moved,
             keep: Vec::new(),
             both: Vec::new(),
@@ -2780,7 +2916,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, RENAMED_VERSION + 1))
+        let err = Journal::load(&write(&dir, MERGE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

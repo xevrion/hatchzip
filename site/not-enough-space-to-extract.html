@@ -126,6 +126,7 @@
 
 <section aria-labelledby="check">
 <h2 id="check">How can I check whether it will fit before I start?</h2>
+<p>Before extraction, the app and command line show the output size, available space, space freed on the destination drive, peak space needed, reserve and any shortfall. If in-place extraction is unavailable, they explain why and show the space needed to keep the archive.</p>
 <p>Run <code>hatchzip check</code> on the archive. It reads the archive's index and the drive's free space, changes nothing, and prints both what a normal extraction needs and what extracting in place needs. This is the archive from the test below, on a drive with 50.6 MB free:</p>
 <pre><code>$ hatchzip check game.zip --keep-free 5M
 game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries

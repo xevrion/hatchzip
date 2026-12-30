@@ -24,6 +24,7 @@ mod folders;
 mod fsutil;
 pub mod journal;
 pub mod listing;
+mod ownership;
 pub mod pack;
 mod platform;
 pub mod renames;
@@ -51,3 +52,37 @@ pub use listing::one_line;
 pub use platform::shown_path;
 /// Used by the desktop history to recognize a paused archive on disk.
 pub use platform::{Identity as FileIdentity, meta_identity};
+
+/// Watch skips busy downloads but reports permanent open or locking errors.
+pub fn available_for_reading(path: &std::path::Path) -> std::io::Result<bool> {
+    let Some(file) = platform::watch_open(path)? else {
+        return Ok(false);
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+pub use platform::{open_read_no_follow, sync_dir};
+
+/// Keep one watcher per folder and never append receipts through a link.
+pub fn open_receipts(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use anyhow::Context;
+    use std::io::{Seek, SeekFrom};
+    let mut file = match platform::create_new_no_follow(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            platform::open_existing_no_follow(path)?
+        }
+        result => result?,
+    };
+    file.try_lock()
+        .context("cannot lock receipts. Check whether another watcher is running")?;
+    anyhow::ensure!(
+        platform::file_link_count(&file)? == 1,
+        "the receipt log has hard links"
+    );
+    file.seek(SeekFrom::End(0))?;
+    Ok(file)
+}

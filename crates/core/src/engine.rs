@@ -39,6 +39,8 @@
 //! such as a solid 7z block, is still decoded whole, and what was not
 //! selected is read and discarded.
 
+pub mod nested;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -337,6 +339,10 @@ pub struct Job {
     /// The output folder is one its person goes on using; see
     /// [`Journal::shared`]. Only the part files are this run's then.
     shared: bool,
+    /// An export set can share the destination even before its first collision.
+    pub(crate) merging: bool,
+    pub(crate) owned: crate::ownership::Files,
+    pub(crate) staging: crate::ownership::Staging,
     /// This run may save a damaged entry as far as it decoded and go on,
     /// instead of stopping at it: see [`Job::allow_skip`].
     skip: bool,
@@ -355,6 +361,7 @@ pub struct Job {
     unflushed: Unflushed,
     /// How many threads write the large files of a unit decoded on one.
     writers: Writers,
+    activity: ActivityMonitor,
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
@@ -444,17 +451,17 @@ pub(crate) fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Resu
 /// Lets the test suite put a file at an entry's path just before the run
 /// gives its own file that name, as the folder's person might:
 /// `HATCHZIP_APPEAR=<file name>`. Once, and in debug builds only.
-fn appear(dest: &Path) {
+pub(crate) fn appear(dest: &Path) {
     static DONE: AtomicBool = AtomicBool::new(false);
     if !cfg!(debug_assertions) {
         return;
     }
     let named = std::env::var_os("HATCHZIP_APPEAR");
-    if named.is_some()
-        && named.as_deref() == dest.file_name()
+    if named.as_deref().is_some_and(|name| dest.ends_with(name))
         && !DONE.swap(true, Ordering::Relaxed)
+        && let Ok(mut file) = platform::create_new_no_follow(dest)
     {
-        let _ = fs::write(dest, b"appeared while the files were put back");
+        let _ = file.write_all(b"appeared while the files were put back");
     }
 }
 
@@ -1070,6 +1077,14 @@ pub struct Punch {
     pub overlap: u64,
 }
 
+pub enum InPlaceLimit {
+    Volumes,
+    HardLink,
+    AmbiguousZipIndex,
+    Format(&'static str),
+    Held,
+}
+
 impl Job {
     /// `password` is only needed for encrypted archives. A missing one shows
     /// up as [`archive::PasswordNeeded`], from here or from
@@ -1296,6 +1311,7 @@ impl Job {
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
+        storage.check_download()?;
         let storage = Arc::new(storage);
         let rule = match &renamed {
             Some(r) => crate::renames::RenameRule::Recorded {
@@ -1398,6 +1414,7 @@ impl Job {
             storage.check_volume_prefix(journal.committed_len)?;
         }
         storage.count_reads(reads);
+        storage.check_download()?;
         let storage = Arc::new(storage);
         let current = storage.current_len()?;
         if journal.keep {
@@ -1463,6 +1480,9 @@ impl Job {
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
+        job.merging = journal.replace.as_ref().is_some_and(|r| r.merge);
+        job.owned.clone_from(&journal.owned);
+        job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
@@ -1566,12 +1586,16 @@ impl Job {
             case_clashes: Box::default(),
             only: None,
             shared: false,
+            merging: false,
+            owned: Default::default(),
+            staging: Default::default(),
             skip: false,
             skipped: false,
             found: Mutex::default(),
             pending_links: Vec::new(),
             unflushed: Unflushed::default(),
             writers: Writers::Auto,
+            activity: ActivityMonitor::default(),
             renamed,
             rename_trailing,
             rename_case_pairs,
@@ -1585,6 +1609,12 @@ impl Job {
     /// hands over in order; see [`crate::writers`].
     pub fn set_writers(&mut self, writers: Writers) {
         self.writers = writers;
+    }
+
+    /// Share the run's current operation with a front end that samples it.
+    pub fn monitor(&mut self, activity: ActivityMonitor) {
+        activity.set(Activity::Preparing);
+        self.activity = activity;
     }
 
     /// Gives no extracted file the archive's download mark. `convert` gives
@@ -1688,6 +1718,12 @@ impl Job {
     /// and the run keeps to the plan.
     pub fn plan_skipping_damaged(&mut self) {
         self.skip_planned = true;
+    }
+
+    /// Include creation records in the space check before starting a merge.
+    pub fn plan_merge(&mut self) {
+        self.merging = true;
+        self.journal_bound.take();
     }
 
     /// Lets this run save damaged entries and go on. Only
@@ -2041,7 +2077,23 @@ impl Job {
             // Room for a resume point whatever the units: whether a 7z
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
-            let growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            let mut growth = journal_bound_of(&self.units, true, skip, parts, longest);
+            if self.merging {
+                // Input bindings, including header and cut samples.
+                growth = growth.saturating_add(4096 * self.storage.parts().len() as u64);
+                // Four u64s, field names and punctuation, plus the key.
+                for file in self
+                    .units
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| i.kind != Kind::Dir)
+                {
+                    // The batch also reserves a staging name for each file.
+                    growth = growth
+                        .saturating_add(json_len(&file.path).saturating_mul(2))
+                        .saturating_add(224);
+                }
+            }
             if let Some(len) = self.journal_len {
                 // A resumed run's journal holds the lists of files set aside
                 // and folders made already, and the files it extracted are
@@ -2189,24 +2241,32 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
-        if self.selected_volumes_require_keep() {
-            return Some(
+        self.in_place_limit().map(|(_, detail)| detail)
+    }
+
+    /// The cause for translated interfaces, alongside the detailed diagnostic.
+    pub fn in_place_limit(&self) -> Option<(InPlaceLimit, String)> {
+        if self.storage.identification_failed() {
+            return Some((
+                InPlaceLimit::Volumes,
                 "Volumes selected in separate locations that cannot be identified are kept \
                  during extraction"
                     .into(),
-            );
+            ));
         }
         self.format
             .refuses_in_place()
+            .map(|why| (self.format.in_place_cause(self.format_name), why))
             .or_else(|| {
                 self.storage.hard_linked().map(|path| {
-                    format!(
+                    let detail = format!(
                         "{} has another hard link, which extracting in place would empty as well",
                         path.display()
-                    )
+                    );
+                    (InPlaceLimit::HardLink, detail)
                 })
             })
-            .or_else(|| self.held_refusal())
+            .or_else(|| self.held_refusal().map(|why| (InPlaceLimit::Held, why)))
     }
 
     /// Why an archive handed over open is not extracted in place: a run
@@ -3668,6 +3728,7 @@ pub(crate) fn create_part(part: &Path) -> Result<File> {
 /// What a streamed file's resume point, and in a shared folder its entry,
 /// say the file must hold before a run takes it back and writes on.
 struct Taken<'a> {
+    owned: Option<crate::ownership::Created>,
     /// How much of the file the point covers.
     written: u64,
     /// The point lies inside this file, so the run that journaled it had
@@ -3694,7 +3755,10 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     let nothing_there =
         || fs::symlink_metadata(part).is_err() && fs::symlink_metadata(dest).is_err();
     if written == 0 && (!at.resumed || nothing_there()) {
-        return create_part(part);
+        return match at.owned {
+            Some(record) => record.open(part),
+            None => create_part(part),
+        };
     }
     let mut checked = false;
     if fs::symlink_metadata(part).is_err()
@@ -3703,10 +3767,13 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         // The previous run finished the file and renamed it, then stopped
         // before committing. The point it journaled still holds, if what is
         // there now is that file.
+        if let Some(record) = at.owned {
+            record.at(dest)?;
+        }
         let mut compared = None;
         // The mode to put back if the file is not taken back after all.
         let mut had = None;
-        if at.shared {
+        if at.shared && at.owned.is_none() {
             compared = Some(finished_here(dest, &meta, at)?);
             checked = true;
         } else if let Some(head) = at.head {
@@ -3727,7 +3794,13 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
             }
         }
         swap_before_take(dest);
-        if let Err(e) = fs::rename(dest, part) {
+        let moved = if let Some(record) = at.owned {
+            record.at(dest)?;
+            platform::rename_no_replace(dest, part)
+        } else {
+            fs::rename(dest, part)
+        };
+        if let Err(e) = moved {
             let e = anyhow::Error::from(e).context(format!("reopening {}", dest.display()));
             return Err(relock(dest, had, e));
         }
@@ -3738,6 +3811,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
     // A file that was finished, or failed its read back at the commit,
     // already has its mode from the archive, which may not let its owner
     // write. Finishing it sets the mode again.
+    if let Some(record) = at.owned {
+        record.at(part)?;
+    }
     if fs::symlink_metadata(part).is_ok_and(|m| m.is_file()) {
         platform::unlock_file(part).with_context(|| format!("reopening {}", part.display()))?;
     }
@@ -3750,6 +3826,9 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         ),
         Err(e) => return Err(e).with_context(|| format!("reopening {}", part.display())),
     };
+    if let Some(record) = at.owned {
+        record.check(part, &platform::file_identity(&file)?)?;
+    }
     if file.metadata()?.len() < written {
         bail!(
             "{} is shorter than when its progress was saved; the extraction cannot continue",
@@ -4005,6 +4084,7 @@ impl OpenFile {
         drop(self.file);
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
+        job.check_created(&self.item, &self.part)?;
         place(&self.part, &self.dest, job.shared, flush && !defer)?;
         if defer {
             job.defer_flush(&self.item, &self.dest);
@@ -4170,6 +4250,41 @@ fn read_window(file: &mut File, written: u64) -> Result<Vec<u8>> {
     file.read_exact(&mut window)?;
     file.seek(SeekFrom::Start(written))?;
     Ok(window)
+}
+
+/// The operation in progress, even when no decoded bytes are arriving.
+/// Decoders and writers can run concurrently within a batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    #[default]
+    Preparing,
+    CheckingStream,
+    DecodingAndWriting,
+    Flushing,
+    CheckingFiles,
+    ReadingBack,
+    SavingProgress,
+    RollingBack,
+    FreeingSpace,
+    MakingLinks,
+    SettingFolders,
+    Finishing,
+}
+
+/// Only the coordinator changes this, at batch and resume boundaries. A
+/// slow display must never hold the lock while drawing or writing to a pipe.
+#[derive(Clone, Default)]
+pub struct ActivityMonitor(Arc<Mutex<Activity>>);
+
+impl ActivityMonitor {
+    pub fn current(&self) -> Activity {
+        *self.0.lock().unwrap()
+    }
+
+    fn set(&self, activity: Activity) {
+        *self.0.lock().unwrap() = activity;
+    }
 }
 
 pub struct Progress {
@@ -4443,10 +4558,19 @@ impl Run<'_> {
         if let Some(r) = self.journal.replace.as_mut()
             && !r.moved
         {
-            replace::set_aside(&self.job, &out, flush_names)?;
+            replace::set_aside(&self.job, &out, flush_names, r.merge.then_some(&r.both))?;
             r.moved = true;
             self.journal.save(&self.paths)?;
             self.job.started = true;
+            crash_point("after-set-aside");
+        }
+        // Use the shared writer for every merge, including streamed and
+        // pooled files. Its exclusive rename also prevents a full-disk retry
+        // from taking back names that someone else may now own.
+        if self.journal.replace.as_ref().is_some_and(|r| r.merge) {
+            self.job.share();
+            self.job.plan_merge();
+            self.journal.staging.clear();
         }
         let mut next = 0;
         let mut one_at_a_time = false;
@@ -4454,6 +4578,7 @@ impl Run<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Paused);
             }
+            self.job.activity.set(Activity::Preparing);
             self.job.mark_gaps();
             if let Some(solid) = self.solid_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
@@ -4474,6 +4599,7 @@ impl Run<'_> {
                 // walk will meet has to pass. Damage stops the run here,
                 // with this unit still whole from its point on.
                 if !verified {
+                    self.job.activity.set(Activity::CheckingStream);
                     let checked = walk_of(from).and_then(|w| self.verify_stream(w));
                     let checked = checked.map_err(|e| {
                         let e = self.job.locate_damage(&self.job.units[next], e);
@@ -4483,6 +4609,7 @@ impl Run<'_> {
                         return Ok(Outcome::Paused);
                     }
                 }
+                self.job.activity.set(Activity::DecodingAndWriting);
                 let walk = walk_of(from)?;
                 // The writers count progress, and the stream needs `self`
                 // whole: the counter is lent to both for the stream.
@@ -4516,6 +4643,7 @@ impl Run<'_> {
             }
             if let Some(stream) = self.stream_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
+                self.job.activity.set(Activity::DecodingAndWriting);
                 let extracted = self
                     .stream_unit(next, &stream, &out)
                     .map_err(|e| self.job.locate_damage(&self.job.units[next], e));
@@ -4536,6 +4664,18 @@ impl Run<'_> {
             // so after a batch of several fills it the run goes on as
             // planned instead of stopping at the same batch on every run.
             let end = if one_at_a_time { next + 1 } else { end };
+            if self.job.merging {
+                let files = self.job.units[next..end]
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|i| {
+                        i.kind == Kind::File
+                            && self.job.selection().is_none_or(|only| picks(only, &i.path))
+                    })
+                    .map(|i| (i.path.clone(), i.size))
+                    .collect::<Vec<_>>();
+                self.prepare_merge(files.into_iter())?;
+            }
             let batch = &self.job.units[next..end];
             let what = describe(batch);
 
@@ -4544,6 +4684,7 @@ impl Run<'_> {
             // full disk does.
             let retry = end - next > 1 && !self.job.shared;
             let lowest = batch.last().expect("batches are never empty").start;
+            self.job.activity.set(Activity::DecodingAndWriting);
             self.job
                 .storage
                 .read_ahead(lowest, self.journal.committed_len);
@@ -4714,6 +4855,14 @@ impl Run<'_> {
     /// An error from extracting `what`, before any commit: says so when the
     /// disk filled up or antivirus software refused a file.
     fn not_written(&self, e: anyhow::Error, what: &str) -> anyhow::Error {
+        if !self.journal.shared
+            && let Some(InTheWay(path)) = e.downcast_ref::<InTheWay>()
+        {
+            return anyhow!(
+                "{} appeared during extraction and was left in place. Move it away and resume extraction",
+                path.display()
+            );
+        }
         let e = self.say_shared(out_of_space(e, what));
         blocked(e, what, self.journal.resume.is_none())
     }
@@ -4763,6 +4912,7 @@ impl Run<'_> {
         let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
         // take back, since its archive bytes are about to be truncated.
+        self.job.activity.set(Activity::Flushing);
         self.job
             .flush_finished(out, self.journal.resume.is_none())?;
         if platform::SYNC_EACH_FILE {
@@ -4856,6 +5006,7 @@ impl Run<'_> {
         // skipped: some of its archive is already freed, so some of its
         // output may have no other copy, and a rerun resumes past it.
         if self.journal.resume.is_none() && written.len() != files().count() {
+            self.job.activity.set(Activity::CheckingFiles);
             // There the knob goes by the batch. Never both: twice would
             // undo a replacement.
             if written.is_empty() {
@@ -4886,11 +5037,20 @@ impl Run<'_> {
         // that a disk is never asked for more files at once than it was
         // given.
         let together = !self.job.format.serial() && !streamed;
+        if !written.is_empty() {
+            self.job.activity.set(Activity::ReadingBack);
+        }
         match read_back(&written, self.checking(out), together) {
             Err(e) if is_interrupt(&e) => return Ok(false),
             done => done?,
         }
 
+        if self.job.merging {
+            for item in files() {
+                self.job.check_created(item, &out.join(&item.path))?;
+            }
+        }
+        self.job.activity.set(Activity::SavingProgress);
         let before = Before {
             committed_len: self.journal.committed_len,
             links: self.journal.links.len(),
@@ -4921,12 +5081,15 @@ impl Run<'_> {
         }
         // The record of an archive handed over open is written the same
         // way, on the same disk, so it is undone with the journal.
-        let saved = self.note_held().and_then(|()| {
-            if full_at == "held" {
-                fsutil::clear_fail_for_test();
-            }
-            self.journal.save(&self.paths)
-        });
+        let saved = self
+            .journal
+            .note_input(&self.paths, &self.job.storage)
+            .and_then(|()| {
+                if full_at == "held" {
+                    fsutil::clear_fail_for_test();
+                }
+                self.journal.save(&self.paths)
+            });
         if let Err(e) = saved {
             if !journal_full(&e) {
                 return Err(e);
@@ -4959,6 +5122,7 @@ impl Run<'_> {
         if self.journal.keep {
             return Ok(true);
         }
+        self.job.activity.set(Activity::FreeingSpace);
         self.job
             .storage
             .set_len(new_len)
@@ -5172,7 +5336,11 @@ impl Run<'_> {
         }
         // Opened before anything below may delete it: if something is in the
         // way of a new part file, it is not ours to remove.
+        if self.job.merging && started_here {
+            self.prepare_merge(std::iter::once((item.path.clone(), item.size)))?;
+        }
         let taken = Taken {
+            owned: self.job.created(&item.path)?,
             written: at.written,
             resumed: at.written > 0,
             // A shared folder's file is always compared: nothing else tells
@@ -5192,7 +5360,12 @@ impl Run<'_> {
             .stream_file(&item, stream, at, file, &dest, &part, out, stretch)
             .with_context(what);
         let kept = keep && result.as_ref().is_err_and(is_damage);
-        if result.is_err() && started_here && self.journal.resume.is_none() && !kept {
+        if !self.job.merging
+            && result.is_err()
+            && started_here
+            && self.journal.resume.is_none()
+            && !kept
+        {
             // Nothing was punched yet, so the next run starts this file over.
             let _ = fs::remove_file(&part);
         }
@@ -5275,6 +5448,7 @@ impl Run<'_> {
                     };
                     let since = std::mem::replace(stretch, Stretch::after(&point));
                     let since = reads_back.then(|| since.written(item, At::Part, false));
+                    self.checkpoint_merge(&item.path, part, &file, written)?;
                     punching =
                         match self.save_point(&file, part, out, point, stream, punching, since) {
                             Ok(punching) => punching,
@@ -5283,6 +5457,7 @@ impl Run<'_> {
                             Err(e) if is_interrupt(&e) => return Ok(None),
                             Err(e) => return Err(e),
                         };
+                    self.job.activity.set(Activity::DecodingAndWriting);
                     since_point = 0;
                     self.ensure_room(
                         out,
@@ -5334,11 +5509,13 @@ impl Run<'_> {
             file.set_modified(t)?;
         }
         platform::apply_mode(&file, item.mode)?;
+        self.job.activity.set(Activity::Flushing);
         file.sync_all()?;
         drop(file);
         // From here a crash leaves the finished file under its real name
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
+        self.job.check_created(item, part)?;
         place(part, dest, self.job.shared, flush_names)?;
         let written = reads_back.then(|| stretch.written(item, At::Final, owner_cannot_read(item)));
         Ok(Some(Extracted {
@@ -5364,6 +5541,7 @@ impl Run<'_> {
         punching: Option<Punch>,
         stretch: Option<Written>,
     ) -> Result<Option<Punch>> {
+        self.job.activity.set(Activity::Flushing);
         flush_so_far(file).context("flushing the extracted file to disk")?;
         // The part file and the folders above it may be new; a point that
         // outlives its file would resume into nothing.
@@ -5379,13 +5557,16 @@ impl Run<'_> {
 
         if let Some(w) = &stretch {
             meddle_written(out, std::slice::from_ref(w));
+            self.job.activity.set(Activity::ReadingBack);
             w.read_back(&self.checking(out), &mut vec![0; BUF_SIZE])?;
         }
 
         self.job.check_gaps()?;
+        self.job.activity.set(Activity::SavingProgress);
         let prev = self.journal.resume.replace(point.clone());
         if let Err(e) = self
-            .note_held()
+            .journal
+            .note_input(&self.paths, &self.job.storage)
             .and_then(|()| self.journal.save(&self.paths))
         {
             restore_resume_if_not_replaced(&mut self.journal.resume, prev, &e);
@@ -5396,16 +5577,18 @@ impl Run<'_> {
 
         // Decoding restarts inside the byte holding `point.bit`, so that byte
         // and everything after it must stay.
-        if punching.is_some()
-            && !self
+        if punching.is_some() {
+            self.job.activity.set(Activity::FreeingSpace);
+            if !self
                 .job
                 .storage
                 .punch(stream.data_start, point.bit / 8)
                 .context("freeing extracted archive bytes")?
-        {
-            // The probe said this works; if the filesystem disagrees after
-            // all, the run continues without freeing anything mid-file.
-            return Ok(None);
+            {
+                // The probe said this works; if the filesystem disagrees after
+                // all, the run continues without freeing anything mid-file.
+                return Ok(None);
+            }
         }
         crash_point("stream-after-punch");
         Ok(punching)
@@ -5554,6 +5737,7 @@ impl Run<'_> {
                             // back here, by `open_part`, even with none of it
                             // written: its part file is this extraction's.
                             if let Some(pool) = pool
+                                && !self.job.merging
                                 && !resumed
                                 && item.size >= writers::MIN_SIZE
                             {
@@ -5602,7 +5786,14 @@ impl Run<'_> {
                                         })
                                 })
                                 .map(|r| r.crc);
+                            if self.job.merging && !resumed {
+                                self.prepare_merge(std::iter::once((
+                                    item.path.clone(),
+                                    item.size,
+                                )))?;
+                            }
                             let taken = Taken {
+                                owned: self.job.created(&item.path)?,
                                 written: done,
                                 resumed,
                                 head,
@@ -5776,6 +5967,7 @@ impl Run<'_> {
                         .and_then(|s| s.inside.as_ref())
                         .map(|p| p.slot);
                     written.extend(open.as_ref().and_then(|f| f.unread(true)));
+                    self.job.activity.set(Activity::Flushing);
                     // The point claims what the writers have: the file they
                     // have open, up to here, written and flushed, and every
                     // one finished before it named.
@@ -5812,6 +6004,7 @@ impl Run<'_> {
                         Err(e) if is_interrupt(&e) => return Ok(None),
                         Err(e) => return Err(e),
                     };
+                    self.job.activity.set(Activity::DecodingAndWriting);
                     // The journal names the new snapshot now; the one it
                     // named before is no longer needed. Left behind, it is
                     // only space, and the commit deletes it anyway.
@@ -5876,6 +6069,7 @@ impl Run<'_> {
         unit_end: u64,
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
+            self.checkpoint_merge(&f.item.path, &f.part, &f.file, f.written)?;
             flush_so_far(&f.file).context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
@@ -5906,20 +6100,32 @@ impl Run<'_> {
 
         meddle_written(out, written);
         // One thread wrote these files, one after the other.
+        if !written.is_empty() {
+            self.job.activity.set(Activity::ReadingBack);
+        }
         read_back(written, self.checking(out), false)?;
+        if self.job.merging {
+            for w in written {
+                if let Some(record) = self.job.created(&w.path)? {
+                    record.at(&w.at(out))?;
+                }
+            }
+        }
 
+        self.job.activity.set(Activity::SavingProgress);
         let byte = point.bit / 8;
         // Where the unit's punches may start: its start, or further in.
         let start = floor;
         self.job.check_gaps()?;
         self.journal.links.append(links);
         self.journal.resume = Some(point.clone());
-        self.note_held()?;
+        self.journal.note_input(&self.paths, &self.job.storage)?;
         self.journal.save(&self.paths)?;
         self.job.resume = Some(point);
         crash_point("stream-after-journal");
 
         if let Some(punch) = punching {
+            self.job.activity.set(Activity::FreeingSpace);
             if !self
                 .job
                 .storage
@@ -6056,6 +6262,7 @@ impl Run<'_> {
     /// the way of the unit's next try.
     fn drop_batch(&self, start: usize, end: usize, out: &Path) -> bool {
         debug_assert!(!self.job.shared);
+        self.job.activity.set(Activity::RollingBack);
         self.job
             .unflushed
             .lock()
@@ -6119,6 +6326,11 @@ impl Run<'_> {
     /// only gets writers while fewer of its units than writers hold large
     /// files.
     fn writers_for(&self, batch: &[Unit], out: &Path) -> usize {
+        // The pool owns its own creation and cleanup. Merges use the
+        // recorded handles on the decoder threads instead.
+        if self.job.merging {
+            return 0;
+        }
         let width = self.job.writers.width(out);
         if width < 2 {
             return 0;
@@ -6247,22 +6459,16 @@ impl Run<'_> {
         Ok((!interrupted).then_some(all))
     }
 
-    /// For an archive handed over open, samples the bytes near where the
-    /// journal about to be saved has got to (see
-    /// [`crate::journal::HeldIdentity::note`]). A kept archive never
-    /// changes, so its sample from the start stands.
-    fn note_held(&self) -> Result<()> {
-        if !self.job.storage.is_held() || self.journal.keep {
-            return Ok(());
-        }
-        crate::journal::HeldIdentity::note(&self.paths, &self.job.storage, &self.journal)
-    }
-
     fn finish(mut self, out: &Path) -> Result<Finished> {
-        let beside = make_links_and_settle(&mut self.journal, &self.paths, out)?;
+        let activity = &self.job.activity;
+        let beside = make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
         // Last, since every file, link and put-back file changes its
         // folder's time.
+        if self.journal.folders.is_some() {
+            activity.set(Activity::SettingFolders);
+        }
         let warning = set_folders(&self.journal, &self.paths, out)?;
+        activity.set(Activity::Finishing);
         let warning = download_mark::join(warning, self.job.mark.warning());
         let done = Finished::of(&self.journal, warning, out, beside);
         if self.journal.keep {
@@ -6310,6 +6516,7 @@ impl Run<'_> {
         }
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
+        journal.check_merge_input()?;
         storage.remove()?;
         paths.remove()?;
         Ok(done)
@@ -7141,6 +7348,7 @@ fn finish_orphaned_with(
     paths: &Paths,
     archive: Option<&File>,
 ) -> Result<Finished> {
+    journal.check_merge_input()?;
     let volume_bindings = journal.volume_bindings()?;
     if volume_bindings.is_some() {
         crate::archive::storage::check_volume_folders(journal.active_parts())?;
@@ -7168,7 +7376,7 @@ fn finish_orphaned_with(
     } else {
         None
     };
-    let beside = make_links_and_settle(journal, paths, &out)?;
+    let beside = make_links_and_settle(journal, paths, &out, &ActivityMonitor::default())?;
     let warning = set_folders(journal, paths, &out)?;
     let done = Finished::of(journal, warning, &out, beside);
     if journal.leave_archive {
@@ -7200,6 +7408,7 @@ fn finish_orphaned_with(
     // The final commit was interrupted before the archive was removed, and
     // all of it is free to go now. A kept archive stays.
     if journal.done && !journal.keep && !journal.held_run {
+        journal.check_merge_input()?;
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else {
@@ -7249,34 +7458,61 @@ fn make_links_and_settle(
     journal: &mut Journal,
     paths: &Paths,
     out: &Path,
+    activity: &ActivityMonitor,
 ) -> Result<Vec<replace::Beside>> {
+    activity.set(Activity::Finishing);
     if journal.folders_left {
         return Ok(Vec::new());
+    }
+    if !journal.links.is_empty() {
+        activity.set(Activity::MakingLinks);
     }
     if journal.shared {
         let links = make_way_for_links(journal, paths, out)?;
         make_final_links(&links, out, true)?;
     } else {
-        // A file the person chose to keep goes back after the links are made,
-        // and over them. One a crashed run already put back, whose copy in the
-        // folder is gone, is not in the way: its link is left out, or the pass
-        // would ask for the person's own file to be moved.
-        let put_back = |rel: &Path| {
-            journal.replace.as_ref().is_some_and(|r| {
-                (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
-                    && !replace::set_aside_holds(out, rel)
-            })
-        };
         let mut links = as_made(&journal.links);
-        links.retain(|l| !put_back(&l.path));
-        make_final_links(&links, out, false)?;
+        if journal.replace.as_ref().is_some_and(|r| r.merge) {
+            // A missing backup can mean the user moved it. Only the saved
+            // transition to settlement proves all links were published.
+            if journal.settling.is_empty() {
+                make_merge_links(&links, journal, paths, out)
+                    .context("finishing links. Check the destination and resume extraction")?;
+                // Every link is durable now. Once settlement starts its target
+                // may be back under the original name, so never redo links.
+                journal.link_stages.clear();
+                for rel in &journal.replace.as_ref().unwrap().both {
+                    let from = replace::folder(out).join(rel);
+                    journal
+                        .settling
+                        .insert(rel.clone(), crate::ownership::reserve(&from)?);
+                }
+                journal.save(paths)?;
+            }
+        } else {
+            // A file the person chose to keep goes back after the links are made,
+            // and over them. One a crashed run already put back, whose copy in the
+            // folder is gone, is not in the way: its link is left out, or the pass
+            // would ask for the person's own file to be moved.
+            let put_back = |rel: &Path| {
+                journal.replace.as_ref().is_some_and(|r| {
+                    (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
+                        && !replace::set_aside_holds(out, rel)
+                })
+            };
+            links.retain(|l| !put_back(&l.path));
+            make_final_links(&links, out, false)?;
+        }
     }
+    activity.set(Activity::Finishing);
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     let mut beside = Vec::new();
-    if let Some(r) = &journal.replace {
-        beside = replace::settle(out, r, journal.shared)?;
-        if journal.shared {
+    if let Some(r) = &journal.replace
+        && !(r.merge && r.both.is_empty())
+    {
+        beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
+        if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {
             replace::remove(out)?;
@@ -7322,7 +7558,7 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// links so a resumed run can finish them.
 fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
     let made = if shared {
-        make_each(links, out, &|link| make_new_link(link, out))
+        make_each(links, out, |link| make_new_link(link, out))
     } else {
         make_links(links, out)
     };
@@ -7339,7 +7575,7 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
-    make_each(links, out, &|link| make_link(link, out))
+    make_each(links, out, |link| make_link(link, out))
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -7381,6 +7617,7 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     }
     if !newcomers.is_empty() {
         let r = journal.replace.get_or_insert(crate::journal::Replace {
+            merge: false,
             moved: true,
             keep: Vec::new(),
             both: Vec::new(),
@@ -7397,7 +7634,238 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     Ok(todo)
 }
 
-fn make_each(links: &[Link], out: &Path, make: &dyn Fn(&Link) -> Result<()>) -> Result<()> {
+/// A retry may find a finished link or a copy that stopped before publication.
+/// Neither a matching target nor a matching prefix identifies its creator.
+pub(crate) fn make_merge_links(
+    links: &[Link],
+    journal: &mut Journal,
+    paths: &Paths,
+    out: &Path,
+) -> Result<()> {
+    make_each(links, out, |link| {
+        make_merge_link(link, journal, paths, out)
+    })
+}
+
+fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
+    use crate::ownership::Created;
+    let path = out.join(&link.path);
+    let conflict = || {
+        anyhow!(
+            "{} or its part name is in use. Move the other file away and resume extraction",
+            path.display()
+        )
+    };
+    if link_on_the_way(out, &link.path).is_some()
+        || (link.hard && link_on_the_way(out, &link.target).is_some())
+    {
+        return Err(conflict());
+    }
+    let part = part_path(&path);
+    let recorded = journal.owned.get(&link.path).copied();
+    let pending = fs::symlink_metadata(&part).is_ok();
+    let target = out.join(&link.target);
+    if fs::symlink_metadata(&path).is_ok() {
+        let record = recorded.ok_or_else(conflict)?;
+        record.at(&path)?;
+        let matches = if link.hard {
+            platform::same_file(&path, &target) || same_content(&path, &target)
+        } else {
+            platform::symlink_is_ours(&path, &link.target)
+        };
+        if pending || !matches {
+            return Err(conflict());
+        }
+        return Ok(());
+    }
+    if pending && recorded.is_none() {
+        return Err(conflict());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+
+    // The link target is already in journal.links. Reserve a private name
+    // before creating anything, so the public name is never visible until
+    // its identity is durable. A fallback copy uses the same reservation.
+    let text = !link.hard && platform::TEXT_LINKS;
+    let stage = if !pending {
+        let nonce = match journal.link_stages.get(&link.path) {
+            Some(&nonce) => nonce,
+            None => {
+                let nonce = crate::ownership::reserve(&path)?;
+                journal.link_stages.insert(link.path.clone(), nonce);
+                journal.save(paths)?;
+                nonce
+            }
+        };
+        let stage = crate::ownership::stage_path(&path, nonce);
+        let exists = fs::symlink_metadata(&stage).is_ok();
+        if exists && let Some(record) = recorded {
+            record.at(&stage)?;
+        }
+        let native = if link.hard {
+            let source = journal
+                .owned
+                .get(&link.target)
+                .context("hard link target was not recorded")?;
+            source.at(&target)?;
+            if exists {
+                let native = platform::same_file(&stage, &target);
+                if native {
+                    source.at(&stage)?;
+                }
+                native
+            } else {
+                let staged = Link {
+                    path: link.path.with_file_name(stage.file_name().unwrap()),
+                    ..link.clone()
+                };
+                match hard_link(out, &staged) {
+                    Ok(()) => {
+                        source.at(&stage)?;
+                        true
+                    }
+                    Err(e)
+                        if platform::no_hard_links(&e)
+                            || test_knob("HATCHZIP_NO_HARD_LINKS").is_some() =>
+                    {
+                        false
+                    }
+                    Err(e) => return Err(e).context("creating a hard link"),
+                }
+            }
+        } else if !text {
+            if exists {
+                if !platform::symlink_is_ours(&stage, &link.target) {
+                    return Err(conflict());
+                }
+            } else {
+                platform::create_symlink_new(&stage, &link.target)?;
+            }
+            true
+        } else {
+            false
+        };
+        if native {
+            crash_point("merge-link-created");
+            let id = platform::path_identity(&stage)?;
+            let record = Created::new(id, id.size);
+            journal.owned.insert(link.path.clone(), record);
+            journal.save(paths)?;
+            record.at(&stage)?;
+            platform::rename_no_replace(&stage, &path)?;
+            record.at(&path)?;
+            return Ok(());
+        }
+        Some((stage, exists))
+    } else {
+        None
+    };
+    let mut source = if link.hard {
+        let file = platform::open_read_no_follow(&target)?;
+        journal
+            .owned
+            .get(&link.target)
+            .context("hard link target was not recorded")?
+            .check(&target, &platform::file_identity(&file)?)?;
+        Some(file)
+    } else {
+        if !text {
+            return Err(conflict());
+        }
+        None
+    };
+    let bytes = link.target.to_string_lossy();
+    let size = match &source {
+        Some(file) => file.metadata()?.len(),
+        None => bytes.len() as u64,
+    };
+    let (mut file, record) = if pending {
+        let record = recorded.ok_or_else(conflict)?;
+        // A finished copy may already have inherited a read-only mode.
+        // Never change its permissions to reopen it. Check the same identity,
+        // single name and bytes as for a writable part before publishing.
+        let (mut file, read_only) = match platform::open_existing_no_follow(&part) {
+            Ok(file) => (file, false),
+            Err(e) if link.hard && e.kind() == io::ErrorKind::PermissionDenied => {
+                (platform::open_read_no_follow(&part)?, true)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let id = platform::file_identity(&file)?;
+        record.check(&part, &id)?;
+        // A native hard link moved to the part name must never become a
+        // writable copy of its own target. Resume only a private prefix.
+        if platform::names(&part, &file.metadata()?)? != 1 || id.size > size {
+            return Err(conflict());
+        }
+        if let Some(from) = &mut source {
+            if platform::same_file(&part, &target) || !holds_start_of(&part, &target, false) {
+                return Err(conflict());
+            }
+            if read_only {
+                if id.size != size {
+                    return Err(conflict());
+                }
+                // The copy was flushed before applying its final mode.
+                source = None;
+            } else {
+                from.seek(SeekFrom::Start(id.size))?;
+            }
+        } else {
+            let mut prefix = vec![0; id.size as usize];
+            file.read_exact(&mut prefix)?;
+            if !bytes.as_bytes().starts_with(&prefix) {
+                return Err(conflict());
+            }
+        }
+        file.seek(SeekFrom::Start(id.size))?;
+        (file, record)
+    } else {
+        let (stage, exists) = stage.context("missing link reservation")?;
+        let file = if exists {
+            let file = platform::open_existing_no_follow(&stage)?;
+            let meta = file.metadata()?;
+            if meta.len() != 0 || platform::names(&stage, &meta)? != 1 {
+                return Err(conflict());
+            }
+            file
+        } else {
+            create_part(&stage)?
+        };
+        crash_point("merge-link-created");
+        let record = Created::new(platform::file_identity(&file)?, size);
+        journal.owned.insert(link.path.clone(), record);
+        journal.save(paths)?;
+        drop(file);
+        record.at(&stage)?;
+        platform::rename_no_replace(&stage, &part)?;
+        (record.open(&part)?, record)
+    };
+    if let Some(from) = &mut source {
+        copy_in_chunks(from, &mut file)?;
+        let permissions = from.metadata()?.permissions();
+        // Group or other write bits do not mean the owner can reopen it.
+        platform::flush_link_copy(&file)?;
+        file.set_permissions(permissions)?;
+        platform::flush_link_copy(&file)?;
+    } else if text {
+        let offset = file.stream_position()? as usize;
+        file.write_all(&bytes.as_bytes()[offset..])?;
+        platform::flush_link_copy(&file)?;
+    }
+    drop(file);
+    crash_point("merge-link-copy");
+    if record.at(&part)?.size != size {
+        return Err(conflict());
+    }
+    platform::rename_no_replace(&part, &path)?;
+    record.at(&path)?;
+    Ok(())
+}
+
+fn make_each(links: &[Link], out: &Path, mut make: impl FnMut(&Link) -> Result<()>) -> Result<()> {
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
@@ -8069,7 +8537,10 @@ impl DiskSink<'_> {
             fs::create_dir_all(parent)?;
         }
         // Only a part file this call created is removed on failure.
-        let dst = create_part(&part)?;
+        let dst = match job.created(&item.path)? {
+            Some(record) => record.open(&part)?,
+            None => create_part(&part)?,
+        };
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &part, &mut tally) {
             return self.failed(index, item, e, &tally, &dest, &part);
@@ -8078,8 +8549,11 @@ impl DiskSink<'_> {
         // that name as well.
         let defer = platform::defers_flush(item.mode);
         let flush = self.flush_names && !defer;
+        job.check_created(item, &part)?;
         if let Err(e) = place(&part, &dest, self.shared, flush) {
-            let _ = fs::remove_file(&part);
+            if !job.merging {
+                let _ = fs::remove_file(&part);
+            }
             return Err(e);
         }
         if defer {
@@ -8150,7 +8624,7 @@ impl DiskSink<'_> {
             Ok(())
         });
         match (saved, &mut self.written) {
-            (None, _) => {
+            (None, _) if !job.merging => {
                 let _ = fs::remove_file(part);
             }
             // The read back holds the file against what was counted
@@ -8834,8 +9308,8 @@ pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
     avail.saturating_sub((total / 16).clamp(1 << 20, 64 << 20))
 }
 
-/// A journal save that failed for want of space before the new journal
-/// took the old one's place, which is still in force.
+/// Roll back the resume point only if the old journal is still in place.
+/// A folder flush can fail after the new journal has replaced it.
 fn restore_resume_if_not_replaced(
     resume: &mut Option<Resume>,
     prev: Option<Resume>,
@@ -8846,6 +9320,8 @@ fn restore_resume_if_not_replaced(
     }
 }
 
+/// A journal save that failed for want of space before the new journal
+/// took the old one's place, which is still in force.
 fn journal_full(e: &anyhow::Error) -> bool {
     is_disk_full(e) && e.downcast_ref::<fsutil::NotReplaced>().is_some()
 }
@@ -10574,6 +11050,7 @@ mod tests {
             fs::set_permissions(at, fs::Permissions::from_mode(0o444)).unwrap();
             let stop = AtomicBool::new(false);
             let taken = Taken {
+                owned: None,
                 written: 5,
                 resumed: true,
                 head: Some(crc32fast::hash(b"hello")),
@@ -10589,6 +11066,31 @@ mod tests {
             assert_eq!(fs::read(&part).unwrap(), b"hello!");
             fs::remove_file(&part).unwrap();
         }
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn owned_shared_finished_file_is_taken_back_without_crc() {
+        let out = scratch("open-part-shared-owned");
+        let (dest, part) = (out.join("a"), part_path(&out.join("a")));
+        fs::write(&dest, b"hello, archive").unwrap();
+        let owned = crate::ownership::Created::new(platform::path_identity(&dest).unwrap(), 14);
+        let stop = AtomicBool::new(false);
+        let taken = Taken {
+            owned: Some(owned),
+            written: 5,
+            resumed: true,
+            head: None,
+            size: 14,
+            crc: None,
+            shared: true,
+            stop: &stop,
+        };
+        let mut file = open_part(&dest, &part, &taken).unwrap();
+        file.write_all(b"!").unwrap();
+        drop(file);
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&part).unwrap(), b"hello!");
         fs::remove_dir_all(&out).unwrap();
     }
 
@@ -10831,23 +11333,22 @@ mod space_errors {
 }
 
 #[cfg(test)]
-mod gap_tests {
+mod run_tests {
     use super::*;
 
-    fn run_job(job: Job, journal: Journal, p1: &Path) -> Result<Outcome> {
-        let stop = AtomicBool::new(false);
+    fn run(job: Job, journal: Journal, path: &Path) -> Run<'static> {
+        static STOP: AtomicBool = AtomicBool::new(false);
         Run {
             job,
             journal,
-            paths: Paths::for_archive(p1),
-            stop: &stop,
+            paths: Paths::for_archive(path),
+            stop: &STOP,
             progress: Progress {
                 on_bytes: Box::new(|_| {}),
                 on_commit: Box::new(|_| {}),
             },
             keep_free: 0,
         }
-        .execute()
     }
 
     fn tar_with(name: &str, data: &[u8]) -> Vec<u8> {
@@ -10858,6 +11359,51 @@ mod gap_tests {
         h.set_cksum();
         b.append_data(&mut h, name, data).unwrap();
         b.into_inner().unwrap()
+    }
+
+    fn extracted_batch(dir: &Path, keep: bool) -> Result<(Run<'static>, Extracted)> {
+        let path = dir.join("a.tar");
+        fs::write(&path, tar_with("a.bin", b"data"))?;
+        let out = dir.join("out");
+        let job = Job::open(&path, !keep, None, Arc::new(Reads::default()))?;
+        let journal =
+            crate::session::begin(&job, &Paths::for_archive(&path), out.clone(), keep, None)?;
+        let run = run(job, journal, &path);
+        fs::create_dir_all(&out)?;
+        let batch = run.extract_batch(&run.job.units, &out)?.unwrap();
+        Ok((run, batch))
+    }
+
+    // Check the monitor directly because rollback can fall between CLI samples.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn dropping_a_batch_reports_rollback_after_a_failed_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut run, batch) = extracted_batch(dir.path(), false)?;
+        let out = dir.path().join("out");
+        let end = run.job.units.len();
+        fsutil::fail_next_replace_for_test(true);
+        let err = run.commit(0, end, batch, false, &out).unwrap_err();
+        assert!(journal_full(&err), "{err:#}");
+        assert_eq!(run.job.activity.current(), Activity::SavingProgress);
+        assert!(run.drop_batch(0, end, &out));
+        assert_eq!(run.job.activity.current(), Activity::RollingBack);
+        assert!(!out.join("a.bin").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_archive_reports_file_checks_when_a_file_is_short() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut run, batch) = extracted_batch(dir.path(), true)?;
+        let out = dir.path().join("out");
+        fs::write(out.join("a.bin"), b"x")?;
+        assert!(
+            run.commit(0, run.job.units.len(), batch, false, &out)
+                .is_err()
+        );
+        assert_eq!(run.job.activity.current(), Activity::CheckingFiles);
+        Ok(())
     }
 
     #[test]
@@ -10897,7 +11443,8 @@ mod gap_tests {
         let journal = crate::session::begin(&job, &paths, out.clone(), false, None)?;
         fs::rename(&p2, &hidden)?;
 
-        let err = run_job(job, journal, &p1)
+        let err = run(job, journal, &p1)
+            .execute()
             .err()
             .expect("missing second volume must fail before committing");
         assert!(
@@ -10912,7 +11459,10 @@ mod gap_tests {
 
         fs::rename(&hidden, &p2)?;
         let job = Job::resume(&saved, tail, true, None, Arc::new(Reads::default()))?;
-        assert!(matches!(run_job(job, saved, &p1)?, Outcome::Finished(_)));
+        assert!(matches!(
+            run(job, saved, &p1).execute()?,
+            Outcome::Finished(_)
+        ));
         assert_eq!(fs::read(out.join("big.bin"))?, data);
         Ok(())
     }

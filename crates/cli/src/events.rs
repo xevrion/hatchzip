@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use hatchzip_core::engine::{Activity, ActivityMonitor};
 use serde::Serialize;
 
 use crate::cli::{EXIT_DAMAGED, EXIT_NO_SPACE, EXIT_PASSWORD, EXIT_PAUSED, EXIT_SKIPPED};
@@ -85,6 +86,7 @@ struct Line<T> {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Event<'a> {
     Planned {
+        fit: crate::json::Fit,
         archive: String,
         state: &'a str,
         format: &'a str,
@@ -105,6 +107,7 @@ enum Event<'a> {
     },
     Extracting {
         archive: String,
+        activity: Option<Activity>,
         bytes_done: u64,
         total_bytes: u64,
         archive_bytes_left: u64,
@@ -165,7 +168,7 @@ pub struct Plan<'a> {
     pub remaining: u64,
     pub plan: &'a hatchzip_core::session::SpacePlan,
     /// In-place extraction is refused for this archive.
-    pub refused: bool,
+    pub refusal: Option<String>,
 }
 
 pub fn planned(p: Plan) {
@@ -181,11 +184,12 @@ pub fn planned(p: Plan) {
         }
     } else {
         (
-            (!p.refused).then_some(plan.in_place_needs),
+            p.refusal.is_none().then_some(plan.in_place_needs),
             Some(plan.normal_needs),
         )
     };
     emit(Event::Planned {
+        fit: crate::json::Fit::new(plan, p.total, p.refusal),
         archive: current(),
         state: if p.resuming { "resuming" } else { "fresh" },
         format: p.format,
@@ -280,8 +284,8 @@ pub fn exit_now(code: u8) {
     exit(code);
 }
 
-/// `extracting` events for one run, sent from the engine's callbacks, which
-/// several threads call at once.
+/// Worker callbacks only count bytes. Sample independently so a blocking
+/// flush or a long final pass still reaches the display.
 pub struct Ticker {
     archive: String,
     total: u64,
@@ -289,31 +293,30 @@ pub struct Ticker {
     kept: bool,
     done: AtomicU64,
     left: AtomicU64,
-    last: Mutex<Instant>,
+    pub activity: ActivityMonitor,
 }
 
 impl Ticker {
     pub fn new(total: u64, done: u64, original: u64, left: u64, kept: bool) -> Self {
-        let t = Self {
+        Self {
             archive: current(),
             total,
             original,
             kept,
             done: AtomicU64::new(done),
             left: AtomicU64::new(left),
-            last: Mutex::new(Instant::now()),
-        };
-        t.send();
-        t
+            activity: ActivityMonitor::default(),
+        }
     }
 
-    fn send(&self) {
+    fn send(&self, activity: Option<Activity>) {
         let left = if self.kept {
             self.original
         } else {
             self.left.load(Ordering::Relaxed)
         };
         emit(Event::Extracting {
+            activity,
             archive: self.archive.clone(),
             bytes_done: self.done.load(Ordering::Relaxed).min(self.total),
             total_bytes: self.total,
@@ -322,26 +325,45 @@ impl Ticker {
         });
     }
 
-    /// Sends at most every [`EVERY`]; a thread that finds another sending
-    /// skips its turn rather than wait.
-    fn maybe_send(&self) {
-        let Ok(mut last) = self.last.try_lock() else {
-            return;
-        };
-        if last.elapsed() >= EVERY {
-            *last = Instant::now();
-            self.send();
+    pub fn follow<T>(&self, bar: &indicatif::ProgressBar, run: impl FnOnce() -> T) -> T {
+        if !on() && bar.is_hidden() {
+            return run();
         }
+        let tick = || {
+            let activity = self.activity.current();
+            if on() {
+                self.send(Some(activity));
+            } else {
+                let label = describe(activity);
+                if self.kept {
+                    bar.set_message(label);
+                } else {
+                    let left = hatchzip_core::human(self.left.load(Ordering::Relaxed));
+                    bar.set_message(format!("{label}  archive: {left}"));
+                }
+            }
+        };
+        tick();
+        std::thread::scope(|scope| {
+            let (stop, wait) = std::sync::mpsc::channel::<()>();
+            scope.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(EVERY)
+                {
+                    tick();
+                }
+            });
+            let result = run();
+            drop(stop);
+            result
+        })
     }
 
     pub fn bytes(&self, n: u64) {
         self.done.fetch_add(n, Ordering::Relaxed);
-        self.maybe_send();
     }
 
     pub fn commit(&self, archive_len: u64) {
         self.left.store(archive_len, Ordering::Relaxed);
-        self.maybe_send();
     }
 
     /// The last `extracting` of a run that completed: every byte out, and
@@ -349,6 +371,83 @@ impl Ticker {
     pub fn finish(&self) {
         self.done.store(self.total, Ordering::Relaxed);
         self.left.store(0, Ordering::Relaxed);
-        self.send();
+        if on() {
+            self.send(None);
+        }
+    }
+}
+
+fn describe(activity: Activity) -> &'static str {
+    match activity {
+        Activity::CheckingStream => "Checking archive data",
+        Activity::Preparing => "Preparing output",
+        Activity::DecodingAndWriting => "Decoding and writing files",
+        Activity::Flushing => "Flushing files to disk",
+        Activity::CheckingFiles => "Checking extracted files",
+        Activity::RollingBack => "Removing uncommitted files",
+        Activity::ReadingBack => "Reading files back to check them",
+        Activity::SavingProgress => "Saving progress to disk",
+        Activity::FreeingSpace => "Freeing archive space",
+        Activity::MakingLinks => "Creating links",
+        Activity::SettingFolders => "Setting folder times and permissions",
+        Activity::Finishing => "Finishing extraction",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activities_have_stable_names_and_explain_stops_between_writes() {
+        for (activity, key, label) in [
+            (
+                Activity::CheckingStream,
+                "checking_stream",
+                "Checking archive data",
+            ),
+            (Activity::Preparing, "preparing", "Preparing output"),
+            (
+                Activity::DecodingAndWriting,
+                "decoding_and_writing",
+                "Decoding and writing files",
+            ),
+            (Activity::Flushing, "flushing", "Flushing files to disk"),
+            (
+                Activity::CheckingFiles,
+                "checking_files",
+                "Checking extracted files",
+            ),
+            (
+                Activity::RollingBack,
+                "rolling_back",
+                "Removing uncommitted files",
+            ),
+            (
+                Activity::ReadingBack,
+                "reading_back",
+                "Reading files back to check them",
+            ),
+            (
+                Activity::SavingProgress,
+                "saving_progress",
+                "Saving progress to disk",
+            ),
+            (
+                Activity::FreeingSpace,
+                "freeing_space",
+                "Freeing archive space",
+            ),
+            (Activity::MakingLinks, "making_links", "Creating links"),
+            (
+                Activity::SettingFolders,
+                "setting_folders",
+                "Setting folder times and permissions",
+            ),
+            (Activity::Finishing, "finishing", "Finishing extraction"),
+        ] {
+            assert_eq!(serde_json::to_value(activity).unwrap(), key);
+            assert_eq!(describe(activity), label);
+        }
     }
 }
