@@ -33,7 +33,7 @@ const DEFLATED: u16 = 8;
 
 /// The name is UTF-8. Nothing else is set: sizes are known before the next
 /// entry starts, so bit 3 (data descriptor) stays clear.
-const FLAGS: u16 = 1 << 11;
+pub(super) const FLAGS: u16 = 1 << 11;
 /// Made on Unix (3), spec 6.3, so readers take the mode from the upper half
 /// of the external attributes whatever system the archive was made on.
 const MADE_BY: u16 = (3 << 8) | 63;

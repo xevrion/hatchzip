@@ -4105,3 +4105,43 @@ fn recovery_advice_requires_the_original_file() {
         "{msg}"
     );
 }
+
+#[test]
+fn removal_checks_each_committed_range() {
+    for resumed in [false, true] {
+        for how in ["truncate", "overwrite"] {
+            let t = recovery_pair();
+            if resumed {
+                crashed(&t, "pack-after-journal", 0);
+            }
+            let out = pack(&t, &[], &[("HATCHZIP_PACK_CHANGE_TAIL", how)]);
+            assert!(!out.status.success(), "{how}, resumed={resumed}");
+            assert!(!t.src.join("a").exists());
+            assert_eq!(fs::read(t.src.join("b")).unwrap(), b"photo");
+            assert!(t.work.exists() && t.journal.exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_validates_directory_headers() {
+    let mut t = recovery_pair();
+    fs::rename(t.src.join("b"), t.src.join("photo")).unwrap();
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    crashed(&t, "pack-after-start", 0);
+    let mut initial = journal_of(&t.journal).0;
+    initial.as_object_mut().unwrap().remove("paired");
+    crashed(&t, "pack-after-remove", 1);
+    let j = legacy_snapshot(&t);
+    let offset = j["entries"][1]["offset"].as_u64().unwrap() as usize;
+    let mut bytes = fs::read(&t.work).unwrap();
+    assert_eq!(&bytes[offset + 30..offset + 35], b"photo");
+    bytes[offset + 34] = b'/';
+    fs::write(&t.work, &bytes).unwrap();
+    fs::write(&t.journal, serde_json::to_vec(&initial).unwrap()).unwrap();
+    fs::write(t.src.join("a"), b"").unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), bytes);
+    assert!(t.journal.exists());
+}

@@ -1363,10 +1363,19 @@ fn check_tail(
         else {
             bail!("Invalid ZIP entry size. Nothing was cut");
         };
-        if name.is_empty() || !journal::inside(name.trim_end_matches('/')) {
+        if name.is_empty() || !journal::inside(name.strip_suffix('/').unwrap_or(name)) {
             bail!("Invalid ZIP entry name. Nothing was cut");
         }
-        if !name.ends_with('/') {
+        if name.ends_with('/') {
+            if size != 0
+                || compressed != 0
+                || u32_at(14) != 0
+                || u16_at(8) != u64::from(STORED)
+                || u16_at(6) != u64::from(writer::FLAGS)
+            {
+                bail!("Invalid ZIP folder header. Nothing was cut");
+            }
+        } else {
             // Only a checkpoint establishes that the whole tail is expendable.
             // Older ZIPs can have a complete empty file at this offset.
             let unpatched = journal.paired && compressed == 0 && size == 0;
@@ -1504,6 +1513,19 @@ fn check_tail(
         committed = journal.committed_len,
         source = platform::shown_path(&places.source),
     )
+}
+
+// Use the locked handle so this test also runs on Windows.
+fn after_removal(file: &File) {
+    if let Some(change) = knob("HATCHZIP_PACK_CHANGE_TAIL") {
+        let at = file.metadata().unwrap().len() - 1;
+        match change.as_str() {
+            "truncate" => platform::set_len_now(file, at).unwrap(),
+            "overwrite" => platform::write_all_at(file, b"!", at).unwrap(),
+            _ => {}
+        }
+    }
+    crash_point("pack-after-remove");
 }
 
 /// Lets the test suite change a source at a named moment, as another
@@ -2031,6 +2053,40 @@ fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
     super::verify_index(archive, &expected)
 }
 
+fn entry_hash(file: &File, e: &journal::Entry, paired: bool) -> Result<[u8; 32]> {
+    let end = read_header(file, e)?
+        .checked_add(e.compressed)
+        .context("invalid ZIP entry length")?;
+    held::range_hash(file, e.offset, end, paired)
+}
+
+/// The work file stays open across a batch. Check the entry again at the
+/// point its source can be released, then check the name after the read.
+fn check_before_removal(
+    file: &File,
+    places: &Places,
+    journal: &Journal,
+    entry: &journal::Entry,
+    expected: [u8; 32],
+) -> Result<()> {
+    let actual = entry_hash(file, entry, journal.paired)
+        .with_context(|| format!("checking {} before removing its source", entry.name))?;
+    if actual != expected
+        || file
+            .metadata()
+            .context("checking the unfinished ZIP length")?
+            .len()
+            < journal.committed_len
+    {
+        bail!("The unfinished ZIP changed. Nothing more was removed");
+    }
+    if journal.paired {
+        journal.check_continuity(&places.journal)?;
+        journal.verify(file)?;
+    }
+    check_work_name(file, &places.work)
+}
+
 fn check_work_name(file: &File, path: &Path) -> Result<()> {
     let held = platform::file_identity(file).context("checking the open ZIP")?;
     let named = platform::path_identity(path)
@@ -2106,6 +2162,13 @@ impl Run<'_> {
                 kept.push(keep("its folder is now a link".into(), false));
                 continue;
             }
+            let expected = if self.journal.paired {
+                e.stored_hash.context("missing ZIP entry checksum")?
+            } else {
+                // A legacy journal has no checkpoint. Bind this comparison
+                // to the bytes in the open file for this removal only.
+                entry_hash(archive, e, false)?
+            };
             match compare(archive, e, &path, None, self.password.as_ref()).with_context(|| {
                 format!(
                     "{} does not hold what its journal says. Nothing more was removed",
@@ -2125,15 +2188,12 @@ impl Run<'_> {
                         kept.push(keep("it has another hard link".into(), true));
                         continue;
                     }
-                    if self.journal.paired {
-                        self.journal.check_continuity(&places.journal)?;
-                    }
-                    check_work_name(archive, &places.work)?;
+                    check_before_removal(archive, places, &self.journal, e, expected)?;
                     match remove_source(source, &e.name, &id) {
                         Removal::Kept(why, same) => kept.push(keep(why, same)),
                         Removal::Removed => {
                             touched.extend(path.parent().map(Path::to_path_buf));
-                            crash_point("pack-after-remove");
+                            after_removal(archive);
                         }
                         Removal::Gone => {}
                     }
@@ -2325,14 +2385,7 @@ impl Run<'_> {
         for p in &mut pending {
             let path = source.join(name_path(&p.entry.name));
             let password = self.password.as_ref();
-            if self.journal.paired {
-                let data = read_header(archive, &p.entry)?;
-                p.entry.stored_hash = Some(held::stored_hash(
-                    archive,
-                    p.entry.offset,
-                    data + p.entry.compressed,
-                )?);
-            }
+            p.entry.stored_hash = Some(entry_hash(archive, &p.entry, self.journal.paired)?);
             match compare(archive, &p.entry, &path, Some(&p.id), password).with_context(|| {
                 "the archive did not read back as it was written, so the batch was dropped and \
                  nothing of it was removed"
@@ -2368,31 +2421,38 @@ impl Run<'_> {
         let mut touched = BTreeSet::new();
         let mut kept = Vec::new();
         for p in pending {
-            let name = p.entry.name;
+            let name = &p.entry.name;
             if p.gone {
                 continue;
             }
             let (why, same) = match p.keep {
                 Some(why) => (why, p.same),
-                None if !real.hold(&name) => ("its folder is now a link".into(), false),
+                None if !real.hold(name) => ("its folder is now a link".into(), false),
                 None => {
-                    let path = source.join(name_path(&name));
-                    if self.journal.paired {
-                        self.journal.check_continuity(&places.journal)?;
-                    }
-                    check_work_name(self.writer.file(), &places.work)?;
-                    match remove_source(source, &name, &p.id) {
+                    let path = source.join(name_path(name));
+                    check_before_removal(
+                        self.writer.file(),
+                        places,
+                        &self.journal,
+                        &p.entry,
+                        p.entry.stored_hash.context("missing ZIP entry checksum")?,
+                    )?;
+                    match remove_source(source, name, &p.id) {
                         Removal::Kept(why, same) => (why, same),
                         Removal::Removed => {
                             touched.extend(path.parent().map(Path::to_path_buf));
-                            crash_point("pack-after-remove");
+                            after_removal(self.writer.file());
                             continue;
                         }
                         Removal::Gone => continue,
                     }
                 }
             };
-            kept.push(Kept { name, why, same });
+            kept.push(Kept {
+                name: p.entry.name,
+                why,
+                same,
+            });
         }
         if !kept.is_empty() {
             let from = (self.journal.entries.len(), self.journal.kept.len());

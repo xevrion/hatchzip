@@ -82,14 +82,18 @@ impl Seek for Input<'_> {
 
 /// Each entry covers exactly the interval up to the next local header.
 /// A torn append therefore still authenticates every byte it commits.
-pub(super) fn stored_hash(mut file: &File, start: u64, end: u64) -> Result<[u8; 32]> {
+pub(super) fn stored_hash(file: &File, start: u64, end: u64) -> Result<[u8; 32]> {
+    range_hash(file, start, end, true)
+}
+
+pub(super) fn range_hash(mut file: &File, start: u64, end: u64, paired: bool) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     file.seek(SeekFrom::Start(start))?;
     let mut hash = Sha256::new();
     // The checkpoint itself changes at each commit. Hash the surrounding
     // header and payload, including the extra field's type and length.
     let mut start = start;
-    if start == 0 && end >= 30 {
+    if paired && start == 0 && end >= 30 {
         let at = continuity::position(file)?;
         let mut header = vec![0; at as usize];
         file.seek(SeekFrom::Start(0))?;
