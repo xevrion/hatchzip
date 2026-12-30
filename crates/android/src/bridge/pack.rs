@@ -660,6 +660,7 @@ mod tests {
             panic!("missed the crash point");
         }
         for point in [
+            "pack-before-patch",
             "pack-after-compress",
             "pack-after-flush",
             "pack-after-verify",

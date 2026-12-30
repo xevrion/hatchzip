@@ -264,6 +264,9 @@ pub(crate) fn write_atomic_with_suffix(path: &Path, bytes: &[u8], suffix: &str) 
     // open file.
     drop(f);
     written.map_err(not_replaced)?;
+    if suffix != ".tmp" {
+        crate::engine::crash_point("pack-snapshot-written");
+    }
     // The data is flushed above; the rename publishes it. On Windows it
     // flushes the new name, since the file may be the output choice
     // recorded in the profile folder, on another volume from the archive

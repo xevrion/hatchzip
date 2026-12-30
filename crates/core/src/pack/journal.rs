@@ -362,6 +362,35 @@ fn snapshot_suffix(id: &str) -> String {
     format!(".{tag:032x}.tmp")
 }
 
+/// The private run record survives a kill even before the first journal
+/// rename. Only reclaim the exact temporary name that run reserved.
+pub(super) fn reclaim_snapshot(path: &Path, id: &str) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(snapshot_suffix(id));
+    let tmp = PathBuf::from(tmp);
+    let mut file = match platform::open_read_no_follow(&tmp) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("checking {}", tmp.display())),
+    };
+    let encoded = serde_json::to_string(id)?;
+    let mut prefix = Vec::new();
+    Read::by_ref(&mut file)
+        .take(128 + encoded.len() as u64)
+        .read_to_end(&mut prefix)?;
+    drop(file);
+    let ours = [VERSION, ENCRYPTED_VERSION, ITEMS_VERSION]
+        .into_iter()
+        .any(|version| {
+            let head = format!(r#"{{"kind":"{KIND}","version":{version},"id":{encoded},"#);
+            prefix.starts_with(head.as_bytes()) || head.as_bytes().starts_with(&prefix)
+        });
+    if ours {
+        std::fs::remove_file(&tmp).with_context(|| format!("removing {}", tmp.display()))?;
+    }
+    Ok(())
+}
+
 /// A new id for a pack: 128 bits from the system's random source, by way of
 /// the keys the standard library seeds its hashers with.
 pub(crate) fn new_id() -> String {
@@ -526,26 +555,7 @@ impl Journal {
             // Reuse a private name for this run. The id can come from an
             // external journal, so never put its text in a path.
             let suffix = snapshot_suffix(&self.id);
-            let mut tmp = path.as_os_str().to_owned();
-            tmp.push(&suffix);
-            let tmp = PathBuf::from(tmp);
-            if self.continuity.get().is_some() && tmp.try_exists()? {
-                // A crash can leave a partial snapshot. Check the prefix
-                // through the run id before reclaiming its temporary name.
-                let source = b",\"source\":";
-                let end = bytes
-                    .windows(source.len())
-                    .position(|w| w == source)
-                    .context("missing journal source")?;
-                let mut prefix = Vec::new();
-                platform::open_read_no_follow(&tmp)?
-                    .take(end as u64)
-                    .read_to_end(&mut prefix)?;
-                if bytes.starts_with(&prefix) {
-                    std::fs::remove_file(&tmp)
-                        .with_context(|| format!("removing {}", tmp.display()))?;
-                }
-            }
+            reclaim_snapshot(path, &self.id)?;
             fsutil::write_atomic_with_suffix(path, &bytes, &suffix)?;
             let mut file = platform::open_read_no_follow(path)?;
             let stamp = journal_stamp(&mut file)?;

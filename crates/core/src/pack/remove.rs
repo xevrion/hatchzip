@@ -1280,7 +1280,7 @@ enum Tail<'a> {
     Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
 }
 
-fn content_hash(mut reader: impl Read, expected: Option<(u64, u64)>) -> Result<[u8; 32]> {
+fn content_hash(mut reader: impl Read, expected: Option<(u64, Option<u32>)>) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut crc = crc32fast::Hasher::new();
@@ -1289,7 +1289,9 @@ fn content_hash(mut reader: impl Read, expected: Option<(u64, u64)>) -> Result<[
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
-            if expected.is_some_and(|pair| pair != (size, u64::from(crc.finalize()))) {
+            if expected.is_some_and(|(n, checksum)| {
+                n != size || checksum.is_some_and(|want| want != crc.finalize())
+            }) {
                 bail!("Invalid ZIP entry size or checksum. Nothing was cut");
             }
             return Ok(hash.finalize().into());
@@ -1355,8 +1357,16 @@ fn check_tail(
             .context("reading the unfinished ZIP name")?;
         let (name, extra) = rest.split_at(name_len as usize);
         let name = std::str::from_utf8(name).context("reading the unfinished ZIP name")?;
-        let entry = Writer::tail_record(&fixed, name, extra, at, journal.checkpoint())
+        let mut entry = Writer::tail_record(&fixed, name, extra, at, journal.checkpoint())
             .context("Invalid unfinished ZIP header. Nothing was cut")?;
+        // Only the final entry can still be waiting for its sizes. Require
+        // its entire remaining payload to decode and match the source.
+        let provisional = journal.paired && entry.compressed == 0 && entry.crc == writer::WRITING;
+        if provisional {
+            entry.compressed = len
+                .checked_sub(archive.stream_position()?)
+                .context("unfinished header past the end of the ZIP")?;
+        }
         let (compressed, size) = (entry.compressed, entry.size);
         if entry.aes && !journal.encrypted
             || entry.method == DEFLATED && journal.method() == Method::Store
@@ -1384,29 +1394,18 @@ fn check_tail(
                 bail!("Invalid ZIP folder header. Nothing was cut");
             }
         } else {
-            // A completed empty file can precede more entries. Only the
-            // writer's provisional header marks the last, unfinished one.
-            let unpatched =
-                journal.paired && compressed == 0 && u32_at(14) == u64::from(writer::WRITING);
-            if writing_folders || (entry.aes && !unpatched && entry.crc != 0) {
+            if writing_folders || (entry.aes && !provisional && entry.crc != 0) {
                 bail!("Invalid ZIP file header. Nothing was cut");
             }
             let source = match &mut listing {
                 Tail::List(names) => {
                     names.push(name.to_owned());
-                    if unpatched {
-                        return Ok(());
-                    }
                     None
                 }
                 Tail::Documents(files, hashes) => match files.get(name) {
                     None => {
                         missing.push(name.to_owned());
                         None
-                    }
-                    Some(n) if unpatched && *n == size => {
-                        at = len;
-                        break;
                     }
                     Some(_) => Some(
                         *hashes
@@ -1417,10 +1416,6 @@ fn check_tail(
                 Tail::Folder(password) => {
                     let path = places.source.join(name_path(name));
                     match fs::symlink_metadata(&path) {
-                        Ok(m) if unpatched && m.is_file() && m.len() == size => {
-                            at = len;
-                            break;
-                        }
                         Ok(m) if m.is_file() => {
                             if entry.aes && password.is_none() {
                                 bail!(
@@ -1434,6 +1429,7 @@ fn check_tail(
                                 next - compressed,
                                 Some(&mut source),
                                 *password,
+                                !provisional,
                             )?
                             .is_some()
                             {
@@ -1459,7 +1455,7 @@ fn check_tail(
                     bail!("Incomplete ZIP entry {name}. Nothing was cut");
                 }
                 let raw = archive.take(compressed);
-                let expected = Some((size, u32_at(14)));
+                let expected = Some((size, (!provisional).then_some(entry.crc)));
                 let stored = match u16_at(8) {
                     0 => content_hash(raw, expected)?,
                     8 => {
@@ -1729,7 +1725,7 @@ fn decode_and_compare(
     source: Option<&mut dyn Read>,
     password: Option<&Password>,
 ) -> Result<Option<String>> {
-    decode_record(archive, &record(e), data_at, source, password)
+    decode_record(archive, &record(e), data_at, source, password, true)
 }
 
 fn decode_record(
@@ -1738,6 +1734,7 @@ fn decode_record(
     data_at: u64,
     mut source: Option<&mut dyn Read>,
     password: Option<&Password>,
+    check_crc: bool,
 ) -> Result<Option<String>> {
     archive.seek(SeekFrom::Start(data_at))?;
     let (raw, data_len) = if e.aes {
@@ -1811,7 +1808,7 @@ fn decode_record(
             }
         }
         Raw::Plain(_) => {
-            if crc.finalize() != e.crc {
+            if check_crc && crc.finalize() != e.crc {
                 bail!("its checksum does not match");
             }
         }
@@ -2928,6 +2925,9 @@ pub fn run(
             // own, so neither is touched.
             refuse_if_held(&places.work)?;
             let before = chosen::pack_record(&places.archive);
+            if let Some((_, id)) = &before {
+                journal::reclaim_snapshot(&places.journal, id)?;
+            }
             // The record before anything a resume would act on, and the
             // archive before the journal that names it.
             let id = journal::new_id();
@@ -3657,6 +3657,11 @@ fn put_back(
                 platform::shown_path(&places.source)
             );
         }
+        // The journal may have been unlinked just before a kill. Finish
+        // removing its side files only for the extraction recorded here.
+        if recorded && chosen::chose(&primary, &places.source) {
+            paths.remove()?;
+        }
     } else {
         let reads = Arc::default();
         let fits = |plan: &session::SpacePlan| -> Result<()> {
@@ -3781,7 +3786,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("src");
         fs::create_dir(&source).unwrap();
-        fs::write(source.join("nested.zip"), b"not empty").unwrap();
+        let nested = zip64_local(b"inner/only-inside.txt", 4, 4);
+        fs::write(source.join("nested.zip"), &nested).unwrap();
         let archive = tmp.path().join("out.zip");
         let places = Places {
             source: source.clone(),
@@ -3814,9 +3820,9 @@ mod tests {
             h[28..30].copy_from_slice(&extra.to_le_bytes());
             h
         };
-        let mut work = first(0, 9);
+        let mut work = first(0, nested.len() as u64);
         work[14..18].copy_from_slice(&writer::WRITING.to_le_bytes());
-        work.extend_from_slice(&zip64_local(b"inner/only-inside.txt", 4, 4));
+        work.extend_from_slice(&nested);
         fs::write(&places.work, &work).unwrap();
         let file = File::open(&places.work).unwrap();
         refuse_stale(&file, &places, &journal, work.len() as u64, None).unwrap();

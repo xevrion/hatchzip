@@ -605,10 +605,6 @@ impl Paths {
     }
 
     pub fn remove(&self) -> Result<()> {
-        // Another run's record would be lost, and it can't be resumed.
-        if self.beside_archive() {
-            crate::chosen::forget(&self.archive);
-        }
         // The journal goes before the tail: a journal left behind without
         // its tail cannot be loaded, while a tail left behind is never
         // read again, since nothing points at it. The stub is last for a
@@ -627,7 +623,14 @@ impl Paths {
         if let Some(identity) = &self.identity {
             remove_one(identity)?;
         }
-        self.remove_stub()
+        self.remove_stub()?;
+        // A surviving journal still needs its local record to authorize
+        // recovery. Forget it only after the journal's removal is durable.
+        if self.beside_archive() {
+            crate::chosen::forget(&self.archive);
+            crate::engine::crash_point("forgot-extraction");
+        }
+        Ok(())
     }
 }
 

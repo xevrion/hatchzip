@@ -1209,6 +1209,7 @@ fn restore_killed_at_every_step_completes_on_the_next_run() {
         ("after-extract", 2),
         ("after-journal", 0),
         ("after-journal", 3),
+        ("removed-journal", 0),
         ("pack-restore-extracted", 0),
     ] {
         let t = tree();
@@ -4296,6 +4297,10 @@ fn recovery_stops_at_the_writers_provisional_header() {
 }
 
 fn verified_tail(encrypted: bool) -> Tree {
+    interrupted_tail(encrypted, "pack-after-verify", "1")
+}
+
+fn interrupted_tail(encrypted: bool, point: &str, after: &str) -> Tree {
     let t = recovery_pair();
     fs::remove_file(t.src.join("b")).unwrap();
     fs::write(t.src.join("0"), b"zero").unwrap();
@@ -4311,8 +4316,8 @@ fn verified_tail(encrypted: bool) -> Tree {
         args,
         &[
             ("HATCHZIP_BATCH_ENTRIES", "2"),
-            ("HATCHZIP_CRASH_AT", "pack-after-verify"),
-            ("HATCHZIP_CRASH_AFTER", "1"),
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", after),
         ],
     );
     assert!(!killed.status.success());
@@ -4359,4 +4364,44 @@ fn recovery_checks_the_entire_extra_field() {
     fs::write(&t.work, work).unwrap();
     fs::remove_file(t.src.join("photo")).unwrap();
     assert_tail_preserved(&t, false);
+}
+
+#[test]
+fn provisional_entries_require_matching_bytes() {
+    for encrypted in [false, true] {
+        let t = interrupted_tail(encrypted, "pack-before-patch", "3");
+        fs::write(t.src.join("photo"), [b'X'; 20]).unwrap();
+        assert_tail_preserved(&t, encrypted);
+    }
+}
+
+#[test]
+fn restore_retries_extraction_cleanup() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let killed = restore(&t, &[("HATCHZIP_CRASH_AT", "forgot-extraction")]);
+    assert!(!killed.status.success());
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "extraction cleanup");
+}
+
+#[test]
+fn retry_reclaims_the_first_snapshot() {
+    let t = tree();
+    let other = t
+        .tmp
+        .path()
+        .join("site.zip.hatchzip-pack.1234567890abcdef1234567890abcdef.tmp");
+    fs::write(&other, b"unrelated").unwrap();
+    let killed = pack(&t, &[], &[("HATCHZIP_CRASH_AT", "pack-snapshot-written")]);
+    assert!(!killed.status.success());
+    let temp = fs::read_dir(t.tmp.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p != &other && p.extension().is_some_and(|s| s == "tmp"))
+        .unwrap();
+    assert_ok(&pack(&t, &[], &[]));
+    assert!(!temp.exists());
+    assert_eq!(fs::read(other).unwrap(), b"unrelated");
 }
