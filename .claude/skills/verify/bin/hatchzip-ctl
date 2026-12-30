@@ -35,6 +35,7 @@ ARTIFACTS = REPO / ".verify-artifacts"
 MARKER = ".hatchzip-verify-run"
 FEATURES = [
     "zip-extract",
+    "zip-edit",
     "watch",
     "7z-solid-extract",
     "tar-extract",
@@ -511,6 +512,33 @@ def extract_flow(r: Run, kind: str, writer) -> dict:
     r.check("output equals the generating files byte for byte", cmp["identical"], {k: cmp[k] for k in ("missing", "extra", "differ")})
     r.save("output-manifest.txt", manifest(r.out))
     return {"archive_bytes_before": size_before, "comparison": cmp, "files_generated": len(tree)}
+
+
+def drive_edit(r: Run) -> dict:
+    def edit(src, archive):
+        how = make_zip(src, archive)
+        before = archive.read_bytes()
+        temp = Path(str(archive) + ".hatchzip-edit")
+        added = src / "added.txt"
+        added.write_bytes(b"new file")
+        cmd = [str(binary()), "edit", archive, "--add", added, "--remove", "empty.*",
+               "--rename", "readme.txt=docs/guide.txt", "--yes"]
+        r.run("preview", cmd + ["--dry-run"])
+        r.check("preview leaves the ZIP untouched", archive.read_bytes() == before and not temp.exists())
+        r.run("interrupt raw copy", cmd, {"HATCHZIP_CRASH_AT": "edit-copy"}, expect="nonzero")
+        r.check("original identical after crash", archive.read_bytes() == before and temp.exists())
+        r.run("clean interrupted edit", [str(binary()), "edit", archive, "--cleanup", "--yes"])
+        r.check("only the temporary file removed", not temp.exists() and archive.read_bytes() == before)
+        r.run("edit", cmd)
+        (src / "empty.bin").unlink()
+        (src / "readme.txt").rename(src / "docs/guide.txt")
+        if shutil.which("unzip"):
+            listing = r.run("independent listing", ["unzip", "-Z1", archive])
+            r.check("unzip lists the edited files", sorted(n for n in listing.stdout.splitlines() if not n.endswith("/")) ==
+                    sorted(p.relative_to(src).as_posix() for p in src.rglob("*") if p.is_file()))
+            r.run("independent decode", ["unzip", "-t", archive])
+        return how + " and hatchzip edit"
+    return extract_flow(r, "zip", edit)
 
 
 def drive_zip(r: Run) -> dict:
@@ -2200,6 +2228,7 @@ DRIVERS = {
     "gui-pack-resume": drive_gui_pack,
     "gui-name-encoding": drive_gui_names,
     "zip-extract": drive_zip,
+    "zip-edit": drive_edit,
     "watch": drive_watch,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,

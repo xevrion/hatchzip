@@ -21,6 +21,8 @@ use super::{
 };
 use crate::fsutil;
 
+pub mod edit;
+
 struct Zip {
     storage: Arc<Storage>,
     meta: Arc<ZipArchiveMetadata>,
@@ -1648,6 +1650,9 @@ fn parse_end_record(
     }
 
     check_part_count(parts, this)?;
+    if parts.len() == 1 && (on_this != count || at + 22 + comment.len() != t.len()) {
+        return Err(damaged("inconsistent entry count or trailing data"));
+    }
     if on_this > count {
         return Err(damaged(
             "the last part holds more entries than the whole archive",

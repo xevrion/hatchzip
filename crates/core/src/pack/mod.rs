@@ -24,7 +24,7 @@ pub mod inplace;
 mod journal;
 pub mod remove;
 mod sevenz;
-mod writer;
+pub(crate) mod writer;
 mod zst;
 
 use std::fs;

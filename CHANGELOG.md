@@ -10,6 +10,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
 - **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
 
 ## [0.2.1] - 2026-12-30

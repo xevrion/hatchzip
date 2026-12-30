@@ -577,8 +577,22 @@ impl Writer {
 
     /// Writes the central directory and the end records after the last
     /// entry, cuts the file there, and hands it back unflushed to disk.
-    pub fn finish(mut self) -> io::Result<File> {
-        let len = self.write_index(0)?;
+    pub fn finish(self) -> io::Result<File> {
+        self.finish_edit(Vec::new(), 0, &[])
+    }
+
+    /// The copied local records already occupy the beginning of the file.
+    pub(crate) fn after_copies(file: File, pos: u64, zip64: bool) -> io::Result<Self> {
+        Self::resume(file, pos, Vec::new(), zip64)
+    }
+
+    pub(crate) fn finish_edit(
+        mut self,
+        records: Vec<u8>,
+        count: u64,
+        comment: &[u8],
+    ) -> io::Result<File> {
+        let len = self.write_directory(0, records, count, comment)?;
         let file = self.out.into_inner().map_err(|e| e.into_error())?;
         // A deflated entry written again stored left bytes past the end
         // only when it was the last one, but cutting is always right.
@@ -590,8 +604,17 @@ impl Writer {
     /// which is where the last entry ends. The entries from `first` on are
     /// listed ahead of the others. Returns where they end.
     fn write_index(&mut self, first: usize) -> io::Result<u64> {
+        self.write_directory(first, Vec::new(), 0, &[])
+    }
+
+    fn write_directory(
+        &mut self,
+        first: usize,
+        mut cd: Vec<u8>,
+        copied: u64,
+        comment: &[u8],
+    ) -> io::Result<u64> {
         let cd_start = self.pos;
-        let mut cd = Vec::new();
         let (others, listed_first) = self.records.split_at(first);
         for r in listed_first.iter().chain(others) {
             let dir = r.name.ends_with(b"/");
@@ -638,7 +661,7 @@ impl Writer {
             cd.extend_from_slice(&extra);
         }
         let cd_size = cd.len() as u64;
-        let count = self.records.len() as u64;
+        let count = copied + self.records.len() as u64;
         let end64 =
             self.force_zip64 || count >= U16_MAX || cd_start >= U32_MAX || cd_size >= U32_MAX;
         let mut end = cd;
@@ -668,7 +691,8 @@ impl Writer {
         put16(&mut end, sat16(count));
         put32(&mut end, sat32(cd_size));
         put32(&mut end, sat32(cd_start));
-        put16(&mut end, 0); // comment
+        put16(&mut end, len16(comment.len())?);
+        end.extend_from_slice(comment);
         self.out.write_all(&end)?;
         Ok(cd_start + end.len() as u64)
     }

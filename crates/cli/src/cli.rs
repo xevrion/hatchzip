@@ -262,6 +262,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Edit a single ZIP, replacing it only after verifying the new copy
+    Edit(Edit),
     /// Extract completed downloads in a folder, always keeping archives
     #[command(after_long_help = WATCH_EXAMPLES)]
     Watch(Watch),
@@ -1273,4 +1275,37 @@ mod tests {
             assert!(parse_size(absurd).is_err(), "{absurd}");
         }
     }
+}
+
+#[derive(Args)]
+pub struct Edit {
+    /// A single-volume ZIP. Leave room beside it for the edited ZIP
+    pub zip: PathBuf,
+    /// Append regular files, defaulting to each file's last path component
+    #[arg(long, value_name="PATH[=NAME]", num_args=1..)]
+    pub add: Vec<String>,
+    /// Remove matching entries and folder contents. Quote * and ? within names, ** across folders
+    #[arg(long, value_name="NAME_OR_GLOB", num_args=1..)]
+    pub remove: Vec<PathBuf>,
+    /// Change an exact entry name, using / between components
+    #[arg(long, value_name="OLD=NEW", num_args=1..)]
+    pub rename: Vec<String>,
+    /// Check the input and print the plan without writing anything
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Confirm replacement or cleanup without prompting
+    #[arg(short, long)]
+    pub yes: bool,
+    /// Delete the .hatchzip-edit file left by an interrupted edit
+    #[arg(long, conflicts_with_all=["add","remove","rename","dry_run"])]
+    pub cleanup: bool,
+    /// Unlock encrypted entries and encrypt additions to encrypted ZIPs. Visible to other programs
+    #[arg(short,long, conflicts_with_all=["password_file","password_stdin"])]
+    pub password: Option<String>,
+    /// Read the ZIP password from a file
+    #[arg(long, conflicts_with = "password_stdin")]
+    pub password_file: Option<PathBuf>,
+    /// Read the ZIP password from standard input
+    #[arg(long)]
+    pub password_stdin: bool,
 }
