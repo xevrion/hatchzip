@@ -617,6 +617,7 @@ fn a_missing_or_changed_snapshot_refuses_the_resume_untouched() {
     assert!(!run_restore.status.success());
     let said = stderr(&run_restore);
     assert!(said.contains("cannot be restored"), "{said}");
+    assert!(said.contains("solid RAR"), "{said}");
 
     fs::write(&state, saved).unwrap();
     finished(

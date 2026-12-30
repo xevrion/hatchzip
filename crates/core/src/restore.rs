@@ -284,9 +284,14 @@ fn restore_loaded(
     // An entry with holes in it can't go back into an archive.
     if let Some(r) = &journal.resume {
         if r.stream.is_some() {
+            let unit = if journal.rar_point().is_some() {
+                "a solid RAR archive"
+            } else {
+                "a compressed tar or a 7z solid block"
+            };
             bail!(
                 "{} cannot be restored: part of its compressed data may already be released, \
-                 and a compressed tar or a 7z solid block cannot be rebuilt from what remains. \
+                 and {unit} cannot be rebuilt from what remains. \
                  Run extract to complete the extraction instead",
                 primary.display()
             );
