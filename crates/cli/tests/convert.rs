@@ -1295,6 +1295,50 @@ fn the_zips_password_is_never_the_archives() {
     }
 }
 
+#[test]
+fn changing_either_copy_before_the_first_encrypted_commit_stops_conversion() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("game/photo".into(), b"original".to_vec())]);
+    let archive = tar_of(tmp.path(), "game.tar", &files);
+    let zip = tmp.path().join("game.zip");
+    let pw = password_file(tmp.path(), "pw", &PW_OUT);
+    let other = password_file(tmp.path(), "other", &WRONG);
+    let killed = convert(
+        &archive,
+        &["--encrypt-password-file", s(&pw)],
+        &[("HATCHZIP_CRASH_AT", "pack-after-entry")],
+    );
+    assert!(aborted(&killed), "{}", text(&killed));
+    let photo = work(&zip).join("game/photo");
+    let partial = suffixed(&zip, ".hatchzip-packing");
+    let bytes = fs::read(&partial).unwrap();
+    let record = suffixed(&zip, ".hatchzip-pack");
+    let saved = fs::read(&record).unwrap();
+    for change_source in [true, false] {
+        let mut current = bytes.clone();
+        if change_source {
+            fs::write(&photo, b"replaced").unwrap();
+        } else {
+            fs::write(&photo, b"original").unwrap();
+            *current.last_mut().unwrap() ^= 1;
+            fs::write(&partial, &current).unwrap();
+        }
+        for args in [&["--restore"][..], &["--encrypt-password-file", s(&other)]] {
+            let run = convert(&archive, args, &[]);
+            assert_not_converted(&run, &zip, "changed before first commit");
+            assert_eq!(fs::read(&partial).unwrap(), current);
+            assert_eq!(fs::read(&record).unwrap(), saved);
+        }
+    }
+    fs::write(&partial, bytes).unwrap();
+    assert_ok(&convert(
+        &archive,
+        &["--encrypt-password-file", s(&other)],
+        &[],
+    ));
+    assert_zip(&zip, &files, Some(&WRONG));
+}
+
 /// Until the pack has committed an encrypted file, no password can be told
 /// from a mistyped one, so it is asked for twice; one from a file is taken
 /// and said to be the ZIP's now. After that only the first one goes on.

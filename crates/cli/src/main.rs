@@ -211,7 +211,7 @@ fn given(secret: &Secret) -> bool {
 fn new_pack_password(mut secret: Secret, resuming: bool) -> Result<pack::Password> {
     resolve(&mut secret)?;
     if resuming {
-        eprintln!("No file is encrypted yet, so every file gets the password given now.");
+        eprintln!("No encrypted file is committed yet, so every file gets the password given now.");
     }
     if let Some(p) = secret.password.take() {
         return pack::Password::new(&p);

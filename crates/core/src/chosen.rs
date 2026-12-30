@@ -290,6 +290,8 @@ pub(crate) fn forget(archive: &Path) {
 /// kind ever vouches for a journal of the other.
 #[derive(Serialize, Deserialize)]
 struct PackRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<FirstEntry>,
     archive: PathBuf,
     source: PathBuf,
     /// The id the pack's journal holds too, so this vouches for that
@@ -318,6 +320,7 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
         )
     })?;
     let record = PackRecord {
+        first: None,
         archive: archive.to_path_buf(),
         source: source.to_path_buf(),
         id: id.to_owned(),
@@ -337,17 +340,45 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
         })
 }
 
+/// A conversion can choose a new password until its first commit. Keep
+/// the two digests private, bound to this pack, never beside the ZIP.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FirstEntry {
+    pub name: String,
+    pub source: [u8; 32],
+    pub stored: [u8; 32],
+}
+
+fn local_pack(archive: &Path, source: &Path, id: &str) -> Option<(PathBuf, PackRecord)> {
+    let path = pack_file(archive)?;
+    let record: PackRecord = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    (fsutil::same_path(&record.archive, archive)
+        && fsutil::same_path(&record.source, source)
+        && record.id == id)
+        .then_some((path, record))
+}
+
+pub(crate) fn remember_first(
+    archive: &Path,
+    source: &Path,
+    id: &str,
+    first: FirstEntry,
+) -> Result<()> {
+    let (path, mut record) =
+        local_pack(archive, source, id).context("Cannot confirm the original pack")?;
+    record.first = Some(first);
+    fsutil::write_atomic(&path, &serde_json::to_vec(&record)?)
+        .with_context(|| format!("recording the first converted entry in {}", path.display()))
+}
+
+pub(crate) fn first_entry(archive: &Path, source: &Path, id: &str) -> Option<FirstEntry> {
+    local_pack(archive, source, id)?.1.first
+}
+
 /// Whether this computer recorded starting the pack of `source` into
 /// `archive` whose journal holds `id`.
 pub(crate) fn packing(archive: &Path, source: &Path, id: &str) -> bool {
-    pack_file(archive)
-        .and_then(|f| fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
-        .is_some_and(|r| {
-            fsutil::same_path(&r.archive, archive)
-                && fsutil::same_path(&r.source, source)
-                && r.id == id
-        })
+    local_pack(archive, source, id).is_some()
 }
 
 /// The id of the pack into `archive` that this computer recorded starting

@@ -684,6 +684,13 @@ impl Journal {
     /// describe an archive pack wrote. Whether this computer started the
     /// pack is the caller's to check.
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_with(path, None)
+    }
+
+    // A caller holding the work file locked must read the checkpoint
+    // through that handle. On Windows even our own second open cannot
+    // read the locked bytes.
+    pub fn load_with(path: &Path, locked: Option<&File>) -> Result<Self> {
         let mut bytes = Vec::new();
         let mut file = platform::open_read_no_follow(path)
             .with_context(|| format!("opening {}", path.display()))?;
@@ -714,6 +721,15 @@ impl Journal {
         }
         let mut journal: Self = serde_json::from_slice(snapshot).map_err(|_| unreadable())?;
         let disk_len = bytes.len();
+        let opened;
+        let archive = if let Some(file) = locked {
+            continuity::has_header(file)?.then_some(file)
+        } else if journal.paired || path.extension().is_some_and(|s| s == "hatchzip-pack") {
+            opened = continuity::archive(path)?;
+            opened.as_ref()
+        } else {
+            None
+        };
         if journal.paired {
             let stamp = journal_stamp(&mut file)?;
             if before != stamp.0 {
@@ -721,8 +737,8 @@ impl Journal {
             }
             journal.continuity.set(Some(stamp));
             journal.check_continuity(path)?;
-            let generation = if let Some(file) = continuity::archive(path)? {
-                continuity::recover(&file, &mut bytes)?
+            let generation = if let Some(file) = archive {
+                continuity::recover(file, &mut bytes)?
             } else {
                 1
             };
@@ -733,9 +749,8 @@ impl Journal {
                 hash: hash.clone().finalize().into(),
             });
             journal.hash.replace(hash);
-        } else if path.extension().is_some_and(|s| s == "hatchzip-pack")
-            && let Some(file) = continuity::archive(path)?
-            && continuity::position(&file).is_ok()
+        } else if let Some(file) = archive
+            && continuity::position(file).is_ok()
         {
             bail!("The journal has no matching checkpoint. Nothing was cut");
         }

@@ -41,6 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 
 use super::aes::{self, CheckFailed, Decrypt};
 pub use super::journal::FolderId;
@@ -234,7 +235,8 @@ impl Plan {
     }
 
     /// Whether to ask for a new password twice.
-    /// Even an uncommitted encrypted batch needs its original password.
+    /// An uncommitted encrypted batch needs its original password unless
+    /// this conversion can independently check both copies.
     pub fn password_is_new(&self) -> bool {
         self.needs_password()
             && !self
@@ -277,7 +279,18 @@ impl Plan {
 
 fn needs_original_password(j: &Journal, work: &Path) -> bool {
     any_encrypted(j)
-        || (j.encrypted && !j.done && fs::metadata(work).is_ok_and(|m| m.len() > j.committed_len))
+        || (j.encrypted
+            && !j.done
+            && fs::metadata(work).is_ok_and(|m| m.len() > j.committed_len)
+            && first_conversion_entry(j).is_none())
+}
+
+fn first_conversion_entry(j: &Journal) -> Option<chosen::FirstEntry> {
+    if !j.paired || !j.encrypted || j.committed_len != 0 || !j.entries.is_empty() {
+        return None;
+    }
+    chosen::first_entry(&j.archive, &j.source, &j.id)
+        .filter(|_| convert::is_packing(&j.archive, &j.source))
 }
 
 fn any_encrypted(journal: &Journal) -> bool {
@@ -1281,7 +1294,6 @@ enum Tail<'a> {
 }
 
 fn content_hash(mut reader: impl Read, expected: Option<(u64, Option<u32>)>) -> Result<[u8; 32]> {
-    use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut crc = crc32fast::Hasher::new();
     let mut size = 0u64;
@@ -1341,7 +1353,6 @@ fn partial_payload(
     } else {
         Decoder::Deflate(flate2::read::DeflateDecoder::new(raw))
     };
-    use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut buf = vec![0; 128 * 1024];
     let mut count = 0u64;
@@ -1394,6 +1405,24 @@ fn check_tail(
     if journal.paired {
         journal.check_continuity(&places.journal)?;
         journal.verify(archive)?;
+    }
+    // A conversion's first batch has just one entry. The local record
+    // binds its exact stored bytes to the source bytes read by the writer.
+    // A new password can replace the old one only if both still match.
+    if len > 0
+        && matches!(listing, Tail::Folder(_))
+        && let Some(first) = first_conversion_entry(journal)
+    {
+        if !journal::inside(&first.name) || held::stored_hash(archive, 0, len)? != first.stored {
+            bail!("The first converted ZIP entry changed. Nothing was cut");
+        }
+        let path = places.source.join(name_path(&first.name));
+        let file = platform::open_read_no_follow(&path)
+            .with_context(|| format!("reopening {} before continuing", path.display()))?;
+        if content_hash(file, None)? != first.source {
+            bail!("{} differs from the archive. Nothing was cut", first.name);
+        }
+        return Ok(());
     }
     // Before checkpoints, nothing binds an unfinished batch to its journal.
     // Only the complete index can independently account for a legacy tail.
@@ -2107,6 +2136,32 @@ fn flush_folders(source: &Path, folders: &BTreeSet<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+// Deflate may rewind and write the file again stored. Hash the bytes
+// that actually went into the final entry, starting over on that rewind.
+struct FirstSource<'a> {
+    file: &'a mut File,
+    hash: Sha256,
+}
+
+impl Read for FirstSource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl Seek for FirstSource<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let pos = self.file.seek(to)?;
+        if pos != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.hash.reset();
+        Ok(pos)
+    }
+}
+
 struct Run<'a> {
     places: &'a Places,
     journal: Journal,
@@ -2487,10 +2542,21 @@ impl Run<'_> {
                 ))
                 .into());
             }
+            // One private record covers the first encrypted conversion
+            // entry. After its commit the ZIP password is fixed.
+            if self.first_conversion_batch() {
+                end = next + 1;
+            }
             self.batch(&todo[next..end], progress)?;
             next = end;
         }
         Ok(())
+    }
+
+    fn first_conversion_batch(&self) -> bool {
+        self.password.is_some()
+            && self.journal.entries.is_empty()
+            && convert::is_packing(&self.places.archive, &self.places.source)
     }
 
     /// Writes one entry, or says why its source is left out. An error is
@@ -2535,9 +2601,26 @@ impl Run<'_> {
                 let listed = &platform::settled_identity(&src, *listed);
                 let mark = self.writer.mark();
                 touch("reading", source, Some(&e.name));
-                let added =
+                let mut digest = None;
+                let added = if self.first_conversion_batch() {
+                    let mut input = FirstSource {
+                        file: &mut src,
+                        hash: Sha256::new(),
+                    };
+                    let result = self.writer.add_file(
+                        &meta,
+                        &mut input,
+                        listed.size,
+                        self.method,
+                        stop,
+                        read,
+                    );
+                    digest = Some(input.hash.finalize().into());
+                    result
+                } else {
                     self.writer
-                        .add_file(&meta, &mut src, listed.size, self.method, stop, read);
+                        .add_file(&meta, &mut src, listed.size, self.method, stop, read)
+                };
                 if let Err(err) = added {
                     let inner = |err: &io::Error| err.get_ref().map(|i| i.is::<Changed>());
                     if inner(&err) == Some(true) {
@@ -2557,6 +2640,21 @@ impl Run<'_> {
                 if !same(platform::file_identity(&src)) || !same(platform::path_identity(&e.path)) {
                     self.writer.rewind(mark)?;
                     return Ok(Err("it changed while it was read".into()));
+                }
+                if let Some(hash) = digest {
+                    let len = self.writer.mark().0;
+                    let stored = held::stored_hash(self.writer.settle()?, 0, len)?;
+                    self.writer.reposition()?;
+                    chosen::remember_first(
+                        &self.places.archive,
+                        source,
+                        &self.journal.id,
+                        chosen::FirstEntry {
+                            name: e.name.clone(),
+                            source: hash,
+                            stored,
+                        },
+                    )?;
                 }
                 Ok(Ok(*listed))
             }
@@ -3019,6 +3117,11 @@ pub fn run(
         }
         Some(journal) => {
             let file = open_work(&places, &journal, password.as_ref())?;
+            if first_conversion_entry(&journal).is_some() {
+                // The old entry has been cut. A kill while rewriting it
+                // must never leave a proof for the previous attempt.
+                chosen::remember_pack(&places.archive, &places.source, &journal.id)?;
+            }
             (journal, file)
         }
         None => {
@@ -3365,7 +3468,7 @@ pub fn salvage(archive: &Path, output: &Path, stop: &AtomicBool) -> Result<u64> 
     let mut input = platform::open_existing_no_follow(&places.work)
         .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
     lock(&input, &places.work)?;
-    let mut journal = Journal::load(&places.journal)?;
+    let mut journal = Journal::load_with(&places.journal, Some(&input))?;
     if journal.restoring || journal.done || journal.entries.is_empty() {
         bail!("Salvage needs an unfinished pack with committed files");
     }
