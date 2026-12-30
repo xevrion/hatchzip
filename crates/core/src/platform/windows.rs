@@ -2376,6 +2376,14 @@ fn reparse_tag(path: &Path) -> Option<u32> {
     Some(data.dwReserved0)
 }
 
+pub(crate) fn edit_metadata(path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    copy.set_permissions(original.metadata()?.permissions())?;
+    if let Some(mark) = download_mark(path)? {
+        mark_download(copy, &mark)?;
+    }
+    Ok(())
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`: `fs::rename` passes
 /// `MOVEFILE_REPLACE_EXISTING`, this does not. The new name is flushed

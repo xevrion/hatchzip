@@ -357,3 +357,50 @@ fn pending_pack_blocks_edits_until_resumed() {
     fs::write(d.path().join("pending.zip.hatchzip-packing"), b"work").unwrap();
     refused();
 }
+
+#[test]
+fn space_includes_retained_data_additions_and_reserve_before_creation() {
+    let d = tempdir().unwrap();
+    let path = zip_of_stored(
+        d.path(),
+        "space.zip",
+        &[("old".into(), vec![1; 256 * 1024])].into(),
+    );
+    let before = fs::read(&path).unwrap();
+    let add = d.path().join("added");
+    fs::write(&add, vec![0; 512 * 1024]).unwrap();
+    let temp = hatchzip_core::archive::edit::temporary(&path);
+    for (free, options) in [
+        ("0", vec!["--remove", "old", "--keep-free", "0"]),
+        ("131072", vec!["--rename", "old=new", "--keep-free", "0"]),
+        ("400000", vec!["--add", s(&add), "--keep-free", "0"]),
+        ("1000000", vec!["--rename", "old=new"]),
+        (
+            "1000000",
+            vec!["--rename", "old=new", "--keep-free", "900KB", "--dry-run"],
+        ),
+    ] {
+        let mut args = vec!["edit", s(&path), "--yes"];
+        args.extend(options);
+        let out = hatchzip(
+            &args,
+            &[("HATCHZIP_FREE", free), ("HATCHZIP_CRASH_AT", "edit-copy")],
+        );
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!temp.exists());
+        assert!(!temp.with_extension("hatchzip-edit.owner").exists());
+    }
+    assert_ok(&hatchzip(
+        &[
+            "edit",
+            s(&path),
+            "--remove",
+            "old",
+            "--keep-free",
+            "0",
+            "--yes",
+        ],
+        &[("HATCHZIP_FREE", "131072")],
+    ));
+}

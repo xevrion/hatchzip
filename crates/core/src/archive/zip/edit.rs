@@ -392,6 +392,7 @@ pub struct Changes {
 pub fn edit(
     path: &Path,
     password: Option<&str>,
+    keep_free: u64,
     stop: &AtomicBool,
     plan: impl FnOnce(&[&str]) -> Result<Changes>,
     confirm: impl FnOnce() -> Result<bool>,
@@ -459,6 +460,7 @@ pub fn edit(
         .verify(&file, password, stop)
         .context("checking original ZIP")?;
     // Validate all header changes before confirmation, including on a dry run.
+    let mut directory = writer::END_RECORDS + index.comment.len() as u64;
     let mut offset = 0u64;
     for (e, new) in index.entries.iter_mut().zip(&changes.names) {
         let Some(new) = new else { continue };
@@ -467,10 +469,31 @@ pub fn edit(
             rename(&mut e.central, 46, 28, 8, new)?;
         }
         relocate(&mut e.central, offset)?;
+        directory = directory.saturating_add(e.central.len() as u64);
         offset = offset
             .checked_add(e.local.len() as u64)
             .and_then(|n| n.checked_add(e.len))
             .context("edited ZIP is too large")?;
+    }
+    let method = writer::Method::Deflate(6);
+    let mut bytes = offset.saturating_add(directory);
+    for ((_, name), source) in changes.add.iter().zip(&sources) {
+        bytes = bytes.saturating_add(writer::entry_bound(
+            name.len(),
+            source.size,
+            method,
+            encrypted,
+        ));
+    }
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let alloc = fsutil::Alloc::of(folder);
+    let needed = alloc.file(bytes).saturating_add(alloc.file(4096));
+    let available = fsutil::available_space(folder)?;
+    if needed > available.saturating_sub(keep_free) {
+        return Err(pack::NoSpace(anyhow::anyhow!(
+            "not enough space to edit this ZIP. Allow {} for the replacement and {} to keep free, with {} available. Free space or lower --keep-free",
+            crate::human(needed),crate::human(keep_free),crate::human(available)
+        )).into());
     }
     if !confirm()? {
         return Ok(());
@@ -500,7 +523,7 @@ pub fn edit(
             .sync_all()
             .context("flushing edit ownership record")?;
         fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))?;
-        out.set_permissions(file.metadata()?.permissions())?;
+        platform::edit_metadata(path, &file, &out).context("preserving original ZIP metadata")?;
         let mut records = Vec::new();
         let mut count = 0;
         let mut input = &*file;
@@ -547,14 +570,7 @@ pub fn edit(
                 mtime: meta.modified().ok(),
             };
             writer
-                .add_file(
-                    &entry,
-                    &mut input,
-                    meta.len(),
-                    writer::Method::Deflate(6),
-                    stop,
-                    &mut |_| {},
-                )
+                .add_file(&entry, &mut input, meta.len(), method, stop, &mut |_| {})
                 .map_err(|e| {
                     if e.get_ref().is_some_and(|cause| cause.is::<pack::Stopped>()) {
                         anyhow::Error::from(pack::Stopped)

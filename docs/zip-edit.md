@@ -1,6 +1,6 @@
 # ZIP editing
 
-`hatchzip edit` works on a single ZIP. Keep enough free space in the archive folder for the entire replacement. The original and all files being added stay in place while the replacement is written.
+`hatchzip edit` works on a single ZIP. Keep enough free space in the archive folder for the entire replacement. The original and all files being added stay in place while the replacement is written. HatchZip checks free space before creating either side file, including on a dry run. It counts the retained records, the largest compressed size allowed for each addition, the new directory, the ownership record and a reserve. The default reserve is 2 GB. Use `--keep-free SIZE` to change it. A shortfall returns exit status 3.
 
 ```sh
 hatchzip edit photos.zip --rename cover.jpg=album/cover.jpg --remove 'drafts/**' --dry-run
@@ -18,6 +18,15 @@ The command copies retained compressed data, descriptors, timestamps, extra fiel
 HatchZip flushes the temporary ZIP, checks its directory and planned names, then decodes each entry to check sizes and CRCs or AES authentication. Only then does it rename the new ZIP over the original and request a directory flush. A directory flush failure is reported after replacement.
 
 Ctrl+C cancels the edit and removes the partial copy. A crash can leave `photos.zip.hatchzip-edit` and its `.owner` record. Cleanup checks the original and temporary file identities against that record. If the record is missing or does not match, move the files aside and inspect them before retrying. Check the name before confirming `hatchzip edit photos.zip --cleanup`. This removes the temporary file. Repeat the original command to start again.
+
+## Metadata of the ZIP file
+
+Replacement creates a new file. Its modification time changes and other hard links still refer to the original. Archive entry timestamps and comments are separate from this file metadata.
+
+- On Unix, HatchZip copies the owner, group and permissions. If setting a different owner or group fails, the edit stops before replacement.
+- On macOS, HatchZip requests the original ACL and extended attributes, including Finder tags and quarantine, through the system file copy operation.
+- On Linux and Android, it copies user extended attributes and the POSIX access ACL where supported. It does not transfer security labels, file capabilities or other privileged attributes.
+- On Windows, the new file inherits directory security settings. HatchZip carries over the read-only flag and the download mark where streams are supported. It does not copy custom ACLs or other alternate data streams.
 
 ## Limits
 

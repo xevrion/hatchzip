@@ -47,6 +47,7 @@ pub fn run(args: cli::Edit) -> Result<u8> {
     let result = edit::edit(
         path,
         secret.password.as_deref(),
+        args.keep_free,
         &STOP,
         |entries| {
             let mut names: Vec<_> = entries.iter().map(|s| Some(s.to_string())).collect();
@@ -108,12 +109,13 @@ pub fn run(args: cli::Edit) -> Result<u8> {
             Ok(true)
         },
     );
-    if result
-        .as_ref()
-        .is_err_and(|e| e.is::<super::pack::Stopped>())
-    {
-        return Ok(super::EXIT_PAUSED);
+    match result {
+        Ok(()) => Ok(0),
+        Err(e) if e.is::<super::pack::Stopped>() => Ok(super::EXIT_PAUSED),
+        Err(e) if e.is::<super::pack::NoSpace>() => {
+            super::error(&e);
+            Ok(super::EXIT_NO_SPACE)
+        }
+        Err(e) => Err(e),
     }
-    result?;
-    Ok(0)
 }

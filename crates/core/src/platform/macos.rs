@@ -25,6 +25,25 @@ pub use super::unix::{
     write_all_at, zip_link_target, zip_mode,
 };
 
+pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    super::unix::edit_permissions(original, copy)?;
+    // SAFETY: both descriptors stay open. Only metadata is requested, so
+    // the ZIP data and record offsets are unaffected.
+    let flags = libc::COPYFILE_XATTR | libc::COPYFILE_ACL;
+    if unsafe {
+        libc::fcopyfile(
+            original.as_raw_fd(),
+            copy.as_raw_fd(),
+            std::ptr::null_mut(),
+            flags,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {

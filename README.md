@@ -786,7 +786,7 @@ hatchzip edit game.zip --remove 'cache/**' --rename old.txt=notes.txt --add patc
 hatchzip edit game.zip --add readme.txt license.txt --yes
 ```
 
-Leave room beside the original for the edited ZIP. HatchZip checks the input, shows the changes and asks before writing. It verifies the new ZIP before replacing the original. Use `--dry-run` to preview or `--yes` to confirm in a script.
+Leave room beside the original for the edited ZIP and the free space reserve (2 GB by default, adjustable with `--keep-free`). HatchZip checks the input, shows the changes and asks before writing. It verifies the new ZIP before replacing the original. Use `--dry-run` to preview or `--yes` to confirm in a script.
 
 Use `/` between folders. A rename matches one exact entry. A removal matches a name or a folder and its contents, with `*` and `?` within a name and `**` across folders. Quote patterns to keep the shell from expanding them. Add regular files by path, optionally followed by `=` and a name in the ZIP. The default is the file's last path component.
 

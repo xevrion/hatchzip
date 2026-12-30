@@ -32,6 +32,26 @@ pub use super::unix::{
     zip_mode,
 };
 
+pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    use xattr::FileExt;
+    super::unix::edit_permissions(original, copy)?;
+    let names = match original.list_xattr() {
+        Ok(names) => names,
+        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for name in names {
+        // Security labels and file capabilities are not data to transfer
+        // to a newly written file.
+        if (name.as_encoded_bytes().starts_with(b"user.") || name == "system.posix_acl_access")
+            && let Some(value) = original.get_xattr(&name)?
+        {
+            copy.set_xattr(&name, &value)?;
+        }
+    }
+    Ok(())
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {

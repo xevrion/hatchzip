@@ -518,12 +518,26 @@ def extract_flow(r: Run, kind: str, writer) -> dict:
 def drive_edit(r: Run) -> dict:
     def edit(src, archive):
         how = make_zip(src, archive)
+        if os.name == "posix":
+            group = next((gid for gid in os.getgroups() if gid != archive.stat().st_gid), None)
+            if group is not None:
+                os.chown(archive, -1, group)
+            archive.chmod(0o640)
+            attr = "com.example.note" if sys.platform == "darwin" else "user.note"
+            if sys.platform == "darwin":
+                r.run("set ZIP attribute", ["xattr", "-w", attr, "keep this note", archive])
+            else:
+                os.setxattr(archive, attr, b"keep this note")
+            original = archive.stat()
         before = archive.read_bytes()
         temp = Path(str(archive) + ".hatchzip-edit")
         added = src / "added.txt"
         added.write_bytes(b"new file")
         cmd = [str(binary()), "edit", archive, "--add", added, "--remove", "empty.*",
                "--rename", "readme.txt=docs/guide.txt", "--yes"]
+        r.run("no free space", cmd, {"HATCHZIP_FREE": "0"}, expect=(3,))
+        r.check("no-space refusal leaves original and no side files",
+                archive.read_bytes() == before and not temp.exists() and not Path(str(temp) + ".owner").exists())
         r.run("preview", cmd + ["--dry-run"])
         r.check("preview leaves the ZIP untouched", archive.read_bytes() == before and not temp.exists())
         r.run("interrupt raw copy", cmd, {"HATCHZIP_CRASH_AT": "edit-copy"}, expect="nonzero")
@@ -553,6 +567,17 @@ def drive_edit(r: Run) -> dict:
                     archive.read_bytes() == before and not temp.exists() and not owner.exists())
             large.unlink()
         r.run("edit", cmd)
+        if os.name == "posix":
+            edited = archive.stat()
+            r.check("ZIP owner, group and permissions preserved",
+                    (original.st_uid, original.st_gid, original.st_mode) ==
+                    (edited.st_uid, edited.st_gid, edited.st_mode),
+                    {"group": edited.st_gid, "mode": oct(edited.st_mode & 0o777)})
+            if sys.platform == "darwin":
+                note = r.run("read ZIP attribute", ["xattr", "-p", attr, archive]).stdout.strip()
+            else:
+                note = os.getxattr(archive, attr).decode()
+            r.check("ZIP extended attribute preserved", note == "keep this note")
         (src / "empty.bin").unlink()
         (src / "readme.txt").rename(src / "docs/guide.txt")
         if shutil.which("unzip"):

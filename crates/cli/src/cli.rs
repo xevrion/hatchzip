@@ -1296,6 +1296,9 @@ pub struct Edit {
     /// Confirm replacement or cleanup without prompting
     #[arg(short, long)]
     pub yes: bool,
+    /// Disk space to leave free while writing the replacement
+    #[arg(long, value_name = "SIZE", default_value = "2GB", value_parser = parse_size)]
+    pub keep_free: u64,
     /// Delete the .hatchzip-edit file left by an interrupted edit
     #[arg(long, conflicts_with_all=["add","remove","rename","dry_run"])]
     pub cleanup: bool,

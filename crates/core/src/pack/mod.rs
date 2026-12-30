@@ -346,21 +346,13 @@ fn planned(
             Format::Zstd => needed = zst::bound(size),
             Format::SevenZ => needed += sevenz::bound(&e.name, size, encrypted),
             Format::Zip(method) => {
-                let name = e.name.len() as u64 + 1;
-                let mut data = size;
-                if matches!(e.kind, Kind::File(_)) {
-                    if let Method::Deflate(level) = method {
-                        data = writer::deflate_bound(size, level);
-                    }
-                    if encrypted {
-                        // And the AES field in both headers.
-                        data += aes::OVERHEAD + 2 * aes::EXTRA;
-                    }
-                }
-                needed += writer::LOCAL_FIXED
-                    + writer::CENTRAL_FIXED
-                    + 2 * (name + writer::EXTRA_MAX)
-                    + data;
+                let file = matches!(e.kind, Kind::File(_));
+                needed += writer::entry_bound(
+                    e.name.len() + 1,
+                    size,
+                    if file { method } else { Method::Store },
+                    file && encrypted,
+                );
             }
         }
     }
