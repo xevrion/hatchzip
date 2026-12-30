@@ -796,7 +796,13 @@ fn a_skipped_file_at_a_link_path_resumes() {
 
 #[test]
 fn a_hard_link_survives_putting_its_target_back() {
-    for choice in ["--keep-both", "--skip-existing", "--replace"] {
+    for (choice, point, legacy) in [
+        ("--keep-both", "settle", false),
+        ("--keep-both", "before-settle", false),
+        ("--keep-both", "settle", true),
+        ("--skip-existing", "settle", false),
+        ("--replace", "settle", false),
+    ] {
         let tmp = TempDir::new().unwrap();
         let archive = tmp.path().join("links.tar");
         let mut tar = tar::Builder::new(Vec::new());
@@ -821,7 +827,7 @@ fn a_hard_link_survives_putting_its_target_back() {
             &out,
             &[
                 ("HATCHZIP_BATCH_ENTRIES", "1"),
-                ("HATCHZIP_CRASH_AT", "settle"),
+                ("HATCHZIP_CRASH_AT", point),
                 ("HATCHZIP_CRASH_AFTER", "0"),
             ],
         );
@@ -830,8 +836,22 @@ fn a_hard_link_survives_putting_its_target_back() {
             assert_ok(&first);
         } else {
             assert!(!first.status.success());
-            assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+            let original = if point == "before-settle" {
+                out.join(ASIDE).join("a")
+            } else {
+                out.join("a")
+            };
+            assert_eq!(fs::read(original).unwrap(), b"mine");
             assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+            let path = &side_files(&archive)[0];
+            let mut journal: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(journal["links"], serde_json::json!([]));
+            if legacy {
+                // 0.2.1 kept the original target in the journal until cleanup.
+                journal["links"] = serde_json::json!([{"path":"b", "target":"a", "hard":true}]);
+                fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
+            }
             assert_ok(&run(&args, &archive, &out, &[]));
             assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
         }

@@ -7484,10 +7484,9 @@ fn make_links_and_settle(
                         && !replace::set_aside_holds(out, rel)
                 })
             };
-            // Settlement starts only after every link is durable. A hard link
-            // still names the extracted file after Keep both renames it, or
-            // Skip drops its original name. The old target now names the
-            // person's file, so neither compare against it nor link to it.
+            // Older journals still list links after settlement starts.
+            // A hard link survives the target's rename or removal. Its old
+            // target now names the person's file, so leave the link alone.
             links.retain(|l| !(put_back(&l.path) || l.hard && put_back(&l.target)));
             make_final_links(&links, out, false)?;
         }
@@ -7499,6 +7498,17 @@ fn make_links_and_settle(
     if let Some(r) = &journal.replace
         && !(r.merge && r.both.is_empty())
     {
+        if !journal.shared
+            && !r.merge
+            && !journal.links.is_empty()
+            && (!r.keep.is_empty() || !r.both.is_empty())
+        {
+            // All links and their folders are durable. Retire them before
+            // the first rename, while their targets still have archive names.
+            journal.links.clear();
+            journal.save(paths)?;
+            crash_point("before-settle");
+        }
         beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
         if journal.shared || r.merge {
             replace::remove_emptied(out)?;
