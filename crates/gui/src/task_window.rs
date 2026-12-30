@@ -423,6 +423,23 @@ fn build_in(
     let r = runner.clone();
     ui.on_lower_reserve(move || r.lower_reserve());
     let r = runner.clone();
+    let weak = ui.as_weak();
+    let reserve = settings.keep_free;
+    ui.on_recover(move || {
+        if let Some(ui) = weak.upgrade()
+            && ui.get_task().recoverable
+            && let Some(archive) = r.archive()
+        {
+            r.recover(
+                archive,
+                r.keep_free().unwrap_or(reserve),
+                ui.global::<Messages>()
+                    .invoke_recovered_suffix()
+                    .to_string(),
+            );
+        }
+    });
+    let r = runner.clone();
     ui.on_skip_damaged(move || r.skip_damaged());
     crate::password::host_in!(ui);
     crate::replace::host_in!(ui);

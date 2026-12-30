@@ -1226,3 +1226,64 @@ msgstr "Opciones"
 
 msgid "You have {}."
 msgstr "Tiene la versión {}."
+
+msgid "Recovery from {}"
+msgstr "Recuperación de {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "El ZIP está dañado o incompleto."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Recuperando archivos completos en una carpeta nueva…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "La recuperación se detuvo. El archivo comprimido no se modificó."
+
+msgid "(recovered)"
+msgstr "(recuperado)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "Falta el índice del ZIP. Es posible que falten más entradas."
+
+msgid "{} ends before the file is complete."
+msgstr "El ZIP termina antes de que se complete {}."
+
+msgid "{} failed its checksum."
+msgstr "La suma de comprobación de {} no coincide."
+
+msgid "{} could not be decoded."
+msgstr "No se pudo decodificar {}."
+
+msgid "{} is encrypted."
+msgstr "{} está cifrado."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} usa el método de compresión {} que no se admite."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "La ruta de {} no es válida o segura."
+
+msgid "A file already exists at the destination for {}."
+msgstr "Ya existe un archivo en el destino de {}."
+
+msgid "The link {} could not be created."
+msgstr "No se pudo crear el enlace {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Datos ilegibles en el byte {} ({} bytes)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "Se recuperó {} archivo completo. El archivo comprimido no se modificó."
+msgstr[1] "Se recuperaron {} archivos completos. El archivo comprimido no se modificó."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} entrada omitida"
+msgstr[1] "{} entradas omitidas"
+
+msgid "Recover what can be read"
+msgstr "Recuperar lo que se pueda leer"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "La recuperación guarda los archivos completos en una carpeta nueva junto al ZIP sin modificarlo."

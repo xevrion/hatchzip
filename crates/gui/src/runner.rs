@@ -226,6 +226,27 @@ impl Runner {
         self.task.borrow().as_ref().is_some_and(Task::running)
     }
 
+    pub fn recover(&self, archive: std::path::PathBuf, keep_free: u64, suffix: String) {
+        if self.running() {
+            return;
+        }
+        let mut task = Task::extract(
+            &archive.file_name().unwrap_or_default().to_string_lossy(),
+            None,
+            true,
+        );
+        task.view.recovering = true;
+        self.clear_queue();
+        self.start(
+            task,
+            Request::Recover {
+                archive,
+                keep_free,
+                suffix,
+            },
+        );
+    }
+
     pub fn start(&self, task: Task, request: Request) {
         self.start_after(|_| {}, task, request);
     }
@@ -479,10 +500,11 @@ impl Runner {
         // A wait for space ends through a pause too, so the window can say
         // the progress is saved before it closes.
         let writing = self.task.borrow().as_ref().is_some_and(|t| {
-            matches!(
-                t.view.phase,
-                crate::Phase::Working | crate::Phase::Pausing | crate::Phase::WaitingSpace
-            )
+            t.view.recovering
+                || matches!(
+                    t.view.phase,
+                    crate::Phase::Working | crate::Phase::Pausing | crate::Phase::WaitingSpace
+                )
         });
         if !writing {
             // Checking and testing write nothing, or nothing a rerun doesn't
@@ -734,6 +756,7 @@ mod tests {
                 cancelled: false,
                 appeared: false,
                 damaged: false,
+                recoverable: false,
                 damaged_part: None,
             }),
         ] {

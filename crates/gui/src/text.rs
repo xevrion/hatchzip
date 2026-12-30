@@ -377,6 +377,10 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     } else {
         Default::default()
     };
+    if view.recovering {
+        crate::recovery::localize(&mut view, task, messages);
+        return view;
+    }
     if task.waiting_for_disk() && !view.rate.is_empty() {
         view.rate = messages.invoke_waiting_disk();
     }
@@ -451,6 +455,9 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     }
     if task.appeared {
         view.message = messages.invoke_files_appeared();
+    }
+    if view.recoverable {
+        view.damaged_note = messages.invoke_recover_note();
     }
     if view.damaged_offer {
         view.damaged_confirm = !task.keeps_archive();
@@ -853,6 +860,7 @@ mod tests {
                 cancelled: false,
                 appeared: false,
                 damaged: true,
+                recoverable: false,
                 damaged_part: None,
             }));
             let view = localize(&task, &messages);
@@ -869,6 +877,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: true,
+            recoverable: false,
             damaged_part: Some("game.7z.007".into()),
         }));
         let view = localize(&task, &messages);

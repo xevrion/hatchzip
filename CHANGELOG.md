@@ -10,6 +10,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
 - **A damaged split set names the part to download again,** in `test`, `--verify-first`, a stopped run, the `--skip-damaged` list, `check --json` and the app; a stopped run never removes the damaged part. (#684, #697)

@@ -17,6 +17,7 @@ mod pack;
 mod password;
 mod platform;
 mod progress;
+mod recovery;
 mod replace;
 pub mod report;
 mod runner;

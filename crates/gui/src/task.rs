@@ -83,6 +83,7 @@ pub struct Task {
     /// The files the run wrote, which each job for `nested` checks its
     /// archive against again.
     pub written: Written,
+    pub recovery: Option<hatchzip_core::salvage::Salvaged>,
     /// The entries a run that went past damage saved as far as they
     /// decoded, and where the list of them was left.
     pub damaged: Vec<DamagedEntry>,
@@ -203,6 +204,7 @@ impl Task {
             damaged_list: None,
             cancelled: false,
             appeared: false,
+            recovery: None,
             damaged_part: None,
             lower_reserve: None,
             queue: Queue::Single,
@@ -283,7 +285,7 @@ impl Task {
     /// An extraction that finished. A test's or a restore's result is what
     /// the person is waiting to read, so neither counts.
     pub fn extracted(&self) -> bool {
-        !self.is_test && !self.restoring && self.view.phase == Phase::Done
+        !self.view.recovering && !self.is_test && !self.restoring && self.view.phase == Phase::Done
     }
 
     /// Only a run that is writing, or waiting for space to write, can
@@ -310,6 +312,7 @@ impl Task {
         v.message = "".into();
         v.can_retry = false;
         v.damaged_offer = false;
+        v.recoverable = false;
         v.can_open_folder = false;
         v.lower_reserve = false;
         v.reserve_amount = "".into();
@@ -453,6 +456,12 @@ impl Task {
                 v.can_open_folder = true;
                 self.set_output(&output);
             }
+            Update::Recovered(done) => {
+                v.phase = Phase::Done;
+                v.can_open_folder = true;
+                self.output = Some(done.output.clone());
+                self.recovery = Some(done);
+            }
             Update::Tested(entries) => {
                 self.tested_entries = Some(entries);
                 v.phase = Phase::Done;
@@ -521,6 +530,7 @@ impl Task {
                 self.appeared = f.appeared;
                 self.damaged_part = f.damaged_part.clone();
                 v.damaged_offer = f.damaged;
+                v.recoverable = f.recoverable;
                 self.resumable_failure = f.resumable.then(|| f.message.clone());
                 v.phase = Phase::Failed;
                 v.rate = "".into();
@@ -754,6 +764,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            recoverable: false,
             damaged_part: None,
         }));
         assert!(!t.view.can_give_back);
@@ -1031,6 +1042,7 @@ mod tests {
             cancelled: false,
             appeared: true,
             damaged: false,
+            recoverable: false,
             damaged_part: None,
         }));
         assert!(t.appeared);
@@ -1068,6 +1080,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            recoverable: false,
             damaged_part: None,
         }));
         assert_eq!(t.view.phase, Phase::Failed);
@@ -1085,6 +1098,7 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: false,
+            recoverable: false,
             damaged_part: None,
         }));
         assert!(!t.view.can_retry);

@@ -1334,3 +1334,72 @@ msgstr "الخيارات"
 
 msgid "You have {}."
 msgstr "لديك الإصدار {}."
+
+msgid "Recovery from {}"
+msgstr "الاسترداد من {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ملف ZIP تالف أو غير مكتمل."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "جارٍ استرداد الملفات الكاملة في مجلد جديد…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "توقف الاسترداد. لم يتغير الأرشيف."
+
+msgid "(recovered)"
+msgstr "(مسترد)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "فهرس ZIP مفقود. قد تكون هناك إدخالات أخرى مفقودة."
+
+msgid "{} ends before the file is complete."
+msgstr "ينتهي ZIP قبل اكتمال الملف {}."
+
+msgid "{} failed its checksum."
+msgstr "لم يتطابق المجموع الاختباري للملف {}."
+
+msgid "{} could not be decoded."
+msgstr "تعذر فك ترميز {}."
+
+msgid "{} is encrypted."
+msgstr "الملف {} مشفّر."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "يستخدم {} طريقة الضغط غير المدعومة {}."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "مسار {} غير آمن أو غير صالح."
+
+msgid "A file already exists at the destination for {}."
+msgstr "يوجد ملف بالفعل في وجهة {}."
+
+msgid "The link {} could not be created."
+msgstr "تعذر إنشاء الرابط {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "بيانات غير مقروءة عند البايت {} ({} بايت)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "لم يُسترد أي ملف كامل. لم يتغير الأرشيف."
+msgstr[1] "استُرد ملف واحد كامل. لم يتغير الأرشيف."
+msgstr[2] "استُرد ملفان كاملان. لم يتغير الأرشيف."
+msgstr[3] "استُردت {} ملفات كاملة. لم يتغير الأرشيف."
+msgstr[4] "استُرد {} ملفًا كاملًا. لم يتغير الأرشيف."
+msgstr[5] "استُرد {} ملف كامل. لم يتغير الأرشيف."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "لم يُتخطَّ أي إدخال"
+msgstr[1] "تم تخطي إدخال واحد"
+msgstr[2] "تم تخطي إدخالين"
+msgstr[3] "تم تخطي {} إدخالات"
+msgstr[4] "تم تخطي {} إدخالًا"
+msgstr[5] "تم تخطي {} إدخال"
+
+msgid "Recover what can be read"
+msgstr "استرداد ما يمكن قراءته"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "يحفظ الاسترداد الملفات الكاملة في مجلد جديد بجوار ملف ZIP دون تغيير الأرشيف."

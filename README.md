@@ -128,6 +128,8 @@ The extra space HatchZip needs beyond the output is about the size of the larges
 
 ### Desktop app
 
+For a damaged or cut-off ZIP, **Recover what can be read** saves complete files in a new folder next to the archive and lists skipped entries with their reasons. [Recovery](#salvage-a-cut-off-zip) leaves the ZIP unchanged and is unavailable once in-place extraction has started.
+
 Download from the [latest release](https://github.com/xevrion/hatchzip/releases/latest):
 
 | System | File |

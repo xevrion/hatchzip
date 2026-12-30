@@ -1039,6 +1039,28 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
         }
     });
     let a = app.clone();
+    ui.on_recover(move || {
+        if a.update_blocks_jobs() {
+            return;
+        }
+        let ui = a.ui();
+        let path = match ui.get_screen() {
+            Screen::Error if ui.get_can_recover() => a.archive.borrow().clone(),
+            Screen::Opened if ui.get_task().recoverable => a.runner.archive(),
+            _ => None,
+        };
+        if let Some(archive) = path {
+            ui.set_screen(Screen::Recovery);
+            a.runner.recover(
+                archive,
+                a.keep_free.get(),
+                ui.global::<Messages>()
+                    .invoke_recovered_suffix()
+                    .to_string(),
+            );
+        }
+    });
+    let a = app.clone();
     ui.on_skip_damaged(move || {
         if !a.update_blocks_jobs() {
             a.runner.skip_damaged();
@@ -1174,6 +1196,7 @@ impl App {
                 .as_ref()
                 .into(),
         );
+        ui.set_can_recover(false);
         ui.set_screen(Screen::Loading);
         ui.set_loading_detail("".into());
         // Opening a compressed tar reads all of it, which takes minutes for
@@ -1228,11 +1251,21 @@ impl App {
                 names,
             };
             let result = selection.open(&reads);
-            post(move |app| app.parts_loaded(generation, selection, result));
+            let recoverable = selection.selected.is_empty()
+                && result
+                    .as_ref()
+                    .is_err_and(|e| crate::recovery::offered(&selection.archive, e));
+            post(move |app| app.parts_loaded(generation, selection, result, recoverable));
         });
     }
 
-    fn parts_loaded(&self, generation: u64, selection: PartSelection, result: Result<Loaded>) {
+    fn parts_loaded(
+        &self,
+        generation: u64,
+        selection: PartSelection,
+        result: Result<Loaded>,
+        recoverable: bool,
+    ) {
         if generation != self.generation.get() {
             return;
         }
@@ -1262,6 +1295,9 @@ impl App {
                             .filter(|_| !rar)
                             .map(|early| (early.next.clone(), true))
                     });
+                self.ui().set_can_recover(
+                    recoverable && wanted.as_ref().is_none_or(|(_, guessed)| *guessed),
+                );
                 if let Some((expected, guessed)) = wanted {
                     self.loading_timer.stop();
                     self.pick_part(generation, selection, expected, guessed.then_some(error));
@@ -1343,6 +1379,9 @@ impl App {
             .filter(|path| path.is_file() && same_name(path))
         else {
             let ui = self.ui();
+            if answer.is_some() {
+                ui.set_can_recover(false);
+            }
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
             let messages = ui.global::<Messages>();
@@ -1382,7 +1421,7 @@ impl App {
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
             let result = selection.open(&Default::default());
-            post(move |app| app.parts_loaded(generation, selection, result));
+            post(move |app| app.parts_loaded(generation, selection, result, false));
         });
     }
 

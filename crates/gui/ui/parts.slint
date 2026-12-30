@@ -112,6 +112,8 @@ export struct TaskView {
     // says what that means; `damaged-confirm` asks first, since it removes the
     // entries' data from the archive.
     damaged-offer: bool,
+    recoverable: bool,
+    recovering: bool,
     damaged-confirm: bool,
     damaged-note: string,
     // After a run that went past damaged entries: how many, one line each,
@@ -688,7 +690,7 @@ export component Outcome inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
-    if root.task.damaged-offer: Text {
+    if root.task.damaged-offer || root.task.recoverable: Text {
         horizontal-alignment: Theme.text-lead;
         text: root.task.damaged-note;
         wrap: word-wrap;
@@ -701,15 +703,18 @@ export component Outcome inherits VerticalLayout {
         wrap: word-wrap;
         height: self.preferred-height;
         font-weight: 600;
-        color: Theme.danger;
+        color: root.task.recovering ? Palette.foreground : Theme.danger;
     }
     // A long list scrolls instead of pushing the buttons out of the window.
-    if root.task.damaged-summary != "": ScrollView {
-        height: min(damaged-lines.preferred-height, 110px);
+    if root.task.damaged-list != "": ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        height: min(damaged-lines.preferred-height + 12px, 110px);
         content-height: damaged-lines.preferred-height;
         damaged-lines := Text {
             horizontal-alignment: Theme.text-lead;
             width: parent.width - 14px;
+            height: self.preferred-height;
             text: root.task.damaged-list;
             wrap: word-wrap;
             font-size: Theme.small-size;
@@ -769,6 +774,7 @@ export component TaskButtons inherits FlexboxLayout {
     callback back();
     callback give-back();
     callback lower-reserve();
+    callback recover();
     callback skip-damaged();
     // The person pressed "Continue past damaged entries" and is being asked
     // to confirm; nothing else is offered until they answer.
@@ -809,7 +815,7 @@ export component TaskButtons inherits FlexboxLayout {
     }
     // Checking and testing are safe to cut short, so they can be cancelled.
     // So can waiting for space: closing pauses it, with the progress saved.
-    if !root.asking && root.closable && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
+    if !root.asking && root.closable && !(root.task.recovering && root.task.phase == Phase.checking) && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
         text: root.task.phase == Phase.checking || root.task.phase == Phase.verifying || root.task.phase == Phase.waiting-space ? @tr("Cancel") : @tr("Close");
         clicked => {
             root.close();
@@ -833,10 +839,15 @@ export component TaskButtons inherits FlexboxLayout {
         text: root.task.phase == Phase.no-space ? @tr("Check again") : @tr("Retry");
         // The way forward, unless the offer of a smaller reserve or of going
         // past damage is.
-        primary: !(root.offer-reserve && root.task.lower-reserve) && !root.task.damaged-offer;
+        primary: !(root.offer-reserve && root.task.lower-reserve) && !root.task.damaged-offer && !root.task.recoverable;
         clicked => {
             root.resume();
         }
+    }
+    if root.task.recoverable: Button {
+        text: @tr("Recover what can be read");
+        primary: true;
+        clicked => { root.recover(); }
     }
     if !root.asking && root.task.damaged-offer && root.task.phase == Phase.failed: Button {
         text: @tr("Continue past damaged entries");
