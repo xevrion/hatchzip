@@ -77,7 +77,8 @@ pub fn allocation_unit(path: &Path) -> u64 {
     plausible_unit(reported, platform::MAX_ALLOCATION_UNIT)
 }
 
-/// A file larger than this may take [`Alloc::large`] more than its blocks.
+/// A file larger than this may take [`Alloc::large`] more than its blocks
+/// while it is written.
 /// Measured on APFS: 72 of 72 files of 256 MiB written twelve at a time
 /// kept extra blocks, and none of 36 files of 160 MiB written six at a time.
 pub const LARGE_FILE: u64 = 128 << 20;
@@ -87,8 +88,8 @@ pub const LARGE_FILE: u64 = 128 << 20;
 pub struct Alloc {
     /// What every file is rounded up to ([`allocation_unit`]).
     pub block: u64,
-    /// What a file larger than [`LARGE_FILE`] may keep allocated past its
-    /// blocks until the run ends ([`platform::large_file_slack`]).
+    /// What a file larger than [`LARGE_FILE`] may hold past its blocks while
+    /// it is written ([`platform::large_file_slack`]).
     pub large: u64,
 }
 
@@ -361,6 +362,25 @@ pub(crate) fn log_step(step: &str, path: &Path) {
         let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
         let _ = writeln!(log, "{step} {}", path.display());
     }
+    crash_for_test(step, path);
+}
+
+/// `HATCHZIP_STEP_CRASH=<step>@<file name>@<nth>` aborts right after the nth
+/// matching step, so a test can stop a run inside [`write_atomic`].
+fn crash_for_test(step: &str, path: &Path) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    let Ok(wanted) = std::env::var("HATCHZIP_STEP_CRASH") else {
+        return;
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if let Some((at, nth)) = wanted.rsplit_once('@')
+        && at == format!("{step}@{name}")
+        && nth.parse() == Ok(SEEN.fetch_add(1, Ordering::Relaxed) + 1)
+    {
+        eprintln!("STEP_CRASH {wanted}");
+        std::process::abort();
+    }
 }
 
 /// Whether punching holes in files in `dir` really gives space back. The
@@ -370,12 +390,19 @@ pub(crate) fn log_step(step: &str, path: &Path) {
 /// builds: turning in-place freeing off silently was exactly what made the
 /// macOS punch flake in the TODO undiagnosable.
 pub fn can_punch(dir: &Path) -> bool {
-    let probe = dir.join(format!(".hatchzip-probe-{}", std::process::id()));
-    let verdict = punch_probe(&probe);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".hatchzip-probe-{}-{seq}", std::process::id()));
+    can_punch_at(&probe)
+}
+
+fn can_punch_at(probe: &Path) -> bool {
+    let verdict = punch_probe(probe);
     if cfg!(debug_assertions) {
         eprintln!(
             "hatchzip: punch probe in {}: {}",
-            dir.display(),
+            probe.parent().unwrap_or(probe).display(),
             verdict.describe()
         );
     }
@@ -826,7 +853,7 @@ mod tests {
             .path()
             .join(format!(".hatchzip-probe-{}", std::process::id()));
         fs::write(&there, b"keep me").unwrap();
-        assert!(!can_punch(dir.path()));
+        assert!(!can_punch_at(&there));
         assert_eq!(fs::read(&there).unwrap(), b"keep me");
     }
 

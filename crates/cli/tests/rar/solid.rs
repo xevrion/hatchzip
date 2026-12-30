@@ -12,8 +12,10 @@ use super::*;
 const STEP: (&str, &str) = ("HATCHZIP_STREAM_STEP", "40000");
 
 /// Every step of a point a run can be killed at, in order.
-const STEPS: [&str; 4] = [
+const STEPS: [&str; 6] = [
     "stream-after-state",
+    "before-flush",
+    "mid-flush",
     "stream-after-sync",
     "stream-after-journal",
     "stream-after-punch",
@@ -171,10 +173,10 @@ fn check_killed(archive: &Path, before: &[(PathBuf, Vec<u8>)], punched: bool, wh
     let j = journal(archive);
     let Some((_, byte)) = point(archive, before) else {
         assert_unchanged(before);
-        assert_ne!(j["version"], 20, "{what}");
+        assert_ne!(j["version"], 21, "{what}");
         return;
     };
-    assert_eq!(j["version"], 20, "{what}");
+    assert_eq!(j["version"], 21, "{what}");
     let stream = &j["resume"]["stream"];
     assert_eq!(stream["kind"], "rar", "{what}");
     let mut start = 0;
@@ -244,7 +246,7 @@ fn killed_at_every_step(
             let j = journal(&archive);
             let own = j["volumes_out"].as_array().map(Vec::len);
             assert_eq!(own, (before.len() > 1).then_some(before.len()), "{j}");
-            assert_eq!(j["version"] == 20, own.is_some(), "{j}");
+            assert_eq!(j["version"] == 21, own.is_some(), "{j}");
         } else {
             check_killed(&archive, &before, step == "stream-after-punch", &what);
         }
@@ -539,6 +541,43 @@ fn a_needed_volume_that_was_copied_back_is_taken() {
     finished(&archive, &out, &files, "copied", &run(&archive, &out, &[]));
 }
 
+/// Files written beyond a point are compared using its saved decoder.
+#[test]
+fn a_changed_uncommitted_file_survives_resume() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    assert!(aborted(&crash(
+        &archive,
+        &out,
+        "stream-after-punch",
+        0,
+        &[]
+    )));
+    let committed = manifest(&out);
+    assert!(aborted(&crash(&archive, &out, "stream-after-sync", 0, &[])));
+    let name = files
+        .keys()
+        .find(|name| !committed.contains_key(*name) && out.join(name).is_file())
+        .unwrap();
+    let changed = out.join(name);
+    fs::write(&changed, b"my changes").unwrap();
+    let before = snapshot_dir(tmp.path());
+    let saved = journal(&archive);
+    let end = run(&archive, &out, &[]);
+    assert!(!end.status.success());
+    assert!(
+        stderr(&end).contains(changed.file_name().unwrap().to_str().unwrap()),
+        "{}",
+        stderr(&end)
+    );
+    assert_eq!(fs::read(&changed).unwrap(), b"my changes");
+    assert_unchanged(&before);
+    assert_eq!(journal(&archive), saved);
+    fs::remove_file(changed).unwrap();
+    finished(&archive, &out, &files, "retry", &run(&archive, &out, &[]));
+}
+
 /// Without the snapshot the journal names nothing behind the point can be
 /// decoded, so the resume is refused before anything changes, the files of
 /// the last, unfinished stretch included.
@@ -605,48 +644,38 @@ fn restore_before_the_first_point_leaves_the_set_whole() {
     assert!(left.iter().all(|n| !n.contains(".dat")), "{left:?}");
 }
 
-/// A snapshot that does not read back as it was written is never named by
-/// the journal. No point is taken any more, and the run goes on if the rest
-/// fits.
+/// A failed snapshot check stops even when the rest would fit. A retry
+/// can still use the point in force, including its original snapshot.
 #[test]
 fn a_snapshot_that_fails_its_check_is_never_trusted() {
-    let tmp = TempDir::new().unwrap();
-    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
-    let out = tmp.path().join("out");
-    let env = [
-        ("HATCHZIP_SPOIL_STATE", "1"),
-        ("HATCHZIP_CRASH_AT", "stream-after-sync"),
-    ];
-    finished(
-        &archive,
-        &out,
-        &files,
-        "spoiled",
-        &run(&archive, &out, &env),
-    );
-
-    // With no room for the rest it stops instead, with the set still whole.
-    let (_, archive) = padded(tmp.path(), 1, Cut::Across);
-    let before = snapshot_dir(tmp.path());
-    let out = tmp.path().join("again");
-    let free = tmp.path().join("free");
-    fs::write(&free, "4000000000").unwrap();
-    let env = [
-        ("HATCHZIP_SPOIL_STATE", "1"),
-        ("HATCHZIP_FREE_FILE", free.to_str().unwrap()),
-        ("HATCHZIP_WRITER_SLOW", "none"),
-    ];
-    let args = [
-        "extract",
-        archive.to_str().unwrap(),
-        "-o",
-        out.to_str().unwrap(),
-        "--yes",
-    ];
-    let keep = [&args[..], &["--keep-free", "3999000000"]].concat();
-    let end = hatchzip(&keep, &[&[STEP], &env[..]].concat());
-    assert_eq!(end.status.code(), Some(3), "{}", stderr(&end));
-    assert_unchanged(&before);
+    for resume in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+        let out = tmp.path().join("out");
+        let point = if resume {
+            assert!(aborted(&crash(
+                &archive,
+                &out,
+                "stream-after-punch",
+                0,
+                &[]
+            )));
+            journal(&archive)["resume"].clone()
+        } else {
+            serde_json::Value::Null
+        };
+        let before = snapshot_dir(tmp.path());
+        let end = run(&archive, &out, &[("HATCHZIP_SPOIL_STATE", "1")]);
+        assert!(!end.status.success());
+        let said = stderr(&end);
+        assert!(
+            said.contains("could not verify the RAR decoder snapshot"),
+            "{said}"
+        );
+        assert_unchanged(&before);
+        assert_eq!(journal(&archive)["resume"], point);
+        finished(&archive, &out, &files, "retry", &run(&archive, &out, &[]));
+    }
 }
 
 /// A resume point holds two windows in memory for a moment. Where that is

@@ -113,7 +113,7 @@ Measured on 15 December, after the space plan began to count each file's blocks 
 | bsdtar | kept | 10.8 s (7.9 to 11.0) | 0.1 s | 2,358 MB (2,358 to 2,367) | 3,905 MB | 2,357 MB | 3/3 |
 | zstd -dc \| bsdtar | kept | 8.0 s (7.7 to 9.8) | 0.1 s | 2,358 MB (2,357 to 2,358) | 3,904 MB | 2,357 MB | 3/3 |
 
-`zstd -T0` writes the whole tar as one frame, so nothing of it can be freed before the end, and HatchZip refuses to extract it in place with "the archive's whole tar is inside one zstd frame", changing nothing. It took 5.6 to 6.6 s to find that out in the plain runs, and 11.3 to 13.9 s in the tight-disk runs, which started at loads of 18.4 to 22.6 against 11.1 to 14.5. `--keep-archive` extracts it.
+`zstd -T0` writes the whole tar as one frame. The build measured here could free nothing of it before the end, and refused to extract it in place with "the archive's whole tar is inside one zstd frame", changing nothing. Since [#738](https://github.com/xevrion/hatchzip/pull/738) such an archive is freed from inside its frame ([Inside one xz block or zstd frame](how-it-works.md#inside-one-xz-block-or-zstd-frame)); it has not been measured again. It took 5.6 to 6.6 s to find that out in the plain runs, and 11.3 to 13.9 s in the tight-disk runs, which started at loads of 18.4 to 22.6 against 11.1 to 14.5. `--keep-archive` extracts it.
 
 ### tree-pzstd.tar.zst, independent frames (1,548 MB)
 
@@ -154,7 +154,7 @@ Measured on 15 December, after the space plan began to count each file's blocks 
 | xz -d -T0 | removed at the end | 1.3 s (1.0 to 1.7) | 0.1 s | 562 MB (433 to 671) | 850 MB | 295 MB | 3/3 |
 | xz -dk -T0 | kept | 1.5 s (1.0 to 2.0) | 0.1 s | 607 MB (492 to 809) | 895 MB | 607 MB | 3/3 |
 
-`xz -d` writes runs of zeros as holes, so its 1 GiB output takes about 600 MB of disk; HatchZip writes them out (1,080 MB), filed as [#604](https://github.com/xevrion/hatchzip/issues/604). On this file `xz` needs less disk than HatchZip in place, and is about 8 times faster; `xz -T0` decodes the stream's blocks in parallel.
+`xz -d` writes runs of zeros as holes, so its 1 GiB output takes about 600 MB of disk; the build measured here wrote them out (1,080 MB), filed as [#604](https://github.com/xevrion/hatchzip/issues/604). Since [#662](https://github.com/xevrion/hatchzip/pull/662) HatchZip leaves holes for them too, which has not been measured again. On this file `xz` needs less disk than HatchZip in place, and is about 8 times faster; `xz -T0` decodes the stream's blocks in parallel.
 
 ## Tight disk
 
@@ -174,7 +174,7 @@ The tight-disk rows simulate a nearly full disk. Before the run, `hatchzip check
 - Peak disk, nearly full disk: HatchZip extracted 2.31 GB of files from a 1.4 to 1.6 GB archive with 2.37 to 2.44 GB of disk in use at the most, archive included. `unzip`, `bsdtar`, `7zz` and the stream pipes needed 3.76 to 3.97 GB, the archive plus all of its output.
 - Peak disk, roomy disk: HatchZip uses the room it is given; ZIP peaked at 3.48 GB and 7z at 3.76 GB, the same as `7zz`.
 - Time: HatchZip was slower than the fastest system tool on every format here. Medians against the fastest other tool: ZIP 13.3 s in place and 12.0 s keeping the archive, against 7.3 s for `bsdtar` (measured on 15 December); 7z 16.8 s against 14.0 s for `7zz`; tar.gz 14.5 s against 9.6 s; tar.xz 33.0 s against 11.9 s; pzstd tar.zst 33.0 s against 11.1 s; the single `.xz` 10.2 s against 1.3 s for `xz -T0`.
-- A tar.zst made by `zstd -T0` (one frame) cannot be extracted in place and is refused before anything changes.
+- A tar.zst made by `zstd -T0` (one frame) was refused in place by the build measured here, before anything changed. Since [#738](https://github.com/xevrion/hatchzip/pull/738) it is extracted in place; that has not been measured.
 
 ## Not measured
 

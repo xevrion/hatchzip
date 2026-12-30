@@ -1157,6 +1157,44 @@ fn check_maps_a_half_extracted_block_from_its_point() {
     assert_eq!(block["searched_uncompressed_size_bytes"], rest, "{report}");
 }
 
+#[test]
+fn check_maps_a_half_extracted_bcj2_block_from_its_point() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/src/archive/fixtures/7z/bcj2-stream.7z");
+    let mut output = 0u64;
+    sevenz_rust2::ArchiveReader::open(&fixture, sevenz_rust2::Password::empty())
+        .unwrap()
+        .for_each_entries(|entry, _| {
+            if !entry.is_directory() && entry.name().starts_with("game/") {
+                output += entry.size();
+            }
+            Ok(true)
+        })
+        .unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("bcj2.7z");
+    fs::copy(&fixture, &archive).unwrap();
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "stream-after-punch"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ]),
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    let j = journal(&archive);
+    let tar_pos = j["resume"]["stream"]["tar_pos"].as_u64().unwrap();
+    assert!(tar_pos > 0, "{j}");
+
+    let report = check_json(&archive, &stream_env(&[]));
+    let block = &report["solid_blocks"][0];
+    let rest = output - tar_pos;
+    assert_eq!(block["uncompressed_size_bytes"], rest, "{report}");
+}
+
 /// The bytes past a resumed file's point count as free only as far as the
 /// file occupies them: a tail with holes in it gives nothing back when it
 /// is cut, and counting its length could spend the reserve.
@@ -1387,4 +1425,61 @@ fn a_point_waits_for_a_slow_writer() {
         assert_tree(&out, &files);
         assert_consumed(&archive);
     }
+}
+
+/// Crashing after a streamed solid block finishes files past its last resume
+/// point leaves those files at their final paths while earlier block bytes are
+/// already punched. Resuming compares them from the resume point (omitting the
+/// Restore hint when one is changed, since Restore refuses active resume
+/// points) and completes cleanly when they match.
+#[test]
+fn solid_resume_compares_files_finished_past_the_resume_point() {
+    let mut files = files();
+    files.insert("game/data/zzz-after.txt".into(), text(4096, 99));
+    let tmp = TempDir::new().unwrap();
+    let archive = build(tmp.path(), &files);
+    let out = tmp.path().join("out");
+
+    // Block 0 (z/) commits first; block 1 (game/) streams with resume points
+    // and crashes at after-extract before committing.
+    let crashed = extract(
+        &archive,
+        &out,
+        &stream_env(&[
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ]),
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    let j = journal(&archive);
+    assert!(j["resume"]["stream"].is_object(), "{j}");
+
+    let after = out.join("game/data/zzz-after.txt");
+    assert!(
+        after.exists(),
+        "zzz-after.txt should be finished past the point"
+    );
+    let orig = fs::read(&after).unwrap();
+    let mut edited = orig.clone();
+    edited[0] ^= 0xff;
+    fs::write(&after, &edited).unwrap();
+
+    let refused = extract(&archive, &out, &stream_env(&[]));
+    assert!(
+        !refused.status.success(),
+        "must refuse changed zzz-after.txt"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("zzz-after.txt"), "{stderr}");
+    assert!(stderr.contains("does not match"), "{stderr}");
+    assert!(
+        !stderr.contains("Restore"),
+        "should omit Restore hint while a resume point is active: {stderr}"
+    );
+    assert_eq!(fs::read(&after).unwrap(), edited);
+
+    fs::write(&after, &orig).unwrap();
+    assert_ok(&extract(&archive, &out, &stream_env(&[])));
+    assert_tree(&out, &files);
+    assert_consumed(&archive);
 }

@@ -185,6 +185,80 @@ fn names_in_the_system_code_page_are_detected() {
     }
 }
 
+/// The names Windows Explorer wrote in a ZIP on Turkish Windows 11, byte for
+/// byte. `encoding_rs` has no CP857 to write them with.
+#[test]
+fn turkish_names_from_explorer_are_detected() {
+    let tmp = TempDir::new().unwrap();
+    let raw: [(&[u8], &str); 3] = [
+        (b"\x98\x9f foto\xa7raf\x8d.txt", "İş fotoğrafı.txt"),
+        (
+            b"\x87al\x8d\x9fma ka\xa7\x8dd\x8d.txt",
+            "çalışma kağıdı.txt",
+        ),
+        (b"g\x81nl\x81k \x94dev.txt", "günlük ödev.txt"),
+    ];
+    let entries = raw.map(|(name, text)| Entry {
+        name: name.to_vec(),
+        utf8: false,
+        extra: Vec::new(),
+        data: text.as_bytes().to_vec(),
+    });
+    let archive = write_zip(tmp.path(), "a.zip", &entries);
+
+    let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+    assert_ok(&check);
+    assert!(stdout(&check).contains("CP857"), "{}", stdout(&check));
+
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&archive, &out, &[]));
+    let want: BTreeSet<String> = raw.iter().map(|(_, text)| text.to_string()).collect();
+    assert_eq!(names_under(&out), want);
+    for (_, text) in raw {
+        assert_eq!(fs::read(out.join(text)).unwrap(), text.as_bytes());
+    }
+    assert_consumed(&archive);
+}
+
+/// A name needs only one of the two groups of Turkish letters to be read as
+/// CP857: `ş` or `ğ` with ASCII vowels, or `ı` or `İ` without them.
+#[test]
+fn turkish_names_with_one_letter_group_are_detected() {
+    let tmp = TempDir::new().unwrap();
+    let raw: [(&[u8], &str); 5] = [
+        (b"\x9eehir.txt", "Şehir.txt"),
+        (b"da\xa7.txt", "dağ.txt"),
+        (b"s\x8dcak.txt", "sıcak.txt"),
+        (b"\x98stanbul.txt", "İstanbul.txt"),
+        (b"kad\x8dn.txt", "kadın.txt"),
+    ];
+    for (i, (name, text)) in raw.iter().enumerate() {
+        let archive = write_zip(
+            tmp.path(),
+            &format!("one-{i}.zip"),
+            &[Entry {
+                name: name.to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: text.as_bytes().to_vec(),
+            }],
+        );
+        let check = hatchzip(&["check", archive.to_str().unwrap()], &[]);
+        assert_ok(&check);
+        assert!(
+            stdout(&check).contains("CP857"),
+            "{text}: {}",
+            stdout(&check)
+        );
+
+        let out = tmp.path().join(format!("out-{i}"));
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(names_under(&out), BTreeSet::from([text.to_string()]));
+        assert_eq!(fs::read(out.join(text)).unwrap(), text.as_bytes());
+        assert_consumed(&archive);
+    }
+}
+
 /// One short name says too little: it stays CP437, as before, and nothing
 /// about the encoding is printed. `--name-encoding` reads it as asked.
 #[test]
@@ -875,4 +949,190 @@ fn resume_preserves_detected_vs_explicit_name_encoding() {
         BTreeSet::from(["─┐/a.txt", "─┐/b.txt"].map(String::from))
     );
     assert_consumed(&archive);
+}
+
+#[test]
+fn restore_verifies_explicit_and_detected_name_encodings() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. Explicit --name-encoding cp1251.
+    let cp_dir = tmp.path().join("cp1251");
+    fs::create_dir(&cp_dir).unwrap();
+    let archive = write_zip(
+        &cp_dir,
+        "cp1251.zip",
+        &[
+            Entry::legacy(encoding_rs::WINDOWS_1251, "отчёт.txt", b"one"),
+            Entry::legacy(encoding_rs::WINDOWS_1251, "данные.txt", b"two"),
+        ],
+    );
+    let out = tmp.path().join("cp1251-out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &[
+            "extract",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp1251",
+        ],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&hatchzip(&["restore", a], &[]));
+    assert_eq!(
+        names_under(&out),
+        BTreeSet::from(["данные.txt".to_string()])
+    );
+    let listed = hatchzip(&["list", a, "--name-encoding", "cp1251"], &[]);
+    assert_ok(&listed);
+    assert!(stdout(&listed).contains("отчёт.txt"), "{}", stdout(&listed));
+
+    // 2. Auto-detected CP857 whose remaining entry alone no longer triggers detection.
+    let tr_dir = tmp.path().join("cp857");
+    fs::create_dir(&tr_dir).unwrap();
+    let archive = write_zip(
+        &tr_dir,
+        "cp857.zip",
+        &[
+            Entry {
+                name: b"da\xa7.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: b"\x9fark\x8d.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("cp857-out");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &["extract", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+        ],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&hatchzip(&["restore", a], &[]));
+    assert_eq!(names_under(&out), BTreeSet::from(["şarkı.txt".to_string()]));
+}
+
+#[test]
+fn convert_resume_keeps_auto_detected_names_without_promoting_to_explicit() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_zip(
+        tmp.path(),
+        "mixed.zip",
+        &[
+            Entry {
+                name: b"\x9fark\x8d.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: "café.txt".as_bytes().to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("converted.zip");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &["convert", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "convert-after-journal")],
+    );
+    assert!(!crashed.status.success());
+    assert_ok(&hatchzip(
+        &["convert", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[],
+    ));
+    let listed = hatchzip(&["list", o], &[]);
+    assert_ok(&listed);
+    let text = stdout(&listed);
+    assert!(text.contains("şarkı.txt"), "{text}");
+    assert!(text.contains("café.txt"), "{text}");
+}
+
+#[test]
+fn convert_resume_of_detected_names_accepts_the_same_name_encoding() {
+    let tmp = TempDir::new().unwrap();
+    let archive = write_zip(
+        tmp.path(),
+        "mixed.zip",
+        &[
+            Entry {
+                name: b"\x9fark\x8d.txt".to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"one".to_vec(),
+            },
+            Entry {
+                name: "café.txt".as_bytes().to_vec(),
+                utf8: false,
+                extra: Vec::new(),
+                data: b"two".to_vec(),
+            },
+        ],
+    );
+    let out = tmp.path().join("converted.zip");
+    let (a, o) = (archive.to_str().unwrap(), out.to_str().unwrap());
+    let crashed = hatchzip(
+        &["convert", a, "-o", o, "--keep-free", "0", "--yes"],
+        &[("HATCHZIP_CRASH_AT", "convert-after-journal")],
+    );
+    assert!(!crashed.status.success());
+    // Another encoding than the detected one is refused, naming it.
+    let other = hatchzip(
+        &[
+            "convert",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp437",
+        ],
+        &[],
+    );
+    assert!(!other.status.success());
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(said.contains("reading the archive's names as"), "{said}");
+    // The detected one goes on, reading the UTF-8 name as UTF-8 still.
+    assert_ok(&hatchzip(
+        &[
+            "convert",
+            a,
+            "-o",
+            o,
+            "--keep-free",
+            "0",
+            "--yes",
+            "--name-encoding",
+            "cp857",
+        ],
+        &[],
+    ));
+    let listed = hatchzip(&["list", o], &[]);
+    assert_ok(&listed);
+    let text = stdout(&listed);
+    assert!(text.contains("şarkı.txt"), "{text}");
+    assert!(text.contains("café.txt"), "{text}");
 }

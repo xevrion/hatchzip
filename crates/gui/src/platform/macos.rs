@@ -8,8 +8,8 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, NSObjectProtocol, Proto
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-    NSDraggingSource, NSEventType, NSFilePromiseProvider, NSFilePromiseProviderDelegate, NSView,
-    NSWorkspace,
+    NSDraggingSource, NSEventType, NSFilePromiseProvider, NSFilePromiseProviderDelegate,
+    NSPasteboard, NSPasteboardWriting, NSView, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSCocoaErrorDomain, NSError, NSOperationQueue, NSPoint, NSRect,
@@ -19,6 +19,37 @@ use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::drag::{Drag, Source};
+
+fn folder_command(path: &Path) -> std::process::Command {
+    let mut open = std::process::Command::new("/usr/bin/open");
+    // Opening a package can run it. If AppKit cannot be given the exact
+    // path, reveal it too rather than classifying a lossy conversion.
+    if path
+        .to_str()
+        .is_none_or(|s| NSWorkspace::sharedWorkspace().isFilePackageAtPath(&NSString::from_str(s)))
+    {
+        open.arg("-R");
+    }
+    open.arg(path);
+    open
+}
+
+pub(crate) fn open_folder(path: &Path) -> std::io::Result<()> {
+    if folder_command(path).status()?.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("Finder could not show the folder"))
+    }
+}
+
+pub(super) fn system_motion(apply: impl FnOnce(bool)) {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    apply(
+        *REDUCED.get_or_init(|| {
+            NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+        }),
+    );
+}
 
 /// The preview directory belongs to this user and the file is read-only.
 pub(crate) fn new_preview_dir() -> std::io::Result<tempfile::TempDir> {
@@ -38,10 +69,6 @@ pub(crate) fn mark_preview_readonly(path: &Path) -> std::io::Result<()> {
 
 pub(crate) fn remove_preview_file(path: &Path) {
     let _ = std::fs::remove_file(path);
-}
-
-pub(crate) fn remove_preview_dir(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
 }
 
 pub(crate) fn open_preview(path: &Path) -> anyhow::Result<()> {
@@ -99,6 +126,10 @@ pub const HAS_CONSOLE: bool = true;
 
 /// The menu bar is the system's, at the top of the screen.
 pub const IN_WINDOW_MENU: bool = false;
+
+/// The windows follow the Mac's layout, type sizes and colors, as the
+/// Cupertino style they are built with does.
+pub const MAC_LOOK: bool = true;
 
 /// Let Slint pick its default renderer (FemtoVG) when SLINT_BACKEND is unset.
 pub const DEFAULT_RENDERER: Option<&str> = None;
@@ -237,6 +268,29 @@ extern "C-unwind" fn open_urls(
             });
         }
     }
+}
+
+pub fn copy_files(_window: &slint::Window, paths: &[PathBuf]) -> anyhow::Result<()> {
+    write_files(&NSPasteboard::generalPasteboard(), paths)
+}
+
+fn write_files(board: &NSPasteboard, paths: &[PathBuf]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let urls = paths
+        .iter()
+        .map(|path| {
+            NSURL::from_path(path, path.is_dir(), None)
+                .map(ProtocolObject::<dyn NSPasteboardWriting>::from_retained)
+                .context("creating the file URL")
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let objects = NSArray::from_retained_slice(&urls);
+    board.clearContents();
+    anyhow::ensure!(
+        board.writeObjects(&objects),
+        "writing file URLs to the pasteboard"
+    );
+    Ok(())
 }
 
 /// Rows dragged out go to the Finder as file promises.
@@ -494,6 +548,44 @@ pub fn hide_console(_command: &mut std::process::Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_has_one_file_url_per_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("a #1.txt"), dir.path().join("日本")];
+        std::fs::write(&paths[0], b"hello").unwrap();
+        std::fs::create_dir(&paths[1]).unwrap();
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        write_files(&board, &paths).unwrap();
+        let items = board.pasteboardItems().unwrap();
+        assert_eq!(items.len(), paths.len());
+        for (item, path) in items.iter().zip(paths) {
+            // SAFETY: AppKit's constant names the file URL representation.
+            let kind = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+            let value = item.stringForType(kind).unwrap();
+            let url = NSURL::URLWithString(&value).unwrap();
+            assert_eq!(url.to_file_path().unwrap(), path);
+        }
+        board.clearContents();
+    }
+
+    #[test]
+    fn finder_opens_folders_but_only_reveals_packages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("Downloads");
+        let bundle = tmp.path().join("My Tool.app");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&bundle).unwrap();
+        let open = folder_command(&folder);
+        assert_eq!(open.get_program(), "/usr/bin/open");
+        assert_eq!(open.get_args().collect::<Vec<_>>(), [folder.as_os_str()]);
+        let reveal = folder_command(&bundle);
+        assert_eq!(reveal.get_program(), "/usr/bin/open");
+        assert_eq!(
+            reveal.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("-R"), bundle.as_os_str()]
+        );
+    }
 
     #[test]
     fn apple_silicon_downloads_the_aarch64_dmg() {

@@ -779,7 +779,7 @@ fn child() {
                 matches!(action.as_str(), "reopen" | "desktop-resume"),
                 "{action}"
             );
-            session::clear_uncommitted(&job, &journal.output).unwrap();
+            session::clear_uncommitted(&job, &journal.output, None).unwrap();
             (job, journal)
         }
         State::Orphan(mut journal) => {

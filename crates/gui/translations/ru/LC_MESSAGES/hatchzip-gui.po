@@ -10,6 +10,15 @@ msgstr "Имя"
 msgid "Size"
 msgstr "Размер"
 
+msgid "Modified"
+msgstr "Изменён"
+
+msgid "Open"
+msgstr "Открыть"
+
+msgid "View"
+msgstr "Просмотр"
+
 msgid "File"
 msgstr "Файл"
 
@@ -49,8 +58,8 @@ msgstr "О программе HatchZip"
 msgid "Version {}"
 msgstr "Версия {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Извлекает крупные архивы на месте. Архив постепенно удаляется в процессе извлечения, поэтому требуется место только для извлечённых файлов."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Распаковывает большие архивы на месте, освобождая место."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Лицензия MIT или Apache-2.0"
@@ -60,9 +69,6 @@ msgstr "Отпустите архив, чтобы открыть его"
 
 msgid "Drop an archive here"
 msgstr "Перетащите архив сюда"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip удаляет архив по мере извлечения, поэтому место требуется только для файлов."
 
 msgid "Open archive…"
 msgstr "Открыть архив…"
@@ -112,6 +118,9 @@ msgstr "Кириллица, DOS (CP866)"
 msgid "Cyrillic, Windows (CP1251)"
 msgstr "Кириллица, Windows (CP1251)"
 
+msgid "Turkish, DOS (CP857)"
+msgstr "Турецкая, DOS (CP857)"
+
 msgid "Unicode (UTF-8)"
 msgstr "Юникод (UTF-8)"
 
@@ -151,11 +160,11 @@ msgstr "Продолжить извлечение"
 msgid "Finish"
 msgstr "Завершить"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "Или перетащите архив в это окно. Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst и многотомные архивы."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst и многотомные архивы."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "Или перетащите архив в это окно. Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR и многотомные архивы."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Поддерживаемые форматы: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR и многотомные архивы."
 
 msgid "Opening {}…"
 msgstr "Открытие {}…"
@@ -1017,6 +1026,15 @@ msgstr "Полные примечания к выпуску"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip установлен через {}. Чтобы обновить его, выполните эту команду:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Вставьте файлы до закрытия HatchZip."
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "Нажмите на окно HatchZip и повторите копирование, не переключаясь между окнами."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "Не удалось скопировать выбранные элементы в буфер обмена."
+
 msgid "Copy"
 msgstr "Копировать"
 
@@ -1184,3 +1202,54 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "Освобождено {0} из {1}"
+
+msgid "Extracted files"
+msgstr "Извлечённые файлы"
+
+msgid "Archive remaining"
+msgstr "Остаток архива"
+
+msgid "Free at destination"
+msgstr "Свободно в месте назначения"
+
+msgid "{}% extracted"
+msgstr "Извлечено {} %"
+
+msgid "{} of archive space freed"
+msgstr "Освобождено {} места архива"
+
+msgid "Reduce motion"
+msgstr "Уменьшить движение"
+
+msgid "Recent runs"
+msgstr "Недавние операции"
+
+msgid "Clear history"
+msgstr "Очистить историю"
+
+msgid "Continue"
+msgstr "Продолжить"
+
+msgid "{} freed"
+msgstr "Освобождено {}"
+
+msgid "Remember recent extractions on this device"
+msgstr "Запоминать последние распаковки на этом устройстве"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "При отключении список очищается. Файлы и сохранённый ход работы остаются на диске."
+
+msgid "This run is no longer available."
+msgstr "Эта операция больше недоступна."
+
+msgid "Choose…"
+msgstr "Выбрать…"
+
+msgid "Options"
+msgstr "Параметры"
+
+msgid "You have {}."
+msgstr "У вас версия {}."

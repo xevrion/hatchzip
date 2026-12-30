@@ -42,6 +42,15 @@ pub(crate) fn punch_unit(file: &fs::File, offset: u64, len: u64) -> std::io::Res
     punch_hole(file, offset, len)
 }
 
+/// Whether [`open_exclusive`] keeps every other program from writing to the
+/// file. Elsewhere its lock is advisory, and only the file's times tell.
+#[cfg(debug_assertions)]
+pub(crate) const EXCLUDES_WRITERS: bool = cfg!(windows);
+
+/// Whether the in-place lab runs here. It needs [`data_ranges`].
+#[cfg(debug_assertions)]
+pub(crate) const INPLACE_LAB: bool = cfg!(any(target_os = "linux", windows));
+
 /// Where the hole `file` ends in at `end` begins, on the systems where
 /// [`REPUNCH_AFTER_APPEND`] holds. Only a range the filesystem itself
 /// reports as unallocated, so it reads as zeros. An error means the file's
@@ -199,6 +208,14 @@ mod no_pipe_tree {
         ) -> io::Result<FolderMeta> {
             match *self {}
         }
+
+        pub fn default_mode(&self) -> Option<u32> {
+            match *self {}
+        }
+
+        pub fn restore_root(&self) -> io::Result<()> {
+            match *self {}
+        }
     }
 }
 
@@ -223,6 +240,70 @@ compile_error!("HatchZip has no platform module for this system yet; add one in 
 /// neither limit. Release builds ignore it.
 pub(crate) fn android_rules_forced() -> bool {
     cfg!(debug_assertions) && std::env::var_os("HATCHZIP_ANDROID_RULES").is_some()
+}
+
+/// Why Windows can't create a file or folder with this name, if it can't.
+/// Kept in the shared module so unit tests on every OS can check how
+/// trailing-space/dot renaming interacts with Windows' own name rules.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn windows_name_problem(name: &str) -> Option<&'static str> {
+    // Windows also treats the superscript digits as port numbers, and the
+    // console and clock devices are reserved the same way; zip refuses them
+    // too, so a name it refused is never accepted here.
+    const RESERVED: &[&str] = &[
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "COM\u{b9}",
+        "COM\u{b2}",
+        "COM\u{b3}",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "LPT\u{b9}",
+        "LPT\u{b2}",
+        "LPT\u{b3}",
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
+        "CONFIG$",
+    ];
+    // `CON.txt` is just as reserved as `CON`.
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        return Some("it is a reserved device name on Windows");
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Some("Windows removes a trailing dot or space from names");
+    }
+    if name
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 32)
+    {
+        return Some("it contains a character that Windows does not allow in names");
+    }
+    // A name too long for the `.hatchzip-part` a file is first written
+    // under gets a shorter part name; see `engine::working_path`.
+    if name.encode_utf16().count() > 255 {
+        return Some("the name is longer than Windows allows");
+    }
+    None
 }
 
 /// Flushes a link's copy, or the text a Windows symbolic link is written
@@ -519,6 +600,43 @@ fn path_key_with(path: &Path, fold: bool) -> Vec<u8> {
         path.to_string_lossy().to_lowercase().into_bytes()
     } else {
         path.as_os_str().as_encoded_bytes().to_vec()
+    }
+}
+
+/// Only Linux and Windows can tell a file's holes; the lab refuses the rest.
+#[cfg(all(debug_assertions, not(any(target_os = "linux", windows))))]
+pub(crate) fn data_ranges(
+    _file: &std::fs::File,
+    _start: u64,
+    _end: u64,
+) -> std::io::Result<Vec<(u64, u64)>> {
+    Err(std::io::Error::other(
+        "in-place lab is unsupported on this platform",
+    ))
+}
+
+#[cfg(all(test, debug_assertions, any(target_os = "linux", windows)))]
+mod range_tests {
+    #[test]
+    fn data_ranges_leave_out_a_punched_hole() {
+        const MIB: u64 = 1 << 20;
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.path().join("file"))
+            .unwrap();
+        super::write_all_at(&file, &vec![1; 4 * MIB as usize], 0).unwrap();
+        file.sync_all().unwrap();
+        let covered = |ranges: &[(u64, u64)]| ranges.iter().map(|(lo, hi)| hi - lo).sum::<u64>();
+        let all = super::data_ranges(&file, 0, 4 * MIB).unwrap();
+        assert_eq!(covered(&all), 4 * MIB, "{all:?}");
+        assert!(super::punch_hole(&file, MIB, 2 * MIB).unwrap());
+        file.sync_all().unwrap();
+        let left = super::data_ranges(&file, 0, 4 * MIB).unwrap();
+        assert_eq!(left, [(0, MIB), (3 * MIB, 4 * MIB)]);
+        assert_eq!(super::data_ranges(&file, MIB, 3 * MIB).unwrap(), []);
     }
 }
 

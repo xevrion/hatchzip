@@ -317,6 +317,7 @@ struct App {
     /// Copies no longer in the cache can still be in use by a viewer.
     retained_copies: RefCell<Vec<open_entry::Opened>>,
     stop_preview: Arc<AtomicBool>,
+    clipboard: RefCell<Option<drag::ClipboardFiles>>,
     runner: Rc<Runner>,
     archive: RefCell<Option<PathBuf>>,
     name: RefCell<String>,
@@ -448,6 +449,7 @@ type FolderAnswer = Box<dyn Fn() -> Option<PathBuf>>;
 type PartAnswer = Box<dyn Fn(&Path) -> Option<PathBuf>>;
 /// Takes the paths of a drag out of the tree in tests.
 type DragWatch = Box<dyn Fn(Vec<String>)>;
+type ClipboardWatch = Box<dyn FnOnce(&[PathBuf]) -> Result<()>>;
 type TestOpener = Box<dyn FnOnce(&Path) -> Result<()> + Send>;
 
 thread_local! {
@@ -458,6 +460,7 @@ thread_local! {
     static PICKED_PART: RefCell<Option<PartAnswer>> = const { RefCell::new(None) };
     /// Sees a drag out of the tree instead of the system.
     static DRAGGED: RefCell<Option<DragWatch>> = const { RefCell::new(None) };
+    static CLIPBOARD: RefCell<Option<ClipboardWatch>> = const { RefCell::new(None) };
     static TEST_OPENER: RefCell<Option<TestOpener>> = const { RefCell::new(None) };
 }
 
@@ -476,6 +479,12 @@ pub fn answer_part_picker(answer: impl Fn(&Path) -> Option<PathBuf> + 'static) {
 /// drop anywhere.
 pub fn watch_drags(watch: impl Fn(Vec<String>) + 'static) {
     DRAGGED.with(|d| *d.borrow_mut() = Some(Box::new(watch)));
+}
+
+/// Captures the next file copy without replacing the system clipboard.
+#[doc(hidden)]
+pub fn watch_clipboard(watch: impl FnOnce(&[PathBuf]) -> Result<()> + 'static) {
+    CLIPBOARD.with(|c| *c.borrow_mut() = Some(Box::new(watch)));
 }
 
 /// Substitutes the system launcher for the next preview in a window test.
@@ -543,6 +552,7 @@ pub fn run(archive: Option<PathBuf>, pick_pack: bool, drops: Rc<Drops>) -> Resul
     crate::backend::when_drawn(ui.window(), || {});
     std::thread::spawn(drag::clean_stale);
     let ran = ui.run();
+    settings::flush();
     if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
         app.close_previews();
     }
@@ -565,13 +575,15 @@ pub fn build(
     crate::password::set_try_saved(settings.saved_passwords);
     locale::apply(settings.language.as_deref());
     locale::style(ui.global::<Theme>());
+    platform::init_motion(&ui);
+    ui.global::<Theme>()
+        .set_user_reduce_motion(settings.reduce_motion);
     ui.set_keep_free(gb_text(settings.keep_free).into());
     ui.set_verify_first(settings.verify_first);
     ui.set_remove_archive(!settings.keep_archive);
     ui.set_supports_rar(hatchzip_core::archive::RAR_SUPPORTED);
     ui.set_shell_menu_available(platform::shell_menu());
     ui.set_drag_out_available(platform::DRAG_OUT);
-    show_shell_menu_label(&ui);
     // Left alone when it follows the system, so the style's own binding to
     // the system's setting stays in place.
     if settings.appearance != Appearance::System {
@@ -607,6 +619,7 @@ pub fn build(
         open_copies: RefCell::default(),
         retained_copies: RefCell::default(),
         stop_preview: Arc::new(AtomicBool::new(false)),
+        clipboard: RefCell::default(),
         runner,
         archive: RefCell::new(None),
         name: RefCell::new(String::new()),
@@ -656,6 +669,19 @@ pub fn build(
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     wire(&ui, &app);
+    app.show_recent();
+    app.runner.on_result(|task, archive| {
+        with_app(|app| {
+            let mut settings = app.settings.borrow_mut();
+            let before = settings.clone();
+            settings.record_result(task, archive);
+            if let Some(file) = &app.settings_file {
+                settings.save_recorded(&before, file);
+            }
+            drop(settings);
+            app.show_recent();
+        });
+    });
     // Read when it happens, so a change in Settings counts for a run
     // already going.
     app.runner.when_extracted(|| {
@@ -711,6 +737,12 @@ pub fn build(
     *drops.on_hover.borrow_mut() = Some(Box::new(move |on| {
         if let Some(ui) = weak.upgrade() {
             ui.set_drop_hover(on);
+        }
+    }));
+    let weak = ui.as_weak();
+    *drops.on_copy_key.borrow_mut() = Some(Box::new(move |on| {
+        if let Some(ui) = weak.upgrade() {
+            ui.set_physical_copy_key(on);
         }
     }));
 
@@ -904,6 +936,33 @@ fn show_chosen(ui: &MainWindow, count: usize) {
 }
 
 fn wire(ui: &MainWindow, app: &Rc<App>) {
+    ui.on_clear_recent(|| {
+        with_app(|app| {
+            app.change_settings(|s| s.recent.clear());
+            app.show_recent();
+        })
+    });
+    ui.on_choose_recent(|index| {
+        with_app(|app| {
+            if app.ui().get_screen() != Screen::Empty || !app.settings.borrow().remember_runs {
+                return;
+            }
+            let run = app.settings.borrow().recent.get(index as usize).cloned();
+            let Some(run) = run else { return };
+            if run.stopped {
+                // Recheck the journal and show the plan before offering Resume.
+                if run.can_continue() {
+                    app.open(run.archive);
+                    return;
+                }
+                app.show_recent();
+            } else if run.output.is_dir() {
+                open_folder_or_parent(&run.output);
+                return;
+            }
+            app.notify(&app.ui().global::<Messages>().invoke_recent_missing(), true);
+        })
+    });
     let a = app.clone();
     ui.on_navigate_entry(move |row, right| {
         let entries = a.entries.borrow();
@@ -949,6 +1008,8 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     });
     let a = app.clone();
     ui.on_drag_entries(move |row| a.drag_out(row));
+    let a = app.clone();
+    ui.on_copy_entries(move |row, keyboard| a.copy_entries(row, keyboard));
     let a = app.clone();
     ui.on_extract_selected(move || a.extract_selected());
     let a = app.clone();
@@ -1010,11 +1071,6 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
     ui.on_remove_archive_toggled(move || {
         let keep = !a.ui().get_remove_archive();
         a.set_keep_archive(keep);
-    });
-    let a = app.clone();
-    ui.on_shell_menu_toggled(move || {
-        let on = a.ui().get_shell_menu_on();
-        a.shell_menu_toggled(on, false);
     });
     let a = app.clone();
     ui.on_open_settings(move || a.show_settings());
@@ -1468,9 +1524,16 @@ impl App {
         let generation = self.next_generation();
         self.next_plan_generation();
         ui.set_plan(PlanView::default());
-        let mut password = self.password.borrow().clone();
+        let password = self.password.borrow().clone();
+        let selected = self.selected_parts();
         std::thread::spawn(move || {
-            let result = load(&path, &mut password, Some(names), &Arc::default());
+            let mut selection = PartSelection {
+                archive: path,
+                selected,
+                password,
+                names: Some(names),
+            };
+            let result = selection.open(&Arc::default());
             post(move |app| app.names_read(generation, result));
         });
     }
@@ -1582,7 +1645,6 @@ impl App {
         self.show_old_version(self.old_version_months.get());
         // Text bound to @tr in the .slint files follows by itself; these were
         // worded once from Rust and would stay in the old language.
-        show_shell_menu_label(&ui);
         if let Some(w) = self.settings_window.borrow().as_ref() {
             sw::show_languages(w, choice.as_deref());
         }
@@ -1714,6 +1776,13 @@ impl App {
         self.keep_free.set(bytes);
         self.change_settings(|s| s.keep_free = bytes);
         self.refresh_plan();
+        self.refresh_pack_plan();
+    }
+
+    fn refresh_pack_plan(&self) {
+        if self.ui().get_screen() == Screen::Pack && self.packing.phase.get() == PackPhase::Idle {
+            self.plan_pack();
+        }
     }
 
     fn set_verify_first(&self, on: bool) {
@@ -1866,8 +1935,11 @@ impl App {
                 ..Settings::default()
             }
         });
+        self.show_recent();
         let defaults = Settings::default();
         let ui = self.ui();
+        ui.global::<Theme>()
+            .set_user_reduce_motion(defaults.reduce_motion);
         ui.set_keep_free(gb_text(defaults.keep_free).into());
         ui.set_keep_free_valid(true);
         ui.set_verify_first(defaults.verify_first);
@@ -1880,6 +1952,7 @@ impl App {
         }
         self.follow_default_destination();
         self.refresh_plan();
+        self.refresh_pack_plan();
     }
 
     /// Opens the folder that holds the settings file, making it first if
@@ -1894,7 +1967,7 @@ impl App {
             return;
         };
         std::thread::spawn(move || {
-            if std::fs::create_dir_all(&dir).is_ok() {
+            if platform::create_config_dir(&dir).is_ok() {
                 open_folder_or_parent(&dir);
             }
         });
@@ -1910,6 +1983,7 @@ impl App {
             Some(w) => w,
             None => {
                 let Ok(w) = SettingsWindow::new() else { return };
+                platform::init_motion(&w);
                 locale::style(w.global::<Theme>());
                 let settings = self.settings.borrow().clone();
                 if settings.appearance != Appearance::System {
@@ -1936,6 +2010,28 @@ impl App {
         let _ = w.show();
         // Opening it again brings the one already open to the front.
         w.window().with_winit_window(|w| w.focus_window());
+    }
+
+    fn show_recent(&self) {
+        let settings = self.settings.borrow();
+        let rows: Vec<_> = settings
+            .recent
+            .iter()
+            .take(if settings.remember_runs { 3 } else { 0 })
+            .map(|run| crate::RecentView {
+                name: run
+                    .archive
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref()
+                    .into(),
+                freed: human(run.freed).into(),
+                stopped: run.stopped,
+                can_continue: run.can_continue(),
+            })
+            .collect();
+        self.ui().set_recent(ModelRc::from(rows.as_slice()));
     }
 
     fn change_settings(&self, f: impl FnOnce(&mut Settings)) {
@@ -1976,9 +2072,9 @@ impl App {
         });
     }
 
-    /// The right-click switch, flipped in the main window or, with
-    /// `in_settings`, in the Settings window, which then says how it went.
-    fn shell_menu_toggled(&self, on: bool, in_settings: bool) {
+    /// The right-click switch, flipped in the Settings window, which then
+    /// says how it went.
+    fn shell_menu_toggled(&self, on: bool) {
         self.shell_touched.set(true);
         self.ui().set_shell_menu_on(on);
         if let Some(w) = self.settings_window.borrow().as_ref() {
@@ -2030,12 +2126,11 @@ impl App {
                         (text, true)
                     }
                 };
-                let shown_in_settings = in_settings
-                    && app.settings_window.borrow().as_ref().is_some_and(|w| {
-                        w.set_shell_notice(text.as_str().into());
-                        w.set_shell_notice_bad(bad);
-                        w.window().is_visible()
-                    });
+                let shown_in_settings = app.settings_window.borrow().as_ref().is_some_and(|w| {
+                    w.set_shell_notice(text.as_str().into());
+                    w.set_shell_notice_bad(bad);
+                    w.window().is_visible()
+                });
                 if !shown_in_settings {
                     app.notify(&text, bad);
                 }
@@ -2533,6 +2628,7 @@ impl App {
         self.packing.skipped.borrow_mut().clear();
         let ui = self.ui();
         ui.set_pack(PackView::default());
+        self.show_recent();
         ui.set_screen(Screen::Empty);
     }
 
@@ -2966,6 +3062,94 @@ impl App {
         true
     }
 
+    fn transfer(&self, row: i32, keyboard: bool) -> Option<(Drag, u64, bool)> {
+        if !self.can_open_entry() {
+            return None;
+        }
+        let row = usize::try_from(row).ok()?;
+        let entries = self.entries.borrow();
+        let tree = entries.as_ref()?;
+        let (paths, size, chosen) = if keyboard {
+            tree.copied(row)
+        } else {
+            tree.dragged(row)
+        }?;
+        if paths.is_empty() {
+            return None;
+        }
+        let drag = Drag {
+            source: drag::Source {
+                archive: self.archive.borrow().clone()?,
+                password: self.password.borrow().clone(),
+                keep_free: self.keep_free.get(),
+                names: self.names.get(),
+            },
+            entries: paths
+                .into_iter()
+                .map(|(path, dir)| Dragged {
+                    path: PathBuf::from(path),
+                    dir,
+                })
+                .collect(),
+        };
+        Some((drag, size, chosen))
+    }
+
+    fn copy_entries(&self, row: i32, keyboard: bool) {
+        let Some((drag, _, _)) = self.transfer(row, keyboard) else {
+            return;
+        };
+        if self.wait_for_drop() {
+            return;
+        }
+        let stop = self.stop_preview.clone();
+        self.ui().set_open_entry_preparing(true);
+        // Opening and planning can take a long time before the engine sees
+        // stop. The worker owns its folder, so closing never waits for it.
+        std::thread::spawn(move || {
+            let result = drag.for_clipboard(&stop);
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            post(move |app| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                let ui = app.ui();
+                ui.set_open_entry_preparing(false);
+                let copied = result.and_then(|files| {
+                    let published = if let Some(watch) = CLIPBOARD.take() {
+                        watch(&files.paths)
+                    } else {
+                        platform::copy_files(ui.window(), &files.paths)
+                    };
+                    // Removing a large tree can also block the event loop.
+                    let obsolete = if published.is_ok() {
+                        app.clipboard.replace(Some(files))
+                    } else {
+                        Some(files)
+                    };
+                    if let Some(old) = obsolete {
+                        std::thread::spawn(move || drop(old));
+                    }
+                    published
+                });
+                let messages = ui.global::<Messages>();
+                match copied {
+                    Ok(()) => app.notify(&messages.invoke_copy_ready(), false),
+                    Err(error) if error.is::<platform::ClipboardFocusLost>() => {
+                        app.notify(&messages.invoke_copy_focus_lost(), true);
+                    }
+                    Err(error) if error.is::<drag::NoSpace>() => drag_failed(error),
+                    Err(error) => {
+                        eprintln!("could not copy archive entries: {error:#}");
+                        app.notify(&messages.invoke_copy_failed(), true);
+                    }
+                }
+            });
+        });
+    }
+
     /// The press on `row` moved far enough to be a drag: hands the rows it
     /// takes to the system, to drop in a folder. Only for an archive nothing
     /// was extracted from yet, while nothing runs, like "Extract selected…".
@@ -2973,24 +3157,7 @@ impl App {
         if !platform::DRAG_OUT && DRAGGED.with(|d| d.borrow().is_none()) {
             return;
         }
-        // Mid re-read, the row's path is still the old reading.
-        if self.runner.running()
-            || self.packing.running()
-            || self.mode.get() != Mode::Fresh
-            || self.ui().get_relocated_parts()
-            || self.rereading()
-            || self.ui().get_open_entry_preparing()
-        {
-            return;
-        }
-        let Some(archive) = self.archive.borrow().clone() else {
-            return;
-        };
-        let picked = match (self.entries.borrow().as_ref(), usize::try_from(row)) {
-            (Some(tree), Ok(index)) => tree.dragged(index),
-            _ => None,
-        };
-        let Some((paths, size, chosen)) = picked else {
+        let Some((drag, size, chosen)) = self.transfer(row, false) else {
             return;
         };
         let ui = self.ui();
@@ -3007,7 +3174,12 @@ impl App {
         ui.set_drag_row(row);
         let watched = DRAGGED.with(|d| match d.borrow().as_ref() {
             Some(watch) => {
-                watch(paths.iter().map(|(p, _)| p.clone()).collect());
+                watch(
+                    drag.entries
+                        .iter()
+                        .map(|e| e.path.to_string_lossy().into_owned())
+                        .collect(),
+                );
                 true
             }
             None => false,
@@ -3016,21 +3188,6 @@ impl App {
             drag_ended();
             return;
         }
-        let drag = Drag {
-            source: drag::Source {
-                archive,
-                password: self.password.borrow().clone(),
-                keep_free: self.keep_free.get(),
-                names: self.names.get(),
-            },
-            entries: paths
-                .into_iter()
-                .map(|(path, dir)| Dragged {
-                    path: PathBuf::from(path),
-                    dir,
-                })
-                .collect(),
-        };
         if !platform::drag_out(ui.window(), drag) {
             drag_ended();
         }
@@ -3458,6 +3615,7 @@ impl App {
         let mut window = self.update_window.borrow_mut();
         if window.is_none() {
             let w = UpdateWindow::new().ok()?;
+            w.set_installed_version(updates::VERSION.into());
             self.style_window(w.global::<Theme>(), w.global::<Palette>());
             w.on_update_now(|| with_app(|app| app.update_now()));
             let weak = w.as_weak();
@@ -3755,14 +3913,6 @@ impl App {
     }
 }
 
-fn show_shell_menu_label(ui: &MainWindow) {
-    ui.set_shell_menu_label(match platform::SHELL_MENU_NAME {
-        platform::ShellMenuName::Explorer => ui.global::<Messages>().invoke_shell_explorer(),
-        platform::ShellMenuName::Finder => ui.global::<Messages>().invoke_shell_finder(),
-        platform::ShellMenuName::Files => ui.global::<Messages>().invoke_shell_files(),
-    });
-}
-
 /// Each control of the Settings window calls the app, found through
 /// [`with_app`] so the window doesn't keep it alive.
 fn wire_settings(w: &SettingsWindow) {
@@ -3773,6 +3923,29 @@ fn wire_settings(w: &SettingsWindow) {
             app.change_settings(|s| s.after_extracting = sw::after_extracting(i));
             app.show_choices();
         })
+    });
+    let weak = w.as_weak();
+    w.on_reduce_motion_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_reduce_motion());
+        with_app(|app| {
+            app.change_settings(|s| s.reduce_motion = on);
+            app.ui().global::<Theme>().set_user_reduce_motion(on);
+            app.show_choices();
+        });
+    });
+    let weak = w.as_weak();
+    w.on_remember_runs_toggled(move || {
+        let on = weak.upgrade().is_some_and(|w| w.get_remember_runs());
+        with_app(|app| {
+            app.change_settings(|s| {
+                s.remember_runs = on;
+                if !on {
+                    s.recent.clear();
+                }
+            });
+            app.show_recent();
+            app.show_choices();
+        });
     });
     let weak = w.as_weak();
     w.on_close_when_done_toggled(move || {
@@ -3836,7 +4009,7 @@ fn wire_settings(w: &SettingsWindow) {
     let weak = w.as_weak();
     w.on_shell_menu_toggled(move || {
         let on = weak.upgrade().is_some_and(|w| w.get_shell_menu_on());
-        with_app(|app| app.shell_menu_toggled(on, true));
+        with_app(|app| app.shell_menu_toggled(on));
     });
     let weak = w.as_weak();
     w.on_saved_passwords_toggled(move || {
@@ -3887,9 +4060,8 @@ pub fn open_sponsor_page() {
     let _ = open::that_detached(page);
 }
 
-/// Opens `folder` in the file manager. Once the person has moved or deleted
-/// it, the nearest folder above it that still exists opens instead, so the
-/// click still lands somewhere. A failure is logged rather than dropped.
+/// Show the output or its closest surviving parent in the file manager.
+/// Opening a directory as a document can launch an extracted app bundle.
 pub(crate) fn open_folder_or_parent(folder: &Path) {
     let Some(target) = nearest_existing(folder) else {
         eprintln!(
@@ -3898,7 +4070,7 @@ pub(crate) fn open_folder_or_parent(folder: &Path) {
         );
         return;
     };
-    if let Err(e) = open::that_detached(target) {
+    if let Err(e) = std::path::absolute(target).and_then(|p| platform::open_folder(&p)) {
         eprintln!("hatchzip-gui: could not open {}: {e}", target.display());
     }
 }

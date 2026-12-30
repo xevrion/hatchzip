@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
-use flate2::{Decompress, FlushDecompress, Status};
 
 use crate::archive::safe_path;
 use crate::archive::storage::{Reader, Storage};
@@ -69,7 +68,9 @@ impl Loss {
             Loss::Decode => "its data does not decode".into(),
             Loss::Encrypted => "it is encrypted, and salvage does not decrypt".into(),
             Loss::Method(m) => {
-                format!("compression method {m} is not one salvage decodes (stored and deflate)")
+                format!(
+                    "compression method {m} is not one salvage decodes (stored, Deflate, Bzip2 and Zstandard)"
+                )
             }
             Loss::Name(why) => (*why).into(),
             Loss::Exists => "something is already at its path in the output folder, and \
@@ -241,15 +242,29 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
         let header = match read_header(&mut src, at)? {
             Parsed::Header(h) => h,
             Parsed::Cut(name) => {
+                // An entry the index lists is not cut: its header's lengths
+                // are damaged.
+                let next = index_cache.next_after(&mut src, at)?;
                 done.lost.push(Lost {
                     name: name.unwrap_or_else(|| "(entry without a name yet)".into()),
                     at,
-                    why: Loss::Cut,
+                    why: if next.is_some() {
+                        Loss::Decode
+                    } else {
+                        Loss::Cut
+                    },
                 });
-                break;
+                match next {
+                    Some(n) => {
+                        at = n;
+                        continue;
+                    }
+                    None => break,
+                }
             }
         };
-        match salvage_one(
+        let lost = done.lost.len();
+        let next = salvage_one(
             &mut src,
             &header,
             &out,
@@ -257,12 +272,20 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
             &mut done,
             &mut written,
             &mut index_cache,
-        )? {
+        )?;
+        let next = match done.lost.get_mut(lost) {
+            Some(l) => after_lost(&mut src, &header, next, &mut l.why, &mut index_cache)?,
+            None => next,
+        };
+        // Searched for from the header on, not from the data: the lengths
+        // that say where the data starts may be damaged too.
+        let from = header.at + LOCAL.len() as u64;
+        match next {
             Next::At(n) => at = n,
-            Next::Search => match next_entry(&mut src, header.data_start)? {
+            Next::Search => match next_entry(&mut src, from)? {
                 Some(n) => at = n,
                 None => {
-                    index_at = find_index(&mut src, header.data_start)?;
+                    index_at = find_index(&mut src, from)?;
                     done.index_reached = index_at.is_some();
                     break;
                 }
@@ -314,6 +337,51 @@ enum Next {
     Stop,
 }
 
+/// Where the scan goes after an entry that was lost. The size that gave
+/// `next` may itself be what is damaged, and following it would pass over
+/// intact entries, or end the scan, without a word about them. So it is
+/// followed only to something that can come after an entry. Otherwise the
+/// index says where the next one is, and without an index it is searched
+/// for.
+fn after_lost(
+    src: &mut Source,
+    h: &Header,
+    next: Next,
+    why: &mut Loss,
+    index: &mut IndexCache,
+) -> Result<Next> {
+    let checked = match why {
+        Loss::Cut | Loss::Checksum | Loss::Decode => true,
+        Loss::Encrypted | Loss::Method(_) => false,
+        // The data matched its CRC-32, so its end is right.
+        _ => return Ok(next),
+    };
+    if let Next::At(n) = next {
+        let inside_record = index
+            .record_for(src, h)?
+            .is_some_and(|r| n < h.data_start.saturating_add(r.csize));
+        let mut sig = [0; 4];
+        if !inside_record
+            && (n == src.len || (src.read_at(n, &mut sig)? == 4 && is_next_signature(&sig)))
+        {
+            return Ok(next);
+        }
+    }
+    if let Some(n) = index.next_after(src, h.at)? {
+        if *why == Loss::Cut {
+            *why = Loss::Decode;
+        }
+        return Ok(Next::At(n));
+    }
+    Ok(match next {
+        // Most likely a file cut short, with nothing after this entry. A
+        // search would take the entries of a ZIP stored in it for its own.
+        Next::Stop => Next::Stop,
+        Next::At(n) if !checked && n > src.len => next,
+        _ => Next::Search,
+    })
+}
+
 /// What becomes of an entry's data.
 enum Dest {
     File(PathBuf),
@@ -358,13 +426,19 @@ fn salvage_one(
             false => Next::Search,
         });
     }
-    if h.method != 0 && h.method != 8 {
-        lose(done, Loss::Method(h.method));
-        return Ok(match sized {
-            true => Next::At(after(src, h.data_end())?),
-            false => Next::Search,
-        });
-    }
+    let decoder = match h.method {
+        0 => None,
+        8 => Some(Decoder::Deflate(flate2::Decompress::new(false))),
+        12 => Some(Decoder::Bzip2(bzip2::Decompress::new(false))),
+        93 => Some(Decoder::zstd()?),
+        other => {
+            lose(done, Loss::Method(other));
+            return Ok(match sized {
+                true => Next::At(after(src, h.data_end())?),
+                false => Next::Search,
+            });
+        }
+    };
 
     let dest = destination(h, out);
     let part = match &dest {
@@ -372,6 +446,21 @@ fn salvage_one(
             let need = keep_free.saturating_add(if sized { h.usize } else { 0 });
             let free = fsutil::available_space(out)?;
             if free < need {
+                let past_eof = h.csize > src.len.saturating_sub(h.data_start);
+                let usize_damaged = sized
+                    && ((h.csize == 0 && h.usize > 0)
+                        || (h.method == 0 && (h.usize != h.csize || past_eof))
+                        || index.record_for(src, h)?.is_some_and(|r| r.size != h.usize));
+                if usize_damaged {
+                    let (mut why, next) = if past_eof {
+                        (Loss::Cut, Next::Stop)
+                    } else {
+                        (Loss::Decode, Next::At(after(src, h.data_end())?))
+                    };
+                    let next = after_lost(src, h, next, &mut why, index)?;
+                    lose(done, why);
+                    return Ok(next);
+                }
                 bail!(
                     "{} has {} free, and writing '{}' would leave less than the {} to keep \
                      free. {} files were salvaged before it; the archive was not modified",
@@ -412,7 +501,8 @@ fn salvage_one(
         }
     };
 
-    let result = match decode(src, h, sized, part.as_ref().map(|(_, f, _)| f), index) {
+    let sink = part.as_ref().map(|(_, f, _)| f);
+    let result = match decode(src, h, sized, decoder, sink, index) {
         Ok(r) => r,
         Err(e) => {
             drop_part(&mut part);
@@ -546,6 +636,8 @@ impl Record {
 
 struct IndexCache {
     first: u64,
+    /// Where the index starts, once `records` are read.
+    at: u64,
     records: Option<Vec<Record>>,
 }
 
@@ -553,39 +645,61 @@ impl IndexCache {
     fn new(first: u64) -> Self {
         Self {
             first,
+            at: 0,
             records: None,
         }
     }
 
-    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
-        let records = match &self.records {
-            Some(r) => r,
+    fn load(&mut self, src: &mut Source) -> Result<&[Record]> {
+        Ok(match self.records {
+            Some(ref r) => r,
             None => {
-                let mut records = reachable_index(src, self.first)?;
+                let (at, mut records) = reachable_index(src, self.first)?;
+                self.at = at;
                 // Keep the first record for a repeated offset and name, even
                 // when it contradicts an empty descriptor. Most indexes are
                 // already in local header order.
                 records.sort_by(|a, b| a.location().cmp(&b.location()));
                 self.records.insert(records)
             }
-        };
+        })
+    }
+
+    /// Where the entry after the one at `at` starts, or the index after the
+    /// last one. None when the index does not list the entry at `at`: it may
+    /// be another archive's, such as a ZIP stored in this one.
+    fn next_after(&mut self, src: &mut Source, at: u64) -> Result<Option<u64>> {
+        let records = self.load(src)?;
+        let i = records.partition_point(|r| r.offset < at);
+        if records.get(i).is_none_or(|r| r.offset != at) {
+            return Ok(None);
+        }
+        let next = records[i..].iter().map(|r| r.offset).find(|&o| o > at);
+        Ok(Some(next.unwrap_or(self.at)).filter(|&n| n > at))
+    }
+
+    fn record_for(&mut self, src: &mut Source, h: &Header) -> Result<Option<&Record>> {
+        let records = self.load(src)?;
         let key = (h.at, h.name.as_str());
         let i = records.partition_point(|r| r.location() < key);
-        Ok(records
-            .get(i)
-            .filter(|r| r.location() == key)
+        Ok(records.get(i).filter(|r| r.location() == key))
+    }
+
+    fn confirms_empty(&mut self, src: &mut Source, h: &Header) -> Result<Option<bool>> {
+        Ok(self
+            .record_for(src, h)?
             .map(|r| r.csize == 0 && r.size == 0 && r.crc == 0))
     }
 }
 
 /// Reads the central directory reachable from the end of `src`, when the
-/// archive is single-disk and its end record is intact.
-fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
+/// archive is single-disk and its end record is intact, and where it starts.
+fn reachable_index(src: &mut Source, first: u64) -> Result<(u64, Vec<Record>)> {
     const LOC64: [u8; 4] = *b"PK\x06\x07";
     const MAX_TAIL: u64 = 22 + 0xFFFF;
     let tail_len = src.len.min(MAX_TAIL) as usize;
     if tail_len < 22 {
-        return Ok(Vec::new());
+        return Ok((0, Vec::new()));
     }
     let base = src.len - tail_len as u64;
     let mut tail = vec![0; tail_len];
@@ -602,7 +716,7 @@ fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
         let eocd_at = base + i as u64;
         let (disk, cd_disk) = (u16_(4), u16_(6));
         if (disk != 0 && disk != 0xFFFF) || (cd_disk != 0 && cd_disk != 0xFFFF) {
-            return Ok(Vec::new());
+            return Ok((0, Vec::new()));
         }
         let mut cd_size = u64::from(u32_at(&tail, i + 12).expect("in EOCD"));
         let mut cd_off = u64::from(u32_at(&tail, i + 16).expect("in EOCD"));
@@ -619,7 +733,7 @@ fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
                     let mut z64 = [0; 56];
                     if src.read_at(z64_at, &mut z64)? == 56 && z64.starts_with(&END64) {
                         if u32_at(&z64, 16) != Some(0) || u32_at(&z64, 20) != Some(0) {
-                            return Ok(Vec::new());
+                            return Ok((0, Vec::new()));
                         }
                         cd_size = u64_at(&z64, 40).expect("in ZIP64 EOCD");
                         cd_off = u64_at(&z64, 48).expect("in ZIP64 EOCD");
@@ -643,12 +757,12 @@ fn reachable_index(src: &mut Source, first: u64) -> Result<Vec<Record>> {
                 for r in &mut records {
                     r.offset = r.offset.saturating_add(delta);
                 }
-                return Ok(records);
+                return Ok((cand, records));
             }
         }
-        return Ok(Vec::new());
+        return Ok((0, Vec::new()));
     }
-    Ok(Vec::new())
+    Ok((0, Vec::new()))
 }
 
 const S_IFMT: u32 = 0o170_000;
@@ -674,6 +788,8 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         let mut csize = u64::from(u32_(20));
         let mut size = u64::from(u32_(24));
         let mut offset = u64::from(u32_(42));
+        let raw_name = &var[..name_len];
+        let mut name = decode_name(raw_name, u16_(8) as u16);
         let mut mtime = None;
         let mut extra = &var[name_len..];
         while extra.len() >= 4 {
@@ -703,6 +819,10 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
                 }
             } else if id == 0x000a {
                 mtime = ntfs_mtime(field);
+            } else if id == 0x7075
+                && let Some(unicode) = unicode_path(field, raw_name)
+            {
+                name = unicode;
             }
             extra = &extra[4 + len..];
         }
@@ -712,7 +832,7 @@ fn central_records(src: &mut Source, mut at: u64) -> Result<Vec<Record>> {
         let host = fixed[5];
         let mode = u32_(38) >> 16;
         records.push(Record {
-            name: decode_name(&var[..name_len], u16_(8) as u16),
+            name,
             crc: u32_(16),
             csize,
             size,
@@ -869,19 +989,19 @@ struct Fail {
 
 /// Decodes `h`'s data into `sink`, checking its CRC-32 and sizes. Returns
 /// where the next header should start, the entry's size and its CRC-32.
-/// The outer error
-/// is a failed read or write, which stops the run.
+/// A failed read, write or memory allocation stops the run.
 fn decode(
     src: &mut Source,
     h: &Header,
     sized: bool,
+    decoder: Option<Decoder>,
     sink: Option<&File>,
     index: &mut IndexCache,
 ) -> Result<Result<(u64, u64, u32), Fail>> {
-    let got = match (h.method, sized) {
-        (0, true) => stored(src, h.data_start, h.csize, sink)?,
-        (0, false) => return stored_to_descriptor(src, h, sink, index),
-        _ => deflated(src, h.data_start, sized.then_some(h.csize), sink)?,
+    let got = match decoder {
+        Some(d) => compressed(src, h.data_start, sized.then_some(h.csize), sink, d)?,
+        None if sized => stored(src, h.data_start, h.csize, sink)?,
+        None => return stored_to_descriptor(src, h, sink, index),
     };
     // Past the data of an entry whose values cannot be checked, the
     // descriptor is skipped by its layout alone.
@@ -901,7 +1021,7 @@ fn decode(
             return Ok(Err(Fail { why, end }));
         }
     };
-    // A deflate stream that ends before the size its header gives leaves
+    // A stream that ends before the size its header gives leaves
     // bytes that belong to no entry. Its CRC-32 may still match, but the
     // header and data disagree, which is damage.
     let end = match sized {
@@ -1129,13 +1249,127 @@ fn plausible_after(src: &mut Source, at: u64) -> Result<bool> {
     Ok(false)
 }
 
-fn deflated(
+enum Decoder {
+    Deflate(flate2::Decompress),
+    Bzip2(bzip2::Decompress),
+    Zstd {
+        decoder: zstd::stream::raw::Decoder<'static>,
+        consumed: u64,
+        produced: u64,
+        frame_start: bool,
+    },
+}
+
+enum Step {
+    More,
+    FrameEnd,
+    End,
+    Invalid,
+}
+
+impl Decoder {
+    fn zstd() -> Result<Self> {
+        use zstd::stream::raw::{self, DParameter};
+
+        // Match the normal ZIP reader's libzstd streaming limit of 128 MiB.
+        let mut decoder = raw::Decoder::new().context("creating the Zstandard decoder")?;
+        decoder
+            .set_parameter(DParameter::WindowLogMax(27))
+            .context("limiting the Zstandard window")?;
+        Ok(Self::Zstd {
+            decoder,
+            consumed: 0,
+            produced: 0,
+            frame_start: true,
+        })
+    }
+
+    // Only bytes the decoder consumed count. The input buffer can already
+    // hold the descriptor and the next local header when the stream ends.
+    fn totals(&self) -> (u64, u64) {
+        match self {
+            Self::Deflate(d) => (d.total_in(), d.total_out()),
+            Self::Bzip2(d) => (d.total_in(), d.total_out()),
+            Self::Zstd {
+                consumed, produced, ..
+            } => (*consumed, *produced),
+        }
+    }
+
+    fn step(&mut self, input: &[u8], output: &mut [u8]) -> Result<Step> {
+        Ok(match self {
+            Self::Deflate(d) => match d.decompress(input, output, flate2::FlushDecompress::None) {
+                Ok(flate2::Status::StreamEnd) => Step::End,
+                Ok(_) => Step::More,
+                Err(_) => Step::Invalid,
+            },
+            Self::Bzip2(d) => match d.decompress(input, output) {
+                Ok(bzip2::Status::StreamEnd) => Step::End,
+                Ok(bzip2::Status::MemNeeded) => bail!("not enough memory to decode a Bzip2 entry"),
+                Ok(_) => Step::More,
+                Err(_) => Step::Invalid,
+            },
+            Self::Zstd {
+                decoder,
+                consumed,
+                produced,
+                frame_start,
+            } => {
+                use zstd::stream::raw::Operation;
+
+                // Feed the magic separately. A complete frame in one call can
+                // take libzstd's single-pass path around its window check.
+                let input = if *frame_start {
+                    &input[..input.len().min(4)]
+                } else {
+                    input
+                };
+                let status = match decoder.run_on_buffers(input, output) {
+                    Ok(s) => s,
+                    Err(e) if e.kind() == io::ErrorKind::OutOfMemory => {
+                        return Err(e).context("decoding a Zstandard entry");
+                    }
+                    Err(_) => return Ok(Step::Invalid),
+                };
+                // libzstd consumes skippable frames too, without producing output.
+                *consumed += status.bytes_read as u64;
+                *produced += status.bytes_written as u64;
+                *frame_start = status.remaining == 0;
+                if *frame_start {
+                    Step::FrameEnd
+                } else {
+                    Step::More
+                }
+            }
+        })
+    }
+}
+
+/// With no size, only another frame signature extends the entry. If the
+/// magic straddles a chunk boundary, peek at it without advancing the decoder.
+fn zstd_frame_follows(src: &mut Source, at: u64, buffered: &[u8]) -> Result<bool> {
+    use zstd::zstd_safe::{MAGIC_SKIPPABLE_MASK, MAGIC_SKIPPABLE_START, MAGICNUMBER};
+
+    let magic = match u32_at(buffered, 0) {
+        Some(magic) => magic,
+        None => {
+            let mut bytes = [0; 4];
+            if src.read_at(at, &mut bytes)? < 4 {
+                return Ok(false);
+            }
+            u32::from_le_bytes(bytes)
+        }
+    };
+    Ok(magic == MAGICNUMBER || magic & MAGIC_SKIPPABLE_MASK == MAGIC_SKIPPABLE_START)
+}
+
+fn compressed(
     src: &mut Source,
     start: u64,
     limit: Option<u64>,
     sink: Option<&File>,
+    mut decoder: Decoder,
 ) -> Result<Result<Got, Fail>> {
-    let mut d = Decompress::new(false);
     let mut crc = crc32fast::Hasher::new();
     let mut input = vec![0; CHUNK];
     let mut output = vec![0; CHUNK];
@@ -1153,26 +1387,33 @@ fn deflated(
             (have, used) = (n, 0);
             eof = n == 0;
         }
-        let (was_in, was_out) = (d.total_in(), d.total_out());
-        let status = match d.decompress(&input[used..have], &mut output, FlushDecompress::None) {
-            Ok(s) => s,
-            Err(_) => {
-                return Ok(Err(Fail {
-                    why: Loss::Decode,
-                    end: limit.map(|l| start.saturating_add(l)),
-                }));
-            }
-        };
-        let took = (d.total_in() - was_in) as usize;
-        let made = (d.total_out() - was_out) as usize;
+        let (was_in, was_out) = decoder.totals();
+        let step = decoder.step(&input[used..have], &mut output)?;
+        if matches!(step, Step::Invalid) {
+            return Ok(Err(Fail {
+                why: Loss::Decode,
+                end: limit.map(|l| start.saturating_add(l)),
+            }));
+        }
+        let (csize, usize) = decoder.totals();
+        let took = (csize - was_in) as usize;
+        let made = (usize - was_out) as usize;
         used += took;
         crc.update(&output[..made]);
         put(sink, &output[..made])?;
-        if status == Status::StreamEnd {
+        let finished = match step {
+            Step::FrameEnd => match limit {
+                Some(len) => csize == len,
+                None => !zstd_frame_follows(src, start + csize, &input[used..have])?,
+            },
+            Step::End => true,
+            Step::More | Step::Invalid => false,
+        };
+        if finished {
             return Ok(Ok(Got {
                 crc: crc.finalize(),
-                csize: d.total_in(),
-                usize: d.total_out(),
+                csize,
+                usize,
             }));
         }
         if took == 0 && made == 0 && (eof || used < have) {
@@ -1312,6 +1553,20 @@ enum Parsed {
     Cut(Option<String>),
 }
 
+/// Info-ZIP's Unicode path extra field (`0x7075`), valid while the CRC-32 of
+/// the raw name beside it matches.
+fn unicode_path(field: &[u8], raw_name: &[u8]) -> Option<String> {
+    if field.first() == Some(&1)
+        && field.len() > 5
+        && u32_at(field, 1) == Some(crc32fast::hash(raw_name))
+        && let Ok(s) = std::str::from_utf8(&field[5..])
+    {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
 fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
     let mut fixed = [0; 30];
     if src.read_at(at, &mut fixed)? < 30 {
@@ -1368,13 +1623,9 @@ fn read_header(src: &mut Source, at: u64) -> Result<Parsed> {
             // of the extended timestamp. `pack` does for a time that one
             // cannot hold.
             0x000a => mtime = ntfs_mtime(field).or(mtime),
-            // Info-ZIP's Unicode path, valid while the CRC-32 of the name
-            // beside it matches.
-            0x7075 if field.first() == Some(&1) && field.len() > 5 => {
-                if u32_at(field, 1) == Some(crc32fast::hash(raw_name))
-                    && let Ok(s) = std::str::from_utf8(&field[5..])
-                {
-                    name = s.to_string();
+            0x7075 => {
+                if let Some(unicode) = unicode_path(field, raw_name) {
+                    name = unicode;
                 }
             }
             _ => {}
@@ -1745,6 +1996,54 @@ mod tests {
     }
 
     #[test]
+    fn zstd_magic_can_cross_the_input_chunk_boundary() {
+        let frame = zstd::encode_all(&b"last"[..], 1).unwrap();
+        for left in 0..4 {
+            // End a skippable frame with only part of the next magic buffered.
+            let mut bytes = 0x184D_2A50u32.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&((CHUNK - left - 8) as u32).to_le_bytes());
+            bytes.resize(CHUNK - left, 0);
+            bytes.extend_from_slice(&frame);
+            let end = bytes.len() as u64;
+            bytes.extend_from_slice(&DESCRIPTOR);
+            let (_dir, mut src) = source(&bytes);
+            let result = compressed(&mut src, 0, None, None, Decoder::zstd().unwrap()).unwrap();
+            let Ok(got) = result else {
+                panic!("split magic with {left} bytes buffered")
+            };
+            assert_eq!(
+                (got.csize, got.usize, got.crc),
+                (end, 4, crc32fast::hash(b"last"))
+            );
+        }
+    }
+
+    #[test]
+    fn a_partial_magic_at_eof_never_extends_a_zstd_entry() {
+        let magic = 0x184D_2A5Fu32.to_le_bytes();
+        for len in 0..4 {
+            let (_dir, mut src) = source(&magic[..len]);
+            assert!(!zstd_frame_follows(&mut src, 0, &magic[..len]).unwrap());
+        }
+    }
+
+    #[test]
+    fn zstd_window_limit_applies_even_to_a_complete_small_frame() {
+        // One raw byte with a known content size and a 256 MiB window (log 28).
+        let mut bytes = 0xFD2F_B528u32.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[0x80, 0x90, 1, 0, 0, 0, 9, 0, 0, b'x']);
+        let (_dir, mut src) = source(&bytes);
+        let result = compressed(&mut src, 0, None, None, Decoder::zstd().unwrap()).unwrap();
+        assert!(matches!(
+            result,
+            Err(Fail {
+                why: Loss::Decode,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn file_index_matches_the_first_record_even_in_a_partial_directory() {
         let mut bytes = Vec::new();
         for (name, crc, size, mode) in [
@@ -1863,7 +2162,8 @@ mod tests {
     fn a_zip64_size_near_the_limit_is_lost_without_overflowing() {
         let cases = [
             ("encrypted", huge_entry(1, 0, b"junkjunk")),
-            ("unknown method", huge_entry(0, 12, b"junkjunk")),
+            ("unsupported method", huge_entry(0, 14, b"junkjunk")),
+            ("bad bzip2", huge_entry(0, 12, b"junkjunk")),
             ("bad deflate", huge_entry(0, 8, &[0xFF; 4])),
             ("short deflate", huge_entry(0, 8, &[3, 0])),
         ];
@@ -1876,5 +2176,196 @@ mod tests {
             assert_eq!(done.lost.len(), 1, "{what}: {:?}", done.lost);
             assert_eq!(done.lost[0].name, "x", "{what}");
         }
+    }
+
+    #[test]
+    fn a_damaged_zip64_uncompressed_size_is_lost_and_later_entries_are_salvaged() {
+        let mut z = LOCAL.to_vec();
+        for v in [45u16, 0, 0, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes());
+        z.extend([0xFF; 8]);
+        z.extend(1u16.to_le_bytes());
+        z.extend(20u16.to_le_bytes());
+        z.push(b'x');
+        z.extend(1u16.to_le_bytes());
+        z.extend(16u16.to_le_bytes());
+        z.extend(u64::MAX.to_le_bytes());
+        z.extend(5u64.to_le_bytes());
+        z.extend(b"12345");
+
+        let mut after = LOCAL.to_vec();
+        for v in [20u16, 0, 0, 0, 0x21] {
+            after.extend(v.to_le_bytes());
+        }
+        let body = b"ok";
+        after.extend(crc32fast::hash(body).to_le_bytes());
+        after.extend((body.len() as u32).to_le_bytes());
+        after.extend((body.len() as u32).to_le_bytes());
+        after.extend(9u16.to_le_bytes());
+        after.extend(0u16.to_le_bytes());
+        after.extend(b"after.txt");
+        after.extend(body);
+        z.extend(after);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, z).unwrap();
+        let done = salvage_zip(&archive, Some(&out), 0).unwrap();
+        assert_eq!(done.files, 1);
+        assert_eq!(done.lost.len(), 1);
+        assert_eq!(done.lost[0].name, "x");
+        assert_eq!(fs::read(out.join("after.txt")).unwrap(), b"ok");
+    }
+
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, body) in entries {
+            w.start_file(*name, opts).unwrap();
+            io::Write::write_all(&mut w, body).unwrap();
+        }
+        w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_cut_stored_nested_zip_with_tight_keep_free_stops_instead_of_extracting_inner_files() {
+        let inner = stored_zip(&[("inner.txt", b"secret")]);
+        let mut outer = stored_zip(&[("nested.zip", &inner)]);
+        outer.truncate(30 + "nested.zip".len() + inner.len() - 10);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("cut.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &outer).unwrap();
+        let done = salvage_zip(&archive, Some(&out), u64::MAX - 1).unwrap();
+        assert_eq!(done.files, 0);
+        assert_eq!(done.lost.len(), 1);
+        assert_eq!(done.lost[0].name, "nested.zip");
+        assert!(matches!(done.lost[0].why, Loss::Cut));
+        assert!(!out.join("inner.txt").exists());
+    }
+
+    #[test]
+    fn an_intact_entry_missing_from_the_index_is_still_salvaged_after_a_damaged_one() {
+        let mut z = stored_zip(&[
+            ("a.txt", b"broken-payload"),
+            ("b.txt", b"from-b"),
+            ("c.txt", b"from-c"),
+        ]);
+        // Corrupt a.txt's body so it fails CRC-32.
+        let a_body = z
+            .windows(b"broken-payload".len())
+            .position(|w| w == b"broken-payload")
+            .unwrap();
+        z[a_body] ^= 0xff;
+        // Remove b.txt's central-directory record while keeping a.txt and c.txt indexed.
+        let cd_start = z.windows(4).position(|w| w == CENTRAL).unwrap();
+        let eocd = z.windows(4).rposition(|w| w == END).unwrap();
+        let mut recs = Vec::new();
+        let mut p = cd_start;
+        while p < eocd {
+            let nlen = u16::from_le_bytes([z[p + 28], z[p + 29]]) as usize;
+            let xlen = u16::from_le_bytes([z[p + 30], z[p + 31]]) as usize;
+            let clen = u16::from_le_bytes([z[p + 32], z[p + 33]]) as usize;
+            let end = p + 46 + nlen + xlen + clen;
+            let name = &z[p + 46..p + 46 + nlen];
+            if name != b"b.txt" {
+                recs.extend_from_slice(&z[p..end]);
+            }
+            p = end;
+        }
+        let mut rebuilt = z[..cd_start].to_vec();
+        rebuilt.extend_from_slice(&recs);
+        let mut tail = z[eocd..].to_vec();
+        tail[8..10].copy_from_slice(&2u16.to_le_bytes());
+        tail[10..12].copy_from_slice(&2u16.to_le_bytes());
+        tail[12..16].copy_from_slice(&(recs.len() as u32).to_le_bytes());
+        rebuilt.extend_from_slice(&tail);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("missing-b.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &rebuilt).unwrap();
+        let done = salvage_zip(&archive, Some(&out), 0).unwrap();
+        assert_eq!(done.files, 2);
+        assert_eq!(done.lost.len(), 1);
+        assert_eq!(done.lost[0].name, "a.txt");
+        assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"from-b");
+        assert_eq!(fs::read(out.join("c.txt")).unwrap(), b"from-c");
+    }
+
+    #[test]
+    fn central_records_uses_unicode_path_extra_field() {
+        let raw_name = b"cafe_fallback.txt";
+        let unicode_name = "café.txt";
+        let mut extra = Vec::new();
+        extra.extend(0x7075u16.to_le_bytes());
+        extra.extend(((5 + unicode_name.len()) as u16).to_le_bytes());
+        extra.push(1);
+        extra.extend(crc32fast::hash(raw_name).to_le_bytes());
+        extra.extend(unicode_name.as_bytes());
+
+        // Local header: stored, empty, flag 0x08 (unsigned data descriptor),
+        // UTF-8 flag unset, with Info-ZIP 0x7075 Unicode path.
+        let mut z = Vec::new();
+        z.extend(LOCAL);
+        for v in [20u16, 0x0008, 0, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes()); // crc
+        z.extend(0u32.to_le_bytes()); // csize
+        z.extend(0u32.to_le_bytes()); // usize
+        z.extend((raw_name.len() as u16).to_le_bytes());
+        z.extend((extra.len() as u16).to_le_bytes());
+        z.extend(raw_name);
+        z.extend(&extra);
+        // Unsigned 12-byte data descriptor (crc=0, csize=0, usize=0).
+        z.extend([0u8; 12]);
+
+        let cd_offset = z.len() as u32;
+        z.extend(CENTRAL);
+        z.extend([20u8, 3]); // version made by: Unix
+        for v in [20u16, 0x0008, 0, 0, 0x21] {
+            z.extend(v.to_le_bytes());
+        }
+        z.extend(0u32.to_le_bytes()); // crc
+        z.extend(0u32.to_le_bytes()); // csize
+        z.extend(0u32.to_le_bytes()); // usize
+        z.extend((raw_name.len() as u16).to_le_bytes());
+        z.extend((extra.len() as u16).to_le_bytes());
+        z.extend(0u16.to_le_bytes()); // comment len
+        z.extend(0u16.to_le_bytes()); // disk start
+        z.extend(0u16.to_le_bytes()); // internal attrs
+        z.extend((0o100_644u32 << 16).to_le_bytes()); // external attrs
+        z.extend(0u32.to_le_bytes()); // local header offset
+        z.extend(raw_name);
+        z.extend(&extra);
+        let cd_size = (z.len() as u32) - cd_offset;
+
+        z.extend(END);
+        z.extend([0u8; 4]);
+        z.extend(1u16.to_le_bytes());
+        z.extend(1u16.to_le_bytes());
+        z.extend(cd_size.to_le_bytes());
+        z.extend(cd_offset.to_le_bytes());
+        z.extend(0u16.to_le_bytes());
+
+        let (_dir, mut src) = source(&z);
+        let records = central_records(&mut src, u64::from(cd_offset)).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, unicode_name);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("unicode.zip");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &z).unwrap();
+        let done = salvage_zip(&archive, Some(&out), 0).unwrap();
+        assert_eq!(done.files, 1);
+        assert!(done.lost.is_empty(), "{:?}", done.lost);
+        assert!(out.join(unicode_name).exists());
     }
 }

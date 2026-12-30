@@ -1919,7 +1919,7 @@ pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<St
         }
         let beyond = names.iter().any(|n| {
             zip_naming(Path::new(n))
-                .is_some_and(|z| z.stem == zip.stem && z.disk.is_some_and(|d| d > parts.len()))
+                .is_some_and(|z| z.stem == zip.stem && z.disk.is_some_and(|d| d >= parts.len()))
         });
         if beyond {
             let expected = zip.segment(parts.len());
@@ -3028,5 +3028,16 @@ mod tests {
         let present = Storage::open_present(&p1).unwrap();
         assert_eq!(present.parts.len(), 1);
         assert_eq!(present.original_len(), 5);
+    }
+
+    #[test]
+    fn held_volume_names_reports_missing_zip_segment_with_different_case() {
+        let names = ["game.z01", "game.Z02", "game.zip"].map(String::from);
+        let err = held_volume_names("game.z01", &names).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(Path::new("game.z02"))
+        );
     }
 }

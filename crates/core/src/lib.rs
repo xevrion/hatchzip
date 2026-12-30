@@ -49,3 +49,5 @@ pub use listing::one_line;
 /// A path as people should read it: without the `\\?\` prefix Windows paths
 /// carry inside the engine.
 pub use platform::shown_path;
+/// Used by the desktop history to recognize a paused archive on disk.
+pub use platform::{Identity as FileIdentity, meta_identity};

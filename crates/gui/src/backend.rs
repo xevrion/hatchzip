@@ -17,6 +17,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::event_loop::ActiveEventLoop;
+use slint::winit_030::winit::keyboard::{Key, KeyCode, PhysicalKey};
 use slint::winit_030::winit::window::{Icon, Window as WinitWindow, WindowId};
 use slint::winit_030::{CustomApplicationHandler, EventResult};
 use slint::{RenderingState, Timer};
@@ -30,12 +31,13 @@ const BACKEND_VAR: &str = "SLINT_BACKEND";
 
 type Slot<T> = RefCell<Option<Box<dyn Fn(T)>>>;
 
-/// Where files dropped on a window go. Filled in once the window exists,
-/// since the handler has to be installed before any window is created.
+/// Window callbacks filled in once the window exists, since the handler
+/// has to be installed before any window is created.
 #[derive(Default)]
 pub struct Drops {
     pub on_drop: Slot<PathBuf>,
     pub on_hover: Slot<bool>,
+    pub on_copy_key: Slot<bool>,
 }
 
 struct Handler(Rc<Drops>);
@@ -56,6 +58,15 @@ impl CustomApplicationHandler for Handler {
         // winit 0.30 reports dropped files on Windows, macOS and X11 only;
         // on Wayland nothing arrives here and the Open button is the way in.
         match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                // Slint exposes only logical text. Supply the physical C
+                // fallback for non-Latin layouts, leaving remapped ASCII
+                // letters and all focus and modifier checks to Slint.
+                if let Some(f) = &*self.0.on_copy_key.borrow() {
+                    f(event.state.is_pressed()
+                        && copy_fallback(event.physical_key, &event.logical_key));
+                }
+            }
             // Entries dragged out of the tree and back onto the window, from
             // the folder they were extracted to; not an archive to open.
             WindowEvent::DroppedFile(path) | WindowEvent::HoveredFile(path)
@@ -84,6 +95,11 @@ impl CustomApplicationHandler for Handler {
     }
 }
 
+fn copy_fallback(physical: PhysicalKey, logical: &Key) -> bool {
+    physical == PhysicalKey::Code(KeyCode::KeyC)
+        && matches!(logical, Key::Character(c) if !c.is_ascii())
+}
+
 pub fn select(drops: Rc<Drops>) -> Result<()> {
     let icon = window_icon();
     let opened = drops.clone();
@@ -100,7 +116,9 @@ pub fn select(drops: Rc<Drops>) -> Result<()> {
         // the windows set no icon there and winit gets it here, for every
         // window. Wayland and macOS take the icon from the desktop file or
         // the app bundle instead.
-        .with_winit_window_attributes_hook(move |attrs| attrs.with_window_icon(icon.clone()))
+        .with_winit_window_attributes_hook(move |attrs| {
+            crate::platform::window_attributes(attrs.with_window_icon(icon.clone()))
+        })
         .select()
         .context("starting the window system")?;
     // An archive the system opens with the running app arrives the way a
@@ -189,6 +207,17 @@ fn restart_in_software() -> ! {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_falls_back_to_physical_c_only_for_non_ascii_text() {
+        let c = PhysicalKey::Code(KeyCode::KeyC);
+        let cyrillic = Key::Character("с".into());
+        assert!(copy_fallback(c, &cyrillic));
+        assert!(!copy_fallback(PhysicalKey::Code(KeyCode::KeyX), &cyrillic));
+        assert!(!copy_fallback(c, &Key::Character("j".into())));
+    }
+
     #[test]
     fn the_window_icon_decodes() {
         assert!(super::window_icon().is_some());

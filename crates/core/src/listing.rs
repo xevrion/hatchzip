@@ -89,7 +89,7 @@ impl Listing {
         let journal = engine::journal_bound_of(&self.units, true, false, 0, 0)
             .saturating_add(archive)
             .saturating_add(engine::journal_bound_in(&self.units, out, case))
-            .saturating_add(crate::renames::Renames::plan(&self.units).json_len());
+            .saturating_add(crate::renames::Renames::plan(&self.units).map_or(0, |r| r.json_len()));
         engine::side_files(
             &self.units,
             self.len - self.tail_start,
@@ -131,12 +131,16 @@ impl Listing {
         }
         archive::size_links(checked.iter_mut().flat_map(|u| &mut u.items));
         engine::check_tail(len, tail_start)?;
-        crate::renames::Renames::plan(&checked).apply(&mut checked);
-        engine::check_units(&mut checked, len, tail_start, len)?;
+        let dangling_hard_link = engine::check_hard_links(&checked).err();
+        crate::renames::Renames::plan(&checked)?.apply(&mut checked);
+        engine::check_units(&mut checked, len, tail_start, len, false)?;
         // A unit left empty, such as one holding only `./`, is one the
         // parsers never make: its bytes go with the unit below it.
         checked.retain(|u| !u.items.is_empty());
         let case_clashes = engine::check_layout(&checked)?;
+        if let Some(err) = dangling_hard_link {
+            return Err(err);
+        }
         Ok(Self {
             units: checked,
             len,

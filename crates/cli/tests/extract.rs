@@ -332,6 +332,20 @@ fn a_file_changed_before_its_bytes_are_cut_stops_the_run_and_is_extracted_again(
                     assert_eq!(left.len(), original.len(), "{what}: the archive was cut");
                 }
 
+                if knob == "HATCHZIP_REPLACE_AFTER_EXTRACT" {
+                    let replaced = fs::read(out.join(name)).unwrap();
+                    let refused = extract(&archive, &out, &[]);
+                    assert!(!refused.status.success(), "{what}: should refuse on resume");
+                    let err = String::from_utf8_lossy(&refused.stderr).replace('\\', "/");
+                    assert!(err.contains(name), "{what}: {err}");
+                    assert!(err.contains("does not match"), "{what}: {err}");
+                    assert_eq!(
+                        fs::read(out.join(name)).unwrap(),
+                        replaced,
+                        "{what}: replaced file should be untouched"
+                    );
+                    fs::remove_file(out.join(name)).unwrap();
+                }
                 assert_ok(&extract(&archive, &out, &[]));
                 assert_tree(&out, &files);
                 assert_consumed(&archive);
@@ -1096,4 +1110,242 @@ fn joined_tar_refuses_in_place_and_extracts_first_part_with_keep_archive() {
     assert_eq!(fs::read(out.join("b.txt")).unwrap(), b"two");
     assert!(!out.join("c.txt").exists());
     assert_unchanged(&before);
+}
+
+#[test]
+fn shared_file_from_another_extraction_survives_resume() {
+    let zip_of = |dir: &Path, name: &str, entries: &[(&str, &[u8])]| {
+        let path = dir.join(name);
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for &(entry, bytes) in entries {
+            w.start_file(entry, opts).unwrap();
+            w.write_all(bytes).unwrap();
+        }
+        w.finish().unwrap();
+        path
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let a = zip_of(
+        tmp.path(),
+        "a.zip",
+        &[("shared.txt", b"from-a"), ("zzz.txt", b"last")],
+    );
+    let b = zip_of(tmp.path(), "b.zip", &[("shared.txt", b"from-b")]);
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &a,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    assert!(
+        !out.join("shared.txt").exists(),
+        "shared.txt should still be uncommitted"
+    );
+    assert_ok(&extract(&b, &out, &[]));
+    assert_eq!(fs::read(out.join("shared.txt")).unwrap(), b"from-b");
+
+    let refused = extract(&a, &out, &[]);
+    assert!(!refused.status.success(), "must refuse to delete B's file");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("shared.txt"), "{stderr}");
+    assert_eq!(fs::read(out.join("shared.txt")).unwrap(), b"from-b");
+
+    fs::rename(out.join("shared.txt"), tmp.path().join("kept-b.txt")).unwrap();
+    assert_ok(&extract(&a, &out, &[]));
+    assert_eq!(fs::read(out.join("shared.txt")).unwrap(), b"from-a");
+    assert_eq!(fs::read(tmp.path().join("kept-b.txt")).unwrap(), b"from-b");
+
+    // A crashed run's own extracted file matches its entry and resumes cleanly.
+    let tmp2 = TempDir::new().unwrap();
+    let a2 = zip_of(
+        tmp2.path(),
+        "a.zip",
+        &[("shared.txt", b"from-a"), ("zzz.txt", b"last")],
+    );
+    let out2 = tmp2.path().join("out");
+    let crashed2 = extract(
+        &a2,
+        &out2,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(!crashed2.status.success(), "expected simulated crash");
+    assert_ok(&extract(&a2, &out2, &[]));
+    assert_eq!(fs::read(out2.join("zzz.txt")).unwrap(), b"last");
+    assert_eq!(fs::read(out2.join("shared.txt")).unwrap(), b"from-a");
+
+    // A power-cut-shaped file (short or zero-filled prefix) resumes without refusal.
+    let tmp3 = TempDir::new().unwrap();
+    let a3 = zip_of(
+        tmp3.path(),
+        "a.zip",
+        &[("shared.txt", b"from-a-full"), ("zzz.txt", b"last")],
+    );
+    let out3 = tmp3.path().join("out");
+    let crashed3 = extract(
+        &a3,
+        &out3,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed3.status.success(), "expected simulated crash");
+    fs::write(out3.join("shared.txt"), b"from\0\0").unwrap();
+    assert_ok(&extract(&a3, &out3, &[]));
+    assert_eq!(fs::read(out3.join("shared.txt")).unwrap(), b"from-a-full");
+
+    // Multiple changed uncommitted files are listed together in one refusal.
+    let tmp4 = TempDir::new().unwrap();
+    let a4 = zip_of(
+        tmp4.path(),
+        "a.zip",
+        &[
+            ("first.txt", b"from-a-1"),
+            ("second.txt", b"from-a-2"),
+            ("zzz.txt", b"last"),
+        ],
+    );
+    let out4 = tmp4.path().join("out");
+    let crashed4 = extract(
+        &a4,
+        &out4,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed4.status.success(), "expected simulated crash");
+    fs::create_dir_all(&out4).unwrap();
+    fs::write(out4.join("first.txt"), b"user-1").unwrap();
+    fs::write(out4.join("second.txt"), b"user-2").unwrap();
+    let refused4 = extract(&a4, &out4, &[]);
+    assert!(!refused4.status.success(), "must refuse both changed files");
+    let stderr4 = String::from_utf8_lossy(&refused4.stderr);
+    assert!(stderr4.contains("first.txt"), "{stderr4}");
+    assert!(stderr4.contains("second.txt"), "{stderr4}");
+    assert_eq!(fs::read(out4.join("first.txt")).unwrap(), b"user-1");
+    assert_eq!(fs::read(out4.join("second.txt")).unwrap(), b"user-2");
+}
+
+#[test]
+fn resume_refuses_an_uncommitted_file_in_a_damaged_unit_and_keeps_it() {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("damaged.zip");
+    {
+        let mut w = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let payload = vec![b'A'; 4096];
+        w.start_file("first.txt", opts).unwrap();
+        w.write_all(&payload).unwrap();
+        w.start_file("zzz.txt", opts).unwrap();
+        w.write_all(b"last").unwrap();
+        w.finish().unwrap();
+    }
+    let out = tmp.path().join("out");
+
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("first.txt"), b"keep-me").unwrap();
+
+    // Flip a byte in first.txt's local entry payload so decoding it fails.
+    let mut bytes = fs::read(&archive).unwrap();
+    let name_pos = bytes
+        .windows(b"first.txt".len())
+        .position(|w| w == b"first.txt")
+        .unwrap();
+    let data_pos = name_pos + b"first.txt".len() + 2;
+    bytes[data_pos] ^= 0xff;
+    fs::write(&archive, &bytes).unwrap();
+
+    let refused = extract(&archive, &out, &[]);
+    assert!(
+        !refused.status.success(),
+        "must refuse to delete an unchecked file in a damaged unit"
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("first.txt"), "{stderr}");
+    assert!(stderr.contains("could not be compared"), "{stderr}");
+    assert_eq!(fs::read(out.join("first.txt")).unwrap(), b"keep-me");
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_compares_owner_unreadable_uncommitted_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("modes.zip");
+    {
+        let mut w = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        w.start_file("d/a", stored).unwrap();
+        w.write_all(b"alpha").unwrap();
+        w.start_file("d/b", stored.unix_permissions(0o200)).unwrap();
+        w.write_all(b"write-only").unwrap();
+        w.start_file("d/c", stored).unwrap();
+        w.write_all(b"gamma").unwrap();
+        w.finish().unwrap();
+    }
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(!crashed.status.success(), "expected simulated crash");
+
+    let locked = out.join("d/b");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&locked), 0o200);
+
+    // If the unreadable file was changed, resume refuses it and keeps its mode.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&locked, b"changed!!!").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o200)).unwrap();
+    let refused = extract(&archive, &out, &[]);
+    assert!(!refused.status.success(), "must refuse changed 0200 file");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("d/b"), "{stderr}");
+    assert!(stderr.contains("does not match"), "{stderr}");
+    assert_eq!(mode(&locked), 0o200);
+
+    // Restoring the original bytes lets resume compare and finish cleanly.
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&locked, b"write-only").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o200)).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(mode(&locked), 0o200);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(out.join("d/a")).unwrap(), b"alpha");
+    assert_eq!(fs::read(&locked).unwrap(), b"write-only");
+    assert_eq!(fs::read(out.join("d/c")).unwrap(), b"gamma");
+    assert_consumed(&archive);
 }

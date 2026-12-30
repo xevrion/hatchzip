@@ -1175,19 +1175,131 @@ impl XzFeed {
 impl Feed for XzFeed {
     fn fill(&mut self, buf: &mut [u8]) -> Result<usize> {
         if let Some(dict) = self.inside_dict {
-            if self.inner.is_none() {
-                if self.block == self.blocks.len() {
+            loop {
+                if self.inner.is_none() {
+                    if self.block == self.blocks.len() {
+                        self.ended = true;
+                        return Ok(0);
+                    }
+                    self.start_inside(dict)?;
+                }
+                if self.left == 0 {
+                    let mut extra = [0u8; 1];
+                    let n = self
+                        .inner
+                        .as_mut()
+                        .expect("the block's decoder was just made")
+                        .fill(&mut extra)
+                        .with_context(|| {
+                            format!("decoding the archive's block {}", self.block + 1)
+                        })?;
+                    if n != 0 {
+                        bail!(
+                            "the archive's block {} decodes past what its container says; \
+                             it is damaged",
+                            self.block + 1
+                        );
+                    }
+                    self.finish_block()?;
+                    continue;
+                }
+                let want = self.left.min(buf.len() as u64) as usize;
+                let n = self
+                    .inner
+                    .as_mut()
+                    .expect("the block's decoder was just made")
+                    .fill(&mut buf[..want])
+                    .with_context(|| format!("decoding the archive's block {}", self.block + 1))?;
+                if n == 0 {
+                    bail!(
+                        "the archive's block {} decodes {} bytes short of what its container says; \
+                         it is damaged",
+                        self.block + 1,
+                        self.left
+                    );
+                }
+                self.left -= n as u64;
+                self.running.update(&buf[..n]);
+                if self.left == 0 {
+                    self.finish_block()?;
+                }
+                return Ok(n);
+            }
+        }
+        loop {
+            if self.stage.is_none() && self.taking.is_none() {
+                let Some(b) = self.blocks.get(self.block) else {
                     self.ended = true;
                     return Ok(0);
+                };
+                anyhow::ensure!(
+                    b.validated,
+                    "the journal's resume point names a block this archive no longer holds \
+                     whole, and will not be modified"
+                );
+                self.left = b.uncomp_len;
+                let slot = self.ahead.as_mut().and_then(|a| {
+                    a.top_up(&self.blocks, self.block);
+                    a.slot(self.block)
+                });
+                match slot {
+                    Some(slot) => self.taking = Some((slot, 0)),
+                    None => {
+                        let b = &self.blocks[self.block];
+                        self.stage = Some(Stage::build(b, self.storage.reader(None), None)?);
+                        self.running = Running::new(self.check);
+                    }
                 }
-                self.start_inside(dict)?;
+            }
+            if self.taking.is_some() {
+                match self.take(buf) {
+                    Some(n) => {
+                        if self.left == 0 {
+                            // Its check passed before its last bytes went out.
+                            self.taking = None;
+                            if let Some(a) = self.ahead.as_mut() {
+                                a.done(self.block);
+                            }
+                            self.block += 1;
+                            self.ended = self.block == self.blocks.len();
+                            if let Some(a) = self.ahead.as_mut() {
+                                a.top_up(&self.blocks, self.block);
+                            }
+                        }
+                        return Ok(n);
+                    }
+                    None => {
+                        if let Some(a) = self.ahead.as_mut() {
+                            a.done(self.block);
+                        }
+                        self.take_over()?;
+                    }
+                }
+            }
+            if self.left == 0 {
+                let mut extra = [0u8; 1];
+                let n = self
+                    .stage
+                    .as_mut()
+                    .expect("the block's chain was just built")
+                    .read(&mut extra)
+                    .with_context(|| format!("decoding the archive's block {}", self.block + 1))?;
+                if n != 0 {
+                    bail!(
+                        "the archive's block {} decodes past what its container says; \
+                         it is damaged",
+                        self.block + 1
+                    );
+                }
+                self.finish_block()?;
+                continue;
             }
             let want = self.left.min(buf.len() as u64) as usize;
             let n = self
-                .inner
+                .stage
                 .as_mut()
-                .expect("the block's decoder was just made")
-                .fill(&mut buf[..want])
+                .expect("the block's chain was just built")
+                .read(&mut buf[..want])
                 .with_context(|| format!("decoding the archive's block {}", self.block + 1))?;
             if n == 0 {
                 bail!(
@@ -1204,76 +1316,6 @@ impl Feed for XzFeed {
             }
             return Ok(n);
         }
-        if self.stage.is_none() && self.taking.is_none() {
-            let Some(b) = self.blocks.get(self.block) else {
-                self.ended = true;
-                return Ok(0);
-            };
-            anyhow::ensure!(
-                b.validated,
-                "the journal's resume point names a block this archive no longer holds \
-                 whole, and will not be modified"
-            );
-            self.left = b.uncomp_len;
-            let slot = self.ahead.as_mut().and_then(|a| {
-                a.top_up(&self.blocks, self.block);
-                a.slot(self.block)
-            });
-            match slot {
-                Some(slot) => self.taking = Some((slot, 0)),
-                None => {
-                    let b = &self.blocks[self.block];
-                    self.stage = Some(Stage::build(b, self.storage.reader(None), None)?);
-                    self.running = Running::new(self.check);
-                }
-            }
-        }
-        if self.taking.is_some() {
-            match self.take(buf) {
-                Some(n) => {
-                    if self.left == 0 {
-                        // Its check passed before its last bytes went out.
-                        self.taking = None;
-                        if let Some(a) = self.ahead.as_mut() {
-                            a.done(self.block);
-                        }
-                        self.block += 1;
-                        self.ended = self.block == self.blocks.len();
-                        if let Some(a) = self.ahead.as_mut() {
-                            a.top_up(&self.blocks, self.block);
-                        }
-                    }
-                    return Ok(n);
-                }
-                None => {
-                    if let Some(a) = self.ahead.as_mut() {
-                        a.done(self.block);
-                    }
-                    self.take_over()?;
-                }
-            }
-        }
-        let want = self.left.min(buf.len() as u64) as usize;
-        let n = self
-            .stage
-            .as_mut()
-            .expect("the block's chain was just built")
-            .read(&mut buf[..want])
-            .with_context(|| format!("decoding the archive's block {}", self.block + 1))?;
-        if n == 0 {
-            bail!(
-                "the archive's block {} decodes {} bytes short of what its container says; \
-                 it is damaged",
-                self.block + 1,
-                self.left
-            );
-        }
-        self.left -= n as u64;
-        self.running.update(&buf[..n]);
-        if self.left == 0 {
-            self.finish_block()?;
-        }
-        Ok(n)
     }
 
     fn restartable(&self) -> bool {
@@ -1396,7 +1438,7 @@ impl Walker {
                     bail!(
                         "the journal's resume point names block {}, which the archive's \
                          xz stream does not hold",
-                        block + 1
+                        block.saturating_add(1)
                     );
                 };
                 if !matches!(s.at, TarAt::File { .. }) && r.written != 0 {
@@ -2056,6 +2098,22 @@ mod tests {
         );
     }
 
+    /// Which block a point is at is a number from the journal, named one
+    /// higher in the refusal, as people count.
+    #[test]
+    fn a_point_at_the_last_block_a_number_can_name_is_refused() {
+        let point: Resume = serde_json::from_str(
+            r#"{"unit":0,"written":0,"bit":96,"crc":0,"stream":{"kind":"xz","member_start":false,"member_crc":0,"member_len":0,"window":"","block":18446744073709551615,"tar_pos":0,"at":"boundary"}}"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("multi.xz");
+        std::fs::write(&path, fixture("multi")).unwrap();
+        let storage = Arc::new(Storage::open(&path, false).unwrap());
+        let e = open(&storage, Some(&point)).err().unwrap();
+        assert!(format!("{e:#}").contains("names"), "{e:#}");
+    }
+
     /// A build without the patched lzma-rust2, handed a journal whose point
     /// is inside the block, says the build that started the run finishes
     /// it, and does not report the archive as damaged.
@@ -2080,5 +2138,110 @@ mod tests {
             format!("{e:#}").contains("complete the extraction with the build that started it"),
             "{e:#}"
         );
+    }
+
+    /// Builds a valid CRC-32 XZ stream containing one LZMA2 block per slice
+    /// in `payloads` (empty slices become valid 0-byte uncompressed blocks).
+    fn xz_with_blocks(payloads: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let flags = [0x00u8, 0x01]; // CRC-32
+        out.extend_from_slice(&[0xFD, b'7', b'z', b'X', b'Z', 0x00]);
+        out.extend_from_slice(&flags);
+        out.extend_from_slice(&crc32fast::hash(&flags).to_le_bytes());
+
+        let mut records: Vec<(u64, u64)> = Vec::new();
+        for &payload in payloads {
+            // 12-byte block header: 1 filter (LZMA2, 4 KiB dict), no stored sizes.
+            let mut hdr = [0u8; 12];
+            hdr[0] = 2; // (2 + 1) * 4 = 12 bytes
+            hdr[1] = 0; // 1 filter
+            hdr[2] = 0x21; // LZMA2
+            hdr[3] = 1; // 1 property byte
+            hdr[4] = 0; // dict = 4 KiB
+            let crc = crc32fast::hash(&hdr[..8]);
+            hdr[8..12].copy_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&hdr);
+
+            let mut comp = Vec::new();
+            if !payload.is_empty() {
+                assert!(payload.len() <= 65536);
+                let len_m1 = (payload.len() - 1) as u16;
+                comp.push(0x01); // uncompressed chunk, reset dict
+                comp.extend_from_slice(&len_m1.to_be_bytes());
+                comp.extend_from_slice(payload);
+            }
+            comp.push(0x00); // LZMA2 end-of-payload marker
+            let unpadded = (hdr.len() + comp.len() + 4) as u64;
+            out.extend_from_slice(&comp);
+            while !out.len().is_multiple_of(4) {
+                out.push(0);
+            }
+            out.extend_from_slice(&crc32fast::hash(payload).to_le_bytes());
+            records.push((unpadded, payload.len() as u64));
+        }
+
+        let push_vli = |buf: &mut Vec<u8>, mut v: u64| {
+            while v >= 0x80 {
+                buf.push((v as u8) | 0x80);
+                v >>= 7;
+            }
+            buf.push(v as u8);
+        };
+        let mut idx = vec![0x00];
+        push_vli(&mut idx, records.len() as u64);
+        for (unpadded, uncomp) in records {
+            push_vli(&mut idx, unpadded);
+            push_vli(&mut idx, uncomp);
+        }
+        while !idx.len().is_multiple_of(4) {
+            idx.push(0);
+        }
+        let idx_crc = crc32fast::hash(&idx);
+        idx.extend_from_slice(&idx_crc.to_le_bytes());
+        let backward = ((idx.len() / 4) - 1) as u32;
+        out.extend_from_slice(&idx);
+
+        let mut footer_body = [0u8; 6];
+        footer_body[..4].copy_from_slice(&backward.to_le_bytes());
+        footer_body[4..6].copy_from_slice(&flags);
+        out.extend_from_slice(&crc32fast::hash(&footer_body).to_le_bytes());
+        out.extend_from_slice(&footer_body);
+        out.extend_from_slice(b"YZ");
+        out
+    }
+
+    #[test]
+    fn empty_xz_block_decodes_cleanly() {
+        for (name, payloads, want) in [
+            ("empty-only", &[&b""[..]][..], b"".as_slice()),
+            (
+                "empty-then-data",
+                &[&b""[..], &b"hello"[..]][..],
+                b"hello".as_slice(),
+            ),
+            (
+                "data-empty-data",
+                &[&b"hi "[..], &b""[..], &b"there"[..]][..],
+                b"hi there".as_slice(),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(format!("{name}.xz"));
+            std::fs::write(&path, xz_with_blocks(payloads)).unwrap();
+            let storage = Arc::new(Storage::open(&path, false).unwrap());
+            let xz = Xz::parse(&mut storage.reader(None), storage.original_len()).unwrap();
+            let stream = xz.streams.into_iter().next().unwrap();
+            let mut feed = XzFeed::new(storage, stream.check, stream.blocks, 0);
+            let mut decoded = Vec::new();
+            let mut buf = [0u8; 64];
+            loop {
+                let n = feed.fill(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                decoded.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(decoded, want, "{name}");
+        }
     }
 }

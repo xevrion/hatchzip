@@ -1,10 +1,10 @@
 # Read ZIP names in another encoding from the app
 
-A ZIP made on Japanese, Chinese, Korean or Russian Windows stores its names in the system's code page without the UTF-8 flag. The desktop app's contents view shows "File name encoding" under the archive's name for such a ZIP, set to what the engine detected ("Japanese (Shift JIS / CP932)", or "Western, DOS (CP437)" when unsure). Choosing another entry reads the archive again with it, so the tree shows the names as they will be written, and Extract, Extract selected and a drag out use that choice. A partially extracted archive shows the encoding its journal records, with the list disabled and a line saying why. A ZIP whose names are flagged as UTF-8 shows no list.
+A ZIP made on Japanese, Chinese, Korean, Russian or Turkish Windows stores its names in the system's code page without the UTF-8 flag. The desktop app's contents view shows "File name encoding" under the archive's name for such a ZIP, set to what the engine detected ("Japanese (Shift JIS / CP932)", or "Western, DOS (CP437)" when unsure). Choosing another entry reads the archive again with it, so the tree shows the names as they will be written, and Extract, Extract selected and a drag out use that choice. A partially extracted archive shows the encoding its journal records, with the list disabled and a line saying why. A ZIP whose names are flagged as UTF-8 shows no list.
 
 ## Sub-features
 
-- `gui-names-detected` a CP932 ZIP opens with "Japanese (Shift JIS / CP932)", a CP437 one with "Western, DOS (CP437)".
+- `gui-names-detected` a CP932 ZIP opens with "Japanese (Shift JIS / CP932)", a CP437 one with "Western, DOS (CP437)", a CP857 one with "Turkish, DOS (CP857)".
 - `gui-names-pick` choosing another encoding reads the names again; the tree's rows change.
 - `gui-names-extract` the extraction writes the names the tree showed, each file equal to its entry.
 - `gui-names-selected` after a pick, a drag of a row takes it as picked and Extract selected… writes the picked name into the folder, keeping the archive.
@@ -24,8 +24,8 @@ Preconditions:
 - `hatchzip-ctl launch --gui` built `target/debug/examples/names_drive` (and `pack_drive`). The CLI binary is not needed.
 - The run directory is on a local filesystem the engine accepts.
 
-- **Generate.** Run `hatchzip-ctl drive gui-name-encoding`. The helper writes, byte by byte and without the UTF-8 flag, `japanese.zip` (four CP932 names, one in a folder), `western.zip` (three CP437 names with accented letters) and `hint.zip` (one name, `あ.txt` in CP932, too little to detect), and `flagged.zip` with Python's `zipfile`, which flags its name as UTF-8.
-- **Open and extract as detected.** `names_drive <archive> <screens>` drops each archive on the window, saves `<stem>-opened.png` and presses Extract. Its JSON line has `"detected"`: "Japanese (Shift JIS / CP932)" for `japanese.zip`, "Western, DOS (CP437)" for `western.zip`, `null` for `flagged.zip`.
+- **Generate.** Run `hatchzip-ctl drive gui-name-encoding`. The helper writes, byte by byte and without the UTF-8 flag, `japanese.zip` (four CP932 names, one in a folder), `western.zip` (three CP437 names with accented letters), `turkish.zip` (three CP857 names, one in a folder) and `hint.zip` (one name, `あ.txt` in CP932, too little to detect), and `flagged.zip` with Python's `zipfile`, which flags its name as UTF-8.
+- **Open and extract as detected.** `names_drive <archive> <screens>` drops each archive on the window, saves `<stem>-opened.png` and presses Extract. Its JSON line has `"detected"`: "Japanese (Shift JIS / CP932)" for `japanese.zip`, "Western, DOS (CP437)" for `western.zip`, "Turkish, DOS (CP857)" for `turkish.zip`, `null` for `flagged.zip`.
 - **Pick and extract.** `names_drive hint.zip <screens> "Japanese (Shift JIS / CP932)"` opens the list, clicks the entry, waits for the names to be read again, saves `hint-picked.png` and presses Extract. The JSON has `"before": ["éá.txt"]`, `"after": ["あ.txt"]`.
 - **Pick, drag and Extract selected.** `names_drive chosen.zip <screens> "Japanese (Shift JIS / CP932)" <folder>` picks Japanese, drags the first row with the drag watched, chooses it and extracts it into `<folder>`. The JSON has `"after": ["あ.txt"]` and `"dragged": ["あ.txt"]`; the folder holds `あ.txt` byte for byte and the archive's sha256 is unchanged.
 - **Prove the result.** Every run ends with `"phase": "Done"`, the archive is gone, and the output folder holds exactly the expected names, each file equal to its entry byte for byte.

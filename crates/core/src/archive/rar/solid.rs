@@ -652,17 +652,27 @@ mod real {
             if sum.finish() != (state.len, state.sha256.clone()) {
                 return Err(lost("does not match the journal"));
             }
-            let mut file = fs::File::open(path)
-                .map(io::BufReader::new)
-                .with_context(|| format!("reading {}", path.display()))?;
+            // Keep the verified handle and also check what UnRAR consumes
+            // in case the snapshot changes in place during the second read.
+            let mut file = file;
+            io::Seek::rewind(&mut file).with_context(|| format!("reading {}", path.display()))?;
+            let mut from = SumsRead {
+                from: io::BufReader::new(file),
+                len: 0,
+                sha: Sha256::new(),
+            };
             session
-                .load_state(state.len, u64::from(state.dict), &mut file)
+                .load_state(state.len, u64::from(state.dict), &mut from)
                 .with_context(|| {
                     format!(
                         "restoring the decoder from {}; nothing was modified",
                         path.display()
                     )
-                })
+                })?;
+            if from.len != state.len || from.sha.finalize()[..] != state.sha256[..] {
+                return Err(lost("changed while it was being read"));
+            }
+            Ok(())
         }
 
         /// Takes `first` as how the output of `files[i]` begins, or compares
@@ -896,8 +906,6 @@ mod real {
         /// The point [`SolidWalker::keep_state`] prepared: in front of which
         /// file, and the decoder's snapshot where one is needed.
         kept: Option<(usize, Option<Inside>)>,
-        /// A snapshot failed its check, so no point is taken any more.
-        failed: bool,
     }
 
     impl Walk {
@@ -920,7 +928,6 @@ mod real {
                 buf: Vec::new(),
                 at: 0,
                 kept: None,
-                failed: false,
             })
         }
 
@@ -1127,12 +1134,12 @@ mod real {
         }
 
         fn frees_no_more(&self) -> bool {
-            self.failed || !self.core.points
+            !self.core.points
         }
 
         fn keep_state(&mut self, keep: Keep<'_>) -> Result<bool> {
             self.kept = None;
-            let Some(keep) = keep.filter(|_| !self.failed) else {
+            let Some(keep) = keep else {
                 return Ok(false);
             };
             let i = self.next;
@@ -1163,13 +1170,16 @@ mod real {
             let saved = saved.context("the decoder's state was not written")?;
             // Whatever goes wrong with the second decoder, memory included,
             // the first can go on. It only frees nothing more.
-            let trusted = self
-                .restores(&path, &saved, dict, next, &expected)
-                .unwrap_or(false);
-            if !trusted {
-                self.failed = true;
+            let checked = self.restores(&path, &saved, dict, next, &expected);
+            if !matches!(checked, Ok(true)) {
                 let _ = fs::remove_file(&path);
-                return Ok(false);
+                let why = format!(
+                    "could not verify the RAR decoder snapshot in {}. No more archive bytes \
+                     were freed. Check the disk and run the same command again",
+                    path.display()
+                );
+                checked.context(why.clone())?;
+                bail!(why);
             }
             self.kept = Some((
                 i,

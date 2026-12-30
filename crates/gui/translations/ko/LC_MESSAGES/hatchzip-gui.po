@@ -10,6 +10,15 @@ msgstr "이름"
 msgid "Size"
 msgstr "크기"
 
+msgid "Modified"
+msgstr "수정한 날짜"
+
+msgid "Open"
+msgstr "열기"
+
+msgid "View"
+msgstr "보기"
+
 msgid "File"
 msgstr "파일"
 
@@ -49,8 +58,8 @@ msgstr "HatchZip 정보"
 msgid "Version {}"
 msgstr "버전 {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "큰 압축 파일을 그 자리에서 풉니다. 압축을 푸는 동안 압축 파일을 조금씩 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "대용량 압축 파일을 제자리에서 풀면서 공간을 확보합니다."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "MIT 또는 Apache-2.0 라이선스"
@@ -60,9 +69,6 @@ msgstr "압축 파일을 놓으면 열립니다"
 
 msgid "Drop an archive here"
 msgstr "여기에 압축 파일을 끌어다 놓으세요"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip은 압축을 풀면서 압축 파일을 지우므로 풀린 파일이 들어갈 공간만 있으면 됩니다."
 
 msgid "Open archive…"
 msgstr "압축 파일 열기…"
@@ -112,6 +118,9 @@ msgstr "키릴 문자, DOS (CP866)"
 msgid "Cyrillic, Windows (CP1251)"
 msgstr "키릴 문자, Windows (CP1251)"
 
+msgid "Turkish, DOS (CP857)"
+msgstr "튀르키예어, DOS (CP857)"
+
 msgid "Unicode (UTF-8)"
 msgstr "유니코드 (UTF-8)"
 
@@ -151,11 +160,11 @@ msgstr "압축 풀기 이어서 하기"
 msgid "Finish"
 msgstr "마무리"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 분할 압축 파일."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "또는 압축 파일을 이 창으로 끌어오세요. 지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "지원 형식: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, 분할 압축 파일."
 
 msgid "Opening {}…"
 msgstr "{} 여는 중…"
@@ -960,6 +969,15 @@ msgstr "전체 릴리스 노트"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip은 {}(으)로 설치되었습니다. 업데이트하려면 이 명령을 실행하세요:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "HatchZip을 닫기 전에 파일을 붙여넣으세요."
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "HatchZip을 클릭하고 다른 창으로 전환하지 않은 채 다시 복사하세요."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "선택한 항목을 클립보드에 복사할 수 없습니다."
+
 msgid "Copy"
 msgstr "복사"
 
@@ -1125,3 +1143,54 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "{1} 중 {0} 확보"
+
+msgid "Extracted files"
+msgstr "압축을 푼 파일"
+
+msgid "Archive remaining"
+msgstr "남은 압축 파일"
+
+msgid "Free at destination"
+msgstr "대상의 여유 공간"
+
+msgid "{}% extracted"
+msgstr "{}% 압축 해제됨"
+
+msgid "{} of archive space freed"
+msgstr "압축 파일 공간 {} 확보"
+
+msgid "Reduce motion"
+msgstr "동작 줄이기"
+
+msgid "Recent runs"
+msgstr "최근 작업"
+
+msgid "Clear history"
+msgstr "기록 지우기"
+
+msgid "Continue"
+msgstr "계속"
+
+msgid "{} freed"
+msgstr "{} 확보"
+
+msgid "Remember recent extractions on this device"
+msgstr "이 기기에서 최근 압축 풀기 작업 기억"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "끄면 목록이 지워집니다. 파일과 저장된 진행 상황은 디스크에 남습니다."
+
+msgid "This run is no longer available."
+msgstr "더 이상 이 작업을 사용할 수 없습니다."
+
+msgid "Choose…"
+msgstr "선택…"
+
+msgid "Options"
+msgstr "옵션"
+
+msgid "You have {}."
+msgstr "현재 버전은 {}입니다."

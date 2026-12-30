@@ -10,6 +10,15 @@ msgstr "Nombre"
 msgid "Size"
 msgstr "Tamaño"
 
+msgid "Modified"
+msgstr "Modificado"
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "View"
+msgstr "Ver"
+
 msgid "File"
 msgstr "Fichero"
 
@@ -49,8 +58,8 @@ msgstr "Acerca de HatchZip"
 msgid "Version {}"
 msgstr "Versión {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Extrae archivos grandes en el mismo lugar. El archivo se elimina de forma progresiva durante la extracción, así que solo se necesita espacio para los ficheros extraídos."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Extrae archivos grandes en su sitio y libera espacio al avanzar."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Con licencia MIT o Apache-2.0"
@@ -60,9 +69,6 @@ msgstr "Suelta el archivo para abrirlo"
 
 msgid "Drop an archive here"
 msgstr "Suelta un archivo aquí"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip elimina el archivo a medida que lo extrae, así que solo se necesita espacio para los ficheros."
 
 msgid "Open archive…"
 msgstr "Abrir archivo…"
@@ -112,6 +118,9 @@ msgstr "Cirílico, DOS (CP866)"
 msgid "Cyrillic, Windows (CP1251)"
 msgstr "Cirílico, Windows (CP1251)"
 
+msgid "Turkish, DOS (CP857)"
+msgstr "Turco, DOS (CP857)"
+
 msgid "Unicode (UTF-8)"
 msgstr "Unicode (UTF-8)"
 
@@ -151,11 +160,11 @@ msgstr "Reanudar extracción"
 msgid "Finish"
 msgstr "Finalizar"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "O arrastra un archivo a esta ventana. Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst y archivos divididos."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst y archivos divididos."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "O arrastra un archivo a esta ventana. Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR y archivos divididos."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Formatos compatibles: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR y archivos divididos."
 
 msgid "Opening {}…"
 msgstr "Abriendo {}…"
@@ -991,6 +1000,15 @@ msgstr "Notas de la versión completas"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip se instaló con {}. Para actualizarlo, ejecuta este comando:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Pega los ficheros antes de cerrar HatchZip."
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "Haz clic en HatchZip y vuelve a copiar sin cambiar de ventana."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "No se pudieron copiar las entradas seleccionadas al portapapeles."
+
 msgid "Copy"
 msgstr "Copiar"
 
@@ -1157,3 +1175,54 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "Se han liberado {0} de {1}"
+
+msgid "Extracted files"
+msgstr "Ficheros extraídos"
+
+msgid "Archive remaining"
+msgstr "Archivo restante"
+
+msgid "Free at destination"
+msgstr "Espacio libre en el destino"
+
+msgid "{}% extracted"
+msgstr "{} % extraído"
+
+msgid "{} of archive space freed"
+msgstr "Se han liberado {} de espacio del archivo"
+
+msgid "Reduce motion"
+msgstr "Reducir movimiento"
+
+msgid "Recent runs"
+msgstr "Operaciones recientes"
+
+msgid "Clear history"
+msgstr "Borrar historial"
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "{} freed"
+msgstr "{} liberados"
+
+msgid "Remember recent extractions on this device"
+msgstr "Recordar las extracciones recientes en este dispositivo"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "Al desactivar esta opción se borra la lista. Los ficheros y el progreso guardado permanecen en el disco."
+
+msgid "This run is no longer available."
+msgstr "Esta operación ya no está disponible."
+
+msgid "Choose…"
+msgstr "Elegir…"
+
+msgid "Options"
+msgstr "Opciones"
+
+msgid "You have {}."
+msgstr "Tiene la versión {}."

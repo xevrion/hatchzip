@@ -24,8 +24,8 @@ use cli::{
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
-    BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, PasswordNeeded,
-    Restarts, WrongPassword,
+    BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, NameRefused,
+    PasswordNeeded, Restarts, WrongPassword,
 };
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
 use hatchzip_core::journal::{DamagedEntry, Journal, Paths};
@@ -141,6 +141,12 @@ fn fail(e: &anyhow::Error) -> u8 {
     } else if e.is::<Damaged>() {
         EXIT_DAMAGED
     } else {
+        if e.chain()
+            .filter_map(|c| c.downcast_ref::<NameRefused>())
+            .any(NameRefused::trailing_hint)
+        {
+            eprintln!("Run with --rename-trailing to replace trailing spaces and dots with _.");
+        }
         EXIT_FAILURE
     }
 }
@@ -163,6 +169,7 @@ fn resolve(secret: &mut Secret) -> Result<()> {
             .read_line(&mut line)
             .context("cannot read the password from standard input")?;
         let password = line.trim_end_matches('\n').trim_end_matches('\r');
+        let password = password.strip_prefix('\u{feff}').unwrap_or(password);
         if password.is_empty() {
             bail!("--password-stdin found no password on standard input");
         }
@@ -302,6 +309,7 @@ fn open(
     only: Option<&[PathBuf]>,
     writable: bool,
     secret: Secret,
+    rename_trailing: bool,
     volumes: session::Volumes,
 ) -> Result<(State, Paths)> {
     // Opened as a file, a folder fails with "Is a directory" and no path.
@@ -326,14 +334,17 @@ fn open(
     let can_prompt = can_prompt(&secret);
     // A folder given here was typed with `-o`.
     let output = output.map_or(session::Output::Default, session::Output::Named);
-    let opened = session::open_encrypted_noting(
+    let opened = session::open_encrypted_with(
         &primary,
         &paths,
         output,
         only,
         writable,
         secret.password.clone(),
-        secret.name_encoding,
+        session::OpenOptions {
+            names: secret.name_encoding,
+            rename_trailing,
+        },
         volumes,
         &reads,
         |wrong| {
@@ -508,6 +519,7 @@ fn run(mut command: Command) -> Result<u8> {
             exclude,
             skip_damaged,
             salvage,
+            rename_trailing,
             wait_for_space,
             writers,
             progress_json: _,
@@ -543,6 +555,7 @@ fn run(mut command: Command) -> Result<u8> {
                 several: false,
                 nested,
                 skip_damaged,
+                rename_trailing,
                 wait_for_space,
                 parts,
                 writers: writers.unwrap_or_default(),
@@ -555,29 +568,39 @@ fn run(mut command: Command) -> Result<u8> {
             keep,
             replace,
             space,
+            rename_trailing,
             json: as_json,
         } => {
             if as_json {
-                check_json_all(target, keep.keep_archive, space)
+                check_json_all(target, keep.keep_archive, space, rename_trailing)
             } else {
-                check_all(target, keep.keep_archive, replace, space)
+                check_all(target, keep.keep_archive, replace, space, rename_trailing)
             }
         }
         Command::List {
             archives,
             secret,
+            rename_trailing,
             json: as_json,
         } => {
             let archives = distinct(&archives)?;
             if as_json {
-                list_json_all(&archives, secret)
+                list_json_all(&archives, secret, rename_trailing)
             } else {
-                Ok(each(&archives, true, |a| list(a, secret.clone())))
+                Ok(each(&archives, true, |a| {
+                    list(a, secret.clone(), rename_trailing)
+                }))
             }
         }
-        Command::Test { archives, secret } => {
+        Command::Test {
+            archives,
+            secret,
+            rename_trailing,
+        } => {
             let archives = distinct(&archives)?;
-            let code = each(&archives, true, |a| test_command(a, secret.clone()));
+            let code = each(&archives, true, |a| {
+                test_command(a, secret.clone(), rename_trailing)
+            });
             if archives.len() > 1 && code == 0 {
                 say!("{GOOD}All {} archives passed.{GOOD:#}", archives.len());
             }
@@ -619,6 +642,8 @@ fn run(mut command: Command) -> Result<u8> {
             check,
             keep_source,
             remove_sources,
+            #[cfg(debug_assertions)]
+            resume,
             yes,
             keep_free,
             keep_hard_links,
@@ -648,6 +673,71 @@ fn run(mut command: Command) -> Result<u8> {
             // from HATCHZIP_PASSWORD only when asked to, as that may be set
             // for extraction.
             let encrypt = encrypt || given(&secret);
+            #[cfg(debug_assertions)]
+            if format == "zst" && remove_sources {
+                if !yes
+                    || !more.is_empty()
+                    || output.is_some()
+                    || store
+                    || level.is_some()
+                    || encrypt
+                    || check
+                    || keep_hard_links
+                    || drop_metadata
+                    || allow_sparse
+                    || restore
+                    || finish
+                    || into.is_some()
+                {
+                    bail!(
+                        "the in-place zst lab takes one file with --format zst --remove-sources \
+                         --yes, and only --keep-free and --resume besides. Nothing was modified"
+                    );
+                }
+                let done = pack::inplace::run(
+                    &folder,
+                    keep_free.unwrap_or(2_000_000_000),
+                    resume,
+                    &mut |names| {
+                        println!("Working source:  {}", names.work.display());
+                        println!("Partial archive: {}", names.part.display());
+                        println!("Final archive:   {}", names.output.display());
+                        println!(
+                            "The source is released as it is packed. If the run stops, run the \
+                             same command with --resume to continue; keep the working files."
+                        );
+                    },
+                )?;
+                println!("Packed {} bytes into {} bytes.", done.input, done.archive);
+                return Ok(0);
+            }
+            #[cfg(debug_assertions)]
+            if resume {
+                bail!("--resume is only available for the in-place zst lab");
+            }
+            if format == "zst" {
+                if !keep_source
+                    || yes
+                    || keep_free.is_some()
+                    || !more.is_empty()
+                    || store
+                    || level.is_some()
+                    || encrypt
+                {
+                    bail!(
+                        "--format zst takes one file with --keep-source, without removal options, --store, --level or encryption. Nothing was written"
+                    );
+                }
+                return pack_folder(
+                    &folder,
+                    None,
+                    output,
+                    pack::Format::Zstd,
+                    check,
+                    false,
+                    secret,
+                );
+            }
             let (folder, items) = if more.is_empty() {
                 (folder, None)
             } else {
@@ -1008,6 +1098,7 @@ fn report_short(
         );
     }
     say_names(job);
+    say_renamed(job);
     say!("  available                    {}", human(plan.free));
     if plan.keep_archive {
         say!(
@@ -1119,7 +1210,13 @@ fn file_bound_reason(file: session::FileBound, short: &str) -> String {
     )
 }
 
-fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Result<u8> {
+fn check_all(
+    target: Target,
+    keep: bool,
+    replace: Replace,
+    space: Space,
+    rename_trailing: bool,
+) -> Result<u8> {
     let (target, parts) = split_parts(target)?;
     let archives = distinct(&target.archives)?;
     let code = each(&archives, false, |a| {
@@ -1129,6 +1226,7 @@ fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Resu
             target.secret.clone(),
             (keep, &replace),
             &space,
+            rename_trailing,
             &parts,
         )
     });
@@ -1143,7 +1241,7 @@ fn check_all(target: Target, keep: bool, replace: Replace, space: Space) -> Resu
     Ok(code)
 }
 
-fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
+fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: bool) -> Result<u8> {
     let (target, parts) = split_parts(target)?;
     let archives = distinct(&target.archives)?;
     let mut results = Vec::with_capacity(archives.len());
@@ -1156,6 +1254,7 @@ fn check_json_all(target: Target, keep: bool, space: Space) -> Result<u8> {
             None,
             false,
             target.secret.clone(),
+            rename_trailing,
             session::Volumes {
                 given: &parts,
                 keep,
@@ -1497,10 +1596,19 @@ fn check(
     secret: Secret,
     (keep, replace): (bool, &Replace),
     space: &Space,
+    rename_trailing: bool,
     parts: &[PathBuf],
 ) -> Result<u8> {
     let volumes = session::Volumes { given: parts, keep };
-    let (state, _) = open(archive, output, None, false, secret, volumes)?;
+    let (state, _) = open(
+        archive,
+        output,
+        None,
+        false,
+        secret,
+        rename_trailing,
+        volumes,
+    )?;
     let fits = match state {
         State::Fresh(job, out) => {
             in_place_possible(&job, keep)?;
@@ -1581,6 +1689,16 @@ fn say_names(job: &Job) {
     }
 }
 
+fn say_renamed(job: &Job) {
+    let n = job.renamed_changes().count();
+    if n > 0 {
+        say!(
+            "  renamed                      {}",
+            count(n as u64, "name", "names")
+        );
+    }
+}
+
 /// On a partially extracted archive: how many entries an earlier run went
 /// past as damaged. The run that completes the extraction lists them.
 fn say_damaged_so_far(journal: &Journal) {
@@ -1618,8 +1736,18 @@ fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
     }
 }
 
-fn list(archive: &Path, secret: Secret) -> Result<u8> {
-    let (job, journal) = match open(archive, None, None, false, secret, Default::default())?.0 {
+fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
+    let (job, journal) = match open(
+        archive,
+        None,
+        None,
+        false,
+        secret,
+        rename_trailing,
+        Default::default(),
+    )?
+    .0
+    {
         State::Fresh(job, _) => (job, None),
         State::Resume(job, journal) => (job, Some(journal)),
         State::Orphan(_) => bail!("no entries remain in this archive"),
@@ -1657,13 +1785,20 @@ fn list(archive: &Path, secret: Secret) -> Result<u8> {
     if let Some(names) = job.name_encoding().filter(|&n| n != NameEncoding::Cp437) {
         say!("{DIM}names read as {names}{DIM:#}");
     }
+    let renamed = job.renamed_changes().count();
+    if renamed > 0 {
+        say!(
+            "{DIM}{} renamed{DIM:#}",
+            count(renamed as u64, "name", "names")
+        );
+    }
     if let Some(why) = job.extraction_refusal() {
         say!("{DIM}note: {why}{DIM:#}");
     }
     Ok(0)
 }
 
-fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
+fn list_json_all(archives: &[PathBuf], secret: Secret, rename_trailing: bool) -> Result<u8> {
     let mut results = Vec::with_capacity(archives.len());
     let mut first_code = 0;
 
@@ -1674,6 +1809,7 @@ fn list_json_all(archives: &[PathBuf], secret: Secret) -> Result<u8> {
             None,
             false,
             secret.clone(),
+            rename_trailing,
             Default::default(),
         ) {
             Ok((State::Fresh(job, _), _)) => {
@@ -1772,8 +1908,18 @@ fn list_json_job(archive: &Path, job: Job, state: json::ArchiveState) -> json::L
     }
 }
 
-fn test_command(archive: &Path, secret: Secret) -> Result<u8> {
-    let job = match open(archive, None, None, false, secret, Default::default())?.0 {
+fn test_command(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
+    let job = match open(
+        archive,
+        None,
+        None,
+        false,
+        secret,
+        rename_trailing,
+        Default::default(),
+    )?
+    .0
+    {
         State::Fresh(job, _) => job,
         _ => bail!(
             "this archive is partially extracted and cannot be tested. Run extract to resume it, or restore to undo it"
@@ -1894,8 +2040,18 @@ fn skip_sha256_note(opts: &Options, storage: Option<&Storage>) {
 }
 
 /// Put the archive next to the folder, keeping any dots in its name.
-fn default_pack_output(folder: &Path, extension: &str) -> PathBuf {
-    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+fn default_pack_output(folder: &Path, extension: &str, follow_last: bool) -> PathBuf {
+    let folder = if follow_last {
+        std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+    } else {
+        std::path::absolute(folder)
+            .ok()
+            .and_then(|p| {
+                let parent = std::fs::canonicalize(p.parent()?).ok()?;
+                Some(parent.join(p.file_name()?))
+            })
+            .unwrap_or_else(|| folder.to_path_buf())
+    };
     let mut name = folder.file_name().unwrap_or_default().to_os_string();
     name.push(".");
     name.push(extension);
@@ -1960,7 +2116,14 @@ fn pack_folder(
     encrypt: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder, format.extension()));
+    let source_kind = if format == pack::Format::Zstd {
+        "file"
+    } else {
+        "folder"
+    };
+    let archive = output.unwrap_or_else(|| {
+        default_pack_output(folder, format.extension(), format != pack::Format::Zstd)
+    });
     let plan = match items {
         Some(items) => pack::plan_items(folder, items, &archive, format, encrypt)?,
         None => pack::plan(folder, &archive, format, encrypt)?,
@@ -1981,6 +2144,7 @@ fn pack_folder(
         pack::Format::SevenZ => {
             say!("  method                       LZMA2, one block per non-empty file")
         }
+        pack::Format::Zstd => say!("  method                       Zstandard, independent frames"),
         pack::Format::Zip(pack::Method::Store) => say!("  method                       stored"),
         pack::Format::Zip(pack::Method::Deflate(level)) => {
             say!("  method                       deflate, level {level}")
@@ -1991,6 +2155,7 @@ fn pack_folder(
             pack::Format::SevenZ => {
                 say!("  encryption                   AES-256, every file and the index")
             }
+            pack::Format::Zstd => unreachable!("Zstandard cannot be encrypted"),
             pack::Format::Zip(_) => say!("  encryption                   AES-256, every file"),
         }
     }
@@ -1999,9 +2164,11 @@ fn pack_folder(
         "  required at most             {BOLD}{}{BOLD:#}",
         human(plan.needed)
     );
-    say!("  {DIM}note: the folder is kept, so space is required for the whole archive{DIM:#}");
+    say!(
+        "  {DIM}note: the {source_kind} is kept, so space is required for the whole archive{DIM:#}"
+    );
     if !plan.same_disk {
-        say!("  {DIM}note: the archive goes on another drive than the folder{DIM:#}");
+        say!("  {DIM}note: the archive goes on another drive than the {source_kind}{DIM:#}");
     }
     if plan.leftover {
         say!(
@@ -2027,7 +2194,7 @@ fn pack_folder(
     if !plan.fits() {
         eprintln!(
             "{ERROR}warning:{ERROR:#} the archive may not fit. If the disk fills, the partial \
-             archive is removed and the folder is unchanged."
+             archive is removed and the {source_kind} is unchanged."
         );
     }
     let password = if plan.encrypted {
@@ -2036,11 +2203,11 @@ fn pack_folder(
         None
     };
 
-    ctrlc::set_handler(|| {
+    ctrlc::set_handler(move || {
         if STOP.swap(true, Ordering::Relaxed) {
             std::process::exit(EXIT_PAUSED.into());
         }
-        eprintln!("\nStopping. The partial archive is removed; the folder is unchanged.");
+        eprintln!("\nStopping. The partial archive is removed; the {source_kind} is unchanged.");
     })
     .context("installing Ctrl+C handler")?;
     let bar = progress_bar(plan.bytes, "Packing");
@@ -2050,7 +2217,9 @@ fn pack_folder(
     let report = match result {
         Ok(report) => report,
         Err(e) if e.is::<pack::Stopped>() => {
-            eprintln!("Stopped. The partial archive was removed and the folder is unchanged.");
+            eprintln!(
+                "Stopped. The partial archive was removed and the {source_kind} is unchanged."
+            );
             return Ok(EXIT_PAUSED);
         }
         Err(e) if e.is::<pack::NoSpace>() => {
@@ -2069,7 +2238,7 @@ fn pack_folder(
         )
     };
     say!(
-        "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The folder was not changed.",
+        "{GOOD}Packed{GOOD:#} {} into {} ({}{ratio}). The {source_kind} was not changed.",
         packed_counts(
             plan.files - report.left.len() as u64,
             plan.folders,
@@ -2206,7 +2375,7 @@ fn pack_remove(
     yes: bool,
     secret: Secret,
 ) -> Result<u8> {
-    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip"));
+    let archive = output.unwrap_or_else(|| default_pack_output(folder, "zip", true));
     let plan = match items {
         Some(items) => pack::remove::plan_items(folder, items, &archive, opts)?,
         None => pack::remove::plan(folder, &archive, opts)?,
@@ -2573,6 +2742,29 @@ fn report_beside(beside: &[hatchzip_core::replace::Beside], output: &Path) {
     }
 }
 
+/// Symbolic links whose verbatim target still refers to a path that was
+/// renamed during extraction.
+fn report_renamed_symlinks(links: &[engine::RenamedSymlink], output: &Path) {
+    if links.is_empty() {
+        return;
+    }
+    say!(
+        "Note: {} still {} to a path that was renamed (symbolic link targets are left unchanged):",
+        count(links.len() as u64, "symbolic link", "symbolic links"),
+        if links.len() == 1 { "points" } else { "point" },
+    );
+    for l in links.iter().take(10) {
+        say!(
+            "  {} -> {}",
+            shown_path(&output.join(&l.path)),
+            one_line(&l.target),
+        );
+    }
+    if links.len() > 10 {
+        say!("  and {} more", links.len() - 10);
+    }
+}
+
 fn already_exist(n: usize) -> String {
     if n == 1 {
         "1 file already exists".into()
@@ -2781,6 +2973,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         exclude,
         skip_damaged,
         salvage,
+        rename_trailing,
         wait_for_space,
         writers,
         progress_json,
@@ -2801,6 +2994,7 @@ fn extract_stdin(command: Command) -> Result<u8> {
         (!exclude.is_empty(), "--exclude"),
         (skip_damaged, "--skip-damaged"),
         (salvage, "--salvage"),
+        (rename_trailing, "--rename-trailing"),
         (wait_for_space.is_some(), "--wait-for-space"),
         // Files from a pipe are written one at a time as they arrive.
         (writers.is_some(), "--writers"),
@@ -2810,7 +3004,9 @@ fn extract_stdin(command: Command) -> Result<u8> {
             secret.password.is_some() || secret.password_file.is_some() || secret.password_stdin,
             "a password",
         ),
+        (secret.saved_passwords, "--saved-passwords"),
         (secret.name_encoding.is_some(), "--name-encoding"),
+        (target.parts, "--parts"),
     ];
     if let Some((_, what)) = refused.iter().find(|(on, _)| *on) {
         Cli::command()
@@ -3182,6 +3378,8 @@ struct Options {
     nested: bool,
     /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
     skip_damaged: bool,
+    /// Replace trailing spaces and dots in entry and folder names with `_`.
+    rename_trailing: bool,
     /// Wait this long for space when the disk fills during a run.
     wait_for_space: Option<Duration>,
     /// With `--parts`, the parts given besides the first one.
@@ -3565,6 +3763,7 @@ fn chosen(
         None,
         false,
         secret.clone(),
+        opts.rename_trailing,
         volumes,
     )?
     .0
@@ -3621,7 +3820,15 @@ fn extract(
         keep: opts.keep,
     };
     let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
-    let (state, paths) = open(archive, output, only.as_deref(), true, secret, volumes)?;
+    let (state, paths) = open(
+        archive,
+        output,
+        only.as_deref(),
+        true,
+        secret,
+        opts.rename_trailing,
+        volumes,
+    )?;
     let mut kept: Vec<PathBuf> = Vec::new();
     // With --verify-first the bar fills twice, so each pass is named and
     // the second doesn't read as a restart (issue #154).
@@ -3641,6 +3848,9 @@ fn extract(
             } else if journal.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
             }
+            if journal.rename_trailing && !opts.rename_trailing {
+                say!("This extraction was started with --rename-trailing; renamed paths are kept.");
+            }
             if done.damaged.is_empty() {
                 say!(
                     "{GOOD}Extraction complete.{GOOD:#} Files are in {}.",
@@ -3654,6 +3864,7 @@ fn extract(
                 );
             }
             report_beside(&done.beside, &journal.output);
+            report_renamed_symlinks(&done.renamed_symlinks, &journal.output);
             events::done(&journal.output, journal.keep, done.damaged.len());
             return Ok(Ended::Extracted {
                 output: journal.output,
@@ -3677,6 +3888,9 @@ fn extract(
                 );
             } else if keep && !opts.keep {
                 say!("This extraction was started with --keep-archive; the archive is kept.");
+            }
+            if journal.rename_trailing && !opts.rename_trailing {
+                say!("This extraction was started with --rename-trailing; renamed paths are kept.");
             }
             // Planned with room in the journal for damaged entries.
             if opts.skip_damaged {
@@ -3713,7 +3927,18 @@ fn extract(
                      at one unless --skip-damaged is given again."
                 );
             }
-            session::clear_uncommitted(&job, &journal.output)?;
+            if let Err(e) = session::clear_uncommitted(&job, &journal.output, Some(&STOP)) {
+                if STOP.load(Ordering::Relaxed) {
+                    if !opts.several {
+                        say!("Extraction paused. Run the same command to resume.");
+                    }
+                    return Ok(Ended::Stopped {
+                        code: EXIT_PAUSED,
+                        saved: true,
+                    });
+                }
+                return Err(e);
+            }
             (job, journal)
         }
         State::Fresh(mut job, out) => {
@@ -3981,6 +4206,7 @@ fn extract(
                 );
             }
             report_beside(&done.beside, &output);
+            report_renamed_symlinks(&done.renamed_symlinks, &output);
             events::done(&output, keep, done.damaged.len());
             // The archive's copies renamed beside the person's files were
             // written by this run under names the archive doesn't list.

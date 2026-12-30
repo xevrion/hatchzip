@@ -2,7 +2,73 @@
 //! provides the same items; nothing outside this module may use
 //! `cfg(target_os)`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug)]
+pub(crate) struct ClipboardFocusLost;
+
+impl std::fmt::Display for ClipboardFocusLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("keyboard focus left the window before the copy finished")
+    }
+}
+
+pub(crate) const LINUX_LOOK: bool = cfg!(target_os = "linux");
+
+/// A variable font can expose different family names to DirectWrite and
+/// the renderer. A missing family falls back to Arial on Windows.
+#[cfg(any(windows, target_os = "linux"))]
+fn installed_family(names: &[&'static str]) -> Option<&'static str> {
+    let mut fonts = slint::fontique_012::shared_collection();
+    names
+        .iter()
+        .copied()
+        .find(|name| fonts.family_id(name).is_some())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn window_attributes(
+    attrs: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    attrs
+}
+
+/// The queue and Show settings can create the config directory before
+/// the first save. Keep it private whichever gets there first.
+pub(crate) fn create_config_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)
+}
+
+pub(crate) fn new_settings_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path)
+}
+
+/// Each window has a separate Slint theme. Apply the same system reading
+/// to each, even if the window was built before the portal replied.
+pub(crate) fn init_motion<W: slint::ComponentHandle + 'static>(window: &W)
+where
+    for<'a> crate::Theme<'a>: slint::Global<'a, W>,
+{
+    let weak = window.as_weak();
+    system_motion(move |reduced| {
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<crate::Theme>()
+                .set_system_reduce_motion(reduced);
+        }
+    });
+}
 
 /// The page that lists every file of the newest release. The app opens it
 /// when it cannot tell which file the running install needs.
@@ -71,6 +137,38 @@ impl Channel {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn remove_preview_dir(path: &Path) {
+    if std::fs::remove_dir_all(path).is_ok() {
+        return;
+    }
+    make_dirs_writable(path);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[cfg(unix)]
+fn make_dirs_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if !meta.file_type().is_dir() {
+            return;
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o700));
+        }
+    }
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            make_dirs_writable(&entry.path());
+        }
+    }
+}
+
 /// Moves `from` to `to` unless something is already at `to`, checked just
 /// before the move: what a system or volume without a rename that refuses
 /// an existing name can do.
@@ -111,6 +209,36 @@ compile_error!("hatchzip-gui has no platform module for this system yet; add one
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_are_private_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hatchzip");
+        let path = dir.join("settings.json");
+        let settings = crate::settings::Settings::default();
+        settings.save_to(&settings, &path).unwrap();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_preview_dir_removes_readonly_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("staged");
+        let sub = root.join("readonly");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("file.txt"), b"hello").unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        remove_preview_dir(&root);
+        assert!(!root.exists());
+    }
 
     #[test]
     fn a_download_link_names_the_file_under_the_latest_release() {

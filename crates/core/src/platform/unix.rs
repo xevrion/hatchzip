@@ -189,6 +189,13 @@ pub fn file_identity(file: &File) -> io::Result<super::Identity> {
     file.metadata().map(|m| identity_of(&m))
 }
 
+/// `listed`, or what the file's identity became by reading a byte of it, on
+/// a system where that alone can move the change time. See Android's.
+#[cfg(not(target_os = "android"))]
+pub fn settled_identity(_file: &File, listed: super::Identity) -> super::Identity {
+    listed
+}
+
 /// The identity of whatever is at `path`, a link itself and never what it
 /// points to.
 pub fn path_identity(path: &Path) -> io::Result<super::Identity> {

@@ -126,7 +126,7 @@ fn bash_folders(branch: &str) -> bool {
 #[test]
 fn bash_completes_files_and_folders() {
     let script = completions("bash");
-    // Positionals (ARCHIVE, pack FOLDER) fall back to bash's file completion.
+    // Positionals (ARCHIVE, pack PATH) fall back to bash's file completion.
     assert!(
         script.contains("-o bashdefault -o default hatchzip"),
         "bash completion does not fall back to file names"

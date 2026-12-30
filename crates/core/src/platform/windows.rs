@@ -332,6 +332,11 @@ pub fn open_source(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// `listed`: reading a file does not change its identity here. See Android's.
+pub fn settled_identity(_file: &File, listed: super::Identity) -> super::Identity {
+    listed
+}
+
 /// The identity of an open file: its size and last write time, the time
 /// NTFS last changed anything about it, and its file ID on its volume.
 pub fn file_identity(file: &File) -> io::Result<super::Identity> {
@@ -556,6 +561,7 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
         };
     }
     let mut found = None;
+    let mut failed = None;
     loop {
         let len = data
             .cStreamName
@@ -569,12 +575,17 @@ fn alternate_stream(path: &Path) -> io::Result<Option<String>> {
         }
         // SAFETY: `find` is open and `data` is a local the call fills.
         if unsafe { FindNextStreamW(find, (&raw mut data).cast()) } == 0 {
+            // Only the end of the list says there is nothing more to see.
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_HANDLE_EOF as i32) {
+                failed = Some(e);
+            }
             break;
         }
     }
     // SAFETY: `find` came from `FindFirstStreamW` and is closed once.
     unsafe { FindClose(find) };
-    Ok(found)
+    failed.map_or(Ok(found), Err)
 }
 
 /// Whether the item at `path` has permissions of its own, besides the ones
@@ -697,19 +708,23 @@ pub fn lost_metadata(path: &Path, meta: &fs::Metadata) -> io::Result<Vec<super::
             detail: format!("the {} attribute", named.join(", ")),
         });
     }
-    if let Some(stream) = alternate_stream(path)? {
-        // What a browser leaves on a file it downloaded.
-        let kind = match stream.as_str() {
-            ":Zone.Identifier:$DATA" => "the mark of a downloaded file (an alternate data stream)",
-            _ => "an alternate data stream",
-        };
-        lost.push(super::Lost {
-            kind,
-            detail: format!("an alternate data stream ({stream})"),
-        });
-    }
-    if own_permissions(path)? {
-        lost.push(super::Lost::of("permissions of its own"));
+    if !meta.file_type().is_symlink() {
+        if let Some(stream) = alternate_stream(path)? {
+            // What a browser leaves on a file it downloaded.
+            let kind = match stream.as_str() {
+                ":Zone.Identifier:$DATA" => {
+                    "the mark of a downloaded file (an alternate data stream)"
+                }
+                _ => "an alternate data stream",
+            };
+            lost.push(super::Lost {
+                kind,
+                detail: format!("an alternate data stream ({stream})"),
+            });
+        }
+        if own_permissions(path)? {
+            lost.push(super::Lost::of("permissions of its own"));
+        }
     }
     Ok(lost)
 }
@@ -890,63 +905,7 @@ pub fn safe_name(_name: &str, _n: u32) -> Option<String> {
 /// Checked for every entry before the archive is touched, so a name made on
 /// another system fails up front instead of halfway through a run.
 pub fn name_problem(name: &str) -> Option<&'static str> {
-    // Windows also treats the superscript digits as port numbers, and the
-    // console and clock devices are reserved the same way; zip refuses them
-    // too, so a name it refused is never accepted here.
-    const RESERVED: &[&str] = &[
-        "CON",
-        "PRN",
-        "AUX",
-        "NUL",
-        "COM1",
-        "COM2",
-        "COM3",
-        "COM4",
-        "COM5",
-        "COM6",
-        "COM7",
-        "COM8",
-        "COM9",
-        "COM\u{b9}",
-        "COM\u{b2}",
-        "COM\u{b3}",
-        "LPT1",
-        "LPT2",
-        "LPT3",
-        "LPT4",
-        "LPT5",
-        "LPT6",
-        "LPT7",
-        "LPT8",
-        "LPT9",
-        "LPT\u{b9}",
-        "LPT\u{b2}",
-        "LPT\u{b3}",
-        "CONIN$",
-        "CONOUT$",
-        "CLOCK$",
-        "CONFIG$",
-    ];
-    // `CON.txt` is just as reserved as `CON`.
-    let stem = name.split('.').next().unwrap_or(name).trim_end();
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
-        return Some("it is a reserved device name on Windows");
-    }
-    if name.ends_with('.') || name.ends_with(' ') {
-        return Some("Windows removes a trailing dot or space from names");
-    }
-    if name
-        .chars()
-        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 32)
-    {
-        return Some("it contains a character that Windows does not allow in names");
-    }
-    // A name too long for the `.hatchzip-part` a file is first written
-    // under gets a shorter part name; see `engine::working_path`.
-    if name.encode_utf16().count() > 255 {
-        return Some("the name is longer than Windows allows");
-    }
-    None
+    super::windows_name_problem(name)
 }
 
 /// Paths go through the `\\?\` form, which allows about 32,767 UTF-16 units.
@@ -1966,25 +1925,33 @@ pub fn held_elsewhere(file: &File) -> io::Result<super::Held> {
     })
 }
 
+/// Never needed: [`held_elsewhere`] answers by the file system alone.
+pub fn flush_to_ask(_dir: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Whether anything has the file at `path` open. This process counts too,
 /// so the caller must hold no handle to it. A program that closed the file
 /// and kept it mapped is not seen.
 ///
 /// Asked by opening it without sharing, which Windows refuses while any
 /// other handle can read, write or delete it. Until that handle closes, at
-/// once, another program's open fails the same way.
+/// once, another program's open fails the same way. A virus scanner holds a
+/// file for a moment, so a refusal is tried again before it is believed.
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packing one file in place will ask")
+    not(any(test, debug_assertions)),
+    expect(dead_code, reason = "only the debug build's in-place lab asks")
 )]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-    let alone = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path);
+    let alone = super::retry_held(is_held, std::thread::sleep, || {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    });
     match alone {
         Ok(_) => Ok(super::OpenElsewhere::No),
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
@@ -2070,6 +2037,12 @@ fn holders(path: &Path) -> Vec<String> {
 /// volume's real cluster size, which reaches 2 MiB on NTFS and 32 MiB on
 /// exFAT, so nothing short of exFAT's largest is capped.
 pub const MAX_ALLOCATION_UNIT: u64 = 32 << 20;
+
+/// Nothing to give back: only APFS was seen to keep blocks it took ahead of a
+/// file (see `macos.rs`).
+pub fn give_back_ahead(_file: &File) -> io::Result<bool> {
+    Ok(false)
+}
 
 /// Nothing: only APFS was seen to keep blocks past a large file's data
 /// (see `macos.rs`); the file systems here were not measured.
@@ -2573,6 +2546,75 @@ pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(out)
+}
+
+/// The parts of `start..end` that hold data rather than a hole.
+#[cfg(debug_assertions)]
+pub(crate) fn data_ranges(file: &File, start: u64, end: u64) -> io::Result<Vec<(u64, u64)>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        FILE_ALLOCATED_RANGE_BUFFER, FSCTL_QUERY_ALLOCATED_RANGES,
+    };
+    let mut result = Vec::new();
+    let mut at = start;
+    while at < end {
+        let query = FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: at as i64,
+            Length: (end - at) as i64,
+        };
+        let mut ranges = [FILE_ALLOCATED_RANGE_BUFFER {
+            FileOffset: 0,
+            Length: 0,
+        }; 64];
+        let mut returned = 0u32;
+        // SAFETY: the handle is open, and each buffer is a local of the size
+        // passed for it that outlives this synchronous call.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_QUERY_ALLOCATED_RANGES,
+                (&raw const query).cast(),
+                size_of::<FILE_ALLOCATED_RANGE_BUFFER>() as u32,
+                ranges.as_mut_ptr().cast(),
+                size_of_val(&ranges) as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        // ERROR_MORE_DATA means the buffer is full and the rest is still to
+        // be asked for.
+        let more = if ok != 0 {
+            false
+        } else {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                return Err(e);
+            }
+            true
+        };
+        let count = returned as usize / size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
+        let previous = at;
+        for range in &ranges[..count] {
+            let lo = (range.FileOffset as u64).max(start);
+            let hi = (range.FileOffset as u64)
+                .saturating_add(range.Length as u64)
+                .min(end);
+            if lo < hi {
+                result.push((lo, hi));
+                at = hi;
+            }
+        }
+        if !more {
+            break;
+        }
+        // Stopping here would report the unasked rest as a hole.
+        if at <= previous {
+            return Err(io::Error::other("invalid allocated ranges"));
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -3243,5 +3285,28 @@ mod tests {
             .unwrap();
         super::flush_renamed(&path).unwrap();
         drop(held);
+    }
+
+    #[test]
+    fn lost_metadata_does_not_follow_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dangling = tmp.path().join("dangling.link");
+        match std::os::windows::fs::symlink_file(tmp.path().join("missing.txt"), &dangling) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return,
+            Err(e) if e.raw_os_error() == Some(1314) => return,
+            Err(e) => panic!("creating symlink failed: {e}"),
+        }
+        let meta = fs::symlink_metadata(&dangling).unwrap();
+        assert!(super::lost_metadata(&dangling, &meta).unwrap().is_empty());
+
+        let target = tmp.path().join("target.txt");
+        fs::write(&target, b"data").unwrap();
+        let ads = format!("{}:Zone.Identifier:$DATA", target.display());
+        let _ = fs::write(&ads, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        let live = tmp.path().join("live.link");
+        std::os::windows::fs::symlink_file(&target, &live).unwrap();
+        let live_meta = fs::symlink_metadata(&live).unwrap();
+        assert!(super::lost_metadata(&live, &live_meta).unwrap().is_empty());
     }
 }

@@ -6,8 +6,10 @@
 //! by 29 to 74 MB. The plan's own files beside the archive (journal, saved
 //! index) were left out too, which stopped every run by 8.1 KB, and a
 //! `.tar.gz` kept whole by 46.1 KB: each of its resume points holds the last
-//! 32 KiB of output, as 64 KiB of hex, in the journal. Only macOS makes the
-//! disk image; elsewhere the tests have nothing to run on.
+//! 32 KiB of output, as 64 KiB of hex, in the journal. On a slow disk APFS
+//! keeps such blocks past smaller files too, 12 to 13 MiB past one of 100 MiB,
+//! and the run gives those back. Only macOS makes the disk image; elsewhere
+//! the tests have nothing to run on.
 
 mod common;
 
@@ -195,7 +197,11 @@ const GZ_SIZE: u64 = 100 << 20;
 /// A `.tar.gz` kept whole is written with resume points, each of which
 /// puts the last 32 KiB of output in the journal; the plan counts the
 /// journal with room for one, and the run finishes on exactly the planned
-/// space.
+/// space. It does on a slow disk as well: there the files' data reaches the
+/// disk while they grow, and APFS takes blocks ahead of each. Before the run
+/// gave those back it stopped at the resume point, 11.2 or 25.2 MB short,
+/// whenever the runner's disk was busy enough. The second round is slow on
+/// purpose, so it does not take a busy runner to show that.
 #[test]
 fn a_kept_tar_gz_finishes_on_exactly_the_planned_space() {
     if std::env::consts::OS != "macos" {
@@ -219,10 +225,17 @@ fn a_kept_tar_gz_finishes_on_exactly_the_planned_space() {
         .unwrap();
     assert!(made.success());
     fs::remove_dir_all(&src).unwrap();
+    finishes_on_the_planned_space(&source, &[]);
+    finishes_on_the_planned_space(&source, &[("HATCHZIP_SLOW_DISK", "10")]);
+}
+
+/// Extracts a copy of `source` on a volume of its own, with `env` and
+/// exactly the space planned, and checks every byte.
+fn finishes_on_the_planned_space(source: &Path, env: &[(&str, &str)]) {
+    let tmp = tempfile::tempdir().unwrap();
     let volume = Volume::new(tmp.path());
     let archive = volume.mount.join("t.tar.gz");
-    fs::copy(&source, &archive).unwrap();
-    fs::remove_file(&source).unwrap();
+    fs::copy(source, &archive).unwrap();
 
     let out = hatchzip(
         &[
@@ -251,7 +264,7 @@ fn a_kept_tar_gz_finishes_on_exactly_the_planned_space() {
             "--keep-free",
             &(free - needed).to_string(),
         ],
-        &[],
+        env,
     );
     assert_ok(&run);
     assert!(archive.exists(), "the archive was kept");

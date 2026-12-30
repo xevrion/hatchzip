@@ -778,6 +778,72 @@ fn tar_hard_link_to_a_folder_or_nothing_is_refused() {
     }
 }
 
+/// Some writers give a link or a folder a size though no data follows it.
+/// Skipped as data, it took the entries after it along: where that ended in
+/// the zeros after the last entry, they were deleted with the archive.
+#[test]
+fn a_size_on_a_tar_entry_without_data_hides_no_entry() {
+    use tar::EntryType::{Directory, Link, Symlink};
+    // One ends in the zeros after the last entry, one past the end.
+    for size in [8_000, 1_000_000] {
+        for kind in [Link, Symlink, Directory] {
+            let (bytes, files) = tar_with_sized(kind, size);
+            for (name, bytes) in [("t.tar", bytes.clone()), ("t.tar.gz", gzip(&bytes))] {
+                let tmp = TempDir::new().unwrap();
+                let archive = write(tmp.path(), name, bytes);
+                let out = tmp.path().join("out");
+                assert_ok(&extract(&archive, &out, &[]));
+                for (file, data) in &files {
+                    let there = fs::read(out.join(file)).ok();
+                    assert!(
+                        there.as_ref() == Some(data),
+                        "{name} {kind:?} {size}: {file}"
+                    );
+                }
+                if kind == Link {
+                    assert_eq!(fs::read(out.join("sized")).unwrap(), files["a.bin"]);
+                }
+                assert_consumed(&archive);
+            }
+        }
+    }
+}
+
+/// A pax archive may store a hard link's data again behind the link.
+#[test]
+fn a_pax_hard_link_with_its_data_extracts() {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_ustar();
+    h.set_mode(0o644);
+    h.set_size(4);
+    b.append_data(&mut h, "a.txt", &b"data"[..]).unwrap();
+    b.append_pax_extensions([("mtime", &b"1700000000.5"[..])])
+        .unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_mode(0o644);
+    h.set_size(4);
+    h.set_path("b.txt").unwrap();
+    h.set_link_name("a.txt").unwrap();
+    h.set_cksum();
+    b.append(&h, &b"data"[..]).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_mode(0o644);
+    h.set_size(5);
+    b.append_data(&mut h, "c.txt", &b"after"[..]).unwrap();
+    let bytes = b.into_inner().unwrap();
+    for (name, bytes) in [("t.tar", bytes.clone()), ("t.tar.gz", gzip(&bytes))] {
+        let tmp = TempDir::new().unwrap();
+        let archive = write(tmp.path(), name, bytes);
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&archive, &out, &[]));
+        for (file, data) in [("a.txt", "data"), ("b.txt", "data"), ("c.txt", "after")] {
+            assert_eq!(fs::read_to_string(out.join(file)).unwrap(), data, "{name}");
+        }
+        assert_consumed(&archive);
+    }
+}
+
 /// A tree copied with `cp -al` has several names for one symbolic link, and
 /// tar records all but the first as hard links to it.
 #[cfg(unix)]

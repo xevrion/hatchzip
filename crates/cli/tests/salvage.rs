@@ -14,6 +14,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use common::*;
 use tempfile::TempDir;
+use zip::unstable::write::FileOptionsExt;
 use zip::write::{FullFileOptions, SimpleFileOptions, ZipWriter};
 use zip::{AesMode, CompressionMethod, ZipArchive};
 
@@ -25,6 +26,8 @@ const LIST: &str = "hatchzip-damaged-entries.txt";
 
 const STORED: CompressionMethod = CompressionMethod::Stored;
 const DEFLATED: CompressionMethod = CompressionMethod::Deflated;
+const BZIP2: CompressionMethod = CompressionMethod::Bzip2;
+const ZSTD: CompressionMethod = CompressionMethod::Zstd;
 
 fn text(out: &Output) -> String {
     format!(
@@ -199,6 +202,293 @@ fn expected(entries: &[Entry], names: &[&str]) -> BTreeMap<String, Digest> {
 fn without_list(mut files: BTreeMap<String, Digest>) -> BTreeMap<String, Digest> {
     files.remove(LIST);
     files
+}
+
+#[test]
+fn bzip2_is_recovered_alongside_stored_and_deflated_entries() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        entry("first", b"stored".to_vec(), STORED),
+        entry("large", b"bzip2 ".repeat(400_000), BZIP2),
+        entry("empty", Vec::new(), BZIP2),
+        entry("last", b"deflated".to_vec(), DEFLATED),
+    ];
+    let full = zip_bytes(&entries, false);
+    let (o, out) = run(tmp.path(), "mixed.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for e in entries {
+        assert_eq!(fs::read(out.join(e.name)).unwrap(), e.data, "{}", e.name);
+    }
+}
+
+#[test]
+fn bzip2_stops_at_the_descriptor_with_or_without_its_signature() {
+    let tmp = TempDir::new().unwrap();
+    for zip64 in [false, true] {
+        let entries = [
+            Entry {
+                zip64,
+                ..entry("first", b"descriptor ".repeat(5000), BZIP2)
+            },
+            entry("next", b"still here".to_vec(), STORED),
+        ];
+        let full = zip_bytes(&entries, true);
+        let (spans, cd) = layout(&full);
+        assert_ne!(full[6] & 8, 0);
+        if !zip64 {
+            assert_eq!(&full[18..26], &[0; 8]);
+        }
+        let descriptor = spans[1].1 as usize - if zip64 { 24 } else { 16 };
+        assert_eq!(&full[descriptor..descriptor + 4], b"PK\x07\x08");
+        let mut bytes = full[..cd as usize].to_vec();
+        for signed in [true, false] {
+            if !signed {
+                bytes.drain(descriptor..descriptor + 4);
+            }
+            let name = format!("descriptor-{zip64}-{signed}.zip");
+            let (o, out) = run(tmp.path(), &name, &bytes);
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert_eq!(
+                without_list(files_in(&out)),
+                expected(&entries, &["first", "next"]),
+                "{}",
+                text(&o)
+            );
+        }
+    }
+}
+
+#[test]
+fn damaged_bzip2_entries_leave_no_output_and_the_scan_continues() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        entry("bad", b"damaged ".repeat(2000), BZIP2),
+        entry("next", b"intact".to_vec(), BZIP2),
+    ];
+    for stream in [false, true] {
+        let full = zip_bytes(&entries, stream);
+        let (spans, cd) = layout(&full);
+        let start = data_start(&full, "bad") as usize;
+        let end = spans[1].1 as usize;
+        let crc = if stream { end - 12 } else { 14 };
+        // In both layouts, the uncompressed size follows the CRC and compressed size.
+        for (at, reason) in [
+            (start, "does not decode"),
+            (crc, "does not match its CRC-32"),
+            (crc + 8, "does not match its CRC-32"),
+        ] {
+            let mut bytes = full[..cd as usize].to_vec();
+            bytes[at] ^= 1;
+            let (o, out) = run(tmp.path(), &format!("bad-{stream}-{at}.zip"), &bytes);
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert_eq!(without_list(files_in(&out)), expected(&entries, &["next"]));
+            assert!(text(&o).contains(reason), "{}", text(&o));
+        }
+
+        // Cut the stream after it has produced output, just before its end.
+        let cut = end - if stream { 17 } else { 1 };
+        let (o, out) = run(tmp.path(), &format!("cut-{stream}.zip"), &full[..cut]);
+        assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+        assert!(without_list(files_in(&out)).is_empty());
+        assert!(
+            text(&o).contains("the archive ends inside it"),
+            "{}",
+            text(&o)
+        );
+    }
+}
+
+#[test]
+fn a_zero_length_bzip2_payload_is_missing_its_stream() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        entry("missing", Vec::new(), STORED),
+        entry("next", b"intact".to_vec(), STORED),
+    ];
+    let mut bytes = zip_bytes(&entries, false);
+    let (_, cd) = layout(&bytes);
+    // An empty Bzip2 stream still has a header and an end marker.
+    bytes[8..10].copy_from_slice(&12u16.to_le_bytes());
+    let (o, out) = run(tmp.path(), "missing.zip", &bytes[..cd as usize]);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(without_list(files_in(&out)), expected(&entries, &["next"]));
+    assert!(text(&o).contains("does not decode"), "{}", text(&o));
+}
+
+#[test]
+fn zstandard_is_recovered_alongside_other_methods() {
+    let tmp = TempDir::new().unwrap();
+    let entries = [
+        entry("stored", b"stored".to_vec(), STORED),
+        entry("empty", Vec::new(), ZSTD),
+        entry("deflate", b"deflate".to_vec(), DEFLATED),
+        entry("small", b"small".to_vec(), ZSTD),
+        entry("large", noise(2_200_000, 93), ZSTD),
+        entry("last", b"last".to_vec(), BZIP2),
+    ];
+    let full = zip_bytes(&entries, false);
+    let (o, out) = run(tmp.path(), "mixed.zip", &full);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for e in entries {
+        assert_eq!(fs::read(out.join(e.name)).unwrap(), e.data, "{}", e.name);
+    }
+}
+
+#[test]
+fn zstandard_frames_end_at_the_descriptor_or_declared_size() {
+    let tmp = TempDir::new().unwrap();
+    let first = zstd::encode_all(&b"one"[..], 1).unwrap();
+    let second = zstd::encode_all(&b"two"[..], 1).unwrap();
+    let low = skippable(0x184D_2A50, b"metadata");
+    let high = skippable(0x184D_2A5F, b"");
+    let cases = [
+        ("single", first.clone(), &b"one"[..]),
+        (
+            "multi",
+            [first.as_slice(), &second].concat(),
+            &b"onetwo"[..],
+        ),
+        (
+            "skips",
+            [&low, &first, &high, &second, &low]
+                .map(Vec::as_slice)
+                .concat(),
+            &b"onetwo"[..],
+        ),
+        ("only-skip", low, &b""[..]),
+    ];
+    for (name, frames, data) in cases {
+        for (stream, zip64, signed) in [
+            (false, false, false),
+            (true, false, true),
+            (true, false, false),
+            (true, true, true),
+            (true, true, false),
+        ] {
+            let mut bytes = zstd_entry(&frames, data, stream, zip64);
+            if stream && !signed {
+                let at = bytes.len() - if zip64 { 24 } else { 16 };
+                assert_eq!(&bytes[at..at + 4], b"PK\x07\x08");
+                bytes.drain(at..at + 4);
+            }
+            append_next(&mut bytes);
+            let file = format!("{name}-{stream}-{zip64}-{signed}.zip");
+            let (o, out) = run(tmp.path(), &file, &bytes);
+            // Only the index is missing.
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert!(!text(&o).contains("could not be salvaged"), "{}", text(&o));
+            assert_eq!(fs::read(out.join("first")).unwrap(), data);
+            assert_eq!(fs::read(out.join("next")).unwrap(), b"intact");
+        }
+    }
+}
+
+fn skippable(magic: u32, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = magic.to_le_bytes().to_vec();
+    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// Keep the ZIP writer's local header and optional descriptor, replacing
+/// the single frame with the exact sequence under test.
+fn zstd_entry(frames: &[u8], data: &[u8], stream: bool, zip64: bool) -> Vec<u8> {
+    let entry = Entry {
+        zip64,
+        ..entry("first", data.to_vec(), ZSTD)
+    };
+    let full = zip_bytes(&[entry], stream);
+    let (_, cd) = layout(&full);
+    let mut bytes = full[..data_start(&full, "first") as usize].to_vec();
+    bytes.extend_from_slice(frames);
+    if stream {
+        assert_ne!(bytes[6] & 8, 0);
+        if !zip64 {
+            assert_eq!(&bytes[18..26], &[0; 8]);
+        }
+        let len = if zip64 { 24 } else { 16 };
+        let mut descriptor = full[cd as usize - len..cd as usize].to_vec();
+        assert_eq!(&descriptor[..4], b"PK\x07\x08");
+        descriptor[8..12].copy_from_slice(&(frames.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&descriptor);
+    } else {
+        bytes[18..22].copy_from_slice(&(frames.len() as u32).to_le_bytes());
+    }
+    bytes
+}
+
+fn append_next(bytes: &mut Vec<u8>) {
+    let next = zip_bytes(&[entry("next", b"intact".to_vec(), STORED)], false);
+    let (_, cd) = layout(&next);
+    bytes.extend_from_slice(&next[..cd as usize]);
+}
+
+#[test]
+fn damaged_zstandard_entries_do_not_hide_the_next_file() {
+    let tmp = TempDir::new().unwrap();
+    let frame = zstd::encode_all(&b"data"[..], 1).unwrap();
+    let mut bad_crc = zstd_entry(&frame, b"data", true, false);
+    let crc = bad_crc.len() - 12;
+    bad_crc[crc] ^= 1;
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    let mut short_skip = skippable(0x184D_2A50, b"short");
+    short_skip[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut large_window = frame.clone();
+    // A second frame requesting a 1 GiB window.
+    large_window.extend_from_slice(&[0x28, 0xB5, 0x2F, 0xFD, 0, 0xA0, 1, 0, 0]);
+    for (name, mut bytes) in [
+        ("crc", bad_crc),
+        ("window", zstd_entry(&large_window, b"data", false, false)),
+        ("junk", zstd_entry(&trailing, b"data", false, false)),
+        ("missing", zstd_entry(&[], b"", false, false)),
+        ("short-skip", zstd_entry(&short_skip, b"", false, false)),
+        ("corrupt", zstd_entry(b"not a frame", b"data", true, false)),
+        (
+            "short",
+            zstd_entry(&frame[..frame.len() - 1], b"data", false, false),
+        ),
+    ] {
+        append_next(&mut bytes);
+        let (o, out) = run(tmp.path(), &format!("{name}.zip"), &bytes);
+        assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+        assert_eq!(
+            without_list(files_in(&out)),
+            BTreeMap::from([("next".into(), digest(b"intact"))])
+        );
+        let reason = if name == "crc" {
+            "does not match its CRC-32"
+        } else {
+            "does not decode"
+        };
+        assert!(text(&o).contains(reason), "{name}\n{}", text(&o));
+    }
+}
+
+#[test]
+fn truncated_zstandard_and_skippable_frames_leave_no_partial_file() {
+    let tmp = TempDir::new().unwrap();
+    let frame = zstd::encode_all(&b"data"[..], 1).unwrap();
+    let mut frames = frame.clone();
+    frames.extend_from_slice(&0x184D_2A5Fu32.to_le_bytes());
+    frames.extend_from_slice(&u32::MAX.to_le_bytes());
+    frames.extend_from_slice(b"payload");
+    for stream in [false, true] {
+        let full = zstd_entry(&frames, b"data", stream, false);
+        let start = full.len() - frames.len() - if stream { 16 } else { 0 };
+        // Every cut precedes the declared end, even with sizes in the header.
+        for len in [frame.len() - 1, frame.len() + 6, frames.len() - 1] {
+            let name = format!("cut-{stream}-{len}.zip");
+            let (o, out) = run(tmp.path(), &name, &full[..start + len]);
+            assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+            assert!(without_list(files_in(&out)).is_empty());
+            assert!(
+                text(&o).contains("the archive ends inside it"),
+                "{}",
+                text(&o)
+            );
+        }
+    }
 }
 
 #[test]
@@ -411,6 +701,116 @@ fn a_damaged_entry_in_the_middle_does_not_stop_the_ones_after_it() {
     }
 }
 
+/// Flips `bit` of the byte at `field` in the local header of `name`.
+fn damage_header(bytes: &mut [u8], name: &str, field: usize, bit: u8) {
+    let (spans, _) = layout(bytes);
+    let at = spans.iter().find(|s| s.0 == name).unwrap().1 as usize;
+    bytes[at + field] ^= 1 << bit;
+}
+
+#[test]
+fn a_damaged_size_does_not_hide_the_entries_after_it() {
+    let tmp = TempDir::new().unwrap();
+    let entries = sample();
+    // The high byte of the compressed size puts the end past the end of the
+    // file, the second byte inside a later entry. The last is the high byte
+    // of the extra field's length, which moves where the data starts.
+    for (field, bit) in [(21, 6), (19, 7), (29, 7)] {
+        for stream in [false, true] {
+            let full = zip_bytes(&entries, stream);
+            let (_, cd) = layout(&full);
+            for lost in ["a/one.bin", "three.bin", "four.txt"] {
+                let mut bytes = full.clone();
+                damage_header(&mut bytes, lost, field, bit);
+                let others: Vec<&str> = entries
+                    .iter()
+                    .map(|e| e.name)
+                    .filter(|n| *n != lost)
+                    .collect();
+                for indexed in [true, false] {
+                    // Without the index, a stored entry whose end is past the
+                    // end of the file, or whose descriptor is not found, is
+                    // the same as a file cut there.
+                    let no_end = field == 21 || (stream && field == 29);
+                    if !indexed && lost == "a/one.bin" && no_end {
+                        continue;
+                    }
+                    let len = if indexed { full.len() } else { cd as usize };
+                    let name = format!(
+                        "size-{field}-{stream}-{}-{indexed}.zip",
+                        lost.replace('/', "_")
+                    );
+                    let (o, out) = run(tmp.path(), &name, &bytes[..len]);
+                    assert_eq!(o.status.code(), Some(INCOMPLETE), "{name}\n{}", text(&o));
+                    assert_eq!(
+                        without_list(files_in(&out)),
+                        expected(&entries, &others),
+                        "{name}\n{}",
+                        text(&o)
+                    );
+                    let list = fs::read_to_string(out.join(LIST)).unwrap();
+                    assert!(list.contains(lost), "{name}\n{list}");
+                    if indexed {
+                        assert!(!list.contains("the archive ends"), "{name}\n{list}");
+                        assert!(!list.contains("without its index"), "{name}\n{list}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zip_stored_in_a_damaged_entry_is_not_taken_for_the_archive() {
+    let tmp = TempDir::new().unwrap();
+    let inner = zip_bytes(
+        &[
+            entry("inner/a.bin", noise(20_000, 5), STORED),
+            entry("inner/b.bin", noise(20_000, 6), STORED),
+        ],
+        false,
+    );
+    let entries = [
+        entry("before.txt", b"before".to_vec(), STORED),
+        entry("nested.zip", inner, STORED),
+        entry("after.txt", b"after".to_vec(), STORED),
+    ];
+    let full = zip_bytes(&entries, false);
+
+    let mut bytes = full.clone();
+    damage_header(&mut bytes, "nested.zip", 21, 6);
+    let (o, out) = run(tmp.path(), "size.zip", &bytes);
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &["before.txt", "after.txt"]),
+        "{}",
+        text(&o)
+    );
+
+    // csize zeroed so h.data_start points straight at the inner ZIP's PK header.
+    let mut zeroed = full.clone();
+    let (spans, _) = layout(&zeroed);
+    let at = spans.iter().find(|s| s.0 == "nested.zip").unwrap().1 as usize;
+    zeroed[at + 18..at + 22].copy_from_slice(&0u32.to_le_bytes());
+    let (o, out) = run(tmp.path(), "zero-csize.zip", &zeroed);
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &["before.txt", "after.txt"]),
+        "{}",
+        text(&o)
+    );
+
+    // Cut in the inner archive's second entry.
+    let cut = data_start(&full, "nested.zip") as usize + 30_000;
+    let (o, out) = run(tmp.path(), "cut.zip", &full[..cut]);
+    assert_eq!(
+        without_list(files_in(&out)),
+        expected(&entries, &["before.txt"]),
+        "{}",
+        text(&o)
+    );
+}
+
 #[test]
 fn names_outside_the_output_folder_are_refused() {
     let tmp = TempDir::new().unwrap();
@@ -501,16 +901,56 @@ fn encrypted_entries_are_skipped_and_the_rest_salvaged() {
 }
 
 #[test]
+fn encrypted_bzip2_and_zstandard_are_still_skipped() {
+    let tmp = TempDir::new().unwrap();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let plain = SimpleFileOptions::default().compression_method(BZIP2);
+    w.start_file("secret", plain.with_deprecated_encryption(b"pw").unwrap())
+        .unwrap();
+    w.write_all(b"secret").unwrap();
+    w.start_file(
+        "zstd",
+        plain
+            .compression_method(ZSTD)
+            .with_deprecated_encryption(b"pw")
+            .unwrap(),
+    )
+    .unwrap();
+    w.write_all(b"zstd").unwrap();
+    w.start_file("next", plain).unwrap();
+    w.write_all(b"intact").unwrap();
+    let full = w.finish().unwrap().into_inner();
+    assert_ne!(full[6] & 1, 0);
+    assert_eq!(&full[8..10], &12u16.to_le_bytes());
+    let (o, out) = run(tmp.path(), "skipped.zip", &full);
+    assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
+    assert_eq!(
+        without_list(files_in(&out)),
+        BTreeMap::from([("next".into(), digest(b"intact"))])
+    );
+    assert_eq!(
+        text(&o).matches("it is encrypted").count(),
+        2,
+        "{}",
+        text(&o)
+    );
+}
+
+#[test]
 fn nothing_in_the_output_folder_is_replaced() {
     let tmp = TempDir::new().unwrap();
-    let entries = sample();
+    let mut entries = sample();
+    entries.push(entry("existing", b"archive".to_vec(), BZIP2));
     let full = zip_bytes(&entries, false);
     let out = tmp.path().join("full.zip-out");
     fs::create_dir_all(&out).unwrap();
     fs::write(out.join("four.txt"), b"mine").unwrap();
+    fs::write(out.join("existing"), b"keep").unwrap();
     let (o, out) = run(tmp.path(), "full.zip", &full);
     assert_eq!(o.status.code(), Some(INCOMPLETE), "{}", text(&o));
     assert_eq!(fs::read(out.join("four.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("existing")).unwrap(), b"keep");
+    assert!(text(&o).contains("existing (at byte"), "{}", text(&o));
     assert_eq!(
         fs::read(out.join("three.bin")).unwrap(),
         entries[3].data,
@@ -598,7 +1038,12 @@ fn run_set(first: &Path, out: &Path) -> Output {
 #[test]
 fn a_numbered_split_set_is_read_through_every_volume() {
     let tmp = TempDir::new().unwrap();
-    let entries = sample();
+    let mut entries = sample();
+    // Cross both volume boundaries and the decoder's input buffer.
+    entries.push(Entry {
+        zip64: true,
+        ..entry("wide.bz", noise(1_100_000, 47), BZIP2)
+    });
     let full = zip_bytes(&entries, false);
     let (_, cd) = layout(&full);
     // The index is cut, so only salvage reads the set; every entry is

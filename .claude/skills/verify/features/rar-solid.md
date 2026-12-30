@@ -4,7 +4,7 @@ A solid RAR 5 archive decodes only from its front, every file with the files bef
 
 ## Sub-features
 
-- `rar-solid-point` journals a RAR point (journal version 20) with its snapshot file.
+- `rar-solid-point` journals a RAR point (journal version 21) with its snapshot file.
 - `rar-solid-punch` frees what lies before it in every volume, except each volume's own first headers.
 - `rar-solid-resume` goes on from the point with the same command.
 - `rar-solid-consumed` removes the volumes and the progress files at the end.
@@ -24,7 +24,7 @@ Preconditions:
 - **Generate.** Run `hatchzip-ctl drive rar-solid`. The helper writes the usual 16-file tree and runs `rar a -r -ma5 -s -m3 -md256k -v1000000b`.
 - **Look without touching.** `check --json` exits 0 and leaves every volume as it was.
 - **Crash.** `HATCHZIP_STREAM_STEP=400000 HATCHZIP_CRASH_AT=stream-after-punch HATCHZIP_CRASH_AFTER=2`. Exit is nonzero.
-- **Between the crash and the resume.** `journal-after-crash.json` has version 20 and a point of kind `rar`. Every volume has its length, its first headers and every byte from the point on; what the journal records as freed reads as zeros and takes no space; the snapshot has the recorded length.
+- **Between the crash and the resume.** `journal-after-crash.json` has version 21 and a point of kind `rar`. Every volume has its length, its first headers and every byte from the point on; what the journal records as freed reads as zeros and takes no space; the snapshot has the recorded length.
 - **Resume.** The same command, without knobs, exits 0.
 - **Prove.** The folder of the set is empty and every output file equals its source byte for byte.
 

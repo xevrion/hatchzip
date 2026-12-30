@@ -97,7 +97,7 @@ The space plan, once the archive is opened and before anything is changed.
 |---|---|
 | `archive` | The archive |
 | `state` | `fresh`, or `resuming` for an extraction an earlier run started |
-| `format` | `zip`, `split-zip`, `7z`, `tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`, `xz`, `zst`, `gz`, `bz2`, `rar`, or another format a later version adds |
+| `format` | `zip`, `split-zip`, `7z`, `tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`, `xz`, `zst`, `gz`, `bz2`, `rar`, `ar` (also for a `.deb`), `iso` (also for a UDF image), `rpm`, or another format a later version adds |
 | `total_bytes` | Uncompressed size of everything the extraction writes, including what an earlier run already wrote |
 | `remaining_bytes` | Uncompressed size still to write |
 | `available_bytes` | Free space on the destination's drive |

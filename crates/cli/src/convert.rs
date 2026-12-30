@@ -58,8 +58,16 @@ pub(crate) fn convert(mut args: Args) -> Result<u8> {
     match journal {
         Some(journal) => {
             same_choices(&journal, &args)?;
-            // Read as they were at first, given again or not.
-            args.secret.name_encoding = journal.planned.names.or(args.secret.name_encoding);
+            // Read as they were at first, given again or not. `same_choices`
+            // refused any other encoding, so one given now only repeats the
+            // record. Detected names are detected again, which the planned
+            // listing proves gives the same names; read as given, they would
+            // turn valid UTF-8 names into others. Names read as nothing stay
+            // as they are, whatever is given, as `extract` does on resume.
+            args.secret.name_encoding = journal
+                .planned
+                .names
+                .filter(|_| !journal.planned.names_auto);
             if args.check {
                 say!(
                     "{} is being converted into {}. Run the command without --check to go on. \
@@ -126,6 +134,7 @@ fn start(places: &Places, args: &Args) -> Result<u8> {
         None,
         false,
         args.secret.clone(),
+        false,
         volumes,
     )?;
     let job = match state {
@@ -306,6 +315,7 @@ fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
         several: false,
         nested: false,
         skip_damaged: false,
+        rename_trailing: false,
         wait_for_space: None,
         parts: Vec::new(),
         writers: Writers::default(),

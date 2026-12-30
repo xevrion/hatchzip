@@ -403,6 +403,12 @@ fn a_file_changed_before_a_tar_gz_point_frees_nothing_past_the_last_one() {
         assert!(!run.status.success(), "{what}: the run should have stopped");
         assert!(stderr.contains(name), "{what}: {stderr}");
         assert!(stderr.contains(says), "{what}: {stderr}");
+        if on_disk.ends_with(".hatchzip-part") {
+            assert!(
+                !stderr.contains("delete or move"),
+                "{what}: must not tell the user to delete or move a part file: {stderr}"
+            );
+        }
         check_crashed(
             &archive,
             &original,
@@ -417,6 +423,14 @@ fn a_file_changed_before_a_tar_gz_point_frees_nothing_past_the_last_one() {
             "{what}: the wrong point is in force"
         );
 
+        if knob == "HATCHZIP_REPLACE_AFTER_EXTRACT" && !on_disk.ends_with(".hatchzip-part") {
+            let refused = extract(&archive, &out, &stream_env(&[]));
+            assert!(!refused.status.success(), "{what}: should refuse on resume");
+            let err = String::from_utf8_lossy(&refused.stderr).replace('\\', "/");
+            assert!(err.contains(name), "{what}: {err}");
+            assert!(err.contains("does not match"), "{what}: {err}");
+            fs::remove_file(out.join(name)).unwrap();
+        }
         assert_ok(&extract(&archive, &out, &stream_env(&[])));
         assert_tree(&out, &files);
         assert_consumed(&archive);

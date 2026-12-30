@@ -147,7 +147,7 @@ pub fn join(dir: &Path, key: &str, archives: &[PathBuf], patience: Duration) -> 
     let Some(text) = job_text(archives) else {
         return Joined::Alone;
     };
-    if fs::create_dir_all(dir).is_err() {
+    if crate::platform::create_config_dir(dir).is_err() {
         return Joined::Alone;
     }
     let Ok(lock) = OpenOptions::new()

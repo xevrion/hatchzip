@@ -41,7 +41,7 @@ jobs:
       # A finding in one format says nothing about the others.
       fail-fast: false
       matrix:
-        target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, sniff, names, journal, lzma2_restore, zstd_restore]
+        target: [zip, sevenz, tar, targz, tarxz, xz, tarzst, tarbz2, raw, ar, rpm, iso, dmg, sniff, names, checksums, salvage, stream, restore, journal, volumes, held, pack_journal, convert_journal, lzma2_restore, zstd_restore]
         include:
           # UnRAR's C++ source, built with `--features rar`. clang compiles
           # it with AddressSanitizer and libFuzzer's coverage hooks, so a
@@ -50,6 +50,11 @@ jobs:
           - target: rar
             features: rar
           - target: rar_restore
+            features: rar
+          # These read RAR among other formats.
+          - target: split
+            features: rar
+          - target: encrypted
             features: rar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -10,6 +10,7 @@
 //! 12-byte name at the start of the data. The `/` and `__.SYMDEF` members are
 //! a linker's symbol table and extract to nothing, like `//`.
 
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::sync::Arc;
@@ -28,6 +29,7 @@ pub const MAGIC: &[u8] = b"!<arch>\n";
 const HEADER: u64 = 60;
 /// More than any toolchain writes; a damaged size can't take all memory.
 const MOST_LONG_NAMES: u64 = 64 << 20;
+const MOST_BSD_NAME: u64 = 64 << 10;
 
 struct Member {
     data_start: u64,
@@ -63,7 +65,7 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
     }
     let mut units = Vec::new();
     let mut members = Vec::new();
-    let mut long_names: Vec<u8> = Vec::new();
+    let mut long_names: HashMap<usize, Vec<u8>> = HashMap::new();
     let mut end = MAGIC.len() as u64;
     let mut spans: Vec<_> = std::iter::once(0..end).collect();
     loop {
@@ -93,21 +95,23 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         spans.push(start..data_start + size);
         let raw = trimmed(&header.name);
         let name = match raw {
-            b"/" | b"/SYM64/" | b"__.SYMDEF" | b"__.SYMDEF SORTED" => None,
+            b"/" | b"/SYM64/" => None,
+            _ if is_bsd_symbol_table(raw) => None,
             b"//" => {
                 if size > MOST_LONG_NAMES {
                     bail!(damaged("its long-name table is larger than any archive's"));
                 }
-                long_names.clear();
+                let mut table = Vec::new();
                 (&mut reader)
                     .take(size)
-                    .read_to_end(&mut long_names)
+                    .read_to_end(&mut table)
                     .context("reading the ar long-name table")?;
+                long_names = parse_long_names(&table);
                 None
             }
             _ if raw.starts_with(b"#1/") => {
                 let n: u64 = number(&raw[3..], 10)
-                    .filter(|&n| n <= size)
+                    .filter(|&n| n <= size && n <= MOST_BSD_NAME)
                     .ok_or_else(|| anyhow!(damaged("a BSD long name is invalid")))?;
                 let mut name = vec![0u8; n as usize];
                 reader
@@ -118,20 +122,16 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
                 }
                 data_start += n;
                 size -= n;
-                Some(name)
+                // macOS tools write the table's name this way too.
+                (!is_bsd_symbol_table(&name)).then_some(name)
             }
             _ if raw.len() > 1 && raw[0] == b'/' => {
-                let at = number(&raw[1..], 10)
-                    .map(|n| n as usize)
-                    .filter(|&n| n < long_names.len())
+                let name = number(&raw[1..], 10)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|n| long_names.get(&n))
+                    .cloned()
                     .ok_or_else(|| anyhow!(damaged("a long name points outside its table")))?;
-                let rest = &long_names[at..];
-                let stop = rest
-                    .windows(2)
-                    .position(|w| w == b"/\n")
-                    .or_else(|| rest.iter().position(|&b| b == b'\n'))
-                    .unwrap_or(rest.len());
-                Some(rest[..stop].to_vec())
+                Some(name)
             }
             _ => Some(raw.strip_suffix(b"/").unwrap_or(raw).to_vec()),
         };
@@ -170,6 +170,37 @@ pub fn open(storage: &Arc<Storage>, tail: Option<Arc<Tail>>) -> Result<Opened> {
         units,
         tail_start: resuming.unwrap_or(end),
     })
+}
+
+fn parse_long_names(table: &[u8]) -> HashMap<usize, Vec<u8>> {
+    let mut entries = HashMap::new();
+    let slash_nl = table.windows(2).any(|w| w == b"/\n");
+    let mut at = 0;
+    while at < table.len() {
+        let rest = &table[at..];
+        let (entry, next) = if slash_nl {
+            match rest.windows(2).position(|w| w == b"/\n") {
+                Some(i) => (&rest[..i], at + i + 2),
+                None => {
+                    let s = rest.strip_suffix(b"\n").unwrap_or(rest);
+                    (s.strip_suffix(b"/").unwrap_or(s), table.len())
+                }
+            }
+        } else {
+            match rest.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    let s = &rest[..i];
+                    (s.strip_suffix(b"/").unwrap_or(s), at + i + 1)
+                }
+                None => (rest.strip_suffix(b"/").unwrap_or(rest), table.len()),
+            }
+        };
+        if !entry.is_empty() {
+            entries.insert(at, entry.to_vec());
+        }
+        at = next;
+    }
+    entries
 }
 
 /// The header at `at`, or `None` at the end: the end of the file, or only
@@ -224,6 +255,15 @@ fn only_padding(mut r: impl Read) -> std::io::Result<bool> {
             _ => {}
         }
     }
+}
+
+/// Whether a member of this name is the symbol table of a BSD or macOS
+/// static library.
+fn is_bsd_symbol_table(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"__.SYMDEF" | b"__.SYMDEF SORTED" | b"__.SYMDEF_64" | b"__.SYMDEF_64 SORTED"
+    )
 }
 
 fn trimmed(field: &[u8]) -> &[u8] {
@@ -356,6 +396,29 @@ mod tests {
         Ok(())
     }
 
+    /// macOS `ar`, `ranlib` and `libtool` put the symbol table's name in
+    /// front of its data, padded with zeros.
+    #[test]
+    fn a_symbol_table_with_a_bsd_long_name_is_skipped() -> Result<()> {
+        for table in [
+            "__.SYMDEF",
+            "__.SYMDEF SORTED",
+            "__.SYMDEF_64",
+            "__.SYMDEF_64 SORTED",
+        ] {
+            let mut named = table.as_bytes().to_vec();
+            named.resize(20, 0);
+            named.extend(b"symbols");
+            let mut b = MAGIC.to_vec();
+            member(&mut b, "#1/20", &named);
+            member(&mut b, "x.o", b"object");
+            let (_dir, o) = opened(&b)?;
+            let names: Vec<_> = o.units.iter().map(|u| u.items[0].path.clone()).collect();
+            assert_eq!(names, [std::path::PathBuf::from("x.o")], "{table}");
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_backslash_in_a_name_is_part_of_it() -> Result<()> {
@@ -409,6 +472,88 @@ mod tests {
     fn a_name_outside_the_folder_is_refused() {
         let mut b = MAGIC.to_vec();
         member(&mut b, "../evil/", b"x");
+        assert!(opened(&b).is_err());
+    }
+
+    #[test]
+    fn newline_terminated_long_names_stay_consistent_across_resume() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "//", b"first-long-name.txt\nsecond-long-name.txt\n");
+        member(&mut b, "/0", b"one");
+        let second_start = b.len() as u64;
+        member(&mut b, "/20", b"two");
+
+        let (_dir, full) = opened(&b)?;
+        let names: Vec<_> = full.units.iter().map(|u| u.items[0].path.clone()).collect();
+        assert_eq!(
+            names,
+            ["first-long-name.txt", "second-long-name.txt"].map(std::path::PathBuf::from)
+        );
+
+        // Resume after the second member has been cut away: the first member
+        // must keep the exact same name.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("t.a");
+        std::fs::write(&path, &b[..second_start as usize])?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let tail = Arc::new(Tail {
+            start: second_start,
+            bytes: Vec::new(),
+        });
+        let resumed = open(&storage, Some(tail))?;
+        assert_eq!(resumed.units.len(), 1);
+        assert_eq!(
+            resumed.units[0].items[0].path,
+            std::path::PathBuf::from("first-long-name.txt")
+        );
+
+        // A mixed table where a later member points inside a `/\n` entry is refused
+        // instead of changing names after a cut on resume.
+        let mut mixed = MAGIC.to_vec();
+        member(
+            &mut mixed,
+            "//",
+            b"first-long-name.txt\nsecond-long-name.txt/\n",
+        );
+        member(&mut mixed, "/0", b"one");
+        member(&mut mixed, "/20", b"two");
+        assert!(opened(&mixed).is_err());
+
+        // An offset pointing into the middle of an entry is refused.
+        let mut mid = MAGIC.to_vec();
+        member(
+            &mut mid,
+            "//",
+            b"first-long-name.txt/\nsecond-long-name.txt/\n",
+        );
+        member(&mut mid, "/0", b"one");
+        member(&mut mid, "/27", b"two");
+        assert!(opened(&mid).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gnu_long_name_containing_a_newline_is_read_whole() -> Result<()> {
+        let mut b = MAGIC.to_vec();
+        member(&mut b, "//", b"line1\nline2/\n\nleading/\n");
+        member(&mut b, "/0", b"one");
+        member(&mut b, "/13", b"two");
+        let (_dir, o) = opened(&b)?;
+        let names: Vec<_> = o.units.iter().map(|u| u.items[0].path.clone()).collect();
+        assert_eq!(
+            names,
+            ["line1\nline2", "\nleading"].map(std::path::PathBuf::from)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_bsd_long_name_is_refused() {
+        let mut b = MAGIC.to_vec();
+        let over = (MOST_BSD_NAME + 1) as usize;
+        b.extend(header(&format!("#1/{over}"), over));
+        b.resize(b.len() + over, b'a');
         assert!(opened(&b).is_err());
     }
 }

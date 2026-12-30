@@ -347,6 +347,7 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
     assert_eq!(ui.get_task().phase, Phase::Idle);
     inside_window(&ui, "Don't show this again");
     shot(ui.window(), &format!("{tag}-4-safety-note"));
+    let size = hatchzip_core::human(archive.metadata().unwrap().len());
     ui.invoke_safety_extract(true);
     assert!(!ui.get_safety_shown());
     let w = ui.as_weak();
@@ -364,6 +365,17 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
         "All entries were extracted. The archive was removed."
     );
     assert_eq!(ui.get_task().heading, "Extraction complete");
+    let result = ui.get_task();
+    assert_eq!(result.completed_space, size);
+    let recent = ui.get_recent().row_data(0).unwrap();
+    assert!(!recent.stopped);
+    assert_eq!(recent.freed, size);
+    ui.invoke_clear_recent();
+    assert_eq!(ui.get_recent().row_count(), 0);
+    assert!(out.join("Northwind/data/level03.pak").is_file());
+    assert_eq!(result.released, size);
+    assert_eq!(result.archive_share, 0.0);
+    assert!(!result.available.is_empty());
     assert_eq!(
         ui.get_task().detail,
         format!("Destination: {}", out.display())
@@ -601,24 +613,19 @@ fn nested_task_window_flow() {
         ui.get_task().inside,
         "Extraer y eliminar el archivo que contiene"
     );
-    let _ = ui.window().take_snapshot().unwrap();
-    ui.window().set_size(LogicalSize::new(420.0, 270.0));
-    let _ = ui.window().take_snapshot().unwrap();
-    let button =
-        ElementHandle::find_by_accessible_label(&ui, "Extraer y eliminar el archivo que contiene")
-            .next()
-            .expect("the offer is visible");
-    let p = button.absolute_position();
-    let s = button.size();
-    let window = ui.window().size().to_logical(ui.window().scale_factor());
-    assert!(
-        p.x >= 0.0
-            && p.y >= 0.0
-            && p.x + s.width <= window.width + 0.5
-            && p.y + s.height <= window.height + 0.5,
-        "the offer fits at 420 x 270: position {p:?}, size {s:?}, window {window:?}"
-    );
-    ui.invoke_extract_inside();
+    assert!(!ui.get_task().completed_space.is_empty());
+    for (width, height) in [(480.0, 320.0), (420.0, 270.0)] {
+        ui.window().set_size(LogicalSize::new(width, height));
+        for label in [
+            "Cerrar",
+            "Extraer y eliminar el archivo que contiene",
+            "Abrir carpeta",
+        ] {
+            inside_window(&ui, label);
+        }
+        shot(ui.window(), &format!("nested-task-{width}x{height}"));
+    }
+    click_labelled(&ui, "Extraer y eliminar el archivo que contiene");
     let nested = dir.path().join("game/data/inner.zip");
     let w = ui.as_weak();
     wait_until("the nested extraction", move || {
@@ -962,9 +969,98 @@ fn selection_flow(scheme: ColorScheme, tag: &str) {
     inside_window(&ui, "Extract all");
     shot(ui.window(), &format!("{tag}-21-selection"));
 
+    // Moving the cursor to bin does not change the selection. Exercise the
+    // shortcut and the real extraction, replacing only the native clipboard.
+    key(Key::UpArrow);
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
+    key(Key::Control);
+    type_text(&ui, "c");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the clipboard copy", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let mut files = copied.take();
+    files.sort();
+    assert_eq!(files.len(), 2);
+    assert!(files[0].ends_with("Northwind/README.txt"));
+    assert_eq!(
+        std::fs::read(&files[0]).unwrap(),
+        b"Northwind demo build.\n"
+    );
+    assert!(files[1].ends_with("Northwind/data"));
+    assert_eq!(
+        std::fs::read(files[1].join("level00.pak")).unwrap(),
+        vec![0; 40_000]
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    assert_eq!(ui.get_selection_count(), 2);
+    let first = files[0].parent().unwrap().to_path_buf();
+
+    // A failed write must discard only the new copy. Simulate the physical
+    // C key that winit reports for Cyrillic с on a Russian keyboard.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        anyhow::bail!("clipboard unavailable")
+    });
+    key(Key::Control);
+    drops.on_copy_key.borrow().as_ref().unwrap()(true);
+    type_text(&ui, "с");
+    drops.on_copy_key.borrow().as_ref().unwrap()(false);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    let w = ui.as_weak();
+    wait_until("the failed clipboard write", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let failed = copied.take();
+    assert_eq!(failed.len(), 2);
+    wait_until("discarding the failed copy", move || {
+        !failed[0].parent().unwrap().exists()
+    });
+    assert!(first.join("README.txt").is_file());
+
+    // The menu on a row outside the selection copies only that row.
+    let capture = copied.clone();
+    main_window::watch_clipboard(move |files| {
+        capture.borrow_mut().extend_from_slice(files);
+        Ok(())
+    });
+    let row = inside_window(&ui, "Northwind/bin");
+    let (p, s) = (row.absolute_position(), row.size());
+    let position = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Right,
+    });
+    key(Key::DownArrow);
+    key(Key::Return);
+    let w = ui.as_weak();
+    wait_until("the context menu copy", move || {
+        !w.unwrap().get_open_entry_preparing()
+    });
+    let files = copied.take();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("Northwind/bin"));
+    assert!(files[0].join("northwind").is_file());
+    assert_eq!(ui.get_selection_count(), 2);
+    wait_until("discarding the replaced copy", move || !first.exists());
+
     // Dragging a chosen row out takes the whole selection, and any other
-    // row goes alone. The system's drag can't run here, and Linux has none,
-    // so the window is told it has one and the paths are watched instead.
+    // row goes alone. Watch the paths in place of the system drag.
     let dragged = Rc::new(RefCell::new(Vec::<Vec<String>>::new()));
     let d = dragged.clone();
     main_window::watch_drags(move |mut paths| {
@@ -1608,35 +1704,42 @@ fn give_back_on_screen_flow(scheme: ColorScheme, tag: &str) {
 
 /// Only where the menu entries are plain files under `$XDG_DATA_HOME`, which
 /// the test points at a temporary folder; elsewhere it would touch the real
-/// registry.
+/// registry. The switch lives in Settings, and the main window keeps its
+/// state for the next time Settings opens.
 fn shell_switch_flow(scheme: ColorScheme, tag: &str, data: &Path) {
     let drops = Drops::default();
     let ui = main_window::build(None, &drops, Settings::default(), None).unwrap();
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(980.0, 660.0));
     assert!(ui.get_shell_menu_available());
+    ui.invoke_open_settings();
+    let settings = main_window::settings_window().expect("Settings opens");
+    assert!(settings.get_shell_menu_available());
+    settings.set_section(2);
 
-    ui.set_shell_menu_on(true);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(true);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be added", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() != ""
     });
-    assert_eq!(ui.get_notice(), "Context menu entries added.");
-    assert!(!ui.get_notice_bad());
+    assert_eq!(settings.get_shell_notice(), "Context menu entries added.");
+    assert!(!settings.get_shell_notice_bad());
     // The startup check, answering late, didn't flip the switch back.
+    assert!(settings.get_shell_menu_on());
     assert!(ui.get_shell_menu_on());
     assert!(data.join("kio/servicemenus/hatchzip.desktop").exists());
-    shot(ui.window(), &format!("{tag}-13-right-click-menu"));
+    shot(settings.window(), &format!("{tag}-13-right-click-menu"));
 
-    ui.set_notice("".into());
-    ui.set_shell_menu_on(false);
-    ui.invoke_shell_menu_toggled();
-    let w = ui.as_weak();
+    settings.set_shell_menu_on(false);
+    settings.invoke_shell_menu_toggled();
+    let s = settings.as_weak();
     wait_until("the menu to be removed", move || {
-        w.unwrap().get_notice() != ""
+        s.unwrap().get_shell_notice() == "Context menu entries removed."
     });
+    assert!(!ui.get_shell_menu_on());
     assert!(!data.join("kio/servicemenus/hatchzip.desktop").exists());
+    settings.hide().unwrap();
     ui.hide().unwrap();
 }
 
@@ -1694,20 +1797,9 @@ fn task_window_states(scheme: ColorScheme, tag: &str) {
 /// Clicks the control whose accessible label is `label`, after checking it
 /// sits entirely inside the window.
 fn click_labelled(ui: &TaskWindow, label: &str) {
-    let _ = ui.window().take_snapshot().unwrap();
-    let element = ElementHandle::find_by_accessible_label(ui, label)
-        .next()
-        .unwrap_or_else(|| panic!("missing control: {label}"));
+    let element = inside_window(ui, label);
     let p = element.absolute_position();
     let s = element.size();
-    let window = ui.window().size().to_logical(ui.window().scale_factor());
-    assert!(
-        p.x >= 0.0
-            && p.y >= 0.0
-            && p.x + s.width <= window.width + 0.5
-            && p.y + s.height <= window.height + 0.5,
-        "{label}: position {p:?}, size {s:?}, window {window:?}"
-    );
     let at = slint::LogicalPosition::new(p.x + s.width / 2.0, p.y + s.height / 2.0);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position: at });
@@ -2101,7 +2193,12 @@ fn pack_flow(scheme: ColorScheme, tag: &str) {
         PackPhase::Idle,
         "a wrong name starts nothing"
     );
-    click_control(&ui, "Cancel");
+    // The form behind the confirmation also has a Cancel button.
+    let cancel = ElementHandle::find_by_element_id(&ui, "PackConfirm::cancel-button")
+        .next()
+        .expect("the confirmation has a Cancel button");
+    assert_eq!(cancel.accessible_label().unwrap(), "Cancel");
+    click_element(&ui, cancel);
     assert!(!ui.get_pack_confirm_shown());
     assert_eq!(pack_phase(&ui), PackPhase::Idle);
     assert!(manifest(&folder) == before, "cancelling changed the folder");
@@ -2432,7 +2529,7 @@ fn pack_identity_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
-fn inside_window(ui: &MainWindow, label: &str) -> ElementHandle {
+fn inside_window(ui: &impl ComponentHandle, label: &str) -> ElementHandle {
     let _ = ui.window().take_snapshot().unwrap();
     let element = ElementHandle::find_by_accessible_label(ui, label)
         .next()
@@ -2473,7 +2570,10 @@ fn drag_row(ui: &MainWindow, label: &str) {
 }
 
 fn click_control(ui: &MainWindow, label: &str) {
-    let button = inside_window(ui, label);
+    click_element(ui, inside_window(ui, label));
+}
+
+fn click_element(ui: &MainWindow, button: ElementHandle) {
     let p = button.absolute_position();
     let s = button.size();
     click_at(
@@ -3077,6 +3177,13 @@ fn saved_password_flow(data: &Path) {
     assert!(ui.get_password_can_remember());
     ui.show().unwrap();
     shot(ui.window(), "saved-11-password-remember");
+    if std::env::var_os("HATCHZIP_GUI_SHOTS").is_some() {
+        let palette = ui.global::<Palette>();
+        let original = palette.get_color_scheme();
+        palette.set_color_scheme(ColorScheme::Dark);
+        shot(ui.window(), "saved-11-password-dark");
+        palette.set_color_scheme(original);
+    }
     ui.invoke_password_ok("not it".into(), true);
     let w = ui.as_weak();
     wait_until("the prompt to come back", move || {
@@ -3273,10 +3380,11 @@ fn entry_list_keys_flow(scheme: ColorScheme) {
             "Reserved space",
             "Remove the archive during extraction",
             "Verify archive before extracting",
-            "Test",
             "Extract",
-            "Settings",
+            "Open archive…",
+            "Test",
             "Filter by name",
+            "Settings",
         ],
         "every Tab stop has a name, and Extract is one"
     );
@@ -3484,6 +3592,7 @@ fn names_flow(scheme: ColorScheme, tag: &str) {
             EucKr => "Korean (EUC-KR / CP949)",
             Cp866 => "Cyrillic, DOS (CP866)",
             Cp1251 => "Cyrillic, Windows (CP1251)",
+            Cp857 => "Turkish, DOS (CP857)",
             Utf8 => "Unicode (UTF-8)",
         };
         let shown: Vec<String> = MainWindow::new()
@@ -4131,6 +4240,7 @@ fn names_guards_flow() {
     // SAFETY: as above, the run has stopped.
     unsafe { std::env::remove_var("HATCHZIP_BATCH_ENTRIES") };
     assert_eq!(ui.get_task().phase, Phase::Paused);
+    assert!(ui.get_recent().row_data(0).unwrap().stopped);
     let journal = session::locate(&many).unwrap().1.journal;
     let text = std::fs::read_to_string(&journal).unwrap();
     assert!(text.contains(r#""names":"gbk""#), "{text}");
@@ -4150,6 +4260,54 @@ fn names_guards_flow() {
     assert_eq!(ui.get_mode(), hatchzip_gui::Mode::Resume);
     assert_eq!(ui.get_names_index(), 1);
     assert!(ui.get_names_locked());
+    ui.hide().unwrap();
+
+    // Continue in a new window must read the journal and present the
+    // resume plan. Choosing a recent run must never start extraction.
+    let file = dir.path().join("settings.json");
+    main_window::current_settings()
+        .unwrap()
+        .save_to(&Settings::default(), &file)
+        .unwrap();
+    let settings = Settings::load_from(&file);
+    let ui = main_window::build(None, &Drops::default(), settings.clone(), None).unwrap();
+    assert!(ui.get_recent().row_data(0).unwrap().can_continue);
+    ui.invoke_choose_recent(0);
+    let w = ui.as_weak();
+    wait_until("the recent archive to reopen", move || {
+        let ui = w.unwrap();
+        ui.get_screen() == Screen::Opened && ui.get_plan().ready
+    });
+    assert_eq!(ui.get_mode(), Mode::Resume);
+    assert_eq!(ui.get_task().phase, Phase::Idle);
+    ui.invoke_clear_recent();
+    assert!(journal.is_file());
+    ui.hide().unwrap();
+
+    // Swap in a different file with the same size and timestamp after
+    // showing Continue. A stale click must neither open it nor use its journal.
+    let ui = main_window::build(None, &Drops::default(), settings.clone(), None).unwrap();
+    assert!(ui.get_recent().row_data(0).unwrap().can_continue);
+    let meta = many.metadata().unwrap();
+    std::fs::rename(&many, dir.path().join("original.zip")).unwrap();
+    let replacement = std::fs::File::create_new(&many).unwrap();
+    replacement.set_len(meta.len()).unwrap();
+    replacement.set_modified(meta.modified().unwrap()).unwrap();
+    drop(replacement);
+    ui.invoke_choose_recent(0);
+    assert_eq!(ui.get_screen(), Screen::Empty);
+    assert_eq!(ui.get_notice(), "This run is no longer available.");
+    assert!(!ui.get_recent().row_data(0).unwrap().can_continue);
+    assert!(journal.is_file());
+    ui.hide().unwrap();
+
+    let ui = main_window::build(None, &Drops::default(), settings, None).unwrap();
+    assert!(!ui.get_recent().row_data(0).unwrap().can_continue);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Continue")
+            .next()
+            .is_none()
+    );
     ui.hide().unwrap();
 
     // A reading that fails for another reason than the names says that

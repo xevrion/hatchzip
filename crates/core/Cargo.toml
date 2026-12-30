@@ -15,7 +15,7 @@ anyhow.workspace = true
 bzip2 = "0.6.1"
 crc32fast = "1.5.3"
 # Reading ZIP entry names that are not UTF-8 in the code page of the system
-# that made the archive: CP932, GBK, Big5, EUC-KR, CP866 and CP1251.
+# that made the archive: CP932, GBK, Big5, EUC-KR, CP866 and CP1251. CP857 is a table of our own.
 encoding_rs = "0.8.42"
 # The deflate encoder pack writes ZIP entries with, on the zlib-rs backend
 # the tree already builds for the zip crate.

@@ -188,7 +188,7 @@ fn run_held(l: &Layout) -> anyhow::Result<()> {
         }
         State::Resume(job, journal) => {
             println!("resumed");
-            session::clear_uncommitted(&job, &journal.output)?;
+            session::clear_uncommitted(&job, &journal.output, None)?;
             (job, journal)
         }
         State::Orphan(mut journal) => {
@@ -253,7 +253,7 @@ fn run_set(l: &Layout) -> anyhow::Result<()> {
             (job, journal)
         }
         State::Resume(job, journal) => {
-            session::clear_uncommitted(&job, &journal.output)?;
+            session::clear_uncommitted(&job, &journal.output, None)?;
             (job, journal)
         }
         State::Orphan(_) => anyhow::bail!("nothing was left to extract"),

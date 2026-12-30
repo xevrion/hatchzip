@@ -180,7 +180,7 @@ fn child_run(root: &Path, relocated: &Path, set: Fixture, action: &str) {
         State::Resume(job, journal) => {
             assert!(matches!(action, "resume" | "resume-in-place"));
             assert_eq!(journal.keep, kept);
-            session::clear_uncommitted(&job, &journal.output).unwrap();
+            session::clear_uncommitted(&job, &journal.output, None).unwrap();
             (job, journal)
         }
         State::Orphan(mut journal) => {

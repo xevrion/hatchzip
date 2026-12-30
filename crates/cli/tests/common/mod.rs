@@ -585,6 +585,35 @@ pub fn labelled_tar_of(files: &Files) -> Vec<u8> {
     [h.as_bytes().to_vec(), tar_bytes_of(files)].concat()
 }
 
+/// A tar with a file, then an entry of `kind` whose header gives it `size`
+/// bytes that are not there, as some writers do for a hard link, then the
+/// files returned with it. It is filled with zeros to a whole 10 KiB record,
+/// as tar does, so skipping 8,000 bytes from the link ends in those zeros.
+pub fn tar_with_sized(kind: tar::EntryType, size: u64) -> (Vec<u8>, Files) {
+    let mut files = Files::from([("a.bin".to_string(), noise(8_000, 1))]);
+    let mut b = tar::Builder::new(Vec::new());
+    let add = |b: &mut tar::Builder<Vec<u8>>, name: &str, data: &[u8]| {
+        let mut h = tar::Header::new_ustar();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        b.append_data(&mut h, name, data).unwrap();
+    };
+    add(&mut b, "a.bin", &files["a.bin"]);
+    let mut h = tar::Header::new_ustar();
+    h.set_entry_type(kind);
+    h.set_mode(0o755);
+    h.set_size(size);
+    b.append_link(&mut h, "sized", "a.bin").unwrap();
+    for i in 0..4 {
+        let (name, data) = (format!("after{i}.bin"), noise(700, 10 + i));
+        add(&mut b, &name, &data);
+        files.insert(name, data);
+    }
+    let mut bytes = b.into_inner().unwrap();
+    bytes.resize(bytes.len().next_multiple_of(10_240), 0);
+    (bytes, files)
+}
+
 pub fn tar_of(dir: &Path, name: &str, files: &Files) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, tar_bytes_of(files)).unwrap();

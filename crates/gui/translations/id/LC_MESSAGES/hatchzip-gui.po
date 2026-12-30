@@ -10,6 +10,15 @@ msgstr "Nama"
 msgid "Size"
 msgstr "Ukuran"
 
+msgid "Modified"
+msgstr "Diubah"
+
+msgid "Open"
+msgstr "Buka"
+
+msgid "View"
+msgstr "Lihat"
+
 msgid "File"
 msgstr "Berkas"
 
@@ -49,8 +58,8 @@ msgstr "Tentang HatchZip"
 msgid "Version {}"
 msgstr "Versi {}"
 
-msgid "Extracts large archives in place. The archive is removed progressively during extraction, so only the space for the extracted files is required."
-msgstr "Mengekstrak arsip besar langsung di tempat. Arsip dihapus sedikit demi sedikit selama ekstraksi sehingga hanya diperlukan ruang untuk berkas hasil ekstraksi."
+msgid "Extracts large archives in place, freeing space as it goes."
+msgstr "Mengekstrak arsip besar di tempat sambil mengosongkan ruang."
 
 msgid "Licensed under MIT or Apache-2.0"
 msgstr "Berlisensi MIT atau Apache-2.0"
@@ -60,9 +69,6 @@ msgstr "Lepaskan arsip untuk membukanya"
 
 msgid "Drop an archive here"
 msgstr "Lepaskan arsip di sini"
-
-msgid "HatchZip deletes the archive as it extracts, so you only need space for the files."
-msgstr "HatchZip menghapus arsip sambil mengekstraknya sehingga Anda hanya memerlukan ruang untuk berkas hasil ekstraksi."
 
 msgid "Open archive…"
 msgstr "Buka arsip…"
@@ -112,6 +118,9 @@ msgstr "Sirilik, DOS (CP866)"
 msgid "Cyrillic, Windows (CP1251)"
 msgstr "Sirilik, Windows (CP1251)"
 
+msgid "Turkish, DOS (CP857)"
+msgstr "Turki, DOS (CP857)"
+
 msgid "Unicode (UTF-8)"
 msgstr "Unicode (UTF-8)"
 
@@ -151,11 +160,11 @@ msgstr "Lanjutkan ekstraksi"
 msgid "Finish"
 msgstr "Selesaikan"
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
-msgstr "Atau seret arsip ke jendela ini. Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, dan arsip yang terbagi menjadi beberapa bagian."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, and split archives."
+msgstr "Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, dan arsip yang terbagi menjadi beberapa bagian."
 
-msgid "Or drag an archive onto this window. Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
-msgstr "Atau seret arsip ke jendela ini. Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, dan arsip yang terbagi menjadi beberapa bagian."
+msgid "Supported formats: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, and split archives."
+msgstr "Format yang didukung: ZIP, 7z, tar, tar.gz, tar.bz2, tar.xz, tar.zst, RAR, dan arsip yang terbagi menjadi beberapa bagian."
 
 msgid "Opening {}…"
 msgstr "Membuka {}…"
@@ -1042,6 +1051,15 @@ msgstr "Catatan rilis lengkap"
 msgid "HatchZip was installed with {}. To update it, run this command:"
 msgstr "HatchZip dipasang dengan {}. Untuk memperbaruinya, jalankan perintah ini:"
 
+msgid "Paste the files before closing HatchZip."
+msgstr "Tempel berkas sebelum menutup HatchZip."
+
+msgid "Click HatchZip and copy again without switching windows."
+msgstr "Klik HatchZip dan salin lagi tanpa berpindah jendela."
+
+msgid "Could not copy the selected entries to the clipboard."
+msgstr "Entri yang dipilih tidak dapat disalin ke papan klip."
+
 msgid "Copy"
 msgstr "Salin"
 
@@ -1125,3 +1143,54 @@ msgstr "ZIP"
 
 msgid "7z"
 msgstr "7z"
+
+msgid "Freed {0} of {1}"
+msgstr "{0} dari {1} dibebaskan"
+
+msgid "Extracted files"
+msgstr "Berkas yang diekstrak"
+
+msgid "Archive remaining"
+msgstr "Sisa arsip"
+
+msgid "Free at destination"
+msgstr "Ruang kosong di tujuan"
+
+msgid "{}% extracted"
+msgstr "{}% diekstrak"
+
+msgid "{} of archive space freed"
+msgstr "{} ruang arsip dibebaskan"
+
+msgid "Reduce motion"
+msgstr "Kurangi gerakan"
+
+msgid "Recent runs"
+msgstr "Operasi terbaru"
+
+msgid "Clear history"
+msgstr "Hapus riwayat"
+
+msgid "Continue"
+msgstr "Lanjutkan"
+
+msgid "{} freed"
+msgstr "{} dibebaskan"
+
+msgid "Remember recent extractions on this device"
+msgstr "Ingat ekstraksi terbaru di perangkat ini"
+
+msgid "Turning this off clears the list. Files and saved progress stay on disk."
+msgstr "Menonaktifkan opsi ini menghapus daftar. Berkas dan kemajuan tersimpan tetap ada di disk."
+
+msgid "This run is no longer available."
+msgstr "Operasi ini tidak lagi tersedia."
+
+msgid "Choose…"
+msgstr "Pilih…"
+
+msgid "Options"
+msgstr "Opsi"
+
+msgid "You have {}."
+msgstr "Versi Anda {}."

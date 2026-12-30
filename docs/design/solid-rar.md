@@ -81,7 +81,7 @@ The extracting pass checks every checksum again, and a point covers only files t
 5. **Punch** up to the point, piece by piece.
 6. **Delete** the other snapshot file.
 
-If step 2 fails, the point is not taken and no later one is. Memory for the second decoder is settled before the run starts (section 7), so this is left for damage and failed reads.
+If step 2 fails, extraction stops without freeing any more bytes. The previous point and its snapshot remain available for a retry. Memory for the second decoder is settled before the run starts (section 7), so this is left for damage and failed reads.
 
 A point skips steps 1 and 2, whatever the dictionary, only when the next file that is really decompressed is not solid, or none is left. The file right after the point does not decide this: if it is stored and its solid flag is off, the solid file after it still needs the decoder from before the point, and the bytes that led to it are punched (section 1).
 
@@ -95,9 +95,7 @@ A point skips steps 1 and 2, whatever the dictionary, only when the next file th
 | 6 | New point, both snapshots | The unnamed one is deleted |
 | Commit | Everything is out | Volumes, snapshots and journal are deleted, as today |
 
-**Files that are not the run's.** Someone may write a file at one of those names after the run stopped, or while it runs. So a resume removes nothing it cannot tell for its own, and a finished file gets its name only where nothing has it, never by replacing what appeared there. The resume code for every other format is getting the same rule. This builds on that fix and adds no removal of its own.
-
-**When a point cannot be taken**, because step 2 failed, the run goes on only if the space free by then holds the rest of the output with nothing more freed. Otherwise it stops at the last point, from which it can be resumed.
+**Files that are not the run's.** Someone may write a file at one of those names after the run stopped, or while it runs. So a resume removes nothing it cannot tell for its own, and a finished file gets its name only where nothing has it, never by replacing what appeared there. A resumed solid RAR uses its saved decoder to compare these files with the archive before removing them.
 
 **One handle at a time.** `archive/rar.rs` allows one open UnRAR handle, since UnRAR keeps state in globals. Step 2 opens a second while the first waits between two files. They never run at the same time, so both belong to one turn. On Android, UnRAR's descriptor is a copy that shares its file position with the original, so the second handle would move the first one's position. The position has to be saved before step 2 and put back after it, and this needs its own test.
 
@@ -131,7 +129,7 @@ A volume from the point on whose file ID alone differs was copied or moved, and 
 
 **Restore.** Before the first point `restore` works as it does for any archive that has not been cut. With a point in force it is refused, as for a compressed tar: the files before the point cannot be put back.
 
-**Journal version.** 20 while a point is in force, and 21 when the front end deletes the archive itself, as 17 and 18 are for compressed tars. Older builds refuse both as newer. They need new numbers because builds that read 17 know no such point in a RAR. Before the first point nothing is freed, so the journal keeps the version its other fields need. The numbers move if main takes 20 first.
+**Journal version.** 21 while a point is in force, and 22 when the front end deletes the archive itself, as 17 and 18 are for compressed tars. Older builds refuse both as newer. They need new numbers because builds that read 17 know no such point in a RAR. Before the first point nothing is freed, so the journal keeps the version its other fields need.
 
 **Builds without the patch.** `cargo install` ignores `[patch.crates-io]`. The vendored crate announces itself through `links` metadata, as the xz and zstd ones do, and `crates/core/build.rs` sets `cfg(rar_snapshot)`. Without it a solid RAR is refused in place as today.
 
@@ -219,7 +217,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 ## 10. Steps
 
 1. **Decoder.** The vendored patch with its `links` metadata, a safe Rust wrapper, small fixtures, the boundary tests in `crates/core`, and a fuzz target for the loader. No change in behavior.
-2. **Engine.** The solid RAR walker, the check pass, points, journal versions 20 and 21, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. It waits for the fixes to the resume code. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
+2. **Engine.** The solid RAR walker, the check pass, points, journal versions 21 and 22, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
 3. **Front ends and documentation.** Messages, the app's refusal text, Android's shared descriptors, how it works, formats, README and site.
 
 ## 11. Where the engine differs
@@ -229,9 +227,8 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 - **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
 - **Pieces are whole units of what the file system frees at once** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
 - **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
-- **After the last commit the journal keeps the record of a set's volumes**, still at version 20, until they are deleted, so a run killed in between checks each one again.
+- **After the last commit the journal keeps the record of a set's volumes**, still at version 21, until they are deleted, so a run killed in between checks each one again.
 - **Archives an app hands over open are refused**, until step 3 does the shared descriptors.
-- **A file that is not the run's at an unfinished name** (section 5) waits for the resume fix the other formats get (#793), which compares through the same walk.
 
 ## Decided
 

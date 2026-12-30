@@ -85,7 +85,7 @@ fn drive() -> Result<&'static str> {
             (job, journal, "fresh")
         }
         State::Resume(job, journal) => {
-            session::clear_uncommitted(&job, &journal.output)?;
+            session::clear_uncommitted(&job, &journal.output, None)?;
             (job, journal, "resumed")
         }
         State::Orphan(mut journal) => {

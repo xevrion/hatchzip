@@ -638,6 +638,14 @@ fn a_file_changed_before_a_tar_bz2_point_frees_nothing_past_the_last_one() {
         );
         assert!(resume_byte(&archive).is_some(), "{what}: no point in force");
 
+        if knob == "HATCHZIP_REPLACE_AFTER_EXTRACT" && !on_disk.ends_with(".hatchzip-part") {
+            let refused = extract(&archive, &out, &stream_env(&[]));
+            assert!(!refused.status.success(), "{what}: should refuse on resume");
+            let err = String::from_utf8_lossy(&refused.stderr).replace('\\', "/");
+            assert!(err.contains(name), "{what}: {err}");
+            assert!(err.contains("does not match"), "{what}: {err}");
+            fs::remove_file(out.join(name)).unwrap();
+        }
         assert_ok(&extract(&archive, &out, &stream_env(&[])));
         assert_tree(&out, &files);
         assert_consumed(&archive);

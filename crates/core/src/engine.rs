@@ -367,6 +367,16 @@ pub struct Job {
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
+    /// Whether this extraction was opened with trailing space/dot renaming
+    /// (`--rename-trailing`).
+    pub(crate) rename_trailing: bool,
+    /// Case-only pairs introduced by trailing space/dot renaming, folded into
+    /// [`Self::case_clashes`] by [`Self::check_layout`].
+    rename_case_pairs: Vec<(PathBuf, PathBuf)>,
+    /// Hard-link refusal computed against the archive's original names before
+    /// [`Renames::apply`] rewrote entry paths and hard-link targets, surfaced
+    /// by [`Self::check_layout`] on fresh opens.
+    dangling_hard_link: Option<String>,
     /// The archive's download mark; see [`crate::download_mark`].
     mark: Arc<Mark>,
     /// [`Reads::gaps`] when the current batch or stream unit began.
@@ -777,6 +787,7 @@ pub(crate) fn check_units(
     len: u64,
     tail_start: u64,
     top: u64,
+    rename_trailing: bool,
 ) -> Result<()> {
     // Units from `top` up were extracted by an earlier run. Ones that
     // start at or past the end of the file never existed, and dropping
@@ -827,14 +838,27 @@ pub(crate) fn check_units(
 
     let mut seen = HashSet::new();
     for item in units.iter().flat_map(|u| &u.items) {
-        for part in item.path.iter() {
-            if let Some(why) = platform::name_problem(&part.to_string_lossy()) {
-                return Err(archive::NameRefused(anyhow!(
-                    "'{}' cannot be created at this location: {why}. The archive was not modified",
-                    one_line(&item.path)
-                ), None)
-                .into());
-            }
+        let rule = if rename_trailing && platform::path_len(&item.path) > platform::MAX_PATH_LEN {
+            // `Renames::plan_for` leaves entries longer than the system allows
+            // out of its map (just as `check_layout` does), so a trailing space
+            // or dot on such a path is not renamed here; `session::check_path_lengths`
+            // refuses it unless `--only` or `--exclude` leaves it out, while
+            // any other invalid component is still refused right here.
+            crate::renames::RenameRule::Trailing
+        } else {
+            crate::renames::RenameRule::Default
+        };
+        if let Some((why, suggest)) = crate::renames::path_problem(&item.path, rule) {
+            let err = anyhow!(
+                "'{}' cannot be created at this location: {why}. The archive was not modified",
+                one_line(&item.path)
+            );
+            let err = if suggest {
+                archive::TrailingName(err).into()
+            } else {
+                err
+            };
+            return Err(archive::NameRefused(err, None).into());
         }
         if item.kind != Kind::Dir && !seen.insert(item.path.as_path()) {
             return Err(archive::NameRefused(
@@ -870,6 +894,31 @@ pub(crate) fn writing_suffix(path: &Path) -> Option<&'static str> {
         .into_iter()
         .find(|s| name.ends_with(*s))
     })
+}
+
+/// Refuses any hard link in `units` whose target is not a file or symbolic
+/// link in `units`. Called against the archive's original names before
+/// [`Renames::apply`] so a hard link targeting a renamed name that never
+/// existed in the archive is refused instead of matching the renamed entry.
+pub(crate) fn check_hard_links(units: &[Unit]) -> Result<()> {
+    let items = || units.iter().flat_map(|u| &u.items);
+    let linkable: HashSet<&Path> = items()
+        .filter(|i| matches!(i.kind, Kind::File | Kind::Symlink))
+        .map(|i| i.path.as_path())
+        .collect();
+    for item in items() {
+        if let Kind::HardLink(target) = &item.kind
+            && !linkable.contains(target.as_path())
+        {
+            bail!(
+                "hard link '{}' points to '{}', which is not a file or symbolic link in the archive; \
+                 extraction refused",
+                one_line(&item.path),
+                one_line(target)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The body of [`Job::check_layout`], over any list of units, so a listing
@@ -1052,8 +1101,28 @@ impl Job {
         names: Option<NameEncoding>,
         reads: Arc<Reads>,
     ) -> Result<Self> {
+        Self::open_with(path, writable, password, names, false, reads)
+    }
+
+    /// [`Job::open_names`], optionally replacing trailing spaces and dots in
+    /// each path component with `_`.
+    pub fn open_with(
+        path: &Path,
+        writable: bool,
+        password: Option<&str>,
+        names: Option<NameEncoding>,
+        rename_trailing: bool,
+        reads: Arc<Reads>,
+    ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
-        let mut job = Self::open_storage(storage, password, names, reads, None)?;
+        let mut job = Self::open_storage(
+            storage,
+            password,
+            NameMode::from_explicit(names),
+            reads,
+            rename_trailing,
+            None,
+        )?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1069,7 +1138,14 @@ impl Job {
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let storage = Storage::open_held(file, name, writable)?;
-        let mut job = Self::open_storage(storage, password, names, reads, None)?;
+        let mut job = Self::open_storage(
+            storage,
+            password,
+            NameMode::from_explicit(names),
+            reads,
+            false,
+            None,
+        )?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1084,11 +1160,19 @@ impl Job {
         path: &Path,
         writable: bool,
         password: Option<&str>,
+        names: NameMode,
         reads: Arc<Reads>,
         renamed: &Renames,
     ) -> Result<Self> {
         let storage = Storage::open(path, writable)?;
-        Self::open_storage(storage, password, None, reads, Some(renamed.clone()))
+        Self::open_storage(
+            storage,
+            password,
+            names,
+            reads,
+            false,
+            Some(renamed.clone()),
+        )
     }
 
     /// [`Job::open_held`] for a split set handed over open: see
@@ -1108,8 +1192,8 @@ impl Job {
         // A set that ends early reads as a damaged archive; the likely
         // cause is a part that is not there.
         let after = storage.volume_after_last();
-        let mut job = Self::open_storage(storage, password, None, reads, None).map_err(|e| {
-            match after.as_deref().and_then(Path::file_name) {
+        let mut job = Self::open_storage(storage, password, NameMode::Auto, reads, false, None)
+            .map_err(|e| match after.as_deref().and_then(Path::file_name) {
                 Some(next)
                     if !e.is::<archive::PasswordNeeded>()
                         && !e.is::<archive::WrongPassword>()
@@ -1122,8 +1206,7 @@ impl Job {
                     ))
                 }
                 _ => e,
-            }
-        })?;
+            })?;
         job.case_clashes = Box::new(job.check_layout()?);
         Ok(job)
     }
@@ -1133,18 +1216,21 @@ impl Job {
         file: &fs::File,
         name: &Path,
         password: Option<&str>,
+        names: NameMode,
         renamed: &Renames,
     ) -> Result<Self> {
         let storage = Storage::open_held(file, name, false)?;
         Self::open_storage(
             storage,
             password,
-            None,
+            names,
             Arc::default(),
+            false,
             Some(renamed.clone()),
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_selected_volumes(
         primary: &Path,
         selected: &[PathBuf],
@@ -1152,6 +1238,7 @@ impl Job {
         keep: bool,
         password: Option<&str>,
         names: Option<NameEncoding>,
+        rename_trailing: bool,
         reads: Arc<Reads>,
     ) -> Result<Self> {
         let mut storage = Storage::open_selected_volumes(primary, selected, writable)?;
@@ -1168,7 +1255,14 @@ impl Job {
         // is a later part that is somewhere else. A set that runs on past its
         // end is whole already, and that advice would be wrong.
         let after = storage.volume_after_last();
-        let opened = Self::open_storage(storage, password, names, reads, None);
+        let opened = Self::open_storage(
+            storage,
+            password,
+            NameMode::from_explicit(names),
+            reads,
+            rename_trailing,
+            None,
+        );
         let mut job = opened.map_err(|e| match after {
             Some(next) if archive::reads_cut_short(&e) => {
                 e.context(archive::PartsEndEarly { next })
@@ -1187,6 +1281,7 @@ impl Job {
         committed: u64,
         new_last: Option<&Path>,
         password: Option<&str>,
+        names: NameMode,
     ) -> Result<Self> {
         let paths = self
             .storage
@@ -1198,27 +1293,35 @@ impl Job {
             .collect();
         let storage = Storage::open_paths(paths, false)?.with_volume_selection();
         let renamed = Some(self.renamed.clone());
-        Self::open_storage(storage, password, None, Default::default(), renamed)
+        Self::open_storage(storage, password, names, Default::default(), false, renamed)
     }
 
     fn open_storage(
         mut storage: Storage,
         password: Option<&str>,
-        names: Option<NameEncoding>,
+        names: NameMode,
         reads: Arc<Reads>,
+        rename_trailing: bool,
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
         let storage = Arc::new(storage);
-        let opened =
-            archive::open_with_names(&storage, None, password, NameMode::from_explicit(names))?;
+        let rule = match &renamed {
+            Some(r) => crate::renames::RenameRule::Recorded {
+                renames: r,
+                trailing: rename_trailing,
+            },
+            None if rename_trailing => crate::renames::RenameRule::Trailing,
+            None => crate::renames::RenameRule::Default,
+        };
+        let opened = archive::open_with_names(&storage, None, password, names, rule)?;
         let top = storage.original_len();
         // The tail is read into memory when the extraction begins and stays
         // there until it ends. An index is nowhere near this big. A run
         // that already began is refused at its journal, which checks the
         // saved tail against the same bound before reading it.
         check_tail(top, opened.tail_start)?;
-        Self::build_named(storage, opened, top, renamed)
+        Self::build_named(storage, opened, top, rename_trailing, renamed)
     }
 
     /// Reopens an archive a previous run already started on. A read-only
@@ -1331,30 +1434,31 @@ impl Job {
         // wrote but never committed, must be the ones it used. A journal
         // without a record read them as CP437, which every build before
         // detection did.
-        let recorded = journal.names.unwrap_or(NameEncoding::Cp437);
-        let names = if journal.names_explicit {
-            NameMode::Explicit(recorded)
-        } else {
-            NameMode::Detected(recorded)
+        let names = journal.name_mode();
+        let renamed = Renames::recorded(&journal.renamed)?;
+        let rule = crate::renames::RenameRule::Recorded {
+            renames: &renamed,
+            trailing: journal.rename_trailing,
         };
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open_with_names(&storage, None, password, names)?
+            archive::open_with_names(&storage, None, password, names, rule)?
         } else {
             archive::open_with_names(
                 &storage,
                 Some((&journal.format, tail, point)),
                 password,
                 names,
+                rule,
             )?
         };
-        let renamed = Renames::recorded(&journal.renamed)?;
         let top = if whole {
             u64::MAX
         } else {
             journal.committed_len
         };
-        let mut job = Self::build_named(storage, opened, top, Some(renamed))?;
+        let mut job =
+            Self::build_named(storage, opened, top, journal.rename_trailing, Some(renamed))?;
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -1413,7 +1517,7 @@ impl Job {
 
     #[cfg(test)]
     fn build(storage: Arc<Storage>, opened: archive::Opened, top: u64) -> Result<Self> {
-        Self::build_named(storage, opened, top, None)
+        Self::build_named(storage, opened, top, false, None)
     }
 
     /// [`Self::build`] with the names a journal recorded, if any, instead
@@ -1423,14 +1527,36 @@ impl Job {
         storage: Arc<Storage>,
         opened: archive::Opened,
         top: u64,
+        rename_trailing: bool,
         recorded: Option<Renames>,
     ) -> Result<Self> {
         let mark = Arc::new(Mark::of(&storage));
         let mut units = opened.units;
-        let renamed = recorded.unwrap_or_else(|| Renames::plan(&units));
+        // Check hard links against original archive names before renames are
+        // applied so a link targeting a renamed name that the archive never
+        // held is refused rather than silently matching the renamed entry.
+        let dangling_hard_link = if recorded.is_none() {
+            check_hard_links(&units).err().map(|e| format!("{e:#}"))
+        } else {
+            None
+        };
+        let (renamed, rename_case_pairs) = match recorded {
+            Some(recorded) => (recorded, Vec::new()),
+            None => {
+                let planned = Renames::plan_for(&units, rename_trailing)
+                    .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
+                (planned.renames, planned.case_pairs)
+            }
+        };
         renamed.apply(&mut units);
-        check_units(&mut units, storage.original_len(), opened.tail_start, top)
-            .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
+        check_units(
+            &mut units,
+            storage.original_len(),
+            opened.tail_start,
+            top,
+            rename_trailing,
+        )
+        .map_err(|e| archive::NameRefused::noting(e, opened.format.name_encoding()))?;
         let batch_gaps = storage.reads().gaps.load(Ordering::Relaxed);
         Ok(Self {
             storage,
@@ -1456,6 +1582,9 @@ impl Job {
             unflushed: Unflushed::default(),
             writers: Writers::Auto,
             renamed,
+            rename_trailing,
+            rename_case_pairs,
+            dangling_hard_link,
             mark,
             batch_gaps,
         })
@@ -1786,6 +1915,21 @@ impl Job {
         self.only.as_ref().map(|o| o.paths.as_slice())
     }
 
+    /// Every renamed entry or folder in this job, as the archive names it and
+    /// where it goes. When only some entries are selected, only renames
+    /// affecting the selected paths (themselves, entries inside them, or
+    /// their ancestor folders) are included.
+    pub fn renamed_changes(&self) -> impl Iterator<Item = (&Path, PathBuf)> {
+        let only = self.selection();
+        self.renamed.changes().filter(move |(_, to)| {
+            only.is_none_or(|paths| {
+                paths
+                    .iter()
+                    .any(|sel| to.starts_with(sel) || sel.starts_with(to))
+            })
+        })
+    }
+
     /// `unit` as the decoder needs it: whole, with the entries left out of
     /// the selection, which a sink then skips.
     fn decodable<'a>(&'a self, unit: &'a Unit) -> &'a Unit {
@@ -1825,8 +1969,15 @@ impl Job {
     /// entries it has extracted, and one an older release started on has to
     /// stay resumable and restorable.
     fn check_layout(&self) -> Result<CaseClashes> {
-        check_layout(&self.units)
-            .map_err(|e| archive::NameRefused(e, self.format.name_encoding()).into())
+        let mut clashes = check_layout(&self.units)
+            .map_err(|e| archive::NameRefused(e, self.format.name_encoding()))?;
+        if let Some(msg) = &self.dangling_hard_link {
+            return Err(archive::NameRefused(anyhow!("{msg}"), self.format.name_encoding()).into());
+        }
+        for (a, b) in &self.rename_case_pairs {
+            clashes.add_pair(a, b);
+        }
+        Ok(clashes)
     }
 
     /// `Some(punch)` if holes punched in the archive give its space back.
@@ -2038,6 +2189,10 @@ impl Job {
 
     pub(crate) fn names_explicit(&self) -> bool {
         self.format.names_explicit()
+    }
+
+    pub(crate) fn names_auto(&self) -> bool {
+        self.format.names_auto()
     }
 
     /// Why the archive can't be extracted at all, if it can't, though it
@@ -2701,20 +2856,22 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
     ) -> Result<HashMap<PathBuf, platform::Identity>> {
-        self.compare_with(out, rels, false)
+        self.compare_with(out, rels, false, None, false)
+            .map(|(same, _)| same)
     }
 
-    /// [`Self::compare_existing`] that also counts as the same a file whose
-    /// every byte is either the entry's or zero, up to a length no longer
-    /// than the entry's: what a power cut leaves of a file written and not
-    /// yet flushed. Restore removes such a file as its run's own, and loses
-    /// nothing the archive does not hold.
-    pub(crate) fn compare_written(
+    /// Like [`Self::compare_existing`], keeping matches gathered before any
+    /// non-interrupt decode failure and returning only the unreached or failed
+    /// entries as the second list. With `zeroed`, a file whose every byte is
+    /// either the entry's or zero up to the entry's length counts as the same.
+    pub(crate) fn compare_partial(
         &self,
         out: &Path,
         rels: &HashSet<PathBuf>,
-    ) -> Result<HashMap<PathBuf, platform::Identity>> {
-        self.compare_with(out, rels, true)
+        zeroed: bool,
+        stop: Option<&AtomicBool>,
+    ) -> Result<(HashMap<PathBuf, platform::Identity>, Vec<PathBuf>)> {
+        self.compare_with(out, rels, zeroed, stop, true)
     }
 
     fn compare_with(
@@ -2722,30 +2879,72 @@ impl Job {
         out: &Path,
         rels: &HashSet<PathBuf>,
         zeroed: bool,
-    ) -> Result<HashMap<PathBuf, platform::Identity>> {
+        stop: Option<&AtomicBool>,
+        partial: bool,
+    ) -> Result<(HashMap<PathBuf, platform::Identity>, Vec<PathBuf>)> {
         let mut sink = CompareSink {
             out,
             renamed: &self.renamed,
             rels,
+            pending: Some(HashSet::new()),
             zeroed,
+            partial,
             same: HashMap::new(),
+            unchecked: Vec::new(),
             starts: None,
             on_bytes: &|_| {},
-            stop: None,
+            stop,
             ours: vec![0; BUF_SIZE],
             theirs: vec![0; BUF_SIZE],
         };
-        let mut worker = self
-            .format
-            .worker(1)
-            .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
+        let mut worker = None;
+        let mut unchecked = Vec::new();
         // From the lowest up, so the archive is read front to back.
-        for unit in self.units.iter().rev() {
-            if unit.items.iter().any(|i| rels.contains(&i.path)) {
-                worker.extract(self.decodable(unit), &mut sink)?;
+        for (i, unit) in self.units.iter().enumerate().rev() {
+            let pending: HashSet<PathBuf> = unit
+                .items
+                .iter()
+                .filter(|item| rels.contains(&item.path))
+                .map(|item| item.path.clone())
+                .collect();
+            if pending.is_empty() {
+                continue;
+            }
+            sink.pending = Some(pending);
+            let compared = if let Some(from) = self.resumed(i)
+                && let Some(solid) = self.solid_of(i)
+            {
+                solid.walk(Some(from)).and_then(|walk| sink.stream(walk))
+            } else {
+                let worker = match worker.as_mut() {
+                    Some(worker) => worker,
+                    None => match self.format.worker(1) {
+                        Ok(created) => worker.insert(created),
+                        Err(_) if partial => {
+                            if let Some(pending) = &mut sink.pending {
+                                unchecked.extend(pending.drain());
+                            }
+                            continue;
+                        }
+                        Err(e) => return Err(anyhow!("opening the archive: {e:#}")),
+                    },
+                };
+                worker.extract(self.decodable(unit), &mut sink)
+            };
+            match compared {
+                Ok(()) => {}
+                Err(e) if is_all_compared(&e) => {}
+                Err(e) if is_interrupt(&e) => return Err(e),
+                Err(_) if partial => {
+                    if let Some(pending) = &mut sink.pending {
+                        unchecked.extend(pending.drain());
+                    }
+                }
+                Err(e) => return Err(e),
             }
         }
-        Ok(sink.same)
+        unchecked.extend(sink.unchecked);
+        Ok((sink.same, unchecked))
     }
 
     /// [`Self::compare_existing`] over the whole archive, on as many threads
@@ -2764,8 +2963,11 @@ impl Job {
             out,
             renamed: &self.renamed,
             rels,
+            pending: None,
             zeroed: false,
+            partial: false,
             same: HashMap::new(),
+            unchecked: Vec::new(),
             starts: Some(HashMap::new()),
             on_bytes,
             stop: Some(stop),
@@ -2813,6 +3015,11 @@ impl Job {
         let spans = std::mem::take(&mut found.spans);
         let zeros = archive::accounted::zeros_outside(&self.storage, spans).ok()?;
         (zeros && reads.gaps.load(Ordering::Relaxed) == gaps).then_some(found)
+    }
+
+    /// Whether a resume point is recorded for an entry or stream in this job.
+    pub(crate) fn has_resume_point(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// Output a crashed stream wrote past its last resume point. It is cut
@@ -3817,6 +4024,7 @@ impl OpenFile {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
+        platform::give_back_ahead(&self.file)?;
         job.mark.give(&self.file, &self.part);
         if let Some(t) = self.item.mtime {
             self.file.set_modified(t)?;
@@ -4006,6 +4214,16 @@ pub enum Outcome {
     Paused,
 }
 
+/// A symbolic link whose verbatim target refers to a path that was renamed
+/// during extraction, so the link may no longer resolve to its intended entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenamedSymlink {
+    /// Path of the extracted symbolic link, relative to the output folder.
+    pub path: PathBuf,
+    /// The verbatim target written into the symbolic link.
+    pub target: PathBuf,
+}
+
 /// How a completed extraction ended.
 pub struct Finished {
     /// For the person, if the folders could not be set.
@@ -4022,6 +4240,80 @@ pub struct Finished {
     /// The archive's copies that were renamed to sit beside a file of the
     /// person's at their path ("Keep both").
     pub beside: Vec<replace::Beside>,
+    /// Symbolic links whose verbatim target still refers to a path that was
+    /// renamed during extraction.
+    pub renamed_symlinks: Vec<RenamedSymlink>,
+}
+
+/// Resolves a relative symlink `target` from `dir` (both relative to the
+/// archive root) lexically, returning `None` for absolute targets, targets
+/// that escape above the archive root, or targets resolving to the root.
+fn resolve_rel_target(dir: &Path, target: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts: Vec<std::ffi::OsString> = dir
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_os_string()),
+            _ => None,
+        })
+        .collect();
+    for c in target.components() {
+        match c {
+            Component::CurDir => {}
+            Component::Normal(s) => parts.push(s.to_os_string()),
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.into_iter().collect())
+}
+
+/// Symbolic links in `journal` whose verbatim target refers to a path that was
+/// renamed (including through a renamed ancestor folder), so the link on disk
+/// no longer resolves to where that entry was extracted.
+fn renamed_symlinks(journal: &Journal) -> Vec<RenamedSymlink> {
+    if journal.renamed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(renames) = Renames::recorded(&journal.renamed) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for l in as_made(&journal.links) {
+        if l.hard {
+            continue;
+        }
+        if journal
+            .replace
+            .as_ref()
+            .is_some_and(|r| r.keep.iter().any(|p| p == &l.path))
+        {
+            continue;
+        }
+        let orig_link = renames.original(&l.path);
+        let orig_dir = orig_link.parent().unwrap_or(Path::new(""));
+        let new_dir = l.path.parent().unwrap_or(Path::new(""));
+        let Some(orig_resolved) = resolve_rel_target(orig_dir, &l.target) else {
+            continue;
+        };
+        let expected = renames.path(&orig_resolved);
+        let Some(actual) = resolve_rel_target(new_dir, &l.target) else {
+            continue;
+        };
+        if actual.as_path() != expected.as_ref() {
+            found.push(RenamedSymlink {
+                path: l.path,
+                target: l.target,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.target.cmp(&b.target)));
+    found
 }
 
 impl Finished {
@@ -4058,6 +4350,7 @@ impl Finished {
             damaged: journal.damaged.clone(),
             list,
             beside,
+            renamed_symlinks: renamed_symlinks(journal),
         }
     }
 
@@ -5007,6 +5300,7 @@ impl Run<'_> {
             // is left out of what is saved.
             let fits = (item.size - written).min(n as u64) as usize;
             file.write_all(&buf[..fits])?;
+            slow_disk_for_test(fits);
             crc.update(&buf[..fits]);
             stretch.crc.update(&buf[..fits]);
             written += fits as u64;
@@ -5086,6 +5380,7 @@ impl Run<'_> {
                 "its data does not match its checksum (CRC mismatch)",
             ));
         }
+        platform::give_back_ahead(&file)?;
         self.job.mark.give(&file, part);
         if let Some(t) = item.mtime {
             file.set_modified(t)?;
@@ -5121,8 +5416,7 @@ impl Run<'_> {
         punching: Option<Punch>,
         stretch: Option<Written>,
     ) -> Result<Option<Punch>> {
-        file.sync_all()
-            .context("flushing the extracted file to disk")?;
+        flush_so_far(file).context("flushing the extracted file to disk")?;
         // The part file and the folders above it may be new; a point that
         // outlives its file would resume into nothing.
         let mut dir = part.parent();
@@ -5141,9 +5435,14 @@ impl Run<'_> {
         }
 
         self.job.check_gaps()?;
-        self.journal.resume = Some(point.clone());
-        self.note_held()?;
-        self.journal.save(&self.paths)?;
+        let prev = self.journal.resume.replace(point.clone());
+        if let Err(e) = self
+            .note_held()
+            .and_then(|()| self.journal.save(&self.paths))
+        {
+            restore_resume_if_not_replaced(&mut self.journal.resume, prev, &e);
+            return Err(e);
+        }
         self.job.resume = Some(point.clone());
         crash_point("stream-after-journal");
 
@@ -5409,6 +5708,7 @@ impl Run<'_> {
                                 None => f.file.write_all(bytes),
                             }
                             .context(what)?;
+                            slow_disk_for_test(bytes.len());
                             on_bytes(n);
                             (&mut f.written, &mut f.unread)
                         }
@@ -5646,9 +5946,7 @@ impl Run<'_> {
         unit_end: u64,
     ) -> Result<Option<Punch>> {
         if let Some(f) = open {
-            f.file
-                .sync_all()
-                .context("flushing the extracted file to disk")?;
+            flush_so_far(&f.file).context("flushing the extracted file to disk")?;
             dirs.extend(f.part.parent().map(Path::to_path_buf));
         }
         self.job
@@ -6709,9 +7007,16 @@ impl Written {
         );
         let from = self.from;
         if from == 0 {
+            if self.at == At::Final {
+                bail!(
+                    "{what}. The archive still holds it, and nothing more was cut. If this \
+                     extraction wrote it, delete or move '{name}' and start the extraction again{}",
+                    if_it_persists(checking.restorable)
+                );
+            }
             bail!(
-                "{what}. The archive still holds it, and nothing more was cut, so run the same \
-                 command again to extract it again{}",
+                "{what}. The archive still holds it, and nothing more was cut, so start the \
+                 extraction again to extract it again{}",
                 if_it_persists(checking.restorable)
             );
         }
@@ -6730,19 +7035,19 @@ impl Written {
             Some(true) => bail!(
                 "{what}. It differs past byte {from}, which the archive still holds, and the \
                  {from} bytes before that are as they were written. Nothing more was cut, so \
-                 run the same command again to extract that part again"
+                 start the extraction again to extract that part again"
             ),
             Some(false) => bail!(
                 "{what}. The {from} bytes at its start differ as well, and the archive data \
                  behind them is already released, so they cannot be extracted again. Nothing \
-                 more was cut. Put the file back as it was at {}, then run the same command \
+                 more was cut. Put the file back as it was at {}, then start the extraction \
                  again",
                 at.display()
             ),
             None => bail!(
                 "{what}. The archive still holds everything past byte {from} of it, and the \
-                 {from} bytes before that were not compared. Nothing more was cut, so run the \
-                 same command again to extract the part past byte {from} again"
+                 {from} bytes before that were not compared. Nothing more was cut, so start the \
+                 extraction again to extract the part past byte {from} again"
             ),
         }
     }
@@ -7162,13 +7467,13 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
     let aside = replace::folder(out);
     let mut todo = Vec::new();
     let mut newcomers = Vec::new();
-    for link in &journal.links {
+    for link in as_made(&journal.links) {
         let path = out.join(&link.path);
         let Ok(meta) = fs::symlink_metadata(&path) else {
             todo.push(link.clone());
             continue;
         };
-        if !link.hard && fs::read_link(&path).is_ok_and(|t| t == link.target) {
+        if !link.hard && platform::symlink_is_ours(&path, &link.target) {
             continue;
         }
         let listed = journal
@@ -7773,12 +8078,24 @@ impl DiskSink<'_> {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
             let read = fill(data, &mut self.buf[..BUF_SIZE], piece);
-            tally.add(&self.buf[..read.len]);
+            let fits = match item.kind {
+                Kind::File => (item.size - tally.bytes).min(read.len as u64) as usize,
+                _ => read.len,
+            };
+            tally.add(&self.buf[..fits]);
+            if fits < read.len {
+                return Err(self.watch.mismatch("it is larger than the archive records"));
+            }
             if let Some(e) = read.failed {
                 let left = item.size.saturating_sub(tally.bytes);
                 return Err(self.watch.unread(e, left));
             }
             if read.ended {
+                if item.kind == Kind::File && tally.bytes != item.size {
+                    return Err(self
+                        .watch
+                        .mismatch("it is smaller than the archive records"));
+                }
                 return Ok(());
             }
         }
@@ -7997,9 +8314,11 @@ impl DiskSink<'_> {
         let on_bytes = self.on_bytes;
         self.pump(item, data, tally, &mut |bytes| {
             dst.write_all(bytes)?;
+            slow_disk_for_test(bytes.len());
             on_bytes(bytes.len() as u64);
             Ok(())
         })?;
+        platform::give_back_ahead(&dst)?;
         self.watch.job.mark.give(&dst, part);
         if let Some(t) = item.mtime {
             dst.set_modified(t)?;
@@ -8120,15 +8439,42 @@ pub(crate) struct Compared {
     pub starts: HashMap<PathBuf, Vec<u8>>,
 }
 
+#[derive(Debug)]
+struct AllCompared;
+
+impl std::fmt::Display for AllCompared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("all entries compared")
+    }
+}
+
+impl std::error::Error for AllCompared {}
+
+fn is_all_compared(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<AllCompared>())
+}
+
+fn is_wrong_checksum(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.is::<archive::WrongChecksum>()
+            || c.downcast_ref::<io::Error>()
+                .and_then(|io| io.get_ref())
+                .is_some_and(|i| i.is::<archive::WrongChecksum>())
+    })
+}
+
 /// Compares entries with what is at their paths; see
 /// [`Job::compare_existing`].
 struct CompareSink<'a> {
     out: &'a Path,
     renamed: &'a Renames,
     rels: &'a HashSet<PathBuf>,
-    /// See [`Job::compare_written`].
+    pending: Option<HashSet<PathBuf>>,
+    /// See [`Job::compare_partial`].
     zeroed: bool,
+    partial: bool,
     same: HashMap<PathBuf, platform::Identity>,
+    unchecked: Vec<PathBuf>,
     /// With a map here, see [`Compared::starts`].
     starts: Option<HashMap<PathBuf, Vec<u8>>>,
     on_bytes: &'a (dyn Fn(u64) + Sync),
@@ -8154,20 +8500,14 @@ impl CompareSink<'_> {
                 break;
             }
             (self.on_bytes)(n as u64);
-            if equal
-                && !ended
-                && let Some(f) = file.as_mut()
-            {
-                let (ours, theirs) = (&self.ours[..n], &mut self.theirs[..n]);
-                equal = match read_full(f, theirs) {
-                    Ok(m) if m == n && theirs[..] == ours[..] => true,
-                    Ok(m) if self.zeroed => {
-                        ended = m < n;
-                        theirs[..m].iter().zip(ours).all(|(t, o)| t == o || *t == 0)
-                    }
-                    _ => false,
-                };
-            }
+            compare_chunk(
+                &mut self.theirs,
+                self.zeroed,
+                &self.ours[..n],
+                &mut file,
+                &mut equal,
+                &mut ended,
+            );
         }
         // The file must end where the entry does.
         if equal
@@ -8177,6 +8517,177 @@ impl CompareSink<'_> {
             equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
         }
         Ok(equal)
+    }
+
+    fn finish_file(&mut self, mut entry: StreamFile) -> Result<()> {
+        if entry.equal
+            && !entry.ended
+            && let Some(f) = entry.file.as_mut()
+        {
+            entry.equal = read_full(f, &mut self.theirs[..1]).is_ok_and(|m| m == 0);
+        }
+        let after = entry.after.and_then(|f| platform::file_identity(&f).ok());
+        if entry.unreadable {
+            self.unchecked.push(entry.path.clone());
+        } else if entry.equal
+            && let (Some(before), Some(after)) = (entry.before, after)
+            && before == after
+        {
+            self.same.insert(entry.path.clone(), before);
+        }
+        self.done_pending(&entry.path)
+    }
+
+    fn done_pending(&mut self, path: &Path) -> Result<()> {
+        if let Some(pending) = &mut self.pending
+            && pending.remove(path)
+            && pending.is_empty()
+        {
+            return Err(AllCompared.into());
+        }
+        Ok(())
+    }
+
+    fn stream(&mut self, mut walk: Box<dyn SolidWalker>) -> Result<()> {
+        let mut current: Option<StreamFile> = None;
+        loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
+            match walk.next(BUF_SIZE)? {
+                Event::Entry { item, link, done } => {
+                    if self.pending.as_ref().is_some_and(HashSet::is_empty) {
+                        return Err(AllCompared.into());
+                    }
+                    let item = &*renamed_item(self.renamed, &item);
+                    if !self.rels.contains(&item.path) {
+                        current = None;
+                        continue;
+                    }
+                    match item.kind {
+                        Kind::File if done == 0 => {
+                            let path = self.out.join(&item.path);
+                            let (file, unreadable) = open_compared(&path, self.partial);
+                            let before =
+                                file.as_ref().and_then(|f| platform::file_identity(f).ok());
+                            let after = file.as_ref().and_then(|f| f.try_clone().ok());
+                            let equal = file.is_some();
+                            current = Some(StreamFile {
+                                path: item.path.clone(),
+                                file,
+                                before,
+                                after,
+                                unreadable,
+                                equal,
+                                ended: false,
+                            });
+                        }
+                        Kind::File => {
+                            current = Some(StreamFile {
+                                path: item.path.clone(),
+                                file: None,
+                                before: None,
+                                after: None,
+                                unreadable: self.partial,
+                                equal: false,
+                                ended: false,
+                            });
+                        }
+                        Kind::Symlink => {
+                            current = None;
+                            self.item(item, &mut io::Cursor::new(link.unwrap_or_default()))?;
+                        }
+                        _ => {
+                            current = None;
+                            self.done_pending(&item.path)?;
+                        }
+                    }
+                }
+                Event::Data(bytes) => {
+                    (self.on_bytes)(bytes.len() as u64);
+                    if let Some(entry) = &mut current {
+                        for chunk in bytes.chunks(self.theirs.len()) {
+                            compare_chunk(
+                                &mut self.theirs,
+                                self.zeroed,
+                                chunk,
+                                &mut entry.file,
+                                &mut entry.equal,
+                                &mut entry.ended,
+                            );
+                        }
+                    }
+                }
+                Event::FileEnd => {
+                    if let Some(entry) = current.take() {
+                        self.finish_file(entry)?;
+                    }
+                }
+                Event::Point => {}
+                Event::End => {
+                    if let Some(entry) = current.take()
+                        && self.partial
+                    {
+                        self.unchecked.push(entry.path);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+struct StreamFile {
+    path: PathBuf,
+    file: Option<File>,
+    before: Option<platform::Identity>,
+    after: Option<File>,
+    unreadable: bool,
+    equal: bool,
+    ended: bool,
+}
+
+fn open_compared(path: &Path, partial: bool) -> (Option<File>, bool) {
+    match platform::open_source(path) {
+        Ok(file) => (Some(file), false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            if let Ok(Some(mode)) = platform::unlock_file_no_follow(path) {
+                let opened = platform::open_source(path);
+                let _ = platform::set_mode_no_follow(path, mode);
+                return match opened {
+                    Ok(file) => (Some(file), false),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
+                    Err(_) => (None, partial),
+                };
+            }
+            (None, partial)
+        }
+        Err(_) => (None, partial),
+    }
+}
+
+fn compare_chunk(
+    theirs: &mut [u8],
+    zeroed: bool,
+    ours: &[u8],
+    file: &mut Option<File>,
+    equal: &mut bool,
+    ended: &mut bool,
+) {
+    if *equal
+        && !*ended
+        && let Some(f) = file.as_mut()
+    {
+        let theirs = &mut theirs[..ours.len()];
+        *equal = match read_full(f, theirs) {
+            Ok(m) if m == ours.len() && theirs[..] == ours[..] => true,
+            Ok(m) if zeroed => {
+                *ended = m < ours.len();
+                theirs[..m].iter().zip(ours).all(|(t, o)| t == o || *t == 0)
+            }
+            _ => false,
+        };
     }
 }
 
@@ -8196,6 +8707,12 @@ fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 
 impl Sink for CompareSink<'_> {
     fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+        if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        if self.pending.as_ref().is_some_and(HashSet::is_empty) {
+            return Err(AllCompared.into());
+        }
         let item = &*renamed_item(self.renamed, item);
         let what = || format!("reading '{}' from the archive", item.path.display());
         let path = self.out.join(&item.path);
@@ -8206,17 +8723,23 @@ impl Sink for CompareSink<'_> {
                 starts.insert(item.path.clone(), start[..n].to_vec());
                 (self.on_bytes)(n as u64);
             }
-            self.file(data, None).with_context(what)?;
+            match self.file(data, None).with_context(what) {
+                Ok(_) => {}
+                Err(e) if self.partial && is_wrong_checksum(&e) => {}
+                Err(e) => return Err(e),
+            }
             return Ok(());
         }
         match item.kind {
             Kind::File => {
-                let file = platform::open_source(&path).ok();
+                let (file, unreadable) = open_compared(&path, self.partial);
                 let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
                 let after = file.as_ref().and_then(|f| f.try_clone().ok());
                 let equal = self.file(data, file).with_context(what)?;
                 let after = after.and_then(|f| platform::file_identity(&f).ok());
-                if equal
+                if unreadable {
+                    self.unchecked.push(item.path.clone());
+                } else if equal
                     && let (Some(before), Some(after)) = (before, after)
                     && before == after
                 {
@@ -8241,6 +8764,7 @@ impl Sink for CompareSink<'_> {
                 self.file(data, None).with_context(what)?;
             }
         }
+        self.done_pending(&item.path)?;
         Ok(())
     }
 }
@@ -8428,6 +8952,16 @@ pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
 
 /// A journal save that failed for want of space before the new journal
 /// took the old one's place, which is still in force.
+fn restore_resume_if_not_replaced(
+    resume: &mut Option<Resume>,
+    prev: Option<Resume>,
+    err: &anyhow::Error,
+) {
+    if err.downcast_ref::<fsutil::NotReplaced>().is_some() {
+        *resume = prev;
+    }
+}
+
 fn journal_full(e: &anyhow::Error) -> bool {
     is_disk_full(e) && e.downcast_ref::<fsutil::NotReplaced>().is_some()
 }
@@ -8523,12 +9057,30 @@ fn flush_created_folders(created: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Flushes a file that a resume point lies in. The room left is checked
+/// right after the point, so what the file system took ahead of the file is
+/// given back first, or a run on a slow disk would stop short of its plan.
+pub(crate) fn flush_so_far(file: &File) -> io::Result<()> {
+    platform::give_back_ahead(file)?;
+    file.sync_all()
+}
+
 /// Settings only the test suite uses. Release builds ignore them.
 pub(crate) fn test_knob(name: &str) -> Option<u32> {
     if !cfg!(debug_assertions) {
         return None;
     }
     std::env::var(name).ok()?.parse().ok()
+}
+
+/// Lets the test suite write as slowly as to a busy disk, so that a file's
+/// data reaches the disk while the file still grows:
+/// `HATCHZIP_SLOW_DISK=<milliseconds>` for each MiB written.
+pub(crate) fn slow_disk_for_test(written: usize) {
+    if let Some(ms) = test_knob("HATCHZIP_SLOW_DISK") {
+        let us = u64::from(ms) * 1000 * written as u64 / BUF_SIZE as u64;
+        std::thread::sleep(std::time::Duration::from_micros(us));
+    }
 }
 
 /// Lets the test suite remove a finished file before its batch or resume
@@ -8865,6 +9417,7 @@ mod tests {
             damaged,
             list: None,
             beside: Vec::new(),
+            renamed_symlinks: Vec::new(),
         };
         assert_eq!(done(Vec::new(), None).notice(), None);
         assert_eq!(done(Vec::new(), Some("w")).notice().as_deref(), Some("w"));
@@ -10484,6 +11037,148 @@ mod gap_tests {
 }
 
 #[cfg(test)]
+mod compare_tests {
+    use super::*;
+
+    fn gz_tar_with_tail() -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        {
+            let mut b = tar::Builder::new(&mut encoder);
+            let mut h = tar::Header::new_gnu();
+            h.set_size(5);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, "first.txt", &b"hello"[..]).unwrap();
+
+            // Pseudo-random tail that stays large even after gzip compression.
+            let mut state = 0x1234_5678_9abc_def0u64;
+            let tail: Vec<u8> = (0..3 * 1024 * 1024)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state as u8
+                })
+                .collect();
+            let mut th = tar::Header::new_gnu();
+            th.set_size(tail.len() as u64);
+            th.set_mode(0o644);
+            th.set_cksum();
+            b.append_data(&mut th, "tail.bin", tail.as_slice()).unwrap();
+            b.finish().unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn compare_stops_after_requested_stream_entries_and_honors_cancel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("stream.tar.gz");
+        let bytes = gz_tar_with_tail();
+        fs::write(&archive, &bytes)?;
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("first.txt"), b"hello")?;
+
+        let reads = Arc::new(Reads::default());
+        let job = Job::open(&archive, false, None, reads.clone())?;
+        let before = reads.done.load(Ordering::Relaxed);
+        let rels = HashSet::from([PathBuf::from("first.txt")]);
+        let stop = AtomicBool::new(false);
+        let (same, unchecked) = job.compare_partial(&out, &rels, true, Some(&stop))?;
+        assert!(same.contains_key(Path::new("first.txt")));
+        assert!(unchecked.is_empty());
+        let read_during_compare = reads.done.load(Ordering::Relaxed) - before;
+        assert!(
+            read_during_compare < bytes.len() as u64 / 2,
+            "compare read {read_during_compare} of {} bytes instead of stopping early",
+            bytes.len()
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let err = job
+            .compare_partial(&out, &rels, true, Some(&stop))
+            .unwrap_err();
+        assert!(is_interrupt(&err), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn compare_stops_early_and_keeps_earlier_results_in_solid_7z() -> Result<()> {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("solid.7z");
+        let mut state = 0xfeed_face_cafe_beefu64;
+        let tail: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+        {
+            let mut w = ArchiveWriter::create(&archive)?;
+            w.push_archive_entries(
+                vec![
+                    ArchiveEntry::new_file("first.txt"),
+                    ArchiveEntry::new_file("mid.txt"),
+                    ArchiveEntry::new_file("tail.bin"),
+                ],
+                vec![
+                    SourceReader::new(std::io::Cursor::new(&b"hello"[..])),
+                    SourceReader::new(std::io::Cursor::new(&b"original"[..])),
+                    SourceReader::new(std::io::Cursor::new(tail.as_slice())),
+                ],
+            )?;
+            w.finish()?;
+        }
+        let bytes = fs::read(&archive)?;
+        let out = dir.path().join("out");
+        fs::create_dir_all(&out)?;
+        fs::write(out.join("first.txt"), b"hello")?;
+        fs::write(out.join("mid.txt"), b"edited")?;
+        fs::write(out.join("tail.bin"), &tail)?;
+
+        let reads = Arc::new(Reads::default());
+        let job = Job::open(&archive, false, None, reads.clone())?;
+        let before = reads.done.load(Ordering::Relaxed);
+        let only_first = HashSet::from([PathBuf::from("first.txt")]);
+        let (same, unchecked) = job.compare_partial(&out, &only_first, true, None)?;
+        assert!(same.contains_key(Path::new("first.txt")));
+        assert!(unchecked.is_empty());
+        let read_during_compare = reads.done.load(Ordering::Relaxed) - before;
+        assert!(
+            read_during_compare < bytes.len() as u64 / 2,
+            "solid 7z compare read {read_during_compare} of {} bytes instead of stopping early",
+            bytes.len()
+        );
+
+        // Corrupt the tail of the solid block so first.txt and mid.txt decode,
+        // while tail.bin fails. first.txt must stay in `same`, edited mid.txt
+        // must be neither `same` nor `unchecked`, and only tail.bin is unchecked.
+        let damaged = dir.path().join("damaged.7z");
+        let mut corrupt = bytes.clone();
+        let mid_off = corrupt.len() / 2;
+        corrupt[mid_off] ^= 0xff;
+        fs::write(&damaged, &corrupt)?;
+        let job = Job::open(&damaged, false, None, Arc::new(Reads::default()))?;
+        let all = HashSet::from([
+            PathBuf::from("first.txt"),
+            PathBuf::from("mid.txt"),
+            PathBuf::from("tail.bin"),
+        ]);
+        let (same, unchecked) = job.compare_partial(&out, &all, true, None)?;
+        assert!(same.contains_key(Path::new("first.txt")));
+        assert!(!same.contains_key(Path::new("mid.txt")));
+        assert!(!unchecked.contains(&PathBuf::from("mid.txt")));
+        assert_eq!(unchecked, vec![PathBuf::from("tail.bin")]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod link_tests {
     use super::{holds_start_of, same_content};
 
@@ -10596,5 +11291,95 @@ mod working_path_tests {
                 name(&p)
             );
         }
+    }
+
+    #[test]
+    fn renamed_symlinks_lists_only_links_whose_resolution_changed() {
+        let mut journal: Journal = serde_json::from_str(
+            r#"{
+                "version": 20,
+                "format": "tar",
+                "parts": [["a.tar", 512]],
+                "tail_start": 512,
+                "tail_crc": 0,
+                "output": "out",
+                "total_size": 0,
+                "committed_len": 0,
+                "links": [],
+                "renamed": [
+                    ["s ", "s_"],
+                    ["d ", "d_"],
+                    ["d /f ", "f_"],
+                    ["a/d ", "d_"]
+                ],
+                "rename_trailing": true
+            }"#,
+        )
+        .unwrap();
+        let sym = |path: &str, target: &str| Link {
+            path: PathBuf::from(path),
+            target: PathBuf::from(target),
+            hard: false,
+        };
+        journal.links = vec![
+            // Renamed folder in target -> reported.
+            sym("s_", "d /plain"),
+            // Relative `..` crossing into renamed folder -> reported.
+            sym("a/b/rel", "../d /x"),
+            // Sibling inside renamed folder pointing to unrenamed file -> NOT reported.
+            sym("d_/keep", "plain"),
+            // Sibling inside renamed folder pointing to renamed file -> reported.
+            sym("d_/broken", "f "),
+            // Absolute or escaping targets -> NOT reported.
+            sym("abs", "/d /plain"),
+            sym("escape", "../../d /plain"),
+            // Hard link -> never reported here.
+            Link {
+                path: PathBuf::from("hard"),
+                target: PathBuf::from("d_/plain"),
+                hard: true,
+            },
+        ];
+        let got = renamed_symlinks(&journal);
+        assert_eq!(
+            got,
+            vec![
+                RenamedSymlink {
+                    path: PathBuf::from("a/b/rel"),
+                    target: PathBuf::from("../d /x"),
+                },
+                RenamedSymlink {
+                    path: PathBuf::from("d_/broken"),
+                    target: PathBuf::from("f "),
+                },
+                RenamedSymlink {
+                    path: PathBuf::from("s_"),
+                    target: PathBuf::from("d /plain"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn save_point_only_rolls_back_resume_when_journal_was_not_replaced() {
+        let point = Resume {
+            unit: 0,
+            written: 64,
+            bit: 512,
+            crc: 1,
+            stream: None,
+        };
+
+        let mut resume = None;
+        let prev = resume.replace(point.clone());
+        let not_replaced = anyhow::Error::new(fsutil::NotReplaced(PathBuf::from("journal")));
+        restore_resume_if_not_replaced(&mut resume, prev, &not_replaced);
+        assert_eq!(resume, None);
+
+        let mut resume = None;
+        let prev = resume.replace(point.clone());
+        let after_replace = anyhow!("folder flush failed after rename");
+        restore_resume_if_not_replaced(&mut resume, prev, &after_replace);
+        assert_eq!(resume, Some(point));
     }
 }

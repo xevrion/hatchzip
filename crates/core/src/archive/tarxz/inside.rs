@@ -262,9 +262,10 @@ mod real {
             Ok(n)
         }
 
-        /// Between two chunks, with nothing decoded ahead left to hand out.
+        /// Between two chunks, with nothing decoded ahead left to hand out
+        /// and any resumed snapshot's verification bytes already checked.
         pub fn restartable(&self) -> bool {
-            self.ahead.is_empty() && self.reader.at_chunk_boundary()
+            self.ahead.is_empty() && self.expect.is_none() && self.reader.at_chunk_boundary()
         }
 
         /// Saves the decoder's state through `keep` and checks the copy
