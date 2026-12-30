@@ -153,31 +153,6 @@ const READABLE: [u32; 20] = [
 /// that know split ZIPs open the set from its `.z01` and never read it.
 const STUB_VERSION: u32 = 1000;
 
-/// Both ends of a link are keyed by their original output names. Copies
-/// have their own identity even when they hold the same bytes.
-pub(crate) type Published = std::collections::BTreeMap<PathBuf, Publication>;
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct Publication {
-    pub id: crate::platform::Identity,
-    pub beside: Option<PathBuf>,
-}
-
-impl Publication {
-    pub fn check(&self, path: &Path, now: crate::platform::Identity) -> Result<()> {
-        // A rename or a change in link count updates the change time.
-        if (self.id.volume, self.id.file, self.id.size, self.id.mtime)
-            != (now.volume, now.file, now.size, now.mtime)
-        {
-            bail!(
-                "{} is not the file recorded before settlement. Put the extracted file back and resume",
-                path.display()
-            );
-        }
-        Ok(())
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Link {
     pub path: PathBuf,
@@ -325,12 +300,6 @@ pub struct Journal {
     /// Links are made last, so nothing extracted can be written through one
     /// and every hard link's target already exists.
     pub links: Vec<Link>,
-    /// Ordinary replacements keep the links for reporting after publication.
-    /// Older journals have no checkpoint before the first file goes back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub links_made: Option<bool>,
-    #[serde(default, skip_serializing_if = "Published::is_empty")]
-    pub(crate) published: Published,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -1622,12 +1591,6 @@ impl Journal {
             } else {
                 None
             },
-            published: Published::new(),
-            links_made: plan
-                .replace
-                .as_ref()
-                .filter(|r| !plan.shared && !r.merge && r.chose())
-                .map(|_| false),
             replace: plan.replace,
             owned: Default::default(),
             staging: Default::default(),
@@ -1705,14 +1668,6 @@ impl Journal {
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
         journal.held_run = paths.identity.is_some();
-        // An interrupted restore from before per-file records could reset
-        // moved without resetting links_made. It has no published names left.
-        if journal.links_made == Some(true)
-            && journal.published.is_empty()
-            && journal.replace.as_ref().is_some_and(|r| !r.moved)
-        {
-            journal.links_made = Some(false);
-        }
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
         // the point.
@@ -1807,9 +1762,6 @@ impl Journal {
             || (!any_names && !renamed_v && journal.shared != shares)
             || (journal.shared && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
-            || (journal.links_made == Some(true)
-                && (!journal.done || journal.shared || !journal.replace.as_ref()
-                    .is_some_and(|r| r.moved && !r.merge && r.chose())))
             || (!skips
                 && !selected_volumes
                 && !any_names
@@ -1861,23 +1813,6 @@ impl Journal {
         // inside it.
         if let Some(r) = &journal.replace
             && !r.keep.iter().chain(&r.both).all(inside)
-        {
-            bail!("{} is damaged", paths.journal.display());
-        }
-        if !journal.published.is_empty()
-            && (journal.links_made != Some(true)
-                || journal.published.iter().any(|(rel, file)| {
-                    !inside(rel)
-                        || file.beside.as_ref().is_some_and(|dest| {
-                            !inside(dest)
-                                || dest.parent() != rel.parent()
-                                || dest == rel
-                                || !journal
-                                    .replace
-                                    .as_ref()
-                                    .is_some_and(|r| r.both.contains(rel))
-                        })
-                }))
         {
             bail!("{} is damaged", paths.journal.display());
         }

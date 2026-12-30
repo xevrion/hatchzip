@@ -40,7 +40,6 @@
 //! selected is read and discarded.
 
 pub mod nested;
-mod published;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -175,14 +174,6 @@ pub(crate) fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(va
     )
 }
 
-// Two identities, field names and numbering suffixes, plus both paths as
-// keys and again as the names chosen for Keep both.
-fn publication_bound(path: u64, target: u64) -> u64 {
-    path.saturating_add(target)
-        .saturating_mul(2)
-        .saturating_add(576)
-}
-
 /// The most a gzip resume point adds to a journal: its window of the last
 /// 32 KiB of output, written as hex, and the rest of the point, the path of
 /// the file it lies in aside. Points of the other formats carry a few
@@ -213,15 +204,10 @@ pub(crate) fn journal_bound_of(
             Kind::HardLink(to) => json_len(to),
             _ => continue,
         };
-        let path = json_len(&i.path);
         bytes = bytes
-            .saturating_add(path)
+            .saturating_add(json_len(&i.path))
             .saturating_add(link)
-            .saturating_add(64)
-            .saturating_add(publication_bound(
-                path,
-                if i.kind == Kind::Symlink { 0 } else { link },
-            ));
+            .saturating_add(64);
     }
     let longest = items()
         .map(|i| json_len(&i.path))
@@ -1490,19 +1476,7 @@ impl Job {
         job.owned.clone_from(&journal.owned);
         job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
-        job.journal_len = serde_json::to_vec(journal).ok().map(|b| {
-            let mut size = b.len() as u64;
-            if journal.links_made == Some(false) {
-                // These links are already absent from the remaining units.
-                for link in &journal.links {
-                    size = size.saturating_add(publication_bound(
-                        json_len(&link.path),
-                        if link.hard { json_len(&link.target) } else { 0 },
-                    ));
-                }
-            }
-            size
-        });
+        job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -4417,6 +4391,7 @@ impl Finished {
         warning: Option<String>,
         out: &Path,
         beside: Vec<replace::Beside>,
+        renamed_symlinks: Vec<RenamedSymlink>,
     ) -> Self {
         let (list, failed) = match write_damaged_list(journal, out) {
             Ok(list) => (list, None),
@@ -4437,7 +4412,7 @@ impl Finished {
             damaged: journal.damaged.clone(),
             list,
             beside,
-            renamed_symlinks: renamed_symlinks(journal),
+            renamed_symlinks,
         }
     }
 
@@ -6471,6 +6446,8 @@ impl Run<'_> {
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
         let activity = &self.job.activity;
+        // Settlement retires the links from the journal. Keep the report in memory.
+        let renamed = renamed_symlinks(&self.journal);
         let beside = make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
         // Last, since every file, link and put-back file changes its
         // folder's time.
@@ -6480,7 +6457,7 @@ impl Run<'_> {
         let warning = set_folders(&self.journal, &self.paths, out)?;
         activity.set(Activity::Finishing);
         let warning = download_mark::join(warning, self.job.mark.warning());
-        let done = Finished::of(&self.journal, warning, out, beside);
+        let done = Finished::of(&self.journal, warning, out, beside, renamed);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
             self.paths.remove()?;
@@ -7386,9 +7363,19 @@ fn finish_orphaned_with(
     } else {
         None
     };
+    check_pending_replacements(journal, paths)?;
+    let renamed = renamed_symlinks(journal);
+    // After the checkpoint the individual link names are no longer available.
+    let check_targets =
+        journal.links.is_empty() && !journal.renamed.is_empty() && puts_files_back(journal);
     let beside = make_links_and_settle(journal, paths, &out, &ActivityMonitor::default())?;
-    let warning = set_folders(journal, paths, &out)?;
-    let done = Finished::of(journal, warning, &out, beside);
+    let mut warning = set_folders(journal, paths, &out)?;
+    if check_targets {
+        warning = download_mark::join(warning, Some(
+            "Some paths were renamed. Check any symbolic links to them because their targets were left unchanged".into(),
+        ));
+    }
+    let done = Finished::of(journal, warning, &out, beside, renamed);
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
         // file itself is the front end's to delete.
@@ -7460,6 +7447,52 @@ pub(crate) fn as_made(links: &[Link]) -> Vec<Link> {
         .collect()
 }
 
+fn puts_files_back(journal: &Journal) -> bool {
+    !journal.shared
+        && journal
+            .replace
+            .as_ref()
+            .is_some_and(|r| !r.merge && (!r.keep.is_empty() || !r.both.is_empty()))
+}
+
+/// A stopped run with every batch committed and links still listed could
+/// be just before link creation, or an older build partway through putting
+/// files back. Neither a missing backup nor a numbered file tells us which.
+pub(crate) fn check_pending_replacements(journal: &Journal, paths: &Paths) -> Result<()> {
+    if journal.folders_left || !puts_files_back(journal) {
+        return Ok(());
+    }
+    let Some(link) = journal.links.first() else {
+        return Ok(());
+    };
+    let out = &journal.output;
+    let aside = replace::folder(out);
+    let next = if journal.keep {
+        format!(
+            "The archive was kept. To discard progress, run hatchzip restore on {} with -o {}",
+            paths.archive.display(),
+            out.display()
+        )
+    } else {
+        format!(
+            "The archive {} was extracted in place and hatchzip restore cannot rebuild it. \
+             Verify the output and recover any originals first. Then remove the progress files \
+             and use rmdir only on the empty backup folder",
+            paths.archive.display()
+        )
+    };
+    bail!(
+        "All file data has been extracted into {}, but an original may already be back in place. \
+         Check the links, including {} (target {}). Preserve any originals in {}. \
+         The progress files are {}. {next}",
+        out.display(),
+        out.join(&link.path).display(),
+        link.target.display(),
+        aside.display(),
+        journal.side_files(paths)
+    )
+}
+
 /// Makes the links and puts the replaced files back, unless an earlier run
 /// got past them. With folders still to set, the journal then says only
 /// they are left, so a resume never makes a link again inside a folder
@@ -7471,9 +7504,6 @@ fn make_links_and_settle(
     activity: &ActivityMonitor,
 ) -> Result<Vec<replace::Beside>> {
     activity.set(Activity::Finishing);
-    if journal.links_made == Some(true) {
-        published::recover(journal, paths, out)?;
-    }
     if journal.folders_left {
         return Ok(Vec::new());
     }
@@ -7502,13 +7532,15 @@ fn make_links_and_settle(
                 }
                 journal.save(paths)?;
             }
-        } else if journal.links_made != Some(true) {
-            if journal.links_made.is_none()
-                && let Some(r) = &journal.replace
-            {
-                published::check_legacy(&links, r)?;
-            }
+        } else {
             make_final_links(&links, out, false)?;
+            if !links.is_empty() && puts_files_back(journal) {
+                // The links and their folders are durable. Once settlement
+                // begins a target's old name can hold the person's file.
+                journal.links.clear();
+                journal.save(paths)?;
+                crash_point("before-settle");
+            }
         }
     }
     activity.set(Activity::Finishing);
@@ -7518,27 +7550,7 @@ fn make_links_and_settle(
     if let Some(r) = &journal.replace
         && !(r.merge && r.both.is_empty())
     {
-        if !journal.shared
-            && !r.merge
-            && journal.links_made != Some(true)
-            && !journal.links.is_empty()
-            && (!r.keep.is_empty() || !r.both.is_empty())
-        {
-            // All links and their folders are durable. Retire them before
-            // the first rename, while their targets still have archive names.
-            journal.published = published::record(out, &as_made(&journal.links), r)?;
-            journal.links_made = Some(true);
-            journal.save(paths)?;
-            crash_point("before-settle");
-        }
-        beside = replace::settle(
-            out,
-            r,
-            journal.shared,
-            &journal.owned,
-            &journal.settling,
-            &journal.published,
-        )?;
+        beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
         if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {

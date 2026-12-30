@@ -260,6 +260,7 @@ fn restore_loaded(
     // archive only waits to be removed. Truncating it back would leave a
     // file that is no longer the original and no longer an archive.
     if journal.done {
+        engine::check_pending_replacements(&journal, paths)?;
         if !journal.links.is_empty() {
             return Err(AllExtracted(
                 "every entry is already extracted, so there is nothing to restore; only the \
@@ -676,10 +677,6 @@ fn put_back(
         return Ok((0, Vec::new()));
     }
     r.moved = false;
-    journal.published.clear();
-    if let Some(made) = &mut journal.links_made {
-        *made = false;
-    }
     let r = r.clone();
     journal.save(paths)?;
     let beside = match over {
