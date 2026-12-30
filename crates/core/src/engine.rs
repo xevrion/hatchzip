@@ -39,6 +39,8 @@
 //! such as a solid 7z block, is still decoded whole, and what was not
 //! selected is read and discarded.
 
+pub mod nested;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
