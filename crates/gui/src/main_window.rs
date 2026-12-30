@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{self, Reads};
-use hatchzip_core::engine::Job;
+use hatchzip_core::engine::{InPlaceLimit, Job};
 use hatchzip_core::human;
 use hatchzip_core::pack::Format;
 use hatchzip_core::session::{self, Output, State, display_name};
@@ -1728,6 +1728,7 @@ impl App {
             ui.set_plan(PlanView::default());
             return;
         }
+        let total = self.summary.borrow().as_ref().map(|s| s.total);
         let generation = self.next_plan_generation();
         let job = self.job.borrow().clone();
         let out = self.output.borrow().clone();
@@ -1737,18 +1738,19 @@ impl App {
         std::thread::spawn(move || {
             let job = job.lock().expect("plan thread panicked");
             let Some(job) = job.as_ref() else { return };
-            let refusal = job.in_place_refusal().filter(|_| !keep);
-            let plan = session::plan(job, &out, resuming, keep_free, keep);
-            let keep_hint = if plan.is_ok() { refusal.clone() } else { None };
+            let limit = job.in_place_limit();
+            // Show the cost of the usable option even before the box is cleared.
+            let plan = session::plan(
+                job,
+                &out,
+                resuming,
+                keep_free,
+                keep || (!resuming && limit.is_some()),
+            );
             let view = match plan {
-                Ok(plan) => match refusal {
-                    // Such as a solid RAR: it can only be extracted kept.
-                    Some(why) => PlanView {
-                        fits: false,
-                        refusal: why.into(),
-                        ..plan_view(&plan)
-                    },
-                    None => plan_view(&plan),
+                Ok(plan) => PlanView {
+                    output: human(total.unwrap_or_else(|| job.remaining_size())).into(),
+                    ..plan_view(&plan)
                 },
                 Err(e) => PlanView {
                     ready: true,
@@ -1760,10 +1762,31 @@ impl App {
                 if generation == app.plan_generation.get() {
                     let ui = app.ui();
                     let mut view = view;
-                    if let Some(why) = keep_hint {
-                        view.refusal = ui
-                            .global::<Messages>()
-                            .invoke_keep_archive_hint(text::capitalise(&why).into());
+                    if let Some((cause, detail)) = limit
+                        && view.refusal.is_empty()
+                    {
+                        let messages = ui.global::<Messages>();
+                        let reason = match cause {
+                            InPlaceLimit::Volumes => messages.invoke_limit_volumes(),
+                            InPlaceLimit::HardLink => messages.invoke_limit_link(),
+                            InPlaceLimit::Format("rar") => messages.invoke_limit_rar(),
+                            InPlaceLimit::Format("tar") => messages.invoke_limit_tar(),
+                            InPlaceLimit::Format("rpm") => messages.invoke_limit_rpm(),
+                            InPlaceLimit::Format("iso") => messages.invoke_limit_iso(),
+                            InPlaceLimit::AmbiguousZipIndex => messages.invoke_limit_zip_index(),
+                            InPlaceLimit::Format("zip") => messages.invoke_limit_zip(),
+                            InPlaceLimit::Format("tar.xz" | "xz" | "tar.zst" | "zst") => {
+                                messages.invoke_limit_stream()
+                            }
+                            _ => text::capitalise(&detail).into(),
+                        };
+                        view.note_in_place = Default::default();
+                        if keep {
+                            view.limit = reason;
+                        } else {
+                            view.fits = false;
+                            view.refusal = messages.invoke_keep_archive_hint(reason);
+                        }
                     }
                     ui.set_plan(view);
                 }
@@ -2822,6 +2845,7 @@ impl App {
             verify_first: ui.get_verify_first(),
             keep_archive: keep,
             password: self.password.borrow().clone(),
+            merge: false,
             here: false,
             existing: self.settings.borrow().existing_files,
             only: None,
@@ -2951,6 +2975,7 @@ impl App {
             verify_first: self.ui().get_verify_first(),
             keep_archive: true,
             password: self.password.borrow().clone(),
+            merge: false,
             here: false,
             existing: self.settings.borrow().existing_files,
             only: Some(only.paths),

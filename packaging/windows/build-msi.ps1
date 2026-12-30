@@ -16,6 +16,11 @@ $WixVersion = '5.0.2'
 # whole folder. A file added to the zip must be added there too.
 $expected = 'hatchzip.exe', 'hatchzip-gui.exe', 'hatchzip-updater.exe', 'hatchzip-completion.ps1', 'README.md',
     'LICENSE-MIT.txt', 'LICENSE-APACHE.txt', 'LICENSE-UNRAR.txt'
+$menuArgs = @()
+if (Test-Path (Join-Path $Payload 'HatchZip.Menu.msix')) {
+    $expected += 'hatchzip_explorer.dll', 'HatchZip.Menu.msix'
+    $menuArgs = @('-d', 'ExplorerMenu=1')
+}
 $found = Get-ChildItem -Path $Payload -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path $Payload).Path.Length + 1) }
 $missing = $expected | Where-Object { $found -notcontains $_ }
 $extra = $found | Where-Object { $expected -notcontains $_ }
@@ -35,7 +40,7 @@ if (-not $wix -or ((& wix --version) -split '\+')[0] -ne $WixVersion) {
 
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $out = Join-Path $root 'dist\HatchZip-x64.msi'
-& wix build -arch x64 `
+& wix build -arch x64 @menuArgs `
     -d "Payload=$((Resolve-Path $Payload).Path)" `
     -d "Version=$msiVersion" `
     -o $out (Join-Path $PSScriptRoot 'hatchzip.wxs')

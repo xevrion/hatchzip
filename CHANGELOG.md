@@ -10,12 +10,22 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.
+- **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
+- **Extract Google Takeout and other ZIP sets into one folder.** The desktop app detects numbered ZIPs or a shared top folder. With several archives and `-o`, the command line accepts byte-identical files at the same path and stops on differences unless a conflict option is given.
+- **HatchZip on the first Windows 11 right-click menu** for archives and folders when installed from the Microsoft Store or an installer with the signed Explorer extension. The classic menu remains available under **Show more options**.
+- **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.
+- The [Steam Deck guide](https://hatchzip.dev/steam-deck.html) explains where to find downloads and how to extract a game on a microSD card.
 - **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
 - **Android can pack a folder into a ZIP.** Keep the originals or permanently remove each file after its copy has been flushed, compared and journaled. An interrupted pack can continue, finish with the files already packed, or restore them. Starting a pack requires Pro on Google Play. Recovery is always available. (#938)
 
 ### Fixed
 
 - **Recover a pack interrupted while writing a file.** Resume, Restore and Finish check the available bytes against the original file. Retrying Restore leaves unrelated files at the extraction helper paths in place and reports them. (#938)
+
+### Changed
+
+- The same HatchZip icon on Windows, Linux, Android and the website as on macOS.
 
 ## [0.2.1] - 2026-12-30
 

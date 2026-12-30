@@ -279,6 +279,14 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
         ui.get_output(),
         dir.path().join("northwind").display().to_string()
     );
+    let plan = ui.get_plan();
+    assert!(ui.get_summary().contains(plan.output.as_str()));
+    assert_eq!(
+        plan.freed.as_str(),
+        hatchzip_core::human(std::fs::metadata(&archive).unwrap().len())
+    );
+    assert_eq!(plan.keep, "2.0 GB");
+    inside_window(&ui, "Fits in place");
     shot(ui.window(), &format!("{tag}-2-opened"));
 
     // The tree accepts arrows immediately after load, without a mouse click.
@@ -925,6 +933,8 @@ fn keep_flow(scheme: ColorScheme, tag: &str) {
     let plan = ui.get_plan();
     assert!(plan.fits, "{}", plan.refusal);
     assert_eq!(plan.needed, plan.normal, "keeping needs every file");
+    assert_eq!(plan.freed, "0 B");
+    inside_window(&ui, "Fits with a copy");
     assert!(plan.short.is_empty());
     shot(ui.window(), &format!("{tag}-17-keep-opened"));
     wait_until("the choice to be saved", move || {
@@ -1438,6 +1448,66 @@ fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+fn export_flow(scheme: ColorScheme, tag: &str) {
+    for names in [
+        ["takeout-001.zip", "takeout-002.zip"],
+        ["photos.zip", "videos.zip"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = names.map(|name| dir.path().join(name));
+        for (i, path) in archives.iter().enumerate() {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            for (name, data) in [("same.txt", "same"), ("photo.jpg", names[i])] {
+                zip.start_file(
+                    format!("Takeout/Album/{name}"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let args = TaskArgs {
+            kind: TaskKind::ExtractTo,
+            archives: archives.to_vec(),
+            keep_archive: false,
+        };
+        let mut settings = stay_open();
+        settings.existing_files = hatchzip_gui::settings::Existing::Replace;
+        let (ui, start) = task_window::build(args, settings).unwrap();
+        ui.global::<Palette>().set_color_scheme(scheme);
+        start();
+        let w = ui.as_weak();
+        wait_until("export choice", move || w.unwrap().get_choosing_set());
+        assert!(ui.get_merge_set());
+        assert!(archives.iter().all(|p| p.exists()));
+        let folder = if names[0] == "photos.zip" {
+            "photos"
+        } else {
+            "takeout"
+        };
+        let destination = dir.path().join(folder);
+        assert_eq!(ui.get_set_folder().as_str(), destination.to_str().unwrap());
+        let out = destination.join("Takeout/Album");
+        shot(ui.window(), &format!("{tag}-export-set"));
+        ui.invoke_begin_set(true);
+        let w = ui.as_weak();
+        wait_until("merged export", move || {
+            w.unwrap().get_task().step == "All 2 archives completed."
+        });
+        assert!(archives.iter().all(|p| !p.exists()));
+        for (file, data) in [
+            ("photo.jpg", names[0]),
+            ("photo (2).jpg", names[1]),
+            ("same.txt", "same"),
+        ] {
+            assert_eq!(std::fs::read(out.join(file)).unwrap(), data.as_bytes());
+        }
+        assert_eq!(std::fs::read_dir(out).unwrap().count(), 3);
+        ui.hide().unwrap();
+    }
+}
+
 /// Several archives from one right-click run in turn; one that fails makes
 /// way for the next, and the end names it.
 fn queue_flow(scheme: ColorScheme, tag: &str) {
@@ -1464,6 +1534,12 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(480.0, 270.0));
     start();
+    let w = ui.as_weak();
+    wait_until("offer one folder", move || w.unwrap().get_choosing_set());
+    assert!(ui.get_merge_set());
+    assert_eq!(ui.get_set_count(), 3);
+    ui.set_merge_set(false);
+    ui.invoke_begin_set(false);
     let w = ui.as_weak();
     wait_until("every archive", move || {
         w.unwrap().get_task().step == "All 3 archives completed."
@@ -1507,6 +1583,12 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(480.0, 270.0));
     start();
+    let w = ui.as_weak();
+    wait_until("offer one folder", move || w.unwrap().get_choosing_set());
+    assert!(ui.get_merge_set());
+    assert_eq!(ui.get_set_count(), 3);
+    ui.set_merge_set(false);
+    ui.invoke_begin_set(false);
     let w = ui.as_weak();
     wait_until("the second to ask", move || w.unwrap().get_replace_shown());
     ui.invoke_replace_cancel();
@@ -3255,6 +3337,7 @@ fn windows_end_to_end() {
         damaged_offer_flow(scheme, tag);
         replace_flow(scheme, tag);
         keep_task_flow(scheme, tag);
+        export_flow(scheme, tag);
         queue_flow(scheme, tag);
         task_window_states(scheme, tag);
         password_flow(scheme, tag);

@@ -58,6 +58,10 @@
          is. -->
     <Component Id="HatchZip" Directory="INSTALLFOLDER" Guid="CFD8DFE3-6B45-471E-AC29-05B26668E3B3">
       <File Id="HatchZipGui" Source="$(var.Payload)\hatchzip-gui.exe" KeyPath="no" />
+      <?ifdef ExplorerMenu ?>
+      <File Id="ExplorerDll" Source="$(var.Payload)\hatchzip_explorer.dll" KeyPath="no" />
+      <File Id="ExplorerIdentity" Source="$(var.Payload)\HatchZip.Menu.msix" KeyPath="no" />
+      <?endif?>
       <File Id="HatchZipCli" Source="$(var.Payload)\hatchzip.exe" KeyPath="no" />
       <!-- The update helper, the one program that may connect, and only once
            the person turns update checks on (updater/README.md). -->

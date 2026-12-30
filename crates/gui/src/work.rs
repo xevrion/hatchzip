@@ -77,6 +77,8 @@ pub enum Request {
         /// goes on the way its journal says, whatever this is.
         keep_archive: bool,
         password: Option<String>,
+        /// A single export set always keeps differing copies side by side.
+        merge: bool,
         /// "Extract here": next to the archive when it has one folder or file
         /// at its top, in a folder named after it otherwise. `output` is
         /// then unused.
@@ -283,6 +285,7 @@ pub struct Failure {
     /// Files appeared at paths the archive writes after they were listed,
     /// so no choice covers them. The window has its own translated sentence.
     pub appeared: bool,
+    pub merge_problem: Option<hatchzip_core::session::MergeProblem>,
     /// Recovery can start from the original ZIP without a journal.
     pub recoverable: bool,
     /// The run stopped at an entry whose data does not decode, and going
@@ -296,8 +299,9 @@ pub struct Failure {
 
 /// Runs a request to the end, a pause or an error. Errors are reported as an
 /// update, never returned, so the UI hears about every way this ends.
-pub fn run(
+pub fn run_queued(
     request: &Request,
+    merge_set: &[PathBuf],
     counters: &Arc<Counters>,
     send: &dyn Fn(Update),
     ask: Ask,
@@ -319,6 +323,7 @@ pub fn run(
             verify_first,
             keep_archive,
             password,
+            merge,
             here,
             existing,
             only,
@@ -332,6 +337,9 @@ pub fn run(
             let mut password = password.clone();
             let mut short = false;
             loop {
+                if *merge && let Err(e) = session::prepare_merge_set(merge_set, output) {
+                    break Err(e);
+                }
                 let typed = std::cell::RefCell::new(None);
                 let relay = |u: Update| {
                     if let Update::Unlocked(p) = &u {
@@ -347,6 +355,7 @@ pub fn run(
                         verify_first: *verify_first,
                         // The entries left out stay in the archive.
                         keep_archive: *keep_archive || only.is_some(),
+                        merge: *merge,
                         here: *here,
                         existing: *existing,
                         only: only.clone(),
@@ -420,9 +429,9 @@ pub fn run(
         let resumable = matches!(request, Request::Extract { .. })
             && session::locate(request.archive()).is_ok_and(|(_, paths)| paths.exists());
         let cancelled = e.is::<PasswordNeeded>() || e.is::<WrongPassword>();
-        let message = if cancelled {
-            // Only reached when the person closed the password prompt. The
-            // window replaces this with its own translated sentence.
+        let merge_problem = e.downcast_ref::<session::MergeProblem>().cloned();
+        let message = if cancelled || merge_problem.is_some() {
+            // The window supplies the translated message.
             String::new()
         } else {
             // The window says where the damage is in a sentence of its own.
@@ -441,7 +450,9 @@ pub fn run(
             resumable,
             cancelled,
             appeared: false,
+            merge_problem,
             recoverable: !resumable
+                && !e.is::<session::MergeProblem>()
                 && match request {
                     Request::Test { .. } => true,
                     Request::Extract {
@@ -512,6 +523,7 @@ struct Choices<'a> {
     keep_free: u64,
     verify_first: bool,
     keep_archive: bool,
+    merge: bool,
     here: bool,
     existing: Existing,
     only: Option<Vec<PathBuf>>,
@@ -544,6 +556,7 @@ fn extract(
         keep_free,
         verify_first,
         keep_archive,
+        merge,
         here,
         existing,
         only,
@@ -582,7 +595,7 @@ fn extract(
     // "Extract here" opens for the folder named after the archive, the safe
     // choice, and moves next to the archive once its contents allow.
     let output = if here { Output::Default } else { output };
-    let kept: Vec<PathBuf>;
+    let kept: HashSet<PathBuf>;
     let mut resumed = false;
     let opened = if selected_parts.is_empty() || paths.exists() {
         open(
@@ -659,7 +672,7 @@ fn extract(
             if !plan.fits && short {
                 // Something else took the space that was freed.
                 return Ok(Ran::Short {
-                    more: Some((plan.needed + plan.keep_free).saturating_sub(plan.free)),
+                    more: Some(plan.shortfall()),
                     output: journal.output,
                 });
             }
@@ -681,7 +694,10 @@ fn extract(
             cleared?;
             (job, journal)
         }
-        State::Fresh(job, out) => {
+        State::Fresh(mut job, out) => {
+            if merge {
+                job.plan_merge();
+            }
             let out = match out.parent() {
                 Some(next_to) if here && session::single_root(&job) => {
                     session::retarget(&job, next_to)?
@@ -695,7 +711,7 @@ fn extract(
                 );
             }
             let found = session::existing(&job, &out)?;
-            let choices = if found.is_empty() {
+            let choices = if merge || found.is_empty() {
                 None
             } else {
                 match existing {
@@ -710,6 +726,7 @@ fn extract(
                                 appeared: false,
                                 damaged: false,
                                 recoverable: false,
+                                merge_problem: None,
                                 damaged_part: None,
                             }));
                             return Ok(Ran::Ended);
@@ -727,10 +744,14 @@ fn extract(
                     }),
                 }
             };
-            kept = choices
-                .as_ref()
-                .map(|c| c.keep.iter().chain(c.both.iter()).cloned().collect())
-                .unwrap_or_default();
+            kept = if merge {
+                found.iter().cloned().collect()
+            } else {
+                choices
+                    .as_ref()
+                    .map(|c| c.keep.iter().chain(c.both.iter()).cloned().collect())
+                    .unwrap_or_default()
+            };
             let plan = session::plan(&job, &out, false, keep_free, keep_archive)?;
             if !plan.fits {
                 send(Update::NoSpace(plan));
@@ -757,7 +778,8 @@ fn extract(
             // settle would not put it back. Refuse before the journal exists,
             // while nothing has been moved or extracted.
             let now = session::existing(&job, &out)?;
-            if now.iter().any(|path| !found.contains(path)) {
+            let offered: HashSet<_> = found.iter().collect();
+            if now.iter().any(|path| !offered.contains(path)) {
                 send(Update::Failed(Failure {
                     message: String::new(),
                     resumable: false,
@@ -765,11 +787,16 @@ fn extract(
                     appeared: true,
                     damaged: false,
                     recoverable: false,
+                    merge_problem: None,
                     damaged_part: None,
                 }));
                 return Ok(Ran::Ended);
             }
-            let journal = session::begin(&job, &paths, out, keep_archive, choices.as_ref())?;
+            let journal = if merge {
+                session::begin_merge(&job, &paths, out, keep_archive, found)?
+            } else {
+                session::begin(&job, &paths, out, keep_archive, choices.as_ref())?
+            };
             (job, journal)
         }
     };
@@ -1063,6 +1090,23 @@ mod tests {
 
     use super::*;
 
+    fn run(
+        request: &Request,
+        counters: &Arc<Counters>,
+        send: &dyn Fn(Update),
+        ask: Ask,
+        replace: Confirm,
+    ) {
+        run_queued(
+            request,
+            &[request.archive().to_path_buf()],
+            counters,
+            send,
+            ask,
+            replace,
+        );
+    }
+
     #[test]
     fn lowering_the_reserve_leaves_other_requests_alone() {
         let mut extract = Request::Extract {
@@ -1072,6 +1116,7 @@ mod tests {
             verify_first: false,
             keep_archive: false,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -1203,6 +1248,29 @@ mod tests {
             })
             .expect("the extraction finished");
         assert_eq!(nested, [out.join("inner.zip")]);
+    }
+
+    #[test]
+    fn a_merge_excludes_every_existing_file_from_the_nested_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let inner = inner_zip();
+        let names: Vec<_> = (0..64).map(|i| format!("part{i}.zip")).collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|n| (n.as_str(), inner.as_slice()))
+            .collect();
+        let archive = zip_with(dir.path(), "set.zip", &files);
+        for name in &names {
+            std::fs::write(out.join(name), &inner).unwrap();
+        }
+        let mut request = extract(&archive, Some(out), false);
+        if let Request::Extract { merge, .. } = &mut request {
+            *merge = true;
+        }
+        let (nested, written) = offered(&request, false);
+        assert!(nested.is_empty() && written.is_empty());
     }
 
     /// Keep both leaves the person's file at the entry path and renames the
@@ -1817,6 +1885,7 @@ mod tests {
             verify_first,
             keep_archive: false,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -1835,6 +1904,7 @@ mod tests {
             verify_first: false,
             keep_archive: true,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,
@@ -2260,6 +2330,69 @@ mod tests {
         assert!(!hatchzip_core::replace::folder(&out).exists());
     }
 
+    #[test]
+    fn a_changed_queued_member_stops_the_merge_before_the_first_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = zip_with(dir.path(), "a.zip", &[("first", b"first")]);
+        let b = zip_with(dir.path(), "b.zip", &[("last", b"last")]);
+        let out = dir.path().join("out");
+        let set = [a.clone(), b.clone()];
+        session::prepare_merge_set(&set, &Output::Named(out.clone())).unwrap();
+        std::fs::rename(&b, dir.path().join("original")).unwrap();
+        zip_with(dir.path(), "b.zip", &[("other", b"other")]);
+        let mut request = extract(&a, Some(out.clone()), false);
+        if let Request::Extract { merge, .. } = &mut request {
+            *merge = true;
+        }
+        let seen = Mutex::new(Vec::new());
+        run_queued(
+            &request,
+            &set,
+            &Arc::new(Counters::default()),
+            &|u| {
+                seen.lock().unwrap().push(matches!(
+                    u,
+                    Update::Failed(Failure {
+                        merge_problem: Some(session::MergeProblem::Changed { archive, .. }),
+                        ..
+                    }) if archive == b
+                ))
+            },
+            &mut |_| None,
+            &mut |_, _, _| None,
+        );
+        assert_eq!(seen.into_inner().unwrap(), [true]);
+        assert!(a.exists() && b.exists() && !out.exists());
+    }
+
+    #[test]
+    fn reopening_a_single_zip_resumes_in_the_set_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("takeout-002.zip");
+        std::fs::rename(make_zip(dir.path(), None), &archive).unwrap();
+        let out = dir.path().join("takeout");
+        std::fs::create_dir_all(out.join("data")).unwrap();
+        std::fs::write(out.join("data/file7.bin"), b"old").unwrap();
+        let mut request = extract(&archive, Some(out.clone()), false);
+        if let Request::Extract { merge, .. } = &mut request {
+            *merge = true;
+        }
+        let counters = Arc::new(Counters::default());
+        counters.stop.store(true, Ordering::Relaxed);
+        assert_eq!(collect(&request, &counters).last().unwrap(), "paused");
+        counters.reset();
+        let (_, single) = crate::task_window::job_for(
+            &crate::args::TaskKind::ExtractTo,
+            &archive,
+            false,
+            &Default::default(),
+        );
+        assert_eq!(collect(&single, &counters).last().unwrap(), "extracted");
+        assert_eq!(std::fs::read(out.join("data/file7.bin")).unwrap(), b"old");
+        assert!(out.join("data/file7 (2).bin").exists());
+        assert!(!dir.path().join("takeout-002").exists());
+    }
+
     /// Paused after the files were moved aside, then stopped for good: they
     /// go back, and the resumed run is not asked again.
     #[test]
@@ -2427,6 +2560,7 @@ mod tests {
             verify_first: false,
             keep_archive: false,
             password: None,
+            merge: false,
             here: false,
             existing: Existing::Ask,
             only: None,

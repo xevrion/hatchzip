@@ -7,9 +7,8 @@ Needs rsvg-convert (librsvg) and, if it's installed, uses oxipng to shrink
 the files. The PNGs are committed, like the rest of the icon set, so
 building the package never needs librsvg.
 
-The icon is drawn on a 16 px grid (see assets/icon/hatchzip.svg), so each
-logo places it at a multiple of 16 px on a whole pixel, centred on a
-transparent canvas of the size Windows asks for. 16 and 24 px use their own
+Scale-qualified logos keep their original 16 px steps and transparent
+margins. Target-size logos use the requested size directly. 16 and 32 px use their own
 pixel-fitted drawings. Every file goes in packaging/msstore/Assets/, named
 the way MakePri reads scale and target-size qualifiers.
 """
@@ -45,11 +44,9 @@ LOGOS = [
 
 def drawing(size: int) -> tuple[Path, int]:
     """The drawing to use for an icon of at most `size` px, and its size."""
-    if size < 24:
-        return ICON / "hatchzip-16.svg", 16
-    if size < 32:
-        return ICON / "hatchzip-24.svg", 24
-    return ICON / "hatchzip.svg", size // 16 * 16
+    size = size if size in TARGET_SIZES else size // 16 * 16
+    variant = f"-{size}" if size in (16, 32) else ""
+    return ICON / f"hatchzip{variant}.svg", size
 
 
 def inner(svg: Path) -> tuple[str, str]:
@@ -65,7 +62,7 @@ def render(width: int, height: int, fill: float, out: Path, tmp: Path) -> None:
     x, y = (width - size) // 2, (height - size) // 2
     wrapper = tmp / "logo.svg"
     wrapper.write_text(
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+        f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}">'
         f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="{view_box}">'
         f"{body}</svg></svg>"
     )

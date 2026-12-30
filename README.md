@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon/png/hatchzip-256.png" width="128" height="128" alt="HatchZip icon"></p>
+
 <h1 align="center">HatchZip</h1>
 
 <p align="center">
@@ -44,7 +46,7 @@ It checks that the extraction will fit before it changes anything, keeps a safet
 No coding needed. **[Download for Windows](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe)** (Windows 10 and 11), or for [macOS (Apple Silicon)](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-aarch64.dmg), [macOS (Intel)](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.dmg) and [Linux](#installation).
 
 1. Run the installer. Windows may show "Windows protected your PC" because the Windows downloads are not code-signed yet: choose **More info**, then **Run anyway**. On a Mac the app is signed and notarized, so at most macOS asks once whether to open an app downloaded from the internet.
-2. Right-click the archive, choose **HatchZip**, then **Extract here**. On Windows 11 the menu is under **Show more options**. On macOS the entries are under **Quick Actions**, once the menu is [turned on](#right-click-menu-on-macos) and the HatchZip actions are ticked once under **Quick Actions**, **Customize…** (macOS adds them turned off). To pick the destination folder first, choose **Extract files…** instead.
+2. Right-click the archive, choose **HatchZip**, then **Extract here**. On Windows 11, the Microsoft Store app and installers with the signed Explorer extension put HatchZip on the first menu. If it is missing, choose **Show more options**. On macOS the entries are under **Quick Actions**, once the menu is [turned on](#right-click-menu-on-macos) and the HatchZip actions are ticked once under **Quick Actions**, **Customize…** (macOS adds them turned off). To pick the destination folder first, choose **Extract files…** instead.
 3. Or open HatchZip from the Start menu, open the archive, and choose **Extract**.
 
 HatchZip is free. If it saves you space, you can [support it](https://hatchzip.dev/sponsor.html) ([中文](https://hatchzip.dev/zh-sponsor.html)).
@@ -147,6 +149,20 @@ Download from the [latest release](https://github.com/xevrion/hatchzip/releases/
 | Any Linux | [`HatchZip-x86_64.AppImage`](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage) |
 
 The installers also put the `hatchzip` command (and its short name `hz`) on your `PATH`. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple, so they open without a warning beyond the usual question about an app downloaded from the internet (macOS 11 or later). The first update from an earlier build may ask once more for access to protected folders, because the signature changed. The Windows installers are not code-signed yet: choose **More info**, then **Run anyway**.
+
+### Linux file managers
+
+In **File > Settings > Integration**, turn on **Show in the file manager's context menu**. This adds per-user actions for Dolphin, GNOME Files (under **Scripts**), Nemo, Thunar, Caja, PCManFM-Qt and COSMIC Files. Keep the AppImage in its final location before turning this on.
+
+COSMIC Files versions with [custom actions](https://github.com/pop-os/cosmic-files/blob/667f8594689b98a51a05e02a57d624f8ad4c6380/src/context_action.rs) show the archive actions on all files and **Pack with HatchZip** on folders. COSMIC Files asks for confirmation before extraction that can remove the archive. If you have no personal action list, HatchZip copies any system presets into `~/.config/cosmic/com.system76.CosmicFiles/v1/context_actions` before adding its own actions. Turning the menu off leaves those presets in place.
+
+If the menu is missing, right-click one archive and choose **Open with...**, then **HatchZip**. This also works on older versions with the HatchZip desktop entry installed.
+
+### Steam Deck
+
+Switch to Desktop Mode and download the [Linux AppImage](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage). In Dolphin, open **Downloads**, right-click the AppImage and select **Properties > Permissions > Is executable**. Open the AppImage and choose the archive. HatchZip is not yet on Flathub.
+
+For a game on a microSD card, put the archive and its destination on the card so extraction can reuse the space it frees. See the [Steam Deck guide](https://hatchzip.dev/steam-deck.html) for file system limits and Dolphin integration. The AppImage has not been tested on Deck hardware.
 
 ### Right-click menu on macOS
 
@@ -325,16 +341,21 @@ These ports are unofficial. This project has not reviewed or tested them, so que
 ### See whether it fits
 
 ```sh
-hatchzip check game.zip
+hatchzip check sample.zip --keep-free 1MB
 ```
 
 ```
-game.zip  180.2 MB zip, 200.0 MB uncompressed in 22 entries
-  available                    50.5 MB
-  standard extraction needs    200.0 MB
-  required                     29.9 MB (+5.0 MB reserved)
-  available after              30.6 MB
+sample.zip  2.2 MB zip, 3.5 MB uncompressed in 23 entries
+  available                    348.4 GB
+  freed on destination         2.2 MB
+  standard extraction needs    3.7 MB
+  required                     1.9 MB peak (+1.0 MB reserved)
+  Does this fit?               Fits in place
+  available after              348.4 GB
+  note: there is also enough space to keep the archive (--keep-archive)
 ```
+
+The desktop app, `check` and `extract` show the output size, available space, space the run expects to free on the destination drive, peak extra space required and the reserve. The verdict says whether the selected mode fits or how much more space it needs. If in-place extraction is unavailable, the preview explains why and shows the cost of keeping the archive. Extraction still requires choosing that option explicitly.
 
 `check` reads the archive's index and the disk's free space and changes nothing. "Standard extraction needs" is what extracting while keeping the archive requires; when that fits too, `check` says so. `hatchzip check game.zip --keep-archive` shows the plan for keeping it. For a 7z archive with a solid block of 512 MiB of output or more, `check` adds a note on whether the block holds restart points, places where decoding could begin with nothing saved. An LZMA2 block that has them is extracted as a stream when it does not fit whole, and frees its space as it goes; one without them is released only after it is fully extracted. Finding them means reading the block, so the note spends at most one second per archive on it and, when that is not enough for the whole block, says how far it searched and reports what it found as "at least". With `--keep-archive` the blocks are not searched and there is no note. The space plan itself, in `check` and `extract`, follows the chunk headers of each such LZMA2 block to its end, with no time limit, when the archive is extracted in place on a disk that can punch holes: it can only count the space a block frees while it is extracted once it knows where the block can restart. That reads the block's packed data once.
 
@@ -501,7 +522,7 @@ A hard link brings its target along, since the link is made from the extracted t
 hatchzip extract patch.zip -o "D:\Games\Foo" --replace
 ```
 
-HatchZip does not overwrite files. When a file the archive contains already exists in the output folder, extraction is refused before anything is changed, unless `--replace`, `--skip-existing` or `--keep-both` is given, as for a game patch or a mod extracted over an installed game. In the desktop app, HatchZip asks about each file instead: **Replace**, **Skip**, which keeps the existing file, or **Keep both**, which adds the archive's copy beside it as `name (2).ext`, with an option to do the same for the rest.
+HatchZip does not overwrite files. For a single archive, when a file already exists in the output folder, extraction is refused before anything is changed, unless `--replace`, `--skip-existing` or `--keep-both` is given, as for a game patch or a mod extracted over an installed game. In the desktop app, HatchZip asks about each file instead: **Replace**, **Skip**, which keeps the existing file, or **Keep both**, which adds the archive's copy beside it as `name (2).ext`, with an option to do the same for the rest.
 
 When the archive is removed during extraction, a skipped file's copy in the archive is not kept: it is extracted, then discarded, and the existing file stays.
 
@@ -520,6 +541,16 @@ hatchzip extract a.zip b.7z c.tar.gz
 ```
 
 The archives are extracted one after another, each into its own folder, or all into the folder given with `-o`. The space for each one is checked just before it starts, so the space one archive frees is available to the next. The first archive that does not complete stops the run, and HatchZip lists which archives were extracted, which one stopped and whether its progress is saved, and which were not started; the exit status is that archive's. `check`, `test` and `list` also take several archives, go through all of them, and exit with the status of the first one that did not succeed. Naming every volume of a split archive, as a shell pattern like `game.7z.*` does, counts as that archive once.
+
+#### Google Takeout and other export sets
+
+For independent ZIPs that share a folder such as `Takeout/Google Photos`, run this in the download folder, adjusting the filename pattern to match only that export.
+
+```sh
+hatchzip extract takeout-20261230T000000Z-*.zip -o out --keep-both
+```
+
+Each ZIP is removed as it extracts. Files at the same path are kept once if their sizes and bytes match. With `--keep-both`, different copies get numbered names. Without it, a difference stops the run before that ZIP is changed. The desktop app offers **Extract into one folder** when **Extract to a folder** detects a set and keeps different copies side by side.
 
 ### Passwords
 
@@ -555,12 +586,26 @@ The desktop app uses the same list under Settings, Passwords, off by default. Tu
 ### Archives inside an archive
 
 ```sh
+hatchzip list bundle.zip --nested
+hatchzip list bundle.zip --nested=2 --json
+hatchzip list bundle.zip --nested-all
+```
+
+`list --nested` shows paths such as `bundle.zip!/inner.7z!/file.txt` without writing files or changing the archive. It looks inside ZIP, 7z, tar and compressed tar files, up to three levels by default. Use `--nested=DEPTH` for one to eight levels. `--nested-all` also looks inside ZIP-based documents and packages with the extensions `.docx`, `.xlsx`, `.jar`, `.apk` and `.epub`.
+
+HatchZip reads tar entries as streams. Nested ZIP and 7z archives share a 64 MiB buffer for seeking. When a ZIP fits, HatchZip reads its central directory to distinguish Unix symbolic links from files. Larger ZIPs are read as streams. If a local header lacks the attributes needed to tell the two apart, the kind is shown as unknown. A streamed ZIP entry with no local size can stop that branch. A 7z archive that does not fit is skipped.
+
+The nested walk allows 4 GiB of reads across decoding layers, 30 seconds, 100,000 entries, 16 MiB of paths and up to 200 times expansion. The initial compressed tar scan has its own byte, time and entry limits. The listing names the limit that stopped inspection. The summary counts the outer archive alone.
+
+To extract the archives inside as well, use the separate, one-level extraction option.
+
+```sh
 hatchzip extract bundle.zip --nested
 ```
 
 With `--nested`, once the archives given are extracted, HatchZip looks among the files they wrote for archives and extracts those too, each into its own folder next to it. A file counts as an archive only when its name has an archive extension and its contents start with that format's signature, so a `.jar` or a `.docx` is left alone. A `.tar.xz`, `.tar.zst`, `.tar.gz` or `.tar.bz2` has to start with a tar header; a bare `.xz`, `.zst`, `.gz` or `.bz2` is never extracted, even one holding a tar: those are mostly logs, man pages and web assets, and extracting one in place removes a file gzip may not write again byte for byte. It goes one level deep: archives inside those are not looked for. A split set counts once, by its first volume. Only files the run wrote are considered, never files that were already in the output folder. `--keep-both` and `--skip-existing` apply to the nested archives as well; `--replace` does not, so a nested archive never replaces a file.
 
-HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app does not have this option.
+HatchZip lists the archives it found and asks once before extracting them, since each one is removed during its extraction; `--yes` skips the question. With `--keep-archive`, they are kept too and nothing is asked. As with several archives, the first one that does not complete stops the run. The desktop app offers to extract the archives it found on the completion screen.
 
 ### From a pipe
 
@@ -685,7 +730,7 @@ hatchzip pack old-site --keep-source --level 9          # deflate level, 1 (fast
 
 On the command line, `--format 7z` with `--keep-source` packs regular files and folders, including empty ones. Each non-empty file gets its own LZMA2 block so in-place extraction can free the space for that file as soon as it finishes. HatchZip also decodes each block to check its CRC before giving the archive its final name. Use ZIP for symbolic links, `--level`, `--store` or `--remove-sources`. With `--encrypt`, every block and the archive's index are AES-256 encrypted, so names, sizes, modes and times need the password too; 7-Zip and HatchZip open it with the same password. See [Pack with a password](#pack-with-a-password).
 
-In the desktop app, **File**, **Pack a folder…** opens a pack screen that shows the space each mode needs, with a choice of ZIP or 7z; 7z keeps the folder. Right-clicking a folder and choosing **Pack with HatchZip** opens the same screen for that folder, once the right-click menu is on (under **Show more options** on Windows 11, under **Quick Actions** on macOS). The folder is kept unless **Remove files from the folder as they are packed** is ticked and the folder's name typed to confirm.
+In the desktop app, **File**, **Pack a folder…** opens a pack screen that shows the space each mode needs, with a choice of ZIP or 7z; 7z keeps the folder. Right-clicking a folder and choosing **Pack with HatchZip** opens the same screen for that folder, once the right-click menu is on (under **Quick Actions** on macOS). The folder is kept unless **Remove files from the folder as they are packed** is ticked and the folder's name typed to confirm.
 
 In a ZIP, every file, folder (empty ones included) and symbolic link inside the folder becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. Before the archive gets its name, it is read back with the reader extraction uses, and every entry must come back at the path it was packed from, so HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
 
@@ -872,6 +917,8 @@ Fields that are unavailable are present as `null`, rather than omitted. For a re
 | `encrypted` | Whether the entry is encrypted |
 | `hard_link_target` | Target path for a hard link, otherwise `null` |
 
+With `list --nested --json`, `path` is a display chain separated by `!/`. Treat it as a label, never as an output path. A streamed ZIP entry whose type cannot be determined has `kind` set to `unknown`. Each entry also has a `depth` (zero for an entry in the outer archive) and, when inspection failed or hit a limit, a `nested_skip` string explaining why. Archive metadata still describes the outer archive.
+
 Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replacement character, matching the paths HatchZip extracts.
 
 `size_bytes` reports the archive model's value without estimating or recalculating it. Its meaning can depend on the format and entry type. TAR and RAR directory entries have a size of zero. TAR and RAR symbolic links use the byte length of their target path. TAR hard links use the target file's size when it can be found, otherwise zero. ZIP and 7z report the size supplied by their respective archive readers.
@@ -880,7 +927,8 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 
 | Field | Meaning |
 |---|---|
-| `needed_bytes` | Space required by the selected extraction mode |
+| `fit` | The same preview object as the `planned` event in [extraction progress](docs/embedding.md#planned) |
+| `needed_bytes` | Space required by the selected extraction mode, or by keeping the archive if in-place extraction is refused |
 | `in_place_needed_bytes` | Space required to extract while removing the archive, or `null` when that mode cannot be selected |
 | `archive_kept_needed_bytes` | Space required to extract while keeping the archive, or `null` when that mode cannot be selected |
 | `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. `in_place_needed_bytes` counts them, except where only a macOS snapshot holds them, which macOS normally deletes by itself when space runs short. `0` when nothing shares them, when the system does not tell, or when the destination is on another drive |
@@ -889,6 +937,8 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 | `fits_in_place` | Whether extraction fits while removing the archive |
 | `fits_with_archive_kept` | Whether extraction fits while keeping the archive |
 | `in_place_refusal_reason` | Why in-place extraction is unavailable, or `null` |
+
+The `fit` object reports `output_bytes` (including any output already committed), `available_bytes`, `available_after_bytes` (free space after extraction, or `null` if it does not fit), `freed_bytes` on the destination drive, `reserved_bytes`, `peak_bytes` excluding the reserve, `shortfall_bytes` including the reserve, and `in_place_refusal_reason` or `null`. Its `verdict` is `fits_in_place`, `fits_with_copy` (the archive is kept) or `does_not_fit`. The shortfall is zero when the run fits.
 
 The needed amounts are the peak of free space a run uses, without `reserved_bytes`: a mode fits when `available_bytes` is at least its needed amount plus `reserved_bytes`. A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
 

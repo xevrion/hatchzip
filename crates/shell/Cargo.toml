@@ -17,6 +17,7 @@ rar = []
 anyhow.workspace = true
 
 [target."cfg(windows)".dependencies]
+sys-locale = "0.3.2"
 winreg = "0.56.0"
 
 [dev-dependencies]

@@ -54,7 +54,7 @@ mod rar;
 mod raw;
 pub mod resumable;
 mod rpm;
-mod sevenz;
+pub(crate) mod sevenz;
 mod sevenz_bcj2;
 mod sevenz_filter;
 mod sevenz_walk;
@@ -824,6 +824,11 @@ pub trait Format: Send + Sync {
         None
     }
 
+    /// Most formats have a single reason to require keeping the archive.
+    fn in_place_cause(&self, name: &'static str) -> crate::engine::InPlaceLimit {
+        crate::engine::InPlaceLimit::Format(name)
+    }
+
     /// Why the archive can't be extracted at all, kept or not, though it
     /// can still be listed.
     fn refuses_extraction(&self) -> Option<String> {
@@ -1206,14 +1211,14 @@ fn walk_scan(
             Event::Entry { item, done, .. } => {
                 seen = done;
                 items.push(item);
-                if budget.is_some_and(|b| b.exceeded(items.len(), decoded)) {
-                    return Err(OverBudget.into());
+                if let Some(budget) = budget {
+                    budget.check(items.len(), decoded)?;
                 }
             }
             Event::Data(d) => {
                 decoded = decoded.saturating_add(d.len() as u64);
-                if budget.is_some_and(|b| b.exceeded(items.len(), decoded)) {
-                    return Err(OverBudget.into());
+                if let Some(budget) = budget {
+                    budget.check(items.len(), decoded)?;
                 }
                 out = out.saturating_add(d.len() as u64);
                 seen = seen.saturating_add(d.len() as u64);

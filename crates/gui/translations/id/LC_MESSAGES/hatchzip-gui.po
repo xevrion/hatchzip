@@ -293,11 +293,8 @@ msgstr "Masukkan kata sandi untuk {}."
 msgid "Available"
 msgstr "Tersedia"
 
-msgid "Required, archive removed"
-msgstr "Diperlukan, arsip dihapus"
-
-msgid "Required, archive kept"
-msgstr "Diperlukan, arsip dipertahankan"
+msgid "Peak space needed"
+msgstr "Kebutuhan ruang puncak"
 
 msgid "Reserved"
 msgstr "Cadangan"
@@ -1195,6 +1192,19 @@ msgstr "Opsi"
 msgid "You have {}."
 msgstr "Versi Anda {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Ekstrak ke satu folder"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "File berbeda dengan nama yang sama akan disimpan berdampingan."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arsip, satu folder"
+
 msgid "Preparing output"
 msgstr "Menyiapkan keluaran"
 
@@ -1302,3 +1312,54 @@ msgstr "Entri tanpa nama"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Dan {} item lainnya."
+
+msgid "Does this fit?"
+msgstr "Apakah ruangnya cukup?"
+
+msgid "Fits in place"
+msgstr "Cukup untuk ekstraksi di tempat"
+
+msgid "Fits with a copy"
+msgstr "Cukup jika arsip disimpan"
+
+msgid "Output size"
+msgstr "Ukuran hasil"
+
+msgid "Freed on destination"
+msgstr "Dibebaskan di tujuan"
+
+msgid "The parts cannot be identified reliably"
+msgstr "Bagian arsip tidak dapat dikenali dengan pasti"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Menghapus data arsip juga akan mengosongkan tautan keras lain"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "RAR solid ini harus didekodekan sekaligus"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Menghapus tar ini akan menghapus arsip lain setelah penanda akhir"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "RPM ini menyimpan semua berkas dalam satu aliran terkompresi"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "Tata letak citra disk tidak memungkinkan penghapusan tiap berkas dengan aman"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Menghapus ZIP ini akan menghilangkan entri yang tidak terdaftar"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Aliran terkompresi ini tidak dapat diverifikasi dan dibebaskan per bagian"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "ZIP ini memiliki beberapa indeks yang dapat dibaca dan indeks yang benar tidak jelas"
+
+msgid "{} is missing."
+msgstr "{} tidak ditemukan."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} tidak cocok dengan catatan penggabungan di {}. Kembalikan arsip asli atau pindahkan catatan ke tempat lain dan jalankan kembali perintah yang sama."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "Catatan penggabungan untuk {} di {} rusak. Pulihkan catatan dari cadangan atau pindahkan catatan ke tempat lain dan jalankan kembali perintah yang sama."

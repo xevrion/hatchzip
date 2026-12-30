@@ -125,7 +125,7 @@
 <h3>How to use it</h3>
 <ol>
 <li>Install it. The Windows downloads are not code-signed yet, so Windows may show "Windows protected your PC": choose More info, then Run anyway. On a Mac the app is signed and notarized, so at most macOS asks once whether to open it.</li>
-<li>Right-click the archive, choose HatchZip, then Extract here. On Windows 11 the menu is under Show more options. On a Mac, turn on Show in the Finder context menu in Settings, Integration once, then right-click an archive in Finder, choose Quick Actions, Customize…, and tick the HatchZip actions; after that they are under Quick Actions.</li>
+<li>Right-click the archive, choose HatchZip, then Extract here. On Windows 11, the Microsoft Store app and installers with the signed Explorer extension put HatchZip on the first menu. If it is missing, choose Show more options. On a Mac, turn on Show in the Finder context menu in Settings, Integration once, then right-click an archive in Finder, choose Quick Actions, Customize…, and tick the HatchZip actions; after that they are under Quick Actions.</li>
 <li>Or open the HatchZip app, open the archive or drag it onto the window, and choose Extract.</li>
 </ol>
 <p>HatchZip shows whether the files will fit before it changes anything. The archive is used up as the files come out, so when it finishes, only the extracted files are left.</p>
@@ -163,7 +163,7 @@
 <tr><th scope="row">Linux x64</th><td data-label="File"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_amd64.deb">hatchzip_amd64.deb</a></td><td data-label="Type">deb package</td></tr>
 <tr><th scope="row">Linux ARM64</th><td data-label="File"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_arm64.deb">hatchzip_arm64.deb</a></td><td data-label="Type">deb package</td></tr>
 <tr><th scope="row">Linux x64</th><td data-label="File"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip-x86_64.rpm">hatchzip-x86_64.rpm</a></td><td data-label="Type">rpm package</td></tr>
-<tr><th scope="row">Linux x64</th><td data-label="File"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="Type">AppImage</td></tr>
+<tr><th scope="row">Linux x64</th><td data-label="File"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="Type">AppImage (<a href="steam-deck.html">Steam Deck guide</a>)</td></tr>
 </tbody>
 </table>
 <p class="note">The MSI installs the same app as the setup, for deployment tools; install one or the other. The portable zip holds the same app and command line tool: unzip it anywhere and run <code>hatchzip-gui.exe</code>. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple; they need macOS 11 or later. The first update from an earlier build may ask once more for access to protected folders, because the signature changed. The Windows downloads are not code-signed yet; they will be signed through the SignPath Foundation, as the <a href="code-signing.html">code signing policy</a> describes. On Windows choose More info, then Run anyway.</p>
@@ -177,6 +177,7 @@
 <pre><code>winget install Xevrion.HatchZip</code></pre>
 <p>Or, with Rust installed: <code>cargo binstall hatchzip</code> downloads the release build, and <code>cargo install hatchzip</code> builds it from source. The command line tool is also on PyPI (<code>pipx install hatchzip</code>, with RAR support, on Linux, macOS and Windows x64) and in a Nix flake (<code>nix run github:xevrion/hatchzip</code>).</p>
 <p>Then run <code>hatchzip check game.zip</code> to see whether it fits, and <code>hatchzip extract game.zip</code> to extract it. <code>hz</code> works as a short name, and <code>man hatchzip</code> has the full manual.</p>
+<p>Before extraction, the app and command line show the output size, available space, space freed on the destination drive, peak space needed, reserve and any shortfall. If in-place extraction is unavailable, they explain why and show the space needed to keep the archive.</p>
 <p><a href="https://github.com/xevrion/hatchzip/releases">All releases</a></p>
 </section>
 
@@ -193,6 +194,7 @@
 <li>Can also extract normally and keep the archive, when there is room for both: <code>--keep-archive</code>, an option in the app, or Extract here (keep archive) in the right-click menu. If keeping it does not fit, it says how much extracting in place needs instead.</li>
 <li>Extracts a split archive whose parts are in different folders or on different drives: <code>hatchzip extract --parts C:\Dl\game.7z.001 E:\More\game.7z.003</code>, in any order. Each part is deleted on its own drive once it is empty. In the app, opening the first part of a RAR set, a <code>.7z.001</code> or <code>.zip.001</code> set or a split ZIP asks for each part it can't find.</li>
 <li>Extracts a tar from a pipe, so the archive is never stored on disk: <code>curl -L URL | hatchzip extract - -o src</code> takes a tar, <code>.tar.gz</code>, <code>.tar.bz2</code>, <code>.tar.xz</code> or <code>.tar.zst</code>; HatchZip itself still opens no URL. Each file is flushed before it gets its own name, and on Linux it has no name at all until then, so a stopped run leaves nothing half-written. Running it again adds only what is missing. A ZIP or 7z is refused, since its index is at the end.</li>
+<li>For Google Takeout and other export sets, <code>hatchzip extract takeout-20261230T000000Z-*.zip -o out --keep-both</code> merges the ZIPs into one folder. Identical files at the same path are kept once. Different copies get numbered names. The desktop app offers <strong>Extract into one folder</strong> for detected sets.</li>
 <li>Extracts several archives one after another, checking the space for each just before it starts. The first one that does not complete stops the run, with a list of what was extracted and what was not.</li>
 <li>With <code>hatchzip extract --nested</code>, also extracts the archives found among the files it wrote, one level deep, each into a folder next to it. A file counts as an archive only when both its extension and its contents say so, so a <code>.jar</code> or a <code>.docx</code> is left alone. It lists them and asks once before extracting them; <code>--yes</code> skips the question. In the desktop app, the screen shown when an extraction finishes offers the same.</li>
 <li><code>hatchzip list --json</code> and <code>hatchzip check --json</code> print one JSON document for scripts: each archive's entries, or its disk-space plan, with sizes in bytes and times in UTC.</li>

@@ -126,7 +126,7 @@
 <h3>使用方法</h3>
 <ol>
 <li>安装。Windows 下载文件目前尚未进行代码签名，因此 Windows 可能会显示“Windows 已保护你的电脑”：请点击“更多信息”，再点击“仍要运行”。在 Mac 上，应用已签名并经过 Apple 公证，macOS 最多只会询问一次是否打开它。</li>
-<li>右键点击压缩包，选择 HatchZip，再选择 Extract here。在 Windows 11 上，该菜单位于“显示更多选项”中。在 Mac 上，先在“设置”的“系统集成”中开启“在“访达”右键菜单中显示”，然后在“访达”中右键点按压缩包，选择“快速操作”，再选择“自定…”，勾选 HatchZip 的操作；之后这些操作就会出现在“快速操作”中。</li>
+<li>右键点击压缩包，选择 HatchZip，再选择“解压到此处”。在 Windows 11 上，使用包含已签名资源管理器扩展的安装程序或从 Microsoft Store 安装后，HatchZip 会直接显示在右键菜单中。如果没有看到它，请选择“显示更多选项”。在 Mac 上，先在“设置”的“系统集成”中开启“在“访达”右键菜单中显示”，然后在“访达”中右键点按压缩包，选择“快速操作”，再选择“自定…”，勾选 HatchZip 的操作；之后这些操作就会出现在“快速操作”中。</li>
 <li>也可以打开 HatchZip 应用，打开压缩包或把它拖到窗口上，然后选择“解压”。</li>
 </ol>
 <p>HatchZip 会在开始解压前告诉你文件能否放得下。压缩包会随着文件解压出来而逐步删除，因此解压完成后，只剩下解压出的文件。</p>
@@ -164,7 +164,7 @@
 <tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_amd64.deb">hatchzip_amd64.deb</a></td><td data-label="类型">deb 软件包</td></tr>
 <tr><th scope="row">Linux ARM64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_arm64.deb">hatchzip_arm64.deb</a></td><td data-label="类型">deb 软件包</td></tr>
 <tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip-x86_64.rpm">hatchzip-x86_64.rpm</a></td><td data-label="类型">rpm 软件包</td></tr>
-<tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="类型">AppImage</td></tr>
+<tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="类型">AppImage（<a href="zh-steam-deck.html">Steam Deck 指南</a>）</td></tr>
 </tbody>
 </table>
 <p class="note">MSI 安装的是与安装程序相同的应用，供部署工具使用；两者任选其一安装即可。便携版 zip 包含同样的应用和命令行工具：解压到任意位置后运行 <code>hatchzip-gui.exe</code> 即可。从 0.1.12 起，macOS 应用、dmg 和命令行工具均使用 Developer ID 签名并经过 Apple 公证，需要 macOS 11 或更高版本。从旧版本首次更新时，由于签名发生了变化，macOS 可能会再询问一次是否允许访问受保护的文件夹。Windows 下载文件目前尚未进行代码签名，将通过 SignPath Foundation 签名，详见<a href="code-signing.html">代码签名政策（英文）</a>。在 Windows 上请点击“更多信息”，再点击“仍要运行”。</p>
@@ -178,6 +178,7 @@
 <pre><code>winget install Xevrion.HatchZip</code></pre>
 <p>如果已安装 Rust，也可以运行 <code>cargo binstall hatchzip</code> 下载发布版本，或运行 <code>cargo install hatchzip</code> 从源代码构建。命令行工具也可以从 PyPI 安装（<code>pipx install hatchzip</code>，含 RAR 支持，适用于 Linux、macOS 和 Windows x64），或通过 Nix flake 运行（<code>nix run github:xevrion/hatchzip</code>）。</p>
 <p>然后运行 <code>hatchzip check game.zip</code> 查看能否放得下，运行 <code>hatchzip extract game.zip</code> 进行解压。也可以使用简短的命令名 <code>hz</code>，<code>man hatchzip</code> 提供完整手册。</p>
+<p>桌面应用和命令行会在解压前显示解压后大小、可用空间、目标盘可释放的空间、峰值所需空间、预留空间和还差多少空间。如果无法就地解压，还会说明原因，并显示保留压缩包时所需的空间。</p>
 <p><a href="https://github.com/xevrion/hatchzip/releases">所有版本</a></p>
 </section>
 
@@ -194,6 +195,7 @@
 <li>空间足够同时容纳两者时，也可以常规解压并保留压缩包：使用 <code>--keep-archive</code>、应用中的选项，或右键菜单中的 Extract here (keep archive)。如果保留压缩包放不下，它会告诉你改用就地解压需要多少空间。</li>
 <li>可以解压各部分位于不同文件夹或不同驱动器上的分卷压缩包：<code>hatchzip extract --parts C:\Dl\game.7z.001 E:\More\game.7z.003</code>，顺序不限。每个分卷清空后会在其所在的驱动器上删除。在应用中，打开 RAR 分卷、<code>.7z.001</code> 或 <code>.zip.001</code> 分卷，或原生 ZIP 分卷的第一个分卷时，会逐个询问找不到的分卷。</li>
 <li>可以从管道解压 tar，压缩包不会存到磁盘上：<code>curl -L URL | hatchzip extract - -o src</code> 支持 tar、<code>.tar.gz</code>、<code>.tar.bz2</code>、<code>.tar.xz</code> 和 <code>.tar.zst</code>；HatchZip 本身仍不打开任何网址。每个文件都会先刷新到磁盘，再获得自己的名称；在 Linux 上，文件在此之前根本没有名称，因此中断的任务不会留下写了一半的文件。再次运行只会补上缺少的内容。ZIP 和 7z 的索引在末尾，因此会被拒绝。</li>
+<li>对于 Google Takeout 等服务导出的一组 ZIP 文件，使用 <code>hatchzip extract takeout-20261230T000000Z-*.zip -o out --keep-both</code> 可将它们解压到同一个文件夹。路径和内容都相同的文件只保留一份，内容不同的同名文件会加上编号。桌面应用识别出这类压缩包时，会提供<strong>解压到同一个文件夹</strong>选项。</li>
 <li>可以依次解压多个压缩包，每个开始前都会检查所需空间。一旦某个压缩包未能完成，整个任务就会停止，并列出哪些已解压、哪些未解压。</li>
 <li>使用 <code>hatchzip extract --nested</code> 时，还会解压它写出的文件中的压缩包，只深入一层，每个都解压到其旁边的文件夹中。只有扩展名和文件内容都表明是压缩包的文件才会被当作压缩包，因此 <code>.jar</code> 或 <code>.docx</code> 文件不会被处理。它会先列出这些压缩包，并在解压前只询问一次；<code>--yes</code> 可跳过询问。桌面应用在解压完成的界面中也提供同样的选项。</li>
 <li><code>hatchzip list --json</code> 和 <code>hatchzip check --json</code> 会输出一个供脚本使用的 JSON 文档，包含每个压缩包的条目或磁盘空间方案，大小以字节为单位，时间为 UTC。</li>

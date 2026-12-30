@@ -70,7 +70,11 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
 /// `$XDG_STATE_HOME/hatchzip`, which defaults to `~/.local/state/hatchzip`,
 /// unless a front end named another folder.
 fn dir() -> Option<PathBuf> {
-    // The test suites keep their records away from the person running them.
+    test_dir().or_else(|| Some(state_dir()?.join("outputs")))
+}
+
+// The test suites keep their records away from the person running them.
+fn test_dir() -> Option<PathBuf> {
     if cfg!(test) {
         return Some(std::env::temp_dir().join("hatchzip-test-outputs"));
     }
@@ -79,7 +83,7 @@ fn dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(d));
     }
-    Some(state_dir()?.join("outputs"))
+    None
 }
 
 /// One file per archive, named after its path. Two paths sharing a name
@@ -273,8 +277,9 @@ pub(crate) fn helpers(archive: &Path) -> Option<[Option<platform::Identity>; 2]>
 pub(crate) fn forget(archive: &Path) {
     for h in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
         if let Some(file) = file_for(h)
-            && let Some((path, _)) = read_at(file, archive)
+            && let Some((path, record)) = read_at(file, archive)
         {
+            MergeMember::forget(archive, &record.output);
             let _ = fs::remove_file(path);
         }
     }
@@ -453,6 +458,137 @@ pub(crate) fn converting(archive: &Path, out: &Path, id: &str) -> bool {
 pub(crate) fn forget_convert(id: &str) {
     if let Some(file) = convert_file(id) {
         let _ = fs::remove_file(file);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum MergeProblem {
+    Missing(PathBuf),
+    Changed { archive: PathBuf, record: PathBuf },
+    Damaged { archive: PathBuf, record: PathBuf },
+}
+
+impl std::fmt::Display for MergeProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(path) => write!(f, "{} is missing", path.display()),
+            Self::Changed { archive, record } => write!(
+                f,
+                "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again",
+                archive.display(),
+                record.display()
+            ),
+            Self::Damaged { archive, record } => write!(
+                f,
+                "the merge record for {} at {} is damaged. To continue, restore the record from a backup, or move the record aside and run the same command again",
+                archive.display(),
+                record.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MergeProblem {}
+
+/// Each unstarted archive in a merge has its own profile record.
+/// This profile record only enables comparison for the same input and explicit
+/// output. It never supplies a destination or grants permission to overwrite.
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(crate) struct MergeMember {
+    archive: Vec<u8>,
+    output: Vec<u8>,
+    identity: platform::Identity,
+    sample: [u8; 32],
+}
+
+impl MergeMember {
+    pub fn new(archive: &Path, output: &Path) -> Result<Self> {
+        let file = match platform::open_read_no_follow(archive) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(MergeProblem::Missing(archive.to_owned()).into());
+            }
+            Err(e) => return Err(e).with_context(|| format!("opening {}", archive.display())),
+        };
+        let identity = platform::file_identity(&file)
+            .with_context(|| format!("identifying {}", archive.display()))?;
+        let sample = crate::archive::bound_volume::kept_sample(&file, identity.size)
+            .with_context(|| format!("reading {}", archive.display()))?;
+        Ok(Self {
+            archive: platform::path_key(archive),
+            output: platform::path_key(output),
+            identity,
+            sample,
+        })
+    }
+
+    fn path(archive: &[u8]) -> Option<PathBuf> {
+        let hash = crc32fast::hash(archive);
+        let root = test_dir().or_else(state_dir)?;
+        Some(root.join("merge-tails").join(format!("{hash:08x}.json")))
+    }
+
+    pub fn remember(&self) -> Result<()> {
+        let Some(path) = Self::path(&self.archive) else {
+            return Ok(());
+        };
+        fs::create_dir_all(path.parent().unwrap())
+            .with_context(|| format!("creating the merge record folder for {}", path.display()))?;
+        fsutil::write_atomic(&path, &serde_json::to_vec(self)?)
+            .with_context(|| format!("saving the merge record at {}", path.display()))
+    }
+
+    pub fn matches(&self, archive: &Path) -> Result<bool> {
+        let Some(path) = Self::path(&self.archive) else {
+            return Ok(false);
+        };
+        let bytes =
+            match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e).with_context(|| {
+                    format!(
+                        "cannot read the merge record at {}. Check its permissions and try again",
+                        path.display()
+                    )
+                }),
+            };
+        let saved: Self =
+            serde_json::from_slice(&bytes).with_context(|| MergeProblem::Damaged {
+                archive: archive.to_owned(),
+                record: path.clone(),
+            })?;
+        if saved.archive != self.archive || saved.output != self.output {
+            return Ok(false);
+        }
+        // Finder tags, permission changes and moving the original back can
+        // all change timestamps without changing the file or its contents.
+        if saved.identity.volume != self.identity.volume
+            || saved.identity.file != self.identity.file
+            || saved.identity.size != self.identity.size
+            || saved.sample != self.sample
+        {
+            return Err(MergeProblem::Changed {
+                archive: archive.to_owned(),
+                record: path,
+            }
+            .into());
+        }
+        Ok(true)
+    }
+
+    /// A resumed archive may already be gone. Match the completed paths,
+    /// since the original file length and timestamps change during extraction.
+    fn forget(archive: &Path, output: &Path) {
+        let key = platform::path_key(archive);
+        if let Some(path) = Self::path(&key)
+            && let Ok(bytes) = fs::read(&path)
+            && let Ok(saved) = serde_json::from_slice::<Self>(&bytes)
+            && saved.archive == key
+            && saved.output == platform::path_key(output)
+        {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 

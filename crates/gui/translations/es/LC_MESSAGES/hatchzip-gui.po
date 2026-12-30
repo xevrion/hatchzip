@@ -294,11 +294,8 @@ msgstr "Introduce la contraseña de {}."
 msgid "Available"
 msgstr "Disponible"
 
-msgid "Required, archive removed"
-msgstr "Necesario (archivo eliminado)"
-
-msgid "Required, archive kept"
-msgstr "Necesario (archivo conservado)"
+msgid "Peak space needed"
+msgstr "Espacio máximo necesario"
 
 msgid "Reserved"
 msgstr "Reservado"
@@ -1227,6 +1224,20 @@ msgstr "Opciones"
 msgid "You have {}."
 msgstr "Tiene la versión {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Extraer en una sola carpeta"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Los ficheros distintos con el mismo nombre se conservan uno al lado del otro."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} archivo, una carpeta"
+msgstr[1] "{} archivos, una carpeta"
+
 msgid "Preparing output"
 msgstr "Preparando la salida"
 
@@ -1337,3 +1348,54 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Y {} elemento más."
 msgstr[1] "Y {} elementos más."
+
+msgid "Does this fit?"
+msgstr "¿Hay espacio suficiente?"
+
+msgid "Fits in place"
+msgstr "Cabe al extraer en el sitio"
+
+msgid "Fits with a copy"
+msgstr "Cabe conservando el archivo"
+
+msgid "Output size"
+msgstr "Tamaño de salida"
+
+msgid "Freed on destination"
+msgstr "Liberado en el destino"
+
+msgid "The parts cannot be identified reliably"
+msgstr "No se pueden identificar las partes con certeza"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Eliminar los datos del archivo también vaciaría otro enlace físico"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Este RAR sólido debe descomprimirse de una sola vez"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Eliminar este tar borraría otro archivo tras su marca de fin"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Este RPM guarda todos los archivos en un solo flujo comprimido"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "La estructura de la imagen de disco impide eliminar archivos individuales de forma segura"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Eliminar este ZIP haría que se perdieran entradas no enumeradas"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Este flujo comprimido no se puede verificar y liberar por partes"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "Este ZIP tiene varios índices legibles y no se sabe cuál es el correcto"
+
+msgid "{} is missing."
+msgstr "Falta {}."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} no coincide con el registro de combinación en {}. Vuelve a colocar el archivo original o mueve el registro a otro lugar y ejecuta de nuevo el mismo comando."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "El registro de combinación de {} en {} está dañado. Restaura el registro desde una copia de seguridad o muévelo a otro lugar y ejecuta de nuevo el mismo comando."
