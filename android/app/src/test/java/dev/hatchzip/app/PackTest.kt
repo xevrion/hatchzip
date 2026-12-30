@@ -89,6 +89,22 @@ class PackTest {
     }
 
     @Test
+    fun onlyAFreshMatchCanConfirmTheSourceOfAnUncommittedEntry() {
+        val doc = PackDocument("a.jpg", "primary:Camera/a.jpg", 10, 123, false, inode = 82)
+        val job = PackJob("tree", "/Camera", "/out.zip", listOf(doc), 0, resume = true)
+        for (replacement in listOf(doc.copy(inode = 83), doc.copy(size = 11), doc.copy(modified = 124))) {
+            val seen = job.relisted(listOf(replacement)).documents.single()
+            assertTrue(seen.present)
+            assertFalse(seen.confirmed)
+        }
+        val fresh = job.relisted(listOf(doc))
+        assertTrue(fresh.documents.single().confirmed)
+        val record = File(folder.root, "record")
+        fresh.save(record)
+        assertFalse(checkNotNull(PackJob.load(record)).documents.single().confirmed)
+    }
+
+    @Test
     fun restartKeepsTheSelectionAndOriginalMetadata() {
         val doc = PackDocument("a", "primary:Camera/a", 10, 123, false, inode = 82)
         val job = PackJob("tree", "/Camera", "/out.zip", listOf(doc), 0, remove = true, resume = true, outputTree = "destination")

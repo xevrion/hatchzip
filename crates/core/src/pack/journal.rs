@@ -265,6 +265,9 @@ pub(super) struct Journal {
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_len: Option<u64>,
+    /// Held packs also bind the folder headers, directory and end records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_hash: Option<[u8; 32]>,
     /// `pack --restore` was started: the run only ends by putting the files
     /// back, never by packing more.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -431,6 +434,7 @@ impl Journal {
             kept: Vec::new(),
             done: false,
             final_len: None,
+            index_hash: None,
             restoring: false,
             adopted: false,
             extracted: false,

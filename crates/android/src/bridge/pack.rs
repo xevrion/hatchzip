@@ -422,6 +422,143 @@ mod tests {
     }
 
     #[test]
+    fn rollback_with_a_new_photo_at_the_same_name_never_cuts_the_only_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        let journal = dir.join("Camera.zip.hatchzip-pack");
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let src = dir.join("Camera/a.jpg");
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        let stale = fs::read(&journal).unwrap();
+        feed(&b, &src);
+        fs::remove_file(&src).unwrap();
+        b.pack("packRemoved", "[null]", None).unwrap();
+        b.pack("packClose", "", None).unwrap();
+        let only_copy = fs::read(&work).unwrap();
+        fs::write(&journal, stale).unwrap();
+        fs::write(&src, b"a new photo").unwrap();
+        req["resume"] = json!(true);
+        for op in ["packStart", "packSettle"] {
+            assert!(b.pack(op, &req.to_string(), None).is_err());
+            assert_eq!(fs::read(&work).unwrap(), only_copy);
+            assert_eq!(fs::read(&src).unwrap(), b"a new photo");
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn interrupted_finish(restore: bool, test: &str) -> (tempfile::TempDir, Value) {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "HATCHZIP_INTERRUPTED_FINISH";
+        if let Ok(arg) = std::env::var(CHILD) {
+            let dir = std::env::current_dir().unwrap();
+            let b = Bridge::new(dir.join("state"));
+            b.pack("packSettle", &arg, None).unwrap();
+            b.pack(
+                if restore { "packRestore" } else { "packFinish" },
+                dir.join("restored").to_str().unwrap(),
+                None,
+            )
+            .unwrap();
+            panic!("missed the crash point");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        let src = dir.join("Camera/a.jpg");
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        feed(&b, &src);
+        fs::remove_file(&src).unwrap();
+        b.pack("packRemoved", "[null]", None).unwrap();
+        b.pack("packClose", "", None).unwrap();
+        req["resume"] = json!(true);
+        req["documents"][0]["present"] = json!(false);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(format!("bridge::pack::tests::{test}"))
+            .arg("--exact")
+            .current_dir(dir)
+            .env(CHILD, req.to_string())
+            .env(
+                "HATCHZIP_CRASH_AT",
+                if restore {
+                    "pack-restore-marked"
+                } else {
+                    "pack-after-done"
+                },
+            )
+            .status()
+            .unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGABRT));
+        (tmp, req)
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn marked_restore_refuses_another_valid_zip() {
+        let (tmp, req) = interrupted_finish(true, "marked_restore_refuses_another_valid_zip");
+        let dir = tmp.path();
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let out = dir.join("restored");
+        let b = Bridge::new(dir.join("state"));
+        let mut bytes = fs::read(&work).unwrap();
+        let start = bytes
+            .windows(14)
+            .position(|w| w == b"original photo")
+            .unwrap();
+        bytes[start..start + 14].copy_from_slice(b"different shot");
+        let crc = crc32fast::hash(b"different shot").to_le_bytes();
+        bytes[14..18].copy_from_slice(&crc);
+        let index = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        bytes[index + 16..index + 20].copy_from_slice(&crc);
+        fs::rename(&work, dir.join("old")).unwrap();
+        fs::write(&work, &bytes).unwrap();
+        let restore = || {
+            b.pack("packSettle", &req.to_string(), None)
+                .and_then(|_| b.pack("packRestore", out.to_str().unwrap(), None))
+        };
+        assert!(restore().is_err());
+        assert_eq!(fs::read(&work).unwrap(), bytes);
+        assert!(!out.join("a.jpg").exists());
+        fs::rename(dir.join("old"), &work).unwrap();
+        // Overwriting the original in place preserves its file number.
+        let original = fs::read(&work).unwrap();
+        fs::write(&work, &bytes).unwrap();
+        assert!(restore().is_err());
+        assert_eq!(fs::read(&work).unwrap(), bytes);
+        fs::write(&work, original).unwrap();
+        restore().unwrap();
+        assert_eq!(fs::read(out.join("a.jpg")).unwrap(), b"original photo");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn finish_rechecks_the_completed_index() {
+        let (tmp, req) = interrupted_finish(false, "finish_rechecks_the_completed_index");
+        let dir = tmp.path();
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let b = Bridge::new(dir.join("state"));
+        let mut bytes = fs::read(&work).unwrap();
+        let index = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        bytes[index] = 0;
+        fs::write(&work, &bytes).unwrap();
+        assert!(
+            b.pack("packSettle", &req.to_string(), None)
+                .and_then(|_| b.pack("packFinish", "", None))
+                .is_err()
+        );
+        assert!(dir.join("Camera.zip.hatchzip-pack").is_file());
+        assert_eq!(fs::read(&work).unwrap(), bytes);
+        assert!(!dir.join("Camera.zip").exists());
+        bytes[index] = b'P';
+        fs::write(&work, bytes).unwrap();
+        b.pack("packSettle", &req.to_string(), None).unwrap();
+        b.pack("packFinish", "", None).unwrap();
+        check_zip(dir);
+    }
+
+    #[test]
     #[cfg(debug_assertions)]
     fn killed_during_a_held_batch() {
         use std::os::unix::process::ExitStatusExt;
@@ -454,6 +591,11 @@ mod tests {
                 .unwrap();
             assert_eq!(status.signal(), Some(libc::SIGABRT), "{point}");
             assert_eq!(fs::read(&src).unwrap(), b"original photo");
+            assert_eq!(
+                src.metadata().unwrap().ino(),
+                req["documents"][0]["inode"].as_u64().unwrap()
+            );
+            req["documents"][0]["confirmed"] = json!(true);
             req["resume"] = json!(true);
             let b = Bridge::new(dir.join("state"));
             b.pack("packStart", &req.to_string(), None).unwrap();

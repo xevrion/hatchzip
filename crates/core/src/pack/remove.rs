@@ -1878,6 +1878,23 @@ struct Pending {
     gone: bool,
 }
 
+fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
+    let expected: Vec<(&str, ArchiveKind)> = journal
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), ArchiveKind::Dir))
+        .chain(journal.entries.iter().map(|e| {
+            let kind = if e.link {
+                ArchiveKind::Symlink
+            } else {
+                ArchiveKind::File
+            };
+            (e.name.as_str(), kind)
+        }))
+        .collect();
+    super::verify_index(archive, &expected)
+}
+
 impl Run<'_> {
     fn save(&self) -> Result<()> {
         self.journal.save(&self.places.journal)
@@ -2237,21 +2254,11 @@ impl Run<'_> {
             .context("writing the archive's index")?;
         let archive = self.writer.file();
         archive.sync_all().context("flushing the archive to disk")?;
-        let expected: Vec<(&str, ArchiveKind)> = self
-            .journal
-            .folders
-            .iter()
-            .map(|f| (f.name.as_str(), ArchiveKind::Dir))
-            .chain(self.journal.entries.iter().map(|e| {
-                let kind = if e.link {
-                    ArchiveKind::Symlink
-                } else {
-                    ArchiveKind::File
-                };
-                (e.name.as_str(), kind)
-            }))
-            .collect();
-        super::verify_index(archive, &expected)?;
+        verify_journal_index(archive, &self.journal)?;
+        if self.journal.work_inode.is_some() {
+            self.journal.index_hash =
+                Some(held::stored_hash(archive, self.journal.committed_len, len)?);
+        }
         Ok(len)
     }
 
@@ -3210,6 +3217,11 @@ fn put_back(
     // Once the extraction has begun, the archive is shorter than it was, or
     // gone, and its own journal says where it is.
     if !extracting {
+        // Marking a restore does not start extraction. The original ZIP
+        // must still be intact until the extraction journal takes over.
+        if journal.work_inode.is_some() {
+            held::verify_complete(places, &journal)?;
+        }
         name_archive(places, len)?;
     }
     crash_point("pack-restore-named");

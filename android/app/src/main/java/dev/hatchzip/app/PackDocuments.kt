@@ -40,9 +40,11 @@ internal data class PackDocument(
     val directory: Boolean,
     val inode: Long,
     val present: Boolean = true,
+    // Never loaded from the saved selection. Only a fresh open can vouch for a tail entry.
+    val confirmed: Boolean = false,
 ) {
     fun json() = JSONObject().put("name", name).put("id", id).put("size", size)
-        .put("inode", inode).put("modified", modified).put("directory", directory).put("present", present)
+        .put("inode", inode).put("modified", modified).put("directory", directory).put("present", present).put("confirmed", confirmed)
 }
 
 internal data class PackJob(
@@ -74,8 +76,14 @@ internal data class PackJob(
     fun relisted(current: List<PackDocument>): PackJob {
         val available = current.associateBy { it.id }
         return copy(documents = documents.map { original ->
-            val now = available[original.id]
-            original.copy(present = now != null && now.name == original.name && now.directory == original.directory)
+            val now = available[original.id]?.takeIf {
+                it.name == original.name && it.directory == original.directory
+            }
+            original.copy(
+                present = now != null,
+                confirmed = now != null && now.inode == original.inode &&
+                    now.size == original.size && now.modified == original.modified,
+            )
         })
     }
 
@@ -159,11 +167,12 @@ internal class PackDocuments(private val resolver: ContentResolver, private val 
                     }
                     val relative = prefix + name
                     if (directory) pending.add(child to "$relative/")
-                    val inode = if (directory) 0L else open(child).use {
-                        android.system.Os.fstat(it.fileDescriptor).st_ino
+                    val stat = if (directory) null else open(child).use {
+                        android.system.Os.fstat(it.fileDescriptor)
                     }
-                    files += PackDocument(relative, child, if (directory) 0 else cursor.getLong(3),
-                        cursor.getLong(4), directory, inode)
+                    val modified = stat?.st_mtim?.let { it.tv_sec * 1000L + it.tv_nsec / 1_000_000L }
+                    files += PackDocument(relative, child, stat?.st_size ?: 0L,
+                        modified ?: cursor.getLong(4), directory, stat?.st_ino ?: 0L)
                 }
             }
         }

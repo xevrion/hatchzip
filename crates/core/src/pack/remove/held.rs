@@ -12,6 +12,10 @@ pub struct Document {
     pub directory: bool,
     /// In the original listing and still in the folder at resume.
     pub present: bool,
+    /// Only a fresh descriptor matching the original selection permits
+    /// dropping a tail entry. Its name alone can belong to a new photo.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,7 +79,7 @@ impl Seek for Input<'_> {
 
 /// Each entry covers exactly the interval up to the next local header.
 /// A torn append therefore still authenticates every byte it commits.
-fn stored_hash(mut file: &File, start: u64, end: u64) -> Result<[u8; 32]> {
+pub(super) fn stored_hash(mut file: &File, start: u64, end: u64) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     file.seek(SeekFrom::Start(start))?;
     let mut hash = Sha256::new();
@@ -127,6 +131,22 @@ fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
         bail!("The pack journal does not cover the committed archive");
     }
     Ok(())
+}
+
+pub(super) fn verify_complete(p: &Places, j: &Journal) -> Result<()> {
+    let path = if present(&p.work)? {
+        &p.work
+    } else {
+        &p.archive
+    };
+    let file = platform::open_read_no_follow(path)
+        .with_context(|| format!("opening {}", platform::shown_path(path)))?;
+    verify_prefix(&file, j)?;
+    let len = file.metadata()?.len();
+    if Some(len) != j.final_len || j.index_hash != Some(stored_hash(&file, j.committed_len, len)?) {
+        bail!("The ZIP index changed. Keep the archive and its journal");
+    }
+    verify_journal_index(&file, j)
 }
 
 pub struct Pack {
@@ -182,6 +202,7 @@ impl Request {
             let j = Journal::load(&p.journal)?;
             if !self.resume
                 || j.id != self.id
+                || j.work_inode.is_none()
                 || j.archive != p.archive
                 || (!j.restoring && j.source != self.source)
                 || j.encrypted
@@ -301,7 +322,9 @@ impl Request {
                 continue;
             }
             if d.present {
-                listing.insert(d.name.clone(), d.size);
+                if d.confirmed {
+                    listing.insert(d.name.clone(), d.size);
+                }
                 if !finish_only && !j.done && (self.remove || !committed.contains_key(&d.name)) {
                     todo.push(d);
                 }
@@ -321,14 +344,8 @@ impl Request {
         }
         todo.sort_by_key(|d| !committed.contains_key(&d.name));
         let (lock, writer) = if j.done {
-            if !j.restoring {
-                let path = if present(&p.work)? {
-                    &p.work
-                } else {
-                    &p.archive
-                };
-                verify_prefix(&platform::open_read_no_follow(path)?, &j)?;
-            }
+            // Publication and fresh restore validate the complete ZIP just
+            // before naming it. An extraction in progress may be shorter.
             (None, None)
         } else {
             let file = if resuming {
@@ -651,14 +668,8 @@ impl Pack {
             };
             run.finish_archive("pack")?;
             self.journal = run.journal;
-        } else if !self.journal.restoring {
-            // A kill can leave the index durable but the rename pending.
-            let path = if present(&p.work)? {
-                &p.work
-            } else {
-                &p.archive
-            };
-            verify_prefix(&platform::open_read_no_follow(path)?, &self.journal)?;
+        } else if restore.is_none() && !self.journal.restoring {
+            verify_complete(p, &self.journal)?;
         }
         drop(self.lock);
         let j = self.journal;
