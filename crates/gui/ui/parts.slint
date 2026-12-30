@@ -62,6 +62,16 @@ export struct PlanView {
     meter: float,
 }
 
+export enum LossKind { cut, checksum, decode, encrypted, method, invalid-name, taken, link, unreadable }
+export struct RecoveryLine {
+    kind: LossKind,
+    name: string,
+    unnamed: bool,
+    method: int,
+    offset: string,
+    length: string,
+}
+
 export struct TaskView {
     phase: Phase,
     is-test: bool,
@@ -113,6 +123,10 @@ export struct TaskView {
     // says what that means; `damaged-confirm` asks first, since it removes the
     // entries' data from the archive.
     damaged-offer: bool,
+    recoverable: bool,
+    recovering: bool,
+    cancelling: bool,
+    recovery-lines: [RecoveryLine],
     damaged-confirm: bool,
     damaged-note: string,
     // After a run that went past damaged entries: how many, one line each,
@@ -694,7 +708,7 @@ export component Outcome inherits VerticalLayout {
         color: Theme.muted;
         font-size: Theme.small-size;
     }
-    if root.task.damaged-offer: Text {
+    if root.task.damaged-offer || root.task.recoverable: Text {
         horizontal-alignment: Theme.text-lead;
         text: root.task.damaged-note;
         wrap: word-wrap;
@@ -707,15 +721,45 @@ export component Outcome inherits VerticalLayout {
         wrap: word-wrap;
         height: self.preferred-height;
         font-weight: 600;
-        color: Theme.danger;
+        color: root.task.recovering ? Palette.foreground : Theme.danger;
     }
     // A long list scrolls instead of pushing the buttons out of the window.
-    if root.task.damaged-summary != "": ScrollView {
-        height: min(damaged-lines.preferred-height, 110px);
+    if root.task.recovery-lines.length > 0: ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        height: min(lines.preferred-height + 12px, 110px);
+        content-height: lines.preferred-height;
+        lines := VerticalLayout {
+            width: parent.width - 14px;
+            for item in root.task.recovery-lines: Text {
+                accessible-role: text;
+                accessible-label: self.text;
+                private property <string> entry-name: item.unnamed ? @tr("Unnamed entry") : item.name;
+                horizontal-alignment: Theme.text-lead;
+                wrap: word-wrap;
+                font-size: Theme.small-size;
+                height: self.preferred-height;
+                text: item.kind == LossKind.cut ? @tr("{} ends before the file is complete.", self.entry-name) :
+                    item.kind == LossKind.checksum ? @tr("{} failed its checksum.", self.entry-name) :
+                    item.kind == LossKind.decode ? @tr("{} could not be decoded.", self.entry-name) :
+                    item.kind == LossKind.encrypted ? @tr("{} is encrypted.", self.entry-name) :
+                    item.kind == LossKind.method ? @tr("{} uses unsupported compression method {}.", self.entry-name, item.method) :
+                    item.kind == LossKind.invalid-name ? @tr("{} has an unsafe or invalid path.", self.entry-name) :
+                    item.kind == LossKind.taken ? @tr("A file already exists at the destination for {}.", self.entry-name) :
+                    item.kind == LossKind.link ? @tr("The link {} could not be created.", self.entry-name) :
+                    @tr("Unreadable data at byte {} ({} bytes).", item.offset, item.length);
+            }
+        }
+    }
+    if root.task.damaged-list != "": ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        height: min(damaged-lines.preferred-height + 12px, 110px);
         content-height: damaged-lines.preferred-height;
         damaged-lines := Text {
             horizontal-alignment: Theme.text-lead;
             width: parent.width - 14px;
+            height: self.preferred-height;
             text: root.task.damaged-list;
             wrap: word-wrap;
             font-size: Theme.small-size;
@@ -775,6 +819,8 @@ export component TaskButtons inherits FlexboxLayout {
     callback back();
     callback give-back();
     callback lower-reserve();
+    callback open-another();
+    callback recover();
     callback skip-damaged();
     // The person pressed "Continue past damaged entries" and is being asked
     // to confirm; nothing else is offered until they answer.
@@ -807,7 +853,7 @@ export component TaskButtons inherits FlexboxLayout {
         }
     }
 
-    if !root.asking && !root.closable && (root.task.phase == Phase.paused || root.task.phase == Phase.failed || root.task.phase == Phase.no-space || (root.task.phase == Phase.done && !root.task.can-open-folder)): Button {
+    if !root.asking && !root.closable && !root.task.recoverable && (root.task.phase == Phase.paused || root.task.phase == Phase.failed || root.task.phase == Phase.no-space || (root.task.phase == Phase.done && !root.task.can-open-folder)): Button {
         text: @tr("Back");
         clicked => {
             root.back();
@@ -815,7 +861,7 @@ export component TaskButtons inherits FlexboxLayout {
     }
     // Checking and testing are safe to cut short, so they can be cancelled.
     // So can waiting for space: closing pauses it, with the progress saved.
-    if !root.asking && root.closable && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
+    if !root.asking && root.closable && !root.task.recoverable && !(root.task.recovering && root.task.phase == Phase.checking) && root.task.phase != Phase.working && root.task.phase != Phase.pausing: Button {
         text: root.task.phase == Phase.checking || root.task.phase == Phase.verifying || root.task.phase == Phase.waiting-space ? @tr("Cancel") : @tr("Close");
         clicked => {
             root.close();
@@ -839,10 +885,24 @@ export component TaskButtons inherits FlexboxLayout {
         text: root.task.phase == Phase.no-space ? @tr("Check again") : @tr("Retry");
         // The way forward, unless the offer of a smaller reserve or of going
         // past damage is.
-        primary: !(root.offer-reserve && root.task.lower-reserve) && !root.task.damaged-offer;
+        primary: !(root.offer-reserve && root.task.lower-reserve) && !root.task.damaged-offer && !root.task.recoverable;
         clicked => {
             root.resume();
         }
+    }
+    if root.task.recovering && root.task.phase == Phase.checking: Button {
+        text: @tr("Cancel");
+        enabled: !root.task.cancelling;
+        clicked => { root.pause(); }
+    }
+    if root.task.recoverable: Button {
+        text: @tr("Open another archive…");
+        clicked => { root.open-another(); }
+    }
+    if root.task.recoverable: Button {
+        text: @tr("Recover what can be read");
+        primary: true;
+        clicked => { root.recover(); }
     }
     if !root.asking && root.task.damaged-offer && root.task.phase == Phase.failed: Button {
         text: @tr("Continue past damaged entries");

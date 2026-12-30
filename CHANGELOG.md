@@ -8,6 +8,10 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ## [Unreleased]
 
+### Added
+
+- **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
+
 ## [0.2.1] - 2026-12-30
 
 ### Added

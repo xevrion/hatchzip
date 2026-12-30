@@ -1289,3 +1289,81 @@ msgstr "Завершение извлечения"
 
 msgid "Checking archive data"
 msgstr "Проверка данных архива"
+
+msgid "Recovery from {}"
+msgstr "Восстановление из {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP повреждён или неполон."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Восстановление целых файлов в новую папку…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "Восстановление остановлено. Архив не изменён."
+
+msgid "(recovered)"
+msgstr "(восстановлено)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "Нет индекса ZIP. Возможно, отсутствуют и другие записи."
+
+msgid "{} ends before the file is complete."
+msgstr "ZIP обрывается до конца файла {}."
+
+msgid "{} failed its checksum."
+msgstr "Контрольная сумма {} не совпадает."
+
+msgid "{} could not be decoded."
+msgstr "Не удалось декодировать {}."
+
+msgid "{} is encrypted."
+msgstr "Файл {} зашифрован."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "Файл {} использует неподдерживаемый метод сжатия {}."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "Путь {} небезопасен или недопустим."
+
+msgid "A file already exists at the destination for {}."
+msgstr "В месте назначения для {} уже есть файл."
+
+msgid "The link {} could not be created."
+msgstr "Не удалось создать ссылку {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "Нечитаемые данные с байта {} ({} байт)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "Полностью восстановлен {} файл. Архив не изменён."
+msgstr[1] "Полностью восстановлено {} файла. Архив не изменён."
+msgstr[2] "Полностью восстановлено {} файлов. Архив не изменён."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "Пропущена {} запись"
+msgstr[1] "Пропущено {} записи"
+msgstr[2] "Пропущено {} записей"
+
+msgid "Recover what can be read"
+msgstr "Восстановить всё, что можно прочитать"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "Целые файлы сохраняются в новой папке рядом с ZIP. Архив остаётся без изменений."
+
+msgid "Recovery cancelled."
+msgstr "Восстановление отменено."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Некоторые восстановленные файлы не получили метку загрузки архива."
+
+msgid "Unnamed entry"
+msgstr "Запись без имени"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "И ещё {} элемент."
+msgstr[1] "И ещё {} элемента."
+msgstr[2] "И ещё {} элементов."
