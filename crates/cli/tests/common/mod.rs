@@ -128,6 +128,28 @@ pub fn edit_folder_id(journal: &Path, edit: impl Fn(&mut serde_json::Value)) {
     edit(&mut json[key]);
     let mut out = serde_json::to_vec(&json).unwrap();
     out.extend_from_slice(&bytes[end..]);
+    if json["paired"] == true {
+        // Model a journal written with that folder id. Keep its checkpoint
+        // consistent so the test reaches the folder identity check.
+        use sha2::{Digest, Sha256};
+        let work = journal.with_extension("hatchzip-packing");
+        let mut zip = fs::read(&work).unwrap();
+        if !zip.is_empty() {
+            let word = |i: usize| usize::from(u16::from_le_bytes([zip[i], zip[i + 1]]));
+            let end = 30 + word(26) + word(28);
+            assert_eq!(&zip[end - 108..end - 104], &[0x5a, 0x48, 104, 0]);
+            let old = Sha256::digest(&bytes);
+            let slot = zip[end - 104..end]
+                .chunks_exact_mut(52)
+                .find(|s| s[16..48] == old[..])
+                .expect("matching checkpoint");
+            slot[8..16].copy_from_slice(&(out.len() as u64).to_le_bytes());
+            slot[16..48].copy_from_slice(&Sha256::digest(&out));
+            let crc = crc32fast::hash(&slot[..48]);
+            slot[48..].copy_from_slice(&crc.to_le_bytes());
+            fs::write(work, zip).unwrap();
+        }
+    }
     fs::write(journal, out).unwrap();
 }
 

@@ -1305,6 +1305,13 @@ fn check_tail(
         journal.check_continuity(&places.journal)?;
         journal.verify(archive)?;
     }
+    // Before checkpoints, nothing binds an unfinished batch to its journal.
+    // Only the complete index can independently account for a legacy tail.
+    if !journal.paired && len > at {
+        return verify_journal_index(archive, journal).context(
+            "Cannot account for the end of this older ZIP. Keep the unfinished ZIP and its journal. Nothing was cut"
+        );
+    }
     // A journal can say any length was committed, one past any file included.
     while len.saturating_sub(at) >= writer::LOCAL_FIXED {
         let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
@@ -2050,7 +2057,66 @@ fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
             (e.name.as_str(), kind)
         }))
         .collect();
-    super::verify_index(archive, &expected)
+    super::verify_index(archive, &expected)?;
+    if !journal.paired {
+        verify_legacy_index(archive, journal)?;
+    }
+    Ok(())
+}
+
+/// The journal accounts for contiguous file records through committed_len.
+/// Only folder headers can lie between that boundary and the directory.
+fn verify_legacy_index(archive: &File, journal: &Journal) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(archive)?;
+    let mut at = journal.committed_len;
+    for (i, folder) in journal.folders.iter().enumerate() {
+        let entry = zip.by_index_raw(i)?;
+        let name = format!("{}/", folder.name);
+        let record = Record::known(&Known {
+            meta: Meta {
+                name: &name,
+                mode: folder.mode,
+                mtime: journal::time(folder.mtime),
+            },
+            method: STORED,
+            crc: 0,
+            size: 0,
+            compressed: 0,
+            offset: at,
+            zip64_sizes: journal.zip64,
+            aes: false,
+        });
+        let expected = Writer::local_header(&record, None)?;
+        let mut header = vec![0; expected.len()];
+        platform::read_exact_at(archive, &mut header, at)?;
+        // DOS dates depend on the machine's local time zone.
+        if header[..10] != expected[..10]
+            || header[14..] != expected[14..]
+            || entry.header_start() != at
+            || entry.crc32() != 0
+            || entry.size() != 0
+            || entry.compressed_size() != 0
+        {
+            bail!("The folder header for {name} differs from the ZIP index or journal");
+        }
+        at = at
+            .checked_add(header.len() as u64)
+            .context("invalid folder offset")?;
+    }
+    if at != zip.central_directory_start() {
+        bail!("The ZIP index does not follow the recorded entries");
+    }
+    for (i, e) in journal.entries.iter().enumerate() {
+        let entry = zip.by_index_raw(journal.folders.len() + i)?;
+        if entry.header_start() != e.offset
+            || entry.crc32() != e.crc
+            || entry.size() != e.size
+            || entry.compressed_size() != e.compressed
+        {
+            bail!("The ZIP index differs from the journal for {}", e.name);
+        }
+    }
+    Ok(())
 }
 
 fn entry_hash(file: &File, e: &journal::Entry, paired: bool) -> Result<[u8; 32]> {
@@ -3684,21 +3750,43 @@ mod tests {
             None,
         );
 
-        let mut work = zip64_local(b"nested.zip", 0, 0);
+        let mut journal = journal;
+        journal.paired = true;
+        journal.save(&places.journal).unwrap();
+        let first = |compressed, size| {
+            let mut h = zip64_local(b"nested.zip", compressed, size);
+            let start = h.len();
+            super::super::continuity::extra(&mut h, journal.checkpoint().unwrap());
+            let extra = (20 + h.len() - start) as u16;
+            h[28..30].copy_from_slice(&extra.to_le_bytes());
+            h
+        };
+        let mut work = first(0, 0);
         work.extend_from_slice(&zip64_local(b"inner/only-inside.txt", 4, 4));
         fs::write(&places.work, &work).unwrap();
         let file = File::open(&places.work).unwrap();
         refuse_stale(&file, &places, &journal, work.len() as u64).unwrap();
 
-        let overflow = zip64_local(b"nested.zip", u64::MAX, 1);
+        let overflow = first(u64::MAX, 1);
         fs::write(&places.work, &overflow).unwrap();
         let file = File::open(&places.work).unwrap();
-        assert!(refuse_stale(&file, &places, &journal, overflow.len() as u64).is_err());
+        let err = refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid ZIP entry size"),
+            "{err:#}"
+        );
 
         // A journal with no record can say any length was committed. There is
         // nothing past one no file has.
-        let mut journal = journal;
         journal.committed_len = u64::MAX;
-        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+        check_tail(
+            &file,
+            &places,
+            &journal,
+            overflow.len() as u64,
+            Tail::Folder,
+        )
+        .unwrap();
+        assert!(refuse_stale(&file, &places, &journal, overflow.len() as u64).is_err());
     }
 }

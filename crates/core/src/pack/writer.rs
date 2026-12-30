@@ -523,6 +523,15 @@ impl Writer {
     /// Writes the local header at the current end, sizes and CRC as the
     /// record has them so far, and returns where the data starts.
     fn write_local(&mut self, r: &Record) -> io::Result<u64> {
+        let h = Self::local_header(r, self.checkpoint)?;
+        self.out.write_all(&h)?;
+        Ok(r.offset + h.len() as u64)
+    }
+
+    pub(super) fn local_header(
+        r: &Record,
+        checkpoint: Option<super::continuity::Head>,
+    ) -> io::Result<Vec<u8>> {
         let dir = r.name.ends_with(b"/");
         let mut extra = Vec::with_capacity(EXTRA_MAX as usize);
         if r.zip64_sizes {
@@ -534,7 +543,7 @@ impl Writer {
         time_field(&mut extra, r);
         aes_field(&mut extra, r);
         if r.offset == 0
-            && let Some(head) = self.checkpoint
+            && let Some(head) = checkpoint
         {
             super::continuity::extra(&mut extra, head);
         }
@@ -557,8 +566,7 @@ impl Writer {
         put16(&mut h, extra.len() as u16);
         h.extend_from_slice(&r.name);
         h.extend_from_slice(&extra);
-        self.out.write_all(&h)?;
-        Ok(r.offset + h.len() as u64)
+        Ok(h)
     }
 
     /// Puts the CRC and sizes into a local header already written.

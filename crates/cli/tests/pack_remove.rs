@@ -4145,3 +4145,65 @@ fn recovery_validates_directory_headers() {
     assert_eq!(fs::read(t.work).unwrap(), bytes);
     assert!(t.journal.exists());
 }
+
+#[test]
+fn recovery_requires_independent_legacy_entry_boundaries() {
+    let mut t = recovery_pair();
+    fs::remove_file(t.src.join("b")).unwrap();
+    fs::write(t.src.join("photo"), [7; 20]).unwrap();
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    let run = |point, after| {
+        pack(
+            &t,
+            &["--store"],
+            &[
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ],
+        )
+    };
+    assert!(!run("pack-after-start", "0").status.success());
+    let mut initial = journal_of(&t.journal).0;
+    initial.as_object_mut().unwrap().remove("paired");
+    assert!(!run("pack-after-remove", "1").status.success());
+    assert!(!t.src.join("photo").exists());
+    let mut work = fs::read(&t.work).unwrap();
+    // Recreate the pre-checkpoint layout with no private extra field.
+    let extra = u16::from_le_bytes(work[28..30].try_into().unwrap()) as usize;
+    assert_eq!(extra, 9 + 108);
+    work.drain(31 + 9..31 + extra);
+    assert_eq!(&work[40..44], b"PK\x03\x04");
+    assert_eq!(work.len(), 40 + 64);
+    work[28] = 9 ^ 64;
+    let journal = serde_json::to_vec(&initial).unwrap();
+    fs::write(&t.work, &work).unwrap();
+    fs::write(&t.journal, &journal).unwrap();
+    fs::write(t.src.join("a"), b"").unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(&t.work).unwrap(), work);
+    assert_eq!(fs::read(&t.journal).unwrap(), journal);
+}
+
+#[test]
+fn recovery_matches_the_legacy_index_to_the_journal() {
+    let t = tree();
+    crashed(&t, "pack-after-index", 0);
+    let journal = serde_json::to_vec(&legacy_snapshot(&t)).unwrap();
+    fs::write(&t.journal, &journal).unwrap();
+    let good = fs::read(&t.work).unwrap();
+    let mut index = zip::ZipArchive::new(std::io::Cursor::new(&good)).unwrap();
+    let i = (0..index.len())
+        .find(|&i| !index.by_index_raw(i).unwrap().is_dir())
+        .unwrap();
+    let at = index.by_index_raw(i).unwrap().central_header_start() as usize;
+    let mut changed = good.clone();
+    changed[at + 16] ^= 1;
+    fs::write(&t.work, &changed).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(&t.work).unwrap(), changed);
+    assert_eq!(fs::read(&t.journal).unwrap(), journal);
+    fs::write(&t.work, &good).unwrap();
+    assert_ok(&finish(&t));
+    assert!(t.archive.exists());
+}

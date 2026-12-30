@@ -153,7 +153,7 @@ pub(super) fn verify_prefix(file: &File, j: &Journal) -> Result<()> {
             damaged.join(", ")
         );
     }
-    if j.paired && start != j.committed_len {
+    if start != j.committed_len {
         bail!("The pack journal does not cover the committed archive");
     }
     Ok(())
