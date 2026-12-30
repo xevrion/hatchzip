@@ -192,6 +192,8 @@ Every release file from 0.1.3 on carries signed build provenance. To check that 
 gh attestation verify HatchZip-x64-setup.exe --repo xevrion/hatchzip
 ```
 
+On a NAS, [run the CLI in a container](docs/nas.md) with direct access to the local volume so the archive and extracted files stay on the NAS.
+
 ### Package managers
 
 Homebrew, Scoop, Chocolatey and winget are live. The AUR packages are coming soon; until they are listed as live here, a package under those names does not come from this project.
