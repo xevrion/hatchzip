@@ -421,8 +421,8 @@ msgstr "Disk bekleniyor"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Boş alan bekleniyor: devam etmek için {} daha yer açın. İlerleme kaydedildi."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, {} kaldı"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, yaklaşık {} kaldı"
 
 msgid "less than 5 seconds"
 msgstr "5 saniyeden daha az"
@@ -1226,3 +1226,39 @@ msgstr "Seçenekler"
 
 msgid "You have {}."
 msgstr "Yüklü sürüm {}."
+
+msgid "Preparing output"
+msgstr "Çıktı hazırlanıyor"
+
+msgid "Decoding and writing files"
+msgstr "Dosyaların kodu çözülüyor ve dosyalar yazılıyor"
+
+msgid "Flushing files to disk"
+msgstr "Dosyalar diske aktarılıyor"
+
+msgid "Checking extracted files"
+msgstr "Çıkarılan dosyalar kontrol ediliyor"
+
+msgid "Removing uncommitted files"
+msgstr "Henüz kaydedilmemiş dosyalar siliniyor"
+
+msgid "Reading files back to check them"
+msgstr "Dosyalar kontrol için yeniden okunuyor"
+
+msgid "Saving progress to disk"
+msgstr "İlerleme diske kaydediliyor"
+
+msgid "Freeing archive space"
+msgstr "Arşivin kapladığı alan boşaltılıyor"
+
+msgid "Creating links"
+msgstr "Bağlantılar oluşturuluyor"
+
+msgid "Setting folder times and permissions"
+msgstr "Klasörlerin zamanları ve izinleri ayarlanıyor"
+
+msgid "Finishing extraction"
+msgstr "Çıkarma tamamlanıyor"
+
+msgid "Checking archive data"
+msgstr "Arşiv verileri kontrol ediliyor"

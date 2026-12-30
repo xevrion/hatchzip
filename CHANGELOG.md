@@ -12,6 +12,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **Extraction progress shows the current operation** in the desktop app, the terminal and the optional `activity` field of `--progress-json`, including disk flushes, read-back checks and final folder updates.
 - **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
 - **Watch a download folder** with `hatchzip watch FOLDER`. The command waits for downloads to settle, always keeps archives and records each result. Use `--once` for a scheduled scan. Run `hatchzip extract` manually for in-place extraction once a download is complete.

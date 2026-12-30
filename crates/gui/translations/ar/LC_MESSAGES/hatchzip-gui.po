@@ -436,8 +436,8 @@ msgstr "في انتظار القرص"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "في انتظار مساحة حرة: حرّر {} إضافية للمتابعة. تم حفظ التقدم."
 
-msgid "{}/s, {} remaining"
-msgstr "{0}/s، المتبقي {1}"
+msgid "{}/s, about {} remaining"
+msgstr "{0}/s، المتبقي نحو {1}"
 
 msgid "less than 5 seconds"
 msgstr "أقل من 5 ثوانٍ"
@@ -1334,3 +1334,39 @@ msgstr "الخيارات"
 
 msgid "You have {}."
 msgstr "لديك الإصدار {}."
+
+msgid "Preparing output"
+msgstr "جارٍ تحضير المخرجات"
+
+msgid "Decoding and writing files"
+msgstr "جارٍ فك ترميز الملفات وكتابتها"
+
+msgid "Flushing files to disk"
+msgstr "جارٍ حفظ الملفات على القرص"
+
+msgid "Checking extracted files"
+msgstr "جارٍ التحقق من الملفات المستخرجة"
+
+msgid "Removing uncommitted files"
+msgstr "جارٍ حذف الملفات التي لم يُسجّل تقدّمها"
+
+msgid "Reading files back to check them"
+msgstr "جارٍ قراءة الملفات مجددًا للتحقق منها"
+
+msgid "Saving progress to disk"
+msgstr "جارٍ حفظ التقدم على القرص"
+
+msgid "Freeing archive space"
+msgstr "جارٍ تحرير المساحة التي يشغلها الأرشيف"
+
+msgid "Creating links"
+msgstr "جارٍ إنشاء الروابط"
+
+msgid "Setting folder times and permissions"
+msgstr "جارٍ ضبط أوقات المجلدات وأذوناتها"
+
+msgid "Finishing extraction"
+msgstr "جارٍ إنهاء الاستخراج"
+
+msgid "Checking archive data"
+msgstr "جارٍ التحقق من بيانات الأرشيف"

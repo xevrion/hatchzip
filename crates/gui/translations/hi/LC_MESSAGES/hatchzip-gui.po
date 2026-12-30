@@ -424,8 +424,8 @@ msgstr "डिस्क की प्रतीक्षा हो रही ह�
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "खाली जगह की प्रतीक्षा हो रही है: जारी रखने के लिए {} और जगह खाली करें। प्रगति सहेज ली गई है।"
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, {} शेष"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, लगभग {} शेष"
 
 msgid "less than 5 seconds"
 msgstr "5 सेकंड से कम"
@@ -1226,3 +1226,39 @@ msgstr "विकल्प"
 
 msgid "You have {}."
 msgstr "आपके पास संस्करण {} है।"
+
+msgid "Preparing output"
+msgstr "आउटपुट तैयार किया जा रहा है"
+
+msgid "Decoding and writing files"
+msgstr "फ़ाइलें डिकोड करके लिखी जा रही हैं"
+
+msgid "Flushing files to disk"
+msgstr "फ़ाइलें डिस्क पर सहेजी जा रही हैं"
+
+msgid "Checking extracted files"
+msgstr "निकाली गई फ़ाइलों की जाँच हो रही है"
+
+msgid "Removing uncommitted files"
+msgstr "जिन फ़ाइलों की प्रगति दर्ज नहीं हुई है उन्हें हटाया जा रहा है"
+
+msgid "Reading files back to check them"
+msgstr "जाँच के लिए फ़ाइलें फिर से पढ़ी जा रही हैं"
+
+msgid "Saving progress to disk"
+msgstr "प्रगति डिस्क पर सहेजी जा रही है"
+
+msgid "Freeing archive space"
+msgstr "आर्काइव की जगह खाली की जा रही है"
+
+msgid "Creating links"
+msgstr "लिंक बनाए जा रहे हैं"
+
+msgid "Setting folder times and permissions"
+msgstr "फ़ोल्डर के समय और अनुमतियाँ सेट की जा रही हैं"
+
+msgid "Finishing extraction"
+msgstr "निष्कर्षण पूरा किया जा रहा है"
+
+msgid "Checking archive data"
+msgstr "आर्काइव डेटा की जाँच की जा रही है"
