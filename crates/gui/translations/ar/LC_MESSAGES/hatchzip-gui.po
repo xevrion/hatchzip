@@ -298,11 +298,8 @@ msgstr "أدخل كلمة المرور لـ {}."
 msgid "Available"
 msgstr "المتاح"
 
-msgid "Required, archive removed"
-msgstr "المطلوب، مع حذف الأرشيف"
-
-msgid "Required, archive kept"
-msgstr "المطلوب، مع الاحتفاظ بالأرشيف"
+msgid "Peak space needed"
+msgstr "أقصى مساحة مطلوبة"
 
 msgid "Reserved"
 msgstr "المحجوز"
@@ -1457,3 +1454,42 @@ msgstr[2] "وعنصران آخران."
 msgstr[3] "و{} عناصر أخرى."
 msgstr[4] "و{} عنصرًا آخر."
 msgstr[5] "و{} عنصر آخر."
+
+msgid "Does this fit?"
+msgstr "هل المساحة كافية؟"
+
+msgid "Fits in place"
+msgstr "المساحة كافية للاستخراج في المكان نفسه"
+
+msgid "Fits with a copy"
+msgstr "المساحة كافية مع الاحتفاظ بالأرشيف"
+
+msgid "Output size"
+msgstr "حجم الناتج"
+
+msgid "Freed on destination"
+msgstr "المساحة المحررة في الوجهة"
+
+msgid "The parts cannot be identified reliably"
+msgstr "لا يمكن تحديد الأجزاء بشكل موثوق"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "سيؤدي حذف بيانات الأرشيف إلى إفراغ رابط صلب آخر أيضًا"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "يجب فك ترميز أرشيف RAR المتضام هذا دفعة واحدة"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "سيؤدي حذف أرشيف tar هذا إلى حذف أرشيف آخر بعد علامة النهاية"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "تحفظ حزمة RPM هذه كل الملفات في تدفق مضغوط واحد"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "يمنع تخطيط صورة القرص حذف الملفات منفردة بأمان"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "سيؤدي حذف أرشيف ZIP هذا إلى فقدان عناصر غير مدرجة"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "لا يمكن التحقق من هذا التدفق المضغوط وتحريره على أجزاء"

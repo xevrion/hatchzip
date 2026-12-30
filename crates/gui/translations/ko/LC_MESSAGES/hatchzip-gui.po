@@ -293,11 +293,8 @@ msgstr "{}의 암호를 입력하세요."
 msgid "Available"
 msgstr "사용 가능"
 
-msgid "Required, archive removed"
-msgstr "필요(압축 파일 삭제 시)"
-
-msgid "Required, archive kept"
-msgstr "필요(압축 파일 유지 시)"
+msgid "Peak space needed"
+msgstr "최대 필요 공간"
 
 msgid "Reserved"
 msgstr "남겨 둘 공간"
@@ -1302,3 +1299,42 @@ msgstr "이름 없는 항목"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "그 외 {}개 항목."
+
+msgid "Does this fit?"
+msgstr "공간이 충분한가요?"
+
+msgid "Fits in place"
+msgstr "제자리 압축 풀기 가능"
+
+msgid "Fits with a copy"
+msgstr "압축 파일을 유지해도 충분함"
+
+msgid "Output size"
+msgstr "출력 크기"
+
+msgid "Freed on destination"
+msgstr "대상에서 확보할 공간"
+
+msgid "The parts cannot be identified reliably"
+msgstr "분할 파일을 확실하게 식별할 수 없습니다"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "압축 데이터를 삭제하면 다른 하드 링크도 비게 됩니다"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "이 솔리드 RAR은 한 번에 디코딩해야 합니다"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "이 tar를 삭제하면 끝 표시 뒤의 다른 압축 파일도 삭제됩니다"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "이 RPM은 모든 파일을 하나의 압축 스트림에 저장합니다"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "디스크 이미지 구조상 파일을 하나씩 안전하게 삭제할 수 없습니다"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "이 ZIP을 삭제하면 목록에 없는 항목이 손실됩니다"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "이 압축 스트림은 부분별로 검증하고 공간을 확보할 수 없습니다"

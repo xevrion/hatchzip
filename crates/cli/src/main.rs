@@ -1107,19 +1107,20 @@ fn report_short(
     keep_free: u64,
     keep: bool,
 ) -> Result<Planned> {
-    let plan = session::plan(job, out, journal.is_some(), keep_free, keep)?;
+    let refusal = job.in_place_refusal();
+    // A refused mode has no useful peak. Preview the alternative without
+    // changing which mode the caller may start.
+    let preview_keep = keep || (journal.is_none() && refusal.is_some());
+    let plan = session::plan(job, out, journal.is_some(), keep_free, preview_keep)?;
     let left = job.remaining_size();
-    let more = plan
-        .needed
-        .saturating_add(plan.keep_free)
-        .saturating_sub(plan.free);
+    let more = plan.shortfall();
     events::planned(events::Plan {
         resuming: journal.is_some(),
         format: job.format_name,
         total: journal.map_or(left, |j| j.total_size),
         remaining: left,
         plan: &plan,
-        refused: job.in_place_refusal().is_some(),
+        refusal: refusal.clone(),
     });
 
     say!(
@@ -1140,9 +1141,13 @@ fn report_short(
     say_names(job);
     say_renamed(job);
     say!("  available                    {}", human(plan.free));
+    say!("  freed on destination         {}", human(plan.freed));
+    if keep && let Some(why) = &refusal {
+        say!("  in-place unavailable         {why}");
+    }
     if plan.keep_archive {
         say!(
-            "  required                     {BOLD}{}{BOLD:#} {DIM}(+{} reserved){DIM:#}",
+            "  required                     {BOLD}{}{BOLD:#} peak {DIM}(+{} reserved){DIM:#}",
             human(plan.needed),
             human(plan.keep_free)
         );
@@ -1155,7 +1160,7 @@ fn report_short(
             human(plan.normal_needs)
         );
         say!(
-            "  required                     {BOLD}{}{BOLD:#} {DIM}(+{} reserved){DIM:#}",
+            "  required                     {BOLD}{}{BOLD:#} peak {DIM}(+{} reserved){DIM:#}",
             human(plan.needed),
             human(plan.keep_free)
         );
@@ -1188,6 +1193,14 @@ fn report_short(
         }
     }
     if plan.fits {
+        say!(
+            "  Does this fit?               {}",
+            if plan.keep_archive {
+                "Fits with a copy"
+            } else {
+                "Fits in place"
+            }
+        );
         say!("  available after              {}", human(plan.free_after));
         if !plan.keep_archive && plan.either && plan.normal_fits() {
             say!(
@@ -1196,11 +1209,12 @@ fn report_short(
         }
     } else {
         let short = human(more);
+        say!("  Does this fit?               Does not fit ({short} short)");
         tell!(
             "{ERROR}Insufficient disk space:{ERROR:#} {short} more is required. Free up space or lower --keep-free."
         );
         events::note_error(format!("insufficient disk space: {short} more is required"));
-        if plan.keep_archive && plan.either && plan.in_place_fits() {
+        if refusal.is_none() && plan.keep_archive && plan.either && plan.in_place_fits() {
             tell!(
                 "Without --keep-archive, the archive is removed during extraction and only {} is required.",
                 human(plan.in_place_needs)
@@ -1222,6 +1236,9 @@ fn report_short(
         if let Some(file) = plan.file_bound {
             tell!("{}", file_bound_reason(file, &short));
         }
+    }
+    if journal.is_none() {
+        in_place_possible(refusal.as_deref(), keep)?;
     }
     Ok(Planned {
         fits: plan.fits,
@@ -1312,12 +1329,18 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
 
                 let refusal = job.in_place_refusal();
 
-                match session::plan(&job, &out, false, space.keep_free, keep) {
+                match session::plan(
+                    &job,
+                    &out,
+                    false,
+                    space.keep_free,
+                    keep || refusal.is_some(),
+                ) {
                     Ok(plan) => {
                         // Only once there is a plan to report with it: the
                         // search reads the large blocks' packed data.
                         let blocks = solid_blocks(&job, keep);
-                        let code = match in_place_possible(&job, keep) {
+                        let code = match in_place_possible(refusal.as_deref(), keep) {
                             Err(error) => fail(&error),
                             Ok(()) if plan.fits => 0,
                             Ok(()) => EXIT_NO_SPACE,
@@ -1327,6 +1350,11 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
                             json::CheckArchive {
                                 archive: metadata,
                                 space_plan: Some(json::CheckSpacePlan {
+                                    fit: json::Fit::new(
+                                        &plan,
+                                        job.remaining_size(),
+                                        refusal.clone(),
+                                    ),
                                     needed_bytes: plan.needed,
                                     in_place_needed_bytes: refusal
                                         .is_none()
@@ -1381,6 +1409,11 @@ fn check_json_all(target: Target, keep: bool, space: Space, rename_trailing: boo
                                     json::CheckArchive {
                                         archive: metadata,
                                         space_plan: Some(json::CheckSpacePlan {
+                                            fit: json::Fit::new(
+                                                &plan,
+                                                journal.total_size,
+                                                refusal.clone(),
+                                            ),
                                             needed_bytes: plan.needed,
                                             in_place_needed_bytes: (!keep).then_some(plan.needed),
                                             archive_kept_needed_bytes: keep.then_some(plan.needed),
@@ -1651,7 +1684,6 @@ fn check(
     )?;
     let fits = match state {
         State::Fresh(job, out) => {
-            in_place_possible(&job, keep)?;
             let fits = report(&job, &out, None, space.keep_free, keep)?;
             say_restarts(&job, keep);
             // Anything that would stop replacing them, extract reports.
@@ -1766,8 +1798,8 @@ fn say_restarts(job: &Job, keep: bool) {
 
 /// Refuses, before anything is touched, an archive that can only be
 /// extracted while it is kept, such as a solid RAR, unless it is.
-fn in_place_possible(job: &Job, keep: bool) -> Result<()> {
-    match job.in_place_refusal() {
+fn in_place_possible(refusal: Option<&str>, keep: bool) -> Result<()> {
+    match refusal {
         Some(why) if !keep => bail!(
             "{why}. Run the command again with --keep-archive to extract it and keep the archive, \
              or extract it with another program"
@@ -3987,7 +4019,6 @@ fn extract(
             if let Some(c) = &opts.converting {
                 c.planned.check(&job)?;
             }
-            in_place_possible(&job, opts.keep)?;
             if opts.implied_keep {
                 say!(
                     "Only the selected entries are extracted, so the archive is kept ({} implies \

@@ -2005,6 +2005,8 @@ pub struct SpacePlan {
     pub fits: bool,
     /// Free space once finished, if it fits.
     pub free_after: u64,
+    /// Archive bytes credited on the destination drive by the end of this run.
+    pub freed: u64,
     /// The plan is for an extraction that keeps the archive.
     pub keep_archive: bool,
     /// What an extraction that keeps the archive needs free: every
@@ -2061,6 +2063,12 @@ pub struct FileBound {
 }
 
 impl SpacePlan {
+    pub fn shortfall(&self) -> u64 {
+        self.needed
+            .saturating_add(self.keep_free)
+            .saturating_sub(self.free)
+    }
+
     /// Whether an extraction that keeps the archive would fit too.
     pub fn normal_fits(&self) -> bool {
         self.free >= self.normal_needs.saturating_add(self.keep_free)
@@ -2331,6 +2339,8 @@ pub fn plan(
         keep_free,
         fits,
         free_after: (free as i128 - end).max(0) as u64,
+        // Compare final usage, before free_after is clamped on a tight disk.
+        freed: (normal_end - end).max(0) as u64,
         keep_archive,
         normal_needs,
         in_place_needs,
@@ -3231,6 +3241,22 @@ mod tests {
 
         let in_place = plan(&job, &out, false, 0, false).unwrap();
         assert!(!in_place.keep_archive);
+        assert_eq!(keep.freed, 0);
+        assert_eq!(
+            in_place.freed,
+            job.storage
+                .original_len()
+                .saturating_sub(in_place.shared - in_place.snapshot)
+        );
+        let mut tight = plan(&job, &out, false, 0, false).unwrap();
+        tight.free = tight.needed;
+        assert!(tight.in_place_fits());
+        assert_eq!(tight.shortfall(), 0);
+        tight.keep_free = 1;
+        assert!(!tight.in_place_fits());
+        assert_eq!(tight.shortfall(), 1);
+        tight.keep_free = u64::MAX;
+        assert_eq!(tight.shortfall(), u64::MAX - tight.free);
         assert_eq!(in_place.normal_needs, keep.needed);
         assert_eq!(in_place.in_place_needs, in_place.needed);
         assert_eq!(keep.in_place_needs, in_place.needed);

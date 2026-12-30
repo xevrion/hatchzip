@@ -290,6 +290,9 @@ fn bundled_hindi_and_english_fallback() {
             .is_some_and(|w| w.get_screen() == Screen::Opened && w.get_plan().ready)
     });
     assert!(!window.get_plan().fits);
+    assert!(window.get_plan().refusal.contains("स्ट्रीम"));
+    assert_eq!(window.get_plan().freed, "0 B");
+    assert_eq!(window.get_plan().needed, window.get_plan().normal);
     assert!(
         window
             .get_plan()

@@ -134,6 +134,39 @@ fn documents_every_event() {
 }
 
 #[test]
+fn refused_in_place_previews_a_copy_without_starting_it() {
+    let tmp = TempDir::new().unwrap();
+    let zip = zip_of(tmp.path(), "game.zip", &small_files());
+    let before = fs::read(&zip).unwrap();
+    fs::hard_link(&zip, tmp.path().join("alias")).unwrap();
+    let run = hatchzip(
+        &[
+            "extract",
+            zip.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--yes",
+            "--progress-json",
+        ],
+        &[],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let events = events(&run);
+    assert_eq!(sequence(&events), ["planned", "error", "exit"]);
+    let fit = &events[0]["fit"];
+    assert_eq!(fit["freed_bytes"], 0);
+    assert_eq!(fit["verdict"], "fits_with_copy");
+    assert!(
+        fit["in_place_refusal_reason"]
+            .as_str()
+            .unwrap()
+            .contains("hard link")
+    );
+    assert_eq!(fs::read(zip).unwrap(), before);
+    assert!(!tmp.path().join("game").exists());
+}
+
+#[test]
 fn in_place_extraction() {
     let tmp = TempDir::new().unwrap();
     let files = small_files();
@@ -165,6 +198,9 @@ fn in_place_extraction() {
     assert_eq!(planned["archive"], zip.to_str().unwrap());
     assert_eq!(planned["state"], "fresh");
     assert_eq!(planned["format"], "zip");
+    assert_eq!(planned["fit"]["output_bytes"], total(&files));
+    assert_eq!(planned["fit"]["freed_bytes"], size);
+    assert_eq!(planned["fit"]["verdict"], "fits_in_place");
     assert_eq!(planned["total_bytes"], total(&files));
     assert_eq!(planned["remaining_bytes"], total(&files));
     assert_eq!(planned["reserved_bytes"], 0);

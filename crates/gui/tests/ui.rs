@@ -279,6 +279,14 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
         ui.get_output(),
         dir.path().join("northwind").display().to_string()
     );
+    let plan = ui.get_plan();
+    assert!(ui.get_summary().contains(plan.output.as_str()));
+    assert_eq!(
+        plan.freed.as_str(),
+        hatchzip_core::human(std::fs::metadata(&archive).unwrap().len())
+    );
+    assert_eq!(plan.keep, "2.0 GB");
+    inside_window(&ui, "Fits in place");
     shot(ui.window(), &format!("{tag}-2-opened"));
 
     // The tree accepts arrows immediately after load, without a mouse click.
@@ -925,6 +933,8 @@ fn keep_flow(scheme: ColorScheme, tag: &str) {
     let plan = ui.get_plan();
     assert!(plan.fits, "{}", plan.refusal);
     assert_eq!(plan.needed, plan.normal, "keeping needs every file");
+    assert_eq!(plan.freed, "0 B");
+    inside_window(&ui, "Fits with a copy");
     assert!(plan.short.is_empty());
     shot(ui.window(), &format!("{tag}-17-keep-opened"));
     wait_until("the choice to be saved", move || {

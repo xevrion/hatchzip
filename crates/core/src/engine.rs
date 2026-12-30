@@ -1071,6 +1071,13 @@ pub struct Punch {
     pub overlap: u64,
 }
 
+pub enum InPlaceLimit {
+    Volumes,
+    HardLink,
+    Format(&'static str),
+    Held,
+}
+
 impl Job {
     /// `password` is only needed for encrypted archives. A missing one shows
     /// up as [`archive::PasswordNeeded`], from here or from
@@ -2199,24 +2206,32 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
+        self.in_place_limit().map(|(_, detail)| detail)
+    }
+
+    /// The cause for translated interfaces, alongside the detailed diagnostic.
+    pub fn in_place_limit(&self) -> Option<(InPlaceLimit, String)> {
         if self.selected_volumes_require_keep() {
-            return Some(
+            return Some((
+                InPlaceLimit::Volumes,
                 "Volumes selected in separate locations that cannot be identified are kept \
                  during extraction"
                     .into(),
-            );
+            ));
         }
         self.format
             .refuses_in_place()
+            .map(|why| (InPlaceLimit::Format(self.format_name), why))
             .or_else(|| {
                 self.storage.hard_linked().map(|path| {
-                    format!(
+                    let detail = format!(
                         "{} has another hard link, which extracting in place would empty as well",
                         path.display()
-                    )
+                    );
+                    (InPlaceLimit::HardLink, detail)
                 })
             })
-            .or_else(|| self.held_refusal())
+            .or_else(|| self.held_refusal().map(|why| (InPlaceLimit::Held, why)))
     }
 
     /// Why an archive handed over open is not extracted in place: a run

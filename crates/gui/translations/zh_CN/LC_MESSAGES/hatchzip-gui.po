@@ -293,11 +293,8 @@ msgstr "请输入 {} 的密码。"
 msgid "Available"
 msgstr "可用"
 
-msgid "Required, archive removed"
-msgstr "所需（删除压缩包时）"
-
-msgid "Required, archive kept"
-msgstr "所需（保留压缩包时）"
+msgid "Peak space needed"
+msgstr "峰值所需空间"
 
 msgid "Reserved"
 msgstr "预留"
@@ -1307,3 +1304,42 @@ msgstr "未命名条目"
 msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "另有 {} 项。"
+
+msgid "Does this fit?"
+msgstr "空间够用吗？"
+
+msgid "Fits in place"
+msgstr "可以原地解压"
+
+msgid "Fits with a copy"
+msgstr "可以保留压缩包解压"
+
+msgid "Output size"
+msgstr "解压后大小"
+
+msgid "Freed on destination"
+msgstr "目标盘可释放"
+
+msgid "The parts cannot be identified reliably"
+msgstr "无法可靠识别分卷"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "删除压缩包数据也会清空另一个硬链接"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "此固实 RAR 必须一次性解码"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "删除此 tar 会一并删除结束标记后的另一个压缩包"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "此 RPM 将所有文件存储在同一个压缩流中"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "此磁盘映像的布局不允许安全地逐个删除文件"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "删除此 ZIP 会丢失未列出的条目"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "此压缩流无法分段验证并释放空间"

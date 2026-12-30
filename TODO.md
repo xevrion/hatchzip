@@ -127,7 +127,7 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Show a `--skip-damaged` extraction in the app with its list, in every language, so it can be completed there: a run that stops at a damaged entry offers to go past it (confirmed first when the archive is removed as it is extracted), and the finished run lists the entries and where the list is saved; "Restore archive" for such an extraction is still refused in the app
 - [x] `--skip-damaged` for RAR (UnRAR reports damaged data apart from a failed read) and for encrypted RAR 5, whose headers prove the password for every file; solid RAR and encrypted RAR 4 stay refused
 - [x] Read each file back before cutting its bytes from the archive, to catch antivirus quarantine and bad writes: by path, against a CRC-32 of what was written, at every commit and every resume point of a streamed file ([How it works](docs/how-it-works.md#reading-files-back))
-- [ ] Show "Does this fit?" wherever extraction starts, with output size, space freed, space kept in reserve and why in-place extraction is unavailable when refused
+- [x] Show "Does this fit?" wherever extraction starts, with output size, space freed, space kept in reserve and why in-place extraction is unavailable when refused
 - [x] Windows: reserved names (`CON`, `NUL`, ...), trailing dots and spaces, and forbidden characters are refused before anything is touched
 - [x] Paths over 260 characters extract and resume (test runs on Windows CI too)
 - [x] Refuse links where other entries need a folder or that others would be written through (#10), and duplicate ZIP names (#11), before anything is touched; a run already stuck making its links says which and why, and finishes once the way is clear

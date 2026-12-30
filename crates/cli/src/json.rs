@@ -242,8 +242,48 @@ impl From<&BlockRestarts> for CheckSolidBlock {
     }
 }
 
+/// Shared by check and the planned progress event.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(Default))]
+pub struct Fit {
+    pub output_bytes: u64,
+    pub available_bytes: u64,
+    pub freed_bytes: u64,
+    pub reserved_bytes: u64,
+    pub peak_bytes: u64,
+    pub shortfall_bytes: u64,
+    pub verdict: &'static str,
+    pub in_place_refusal_reason: Option<String>,
+}
+
+impl Fit {
+    pub fn new(
+        plan: &hatchzip_core::session::SpacePlan,
+        total: u64,
+        refusal: Option<String>,
+    ) -> Self {
+        Self {
+            output_bytes: total,
+            available_bytes: plan.free,
+            freed_bytes: plan.freed,
+            reserved_bytes: plan.keep_free,
+            peak_bytes: plan.needed,
+            shortfall_bytes: plan.shortfall(),
+            verdict: if !plan.fits {
+                "does_not_fit"
+            } else if plan.keep_archive {
+                "fits_with_copy"
+            } else {
+                "fits_in_place"
+            },
+            in_place_refusal_reason: refusal,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct CheckSpacePlan {
+    pub fit: Fit,
     pub needed_bytes: u64,
     pub in_place_needed_bytes: Option<u64>,
     pub archive_kept_needed_bytes: Option<u64>,
@@ -681,6 +721,7 @@ mod tests {
         };
         let entry = ListEntry::from_item(&item("a", Kind::File), false);
         let plan = CheckSpacePlan {
+            fit: Fit::default(),
             needed_bytes: 0,
             in_place_needed_bytes: None,
             archive_kept_needed_bytes: None,

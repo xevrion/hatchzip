@@ -291,11 +291,8 @@ msgstr "{} için şifreyi giriniz."
 msgid "Available"
 msgstr "Kullanılabilir"
 
-msgid "Required, archive removed"
-msgstr "Gerekli, arşiv silindi"
-
-msgid "Required, archive kept"
-msgstr "Gerekli, arşiv dokunulmadı"
+msgid "Peak space needed"
+msgstr "Gereken en yüksek alan"
 
 msgid "Reserved"
 msgstr "Ayrılmış alan"
@@ -1337,3 +1334,42 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Ve {} öğe daha."
 msgstr[1] "Ve {} öğe daha."
+
+msgid "Does this fit?"
+msgstr "Yeterli alan var mı?"
+
+msgid "Fits in place"
+msgstr "Yerinde çıkarma için alan yeterli"
+
+msgid "Fits with a copy"
+msgstr "Arşiv korunursa alan yeterli"
+
+msgid "Output size"
+msgstr "Çıktı boyutu"
+
+msgid "Freed on destination"
+msgstr "Hedefte açılacak alan"
+
+msgid "The parts cannot be identified reliably"
+msgstr "Parçalar güvenilir biçimde tanımlanamıyor"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Arşiv verilerini silmek başka bir sabit bağlantıyı da boşaltır"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Bu katı RAR arşivi tek seferde açılmalıdır"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Bu tar silinirse bitiş işaretinden sonraki arşiv de silinir"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Bu RPM tüm dosyaları tek bir sıkıştırılmış akışta saklıyor"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "Disk kalıbının yapısı dosyaların tek tek güvenle silinmesini engelliyor"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Bu ZIP silinirse listelenmeyen girdiler kaybolur"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Bu sıkıştırılmış akış parçalar hâlinde doğrulanıp serbest bırakılamıyor"

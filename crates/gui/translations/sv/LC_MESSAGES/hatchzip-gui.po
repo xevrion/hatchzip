@@ -294,11 +294,8 @@ msgstr "Ange lösenordet för {}."
 msgid "Available"
 msgstr "Tillgängligt"
 
-msgid "Required, archive removed"
-msgstr "Behövs om arkivet tas bort"
-
-msgid "Required, archive kept"
-msgstr "Behövs om arkivet behålls"
+msgid "Peak space needed"
+msgstr "Maximalt utrymmesbehov"
 
 msgid "Reserved"
 msgstr "Reserverat"
@@ -1337,3 +1334,42 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Och ytterligare {} post."
 msgstr[1] "Och ytterligare {} poster."
+
+msgid "Does this fit?"
+msgstr "Finns det plats?"
+
+msgid "Fits in place"
+msgstr "Ryms vid uppackning på plats"
+
+msgid "Fits with a copy"
+msgstr "Ryms med arkivet kvar"
+
+msgid "Output size"
+msgstr "Uppackad storlek"
+
+msgid "Freed on destination"
+msgstr "Frigörs på måldisken"
+
+msgid "The parts cannot be identified reliably"
+msgstr "Delarna kan inte identifieras säkert"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Om arkivdata tas bort töms även en annan hård länk"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Detta solida RAR-arkiv måste avkodas i ett svep"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Om denna tar-fil tas bort försvinner även ett arkiv efter slutmarkören"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Alla filer i detta RPM-paket ligger i en enda komprimerad ström"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "Skivavbildens struktur gör det osäkert att ta bort en fil i taget"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Om ZIP-filen tas bort försvinner poster som inte visas"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Den komprimerade strömmen kan inte kontrolleras och frigöras i delar"

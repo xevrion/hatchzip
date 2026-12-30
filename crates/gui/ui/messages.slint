@@ -45,6 +45,14 @@ export global Messages {
     public function menu-removed() -> string { return @tr("Context menu entries removed."); }
     public function menu-move-app() -> string { return @tr("Move HatchZip to the Applications folder and open it from there, then turn this on again."); }
     public function no-entries() -> string { return @tr("No entries remaining"); }
+    public function limit-volumes() -> string { return @tr("The parts cannot be identified reliably"); }
+    public function limit-link() -> string { return @tr("Removing archive data would also empty another hard link"); }
+    public function limit-rar() -> string { return @tr("This solid RAR must be decoded in one pass"); }
+    public function limit-tar() -> string { return @tr("Removing this tar would delete another archive after its end marker"); }
+    public function limit-rpm() -> string { return @tr("This RPM stores all files in one compressed stream"); }
+    public function limit-iso() -> string { return @tr("The disk image layout prevents safe removal of individual files"); }
+    public function limit-zip() -> string { return @tr("Removing this ZIP would lose unlisted entries"); }
+    public function limit-stream() -> string { return @tr("This compressed stream cannot be verified and freed in sections"); }
     public function keep-archive-hint(reason: string) -> string { return @tr("{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive.", reason); }
     public function checking-space() -> string { return @tr("Checking disk space…"); }
     public function restore-detail() -> string { return @tr("Converting it back to a standard archive. Extracted files are kept."); }

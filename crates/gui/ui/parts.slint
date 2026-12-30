@@ -21,6 +21,9 @@ export enum Phase {
 export struct PlanView {
     ready: bool,
     free: string,
+    output: string,
+    freed: string,
+    limit: string,
     // Required when the archive is kept, as for any extractor.
     normal: string,
     // Required when the archive is removed during extraction.
@@ -200,7 +203,9 @@ export component SpaceVerdict inherits HorizontalLayout {
     Text {
         horizontal-alignment: Theme.text-lead;
         horizontal-stretch: 1;
-        text: root.plan.refusal != "" ? root.plan.refusal : root.plan.fits ? @tr("Sufficient disk space") : @tr("Insufficient disk space. {} more is required.", root.plan.short);
+        text: root.plan.refusal != "" ? root.plan.refusal : root.plan.fits ?
+            (root.plan.output == "" ? @tr("Sufficient disk space") :
+                root.plan.keep-archive ? @tr("Fits with a copy") : @tr("Fits in place")) : @tr("Insufficient disk space. {} more is required.", root.plan.short);
         wrap: word-wrap;
         font-size: root.font-size;
         font-weight: 600;
@@ -323,7 +328,7 @@ export component SpacePanel inherits VerticalLayout {
     // A refusal is the heading when extraction is blocked.
     if !root.plan.ready || root.plan.fits: Text {
         horizontal-alignment: Theme.text-lead;
-        text: @tr("Disk space");
+        text: @tr("Does this fit?");
         color: Theme.muted;
         font-size: Theme.small-size;
         font-weight: 600;
@@ -346,29 +351,47 @@ export component SpacePanel inherits VerticalLayout {
         }
     }
     if root.plan.ready: VerticalLayout {
-        spacing: root.width > 300px ? 12px : 6px;
+        spacing: root.width > 300px ? 9px : 6px;
         SpaceVerdict {
             // Keep a three-line warning above the fade in a narrow panel.
             font-size: root.width < 260px ? 15px : Theme.heading-size;
             plan: root.plan;
             stale: root.stale;
         }
-        // Three rows, as a file manager's info pane: what is free, what
-        // this run needs the way it is set up, and what is left. The other
-        // way's need and the reserve are in the notes and the footer.
+        if root.plan.limit != "": Text {
+            horizontal-alignment: Theme.text-lead;
+            text: root.plan.limit;
+            wrap: word-wrap;
+            color: Theme.muted;
+        }
+        if root.plan.output != "" && root.plan.refusal != "": Text {
+            horizontal-alignment: Theme.text-lead;
+            text: root.plan.short == "" ? @tr("Fits with a copy") : @tr("Insufficient disk space. {} more is required.", root.plan.short);
+            wrap: word-wrap;
+        }
+        if root.plan.output != "": Row {
+            label: @tr("Output size");
+            value: root.plan.output;
+            stale: root.stale;
+        }
         Row {
             label: @tr("Available");
             value: root.plan.free;
             stale: root.stale;
         }
-        if !root.plan.keep-archive: Row {
-            label: @tr("Required, archive removed");
-            value: root.plan.in-place;
+        if root.plan.freed != "": Row {
+            label: @tr("Freed on destination");
+            value: root.plan.freed;
             stale: root.stale;
         }
-        if root.plan.keep-archive: Row {
-            label: @tr("Required, archive kept");
-            value: root.plan.normal;
+        if root.plan.keep != "": Row {
+            label: @tr("Reserved");
+            value: root.plan.keep;
+            stale: root.stale;
+        }
+        if root.plan.needed != "": Row {
+            label: @tr("Peak space needed");
+            value: root.plan.needed;
             stale: root.stale;
         }
         // A bare dash read as missing data; the row names the problem.
