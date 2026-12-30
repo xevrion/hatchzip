@@ -87,6 +87,7 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_SWAP_BEFORE_TAKE=<file name>` | Rename `<file name>.theirs` from the same folder over that entry's file after `pack --restore` compared it with the archive and before it takes the file back to go on streaming it |
 | `HATCHZIP_ASK_ANYWAY=1` | Let `pack --remove-sources` ask its question without a terminal |
 | `HATCHZIP_PACK_ZIP64=1` | Write every ZIP64 field whether needed or not |
+| `HATCHZIP_PACK_PANIC=1` | Panic while compressing a ZIP file after its first piece, to check cleanup |
 | `HATCHZIP_PACK_CRASH_AFTER=<n>` | Abort `pack` (without `--remove-sources`) before it writes entry `n` |
 | `HATCHZIP_STATE_DIR=<dir>` | Keep the extraction record and the support line's record in that folder instead of the user profile. The `verify` skill sets it for every run |
 | `HATCHZIP_CORES=<n>` | Plan decoder threads, and the threads `pack` compresses on, as if the machine had `n` cores, as the CI machines do |

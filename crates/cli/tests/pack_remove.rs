@@ -1024,6 +1024,33 @@ fn a_resume_after_the_folder_is_removed_says_it_is_gone() {
     assert_packed(&t, "resumed after the folder was removed");
 }
 
+/// The sample's noise file spans two pieces. A panic on the second leaves
+/// bytes in the writer that the normal error path has to discard.
+#[test]
+fn a_compressor_panic_cleans_up_the_partial_archive() {
+    let t = tree();
+    let env = [("HATCHZIP_CORES", "4"), ("HATCHZIP_PACK_PANIC", "1")];
+    let out = hatchzip(
+        &["pack", s(&t.src), "--keep-source", "-o", s(&t.archive)],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(text(&out.stderr).contains("a compression job panicked"));
+    assert!(!t.archive.exists() && !t.tmp.path().join("site.zip.hatchzip-pack-part").exists());
+    assert_eq!(manifest(&t.src), t.before);
+
+    let out = pack(&t, &[], &env);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(text(&out.stderr).contains("a compression job panicked"));
+    assert_nothing_lost(&t, "compressor panic");
+    let committed = journal_of(&t.journal).0["committed_len"].as_u64().unwrap();
+    assert_eq!(fs::metadata(&t.work).unwrap().len(), committed);
+    assert_eq!(holdings(&t.src), t.held);
+    assert_ok(&pack(&t, &[], &[]));
+    assert_ok(&extract(&t.archive, &t.src, &[]));
+    assert_eq!(manifest(&t.src), t.before);
+}
+
 /// The sample and a file compressed in several pieces.
 fn tree_with_a_large_file() -> Tree {
     let mut t = tree();

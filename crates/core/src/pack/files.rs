@@ -156,6 +156,10 @@ impl<'a, F: Files> Work<'a, Step<'a>> for Adding<'a, '_, F> {
                     let window = data[data.len().saturating_sub(WINDOW)..].to_vec();
                     let before = std::mem::replace(&mut file.window, window);
                     queue.run(data.len() as u64, move || {
+                        #[cfg(debug_assertions)]
+                        if !before.is_empty() && super::knob("HATCHZIP_PACK_PANIC").is_some() {
+                            panic!("test panic after the first piece");
+                        }
                         Step::Piece(e, Packed::piece(data, &before, last, method))
                     });
                     if last {

@@ -10,6 +10,7 @@
 //! while what is waiting to be taken holds that much.
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -33,8 +34,8 @@ pub(super) fn threads() -> usize {
 type Job<'a> = Box<dyn FnOnce() + Send + 'a>;
 
 enum Slot<T> {
-    Ready(T),
-    Running(Receiver<T>),
+    Ready(Result<T>),
+    Running(Receiver<Result<T>>),
 }
 
 /// What was given out and not taken yet, oldest first.
@@ -54,20 +55,26 @@ impl<'a, T: Send + 'a> Queue<'a, T> {
     /// Queues a result that takes `bytes` of memory once it is taken, so
     /// that nothing more is given out ahead of it.
     pub fn ready_holding(&mut self, bytes: u64, result: T) {
-        self.push(Slot::Ready(result), bytes);
+        self.push(Slot::Ready(Ok(result)), bytes);
     }
 
     /// Gives out a job that holds about `bytes` of memory until its result
     /// is taken.
     pub fn run(&mut self, bytes: u64, job: impl FnOnce() -> T + Send + 'a) {
+        // A panic escaping the scope would skip the caller's archive cleanup.
+        // Each job owns its encoder and buffers. Discard them on failure and
+        // report the error in order, even when running on the calling thread.
+        let run = move || {
+            catch_unwind(AssertUnwindSafe(job)).map_err(|_| anyhow!("a compression job panicked"))
+        };
         let slot = match &self.jobs {
-            None => Slot::Ready(job()),
+            None => Slot::Ready(run()),
             Some(jobs) => {
                 let (done, result) = mpsc::sync_channel(1);
                 // Refused only when every thread is gone. The job is dropped
                 // with `done` then, and taking its result says so.
                 let _ = jobs.send(Box::new(move || {
-                    let _ = done.send(job());
+                    let _ = done.send(run());
                 }));
                 Slot::Running(result)
             }
@@ -83,10 +90,10 @@ impl<'a, T: Send + 'a> Queue<'a, T> {
     fn take(&mut self) -> Option<Result<T>> {
         let (slot, bytes) = self.slots.pop_front()?;
         let result = match slot {
-            Slot::Ready(result) => Ok(result),
-            Slot::Running(result) => result
-                .recv()
-                .map_err(|_| anyhow!("a thread compressing files stopped unexpectedly")),
+            Slot::Ready(result) => result,
+            Slot::Running(result) => result.recv().unwrap_or_else(|_| {
+                Err(anyhow!("a thread compressing files stopped unexpectedly"))
+            }),
         };
         self.held -= bytes;
         Some(result)
@@ -274,10 +281,12 @@ mod tests {
         }
     }
 
-    /// A thread that dies must not leave the run waiting for its result.
+    /// Both paths must return to the caller so it can clean up.
     #[test]
     fn a_panic_in_a_job_ends_the_run() {
-        let ran = std::panic::catch_unwind(|| in_order(2, BYTES, &mut Panics(false)));
-        assert!(ran.is_err() || ran.is_ok_and(|r| r.is_err()));
+        for threads in [1, 2] {
+            let err = in_order(threads, BYTES, &mut Panics(false)).unwrap_err();
+            assert_eq!(err.to_string(), "a compression job panicked");
+        }
     }
 }
