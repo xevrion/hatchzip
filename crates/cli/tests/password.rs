@@ -916,6 +916,13 @@ fn the_passwords_command_manages_the_list_and_never_prints_one() {
     assert_ok(&run(&["passwords", "remove"], "second secret\n"));
     assert_eq!(saved_count(tmp.path()), "1");
     assert_eq!(run(&["passwords", "add"], "\n").status.code(), Some(1));
+    // A byte order mark is not part of the password, nor a password by itself.
+    assert_ok(&run(&["passwords", "add"], "\u{feff}third secret\r\n"));
+    assert_ok(&run(&["passwords", "remove"], "third secret\n"));
+    assert_eq!(
+        run(&["passwords", "add"], "\u{feff}\n").status.code(),
+        Some(1)
+    );
 
     let cleared = run(&["passwords", "clear"], "");
     assert_ok(&cleared);
