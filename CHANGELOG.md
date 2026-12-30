@@ -10,8 +10,9 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
-- **List and extract Mac disk images (`.dmg`)** containing HFS+ or APFS volumes without mounting them. Extraction requires `--keep-archive`. (#940)
+- **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.
 - **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
+- **List and extract Mac disk images (`.dmg`)** containing HFS+ or APFS volumes without mounting them. Extraction requires `--keep-archive`. (#940)
 - **Extract Google Takeout and other ZIP sets into one folder.** The desktop app detects numbered ZIPs or a shared top folder. With several archives and `-o`, the command line accepts byte-identical files at the same path and stops on differences unless a conflict option is given.
 - **HatchZip on the first Windows 11 right-click menu** for archives and folders when installed from the Microsoft Store or an installer with the signed Explorer extension. The classic menu remains available under **Show more options**.
 - **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.

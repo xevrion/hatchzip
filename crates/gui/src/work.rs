@@ -672,7 +672,7 @@ fn extract(
             if !plan.fits && short {
                 // Something else took the space that was freed.
                 return Ok(Ran::Short {
-                    more: Some((plan.needed + plan.keep_free).saturating_sub(plan.free)),
+                    more: Some(plan.shortfall()),
                     output: journal.output,
                 });
             }

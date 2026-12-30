@@ -294,11 +294,8 @@ msgstr "{} के लिए पासवर्ड दर्ज करें।"
 msgid "Available"
 msgstr "उपलब्ध"
 
-msgid "Required, archive removed"
-msgstr "ज़रूरी, आर्काइव हटाने पर"
-
-msgid "Required, archive kept"
-msgstr "ज़रूरी, आर्काइव रखने पर"
+msgid "Peak space needed"
+msgstr "अधिकतम ज़रूरी जगह"
 
 msgid "Reserved"
 msgstr "आरक्षित"
@@ -1351,6 +1348,48 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "और {} आइटम।"
 msgstr[1] "और {} आइटम।"
+
+msgid "Does this fit?"
+msgstr "क्या पर्याप्त जगह है?"
+
+msgid "Fits in place"
+msgstr "यहीं एक्सट्रैक्ट करने के लिए जगह है"
+
+msgid "Fits with a copy"
+msgstr "आर्काइव रखकर भी जगह है"
+
+msgid "Output size"
+msgstr "आउटपुट का आकार"
+
+msgid "Freed on destination"
+msgstr "गंतव्य पर खाली होगी"
+
+msgid "The parts cannot be identified reliably"
+msgstr "भागों की भरोसेमंद पहचान नहीं हो सकती"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "आर्काइव का डेटा हटाने से दूसरा हार्ड लिंक भी खाली हो जाएगा"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "इस सॉलिड RAR को एक बार में डिकोड करना होगा"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "यह tar हटाने से इसके अंत चिह्न के बाद का आर्काइव भी मिट जाएगा"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "इस RPM की सभी फ़ाइलें एक संपीड़ित स्ट्रीम में हैं"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "डिस्क इमेज की संरचना के कारण अलग-अलग फ़ाइलें सुरक्षित रूप से नहीं हट सकतीं"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "यह ZIP हटाने से सूची में न दिखने वाली प्रविष्टियाँ खो जाएँगी"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "इस संपीड़ित स्ट्रीम को हिस्सों में जाँचकर जगह खाली नहीं की जा सकती"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "इस ZIP में कई पठनीय इंडेक्स हैं और सही इंडेक्स पहचानना संभव नहीं है"
 
 msgid "{} is missing."
 msgstr "{} नहीं मिला।"

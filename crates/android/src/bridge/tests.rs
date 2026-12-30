@@ -319,6 +319,7 @@ fn typed_core_errors_carry_a_detail_code() {
         free: 4,
         keep_free: 0,
         fits: false,
+        freed: 0,
         free_after: 0,
         keep_archive: false,
         normal_needs: 10,
