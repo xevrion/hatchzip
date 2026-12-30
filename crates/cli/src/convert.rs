@@ -314,6 +314,7 @@ fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
         keep_free: args.keep_free,
         yes: true,
         several: false,
+        merge_tail: false,
         nested: false,
         skip_damaged: false,
         rename_trailing: false,

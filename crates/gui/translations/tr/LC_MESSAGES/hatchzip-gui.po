@@ -1227,6 +1227,20 @@ msgstr "Seçenekler"
 msgid "You have {}."
 msgstr "Yüklü sürüm {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "Tek klasöre çıkar"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "Adları aynı, içerikleri farklı dosyalar yan yana saklanır."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} arşiv, tek klasör"
+msgstr[1] "{} arşiv, tek klasör"
+
 msgid "Preparing output"
 msgstr "Çıktı hazırlanıyor"
 
@@ -1337,3 +1351,12 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Ve {} öğe daha."
 msgstr[1] "Ve {} öğe daha."
+
+msgid "{} is missing."
+msgstr "{} eksik."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} ile {} konumundaki birleştirme kaydı eşleşmiyor. Özgün arşivi geri koyun veya kaydı başka bir yere taşıyıp aynı komutu yeniden çalıştırın."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} için {} konumundaki birleştirme kaydı hasarlı. Kaydı yedekten geri yükleyin veya başka bir yere taşıyıp aynı komutu yeniden çalıştırın."

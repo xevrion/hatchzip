@@ -596,6 +596,7 @@ fn run(mut command: Command) -> Result<u8> {
                 keep_free: space.keep_free,
                 yes,
                 several: false,
+                merge_tail: false,
                 nested,
                 skip_damaged,
                 rename_trailing,
@@ -2897,7 +2898,7 @@ fn already_exist(n: usize) -> String {
 
 /// Refuses files in the way of a run without `--replace`. Nothing was
 /// touched yet.
-fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
+fn refuse_existing(out: &Path, found: &[PathBuf], merge: bool) -> anyhow::Error {
     let first = hatchzip_core::replace::on_disk(out, &found[0]);
     let what = match found.len() {
         1 => format!("{} already exists", shown_path(&first)),
@@ -2908,9 +2909,15 @@ fn refuse_existing(out: &Path, found: &[PathBuf]) -> anyhow::Error {
             if n == 2 { "file" } else { "files" }
         ),
     };
-    anyhow::anyhow!(
-        "{what}. Use --replace to replace existing files, or choose another destination"
-    )
+    if merge {
+        anyhow::anyhow!(
+            "{what}. The contents do not match. Use --keep-both to keep both versions or choose another destination"
+        )
+    } else {
+        anyhow::anyhow!(
+            "{what}. Use --replace to replace existing files, or choose another destination"
+        )
+    }
 }
 
 /// Restores `archive`, asking for the password of a RAR with encrypted file
@@ -3497,6 +3504,7 @@ struct Options {
     yes: bool,
     /// Several archives: the summary says how to continue, not each one.
     several: bool,
+    merge_tail: bool,
     /// After extracting, find the archives inside and extract them too.
     nested: bool,
     /// Save what decodes of a damaged entry as `NAME.damaged` and go on.
@@ -3556,6 +3564,21 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     })
     .context("installing Ctrl+C handler")?;
 
+    let merge_output = target
+        .output
+        .as_ref()
+        .filter(|_| {
+            !opts.replace
+                && !opts.skip_existing
+                && !opts.skip_damaged
+                && opts.only.is_none()
+                && opts.exclude.is_empty()
+        })
+        .cloned()
+        .map(session::Output::Named);
+    if let Some(output) = &merge_output {
+        opts.merge_tail = session::prepare_merge_set(&archives, output)?;
+    }
     let mut done = 0;
     let mut freed = 0;
     // Completed, but not with everything: the status says so at the end.
@@ -3563,6 +3586,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
     let mut outputs: Vec<PathBuf> = Vec::new();
     let mut nested_candidates: Vec<PathBuf> = Vec::new();
     for (i, archive) in archives.iter().enumerate() {
+        // A large preceding archive may have taken hours to extract.
+        if i > 0
+            && let Some(output) = &merge_output
+        {
+            session::prepare_merge_set(std::slice::from_ref(archive), output)?;
+        }
         if opts.several {
             if i > 0 {
                 say!();
@@ -3589,6 +3618,12 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                 damaged,
                 freed: f,
             } => {
+                if cfg!(debug_assertions)
+                    && std::env::var("HATCHZIP_CRASH_AT").as_deref() == Ok("between-archives")
+                    && opts.several
+                {
+                    std::process::abort();
+                }
                 done += 1;
                 freed += f;
                 any_damaged |= damaged;
@@ -3915,6 +3950,11 @@ fn extract(
     opts: &Options,
 ) -> Result<Ended> {
     events::archive(archive);
+    let merge = (opts.several || opts.merge_tail)
+        && output.is_some()
+        && !opts.replace
+        && !opts.skip_existing
+        && !opts.skip_damaged;
     let keep_free = opts.keep_free;
     let no_space = Ok(Ended::Stopped {
         code: EXIT_NO_SPACE,
@@ -3953,7 +3993,7 @@ fn extract(
         volumes,
         opts.watch.clone(),
     )?;
-    let mut kept: Vec<PathBuf> = Vec::new();
+    let mut kept = std::collections::HashSet::new();
     // With --verify-first the bar fills twice, so each pass is named and
     // the second doesn't read as a restart (issue #154).
     let mut checked_first = false;
@@ -4084,15 +4124,24 @@ fn extract(
             let found = session::existing(&job, &out)?;
             // The files at these paths are the person's, not the archive's,
             // so --nested must not take them for extracted archives.
-            if opts.skip_existing || opts.keep_both {
-                kept.clone_from(&found);
+            if merge || opts.skip_existing || opts.keep_both {
+                kept.extend(found.iter().cloned());
             }
             if !found.is_empty() && !opts.replace && !opts.skip_existing && !opts.keep_both {
-                return Err(refuse_existing(&out, &found));
+                if !merge {
+                    return Err(refuse_existing(&out, &found, false));
+                }
+                let different = session::differing(&job, &out, &found)?;
+                if !different.is_empty() {
+                    return Err(refuse_existing(&out, &different, true));
+                }
             }
             if opts.skip_damaged {
                 session::check_skip_damaged(&job, &out, !found.is_empty())?;
                 job.plan_skipping_damaged();
+            }
+            if merge {
+                job.plan_merge();
             }
             let plan = report_short(&job, &out, None, keep_free, opts.keep)?;
             if !plan.fits {
@@ -4104,6 +4153,8 @@ fn extract(
                     "  {DIM}note: {} will be kept instead of the archive's copies{DIM:#}",
                     existing_files(found.len())
                 );
+            } else if !found.is_empty() && merge {
+                say!("  Matching files are kept once. Different copies are kept side by side.");
             } else if !found.is_empty() && opts.keep_both {
                 say!("  {DIM}note: {}{DIM:#}", keeping_both(found.len()));
             } else if !found.is_empty() {
@@ -4208,7 +4259,7 @@ fn extract(
             }
             let (keep, both) = if opts.skip_existing {
                 (found, Vec::new())
-            } else if opts.keep_both {
+            } else if merge || opts.keep_both {
                 (Vec::new(), found)
             } else {
                 (Vec::new(), Vec::new())
@@ -4216,7 +4267,11 @@ fn extract(
             let choices = hatchzip_core::replace::Choices { keep, both };
             let replace =
                 (opts.replace || opts.skip_existing || opts.keep_both).then_some(&choices);
-            let mut journal = session::begin(&job, &paths, out, opts.keep, replace)?;
+            let mut journal = if merge {
+                session::begin_merge(&job, &paths, out, opts.keep, choices.both)?
+            } else {
+                session::begin(&job, &paths, out, opts.keep, replace)?
+            };
             if noted {
                 hatchzip_core::support::safety_note_seen();
             }

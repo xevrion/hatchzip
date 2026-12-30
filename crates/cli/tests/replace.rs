@@ -1232,3 +1232,110 @@ fn restore_gives_a_kept_file_back_its_own_name() {
         }
     }
 }
+
+#[test]
+fn merge_restore_preserves_both_versions_in_place_and_the_original_when_kept() {
+    for keep in [true, false] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("photo.jpg"), b"first").unwrap();
+        let a = zip_of(
+            dir,
+            "a.zip",
+            &Files::from([
+                ("a.txt".into(), b"left".to_vec()),
+                ("photo.jpg".into(), b"later".to_vec()),
+            ]),
+        );
+        let b = zip_of(
+            dir,
+            "b.zip",
+            &Files::from([("b.txt".into(), b"next".to_vec())]),
+        );
+        let before = common::snapshot(&a);
+        let untouched = common::snapshot(&b);
+        let mut args = vec![
+            "extract",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-both",
+            "--keep-free",
+            "0",
+            "--yes",
+        ];
+        if keep {
+            args.push("--keep-archive");
+        }
+        let crashed = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+            ],
+        );
+        assert!(!crashed.status.success());
+        assert_eq!(fs::read(out.join("photo.jpg")).unwrap(), b"later");
+        let journal: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("a.zip.hatchzip")).unwrap()).unwrap();
+        assert_eq!(journal["version"], 21);
+        assert_ok(&restore(&a, &out));
+        assert_eq!(fs::read(out.join("photo.jpg")).unwrap(), b"first");
+        if keep {
+            assert_unchanged(&before);
+            assert!(!out.join("photo (2).jpg").exists());
+        } else {
+            assert_eq!(fs::read(out.join("photo (2).jpg")).unwrap(), b"later");
+        }
+        assert_unchanged(&untouched);
+        assert!(!out.join(ASIDE).exists());
+        assert_no_side_files(&a);
+    }
+}
+
+#[test]
+fn merged_case_variants_keep_the_original_spelling() {
+    for same in [true, false] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        if !ignores_case(dir) {
+            return;
+        }
+        let out = dir.join("out");
+        let zip = |name, path: &str, bytes: &[u8]| {
+            zip_of(dir, name, &Files::from([(path.into(), bytes.to_vec())]))
+        };
+        let a = zip("a.zip", "Photo.jpg", b"first");
+        let b = zip("b.zip", "photo.JPG", if same { b"first" } else { b"later" });
+        assert_ok(&hatchzip(
+            &[
+                "extract",
+                a.to_str().unwrap(),
+                b.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--keep-both",
+                "--keep-free",
+                "0",
+                "--yes",
+            ],
+            &[],
+        ));
+        let album: Vec<_> = names_in(&out)
+            .into_iter()
+            .filter(|n| out.join(n).is_file())
+            .collect();
+        assert_eq!(fs::read(out.join("Photo.jpg")).unwrap(), b"first");
+        if same {
+            assert_eq!(album, ["Photo.jpg"]);
+        } else {
+            assert_eq!(album, ["Photo.jpg", "photo (2).JPG"]);
+            assert_eq!(fs::read(out.join("photo (2).JPG")).unwrap(), b"later");
+        }
+        assert_consumed(&a);
+        assert_consumed(&b);
+    }
+}
