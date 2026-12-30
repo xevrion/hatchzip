@@ -699,8 +699,9 @@ pub(crate) fn settle(
     shared: bool,
     owned: &crate::ownership::Files,
     settling: &crate::ownership::Staging,
+    published: &crate::journal::Published,
 ) -> Result<Vec<Beside>> {
-    settle_with(out, r, shared, owned, settling, |_| {})
+    settle_with(out, r, shared, owned, settling, published, |_| {})
 }
 
 fn settle_with(
@@ -709,6 +710,7 @@ fn settle_with(
     shared: bool,
     owned: &crate::ownership::Files,
     settling: &crate::ownership::Staging,
+    published: &crate::journal::Published,
     before_publish: impl Fn(&Path),
 ) -> Result<Vec<Beside>> {
     if shared {
@@ -716,6 +718,10 @@ fn settle_with(
     }
     let aside = folder(out);
     let mut names = Names::default();
+    let reserved: HashSet<_> = published
+        .values()
+        .filter_map(|f| f.beside.as_deref())
+        .collect();
     let chosen = r.keep.iter().map(|p| (p, false));
     let mut done: Vec<&Path> = Vec::new();
     let mut moved = Vec::new();
@@ -766,8 +772,18 @@ fn settle_with(
             continue;
         }
         if both && fs::symlink_metadata(&entry).is_ok() {
-            let beside = free_name(&entry)?;
-            platform::rename_flushed(&entry, &beside, true).with_context(|| {
+            let beside = if let Some(saved) = published.get(rel) {
+                let dest = saved.beside.as_ref().context("Missing the recorded destination. Leave both files in place and restore the archive")?;
+                let id = platform::path_identity(&entry)
+                    .with_context(|| format!("checking {}", entry.display()))?;
+                saved.check(&entry, id)?;
+                out.join(dest)
+            } else {
+                free_name_avoiding(&entry, |p| {
+                    p.strip_prefix(out).is_ok_and(|rel| reserved.contains(rel))
+                })?
+            };
+            platform::rename_no_replace(&entry, &beside).with_context(|| {
                 format!(
                     "moving {} to {}",
                     platform::shown_path(&entry),
@@ -775,6 +791,7 @@ fn settle_with(
                 )
             })?;
             moved.push(beside_of(out, rel, &beside));
+            engine::crash_point("moved-beside");
         } else if to != entry && fs::symlink_metadata(&entry).is_ok_and(|m| !m.is_dir()) {
             // A rename over a name that differs only in case keeps the name
             // that was there on APFS, so the extracted copy, which is being
@@ -863,6 +880,7 @@ impl Names {
 /// number goes before the whole extension of a compressed tar or a numbered
 /// part, `backup (2).tar.gz` and `game (2).7z.001`, since `backup.tar (2).gz`
 /// would be read as a plain gzip file.
+#[cfg(test)]
 fn free_name(path: &Path) -> Result<PathBuf> {
     free_name_avoiding(path, |_| false)
 }
@@ -883,37 +901,17 @@ fn trim_to_units(s: &str, max: usize) -> &str {
 }
 
 /// [`free_name`], also passing over the names `avoid` holds.
-fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
-    find_beside(path, |candidate, meta| meta.is_none() && !avoid(candidate))
-}
-
-/// Before the link checkpoint, a crash could leave the target under its
-/// numbered name. Only names before the first free one could have been used.
-pub(crate) fn linked_beside(target: &Path, link: &Path) -> Result<bool> {
-    let mut matched = false;
-    find_beside(target, |candidate, meta| {
-        let Some(meta) = meta else { return true };
-        matched = meta.is_file()
-            && (platform::same_file(link, candidate) || engine::same_content(link, candidate));
-        matched
-    })?;
-    Ok(matched)
-}
-
-fn find_beside(
-    path: &Path,
-    choose: impl FnMut(&Path, Option<&fs::Metadata>) -> bool,
-) -> Result<PathBuf> {
+pub(crate) fn free_name_avoiding(path: &Path, avoid: impl Fn(&Path) -> bool) -> Result<PathBuf> {
     let base_len = platform::path_len(path)
         .saturating_sub(platform::name_len(path.file_name().unwrap_or_default()));
     let max_name = 255usize.min(platform::MAX_PATH_LEN.saturating_sub(base_len));
-    find_beside_with_limit(path, max_name, choose)
+    free_name_with_limit(path, max_name, avoid)
 }
 
-fn find_beside_with_limit(
+fn free_name_with_limit(
     path: &Path,
     max_name: usize,
-    mut choose: impl FnMut(&Path, Option<&fs::Metadata>) -> bool,
+    avoid: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf> {
     let (stem, ext) = split_extension(path.file_name().unwrap_or_default());
     let stem_units = platform::name_len(stem);
@@ -947,16 +945,17 @@ fn find_beside_with_limit(
             name.push(&ext);
         }
         let candidate = path.with_file_name(name);
-        let meta = match fs::symlink_metadata(&candidate) {
-            Ok(meta) => Some(meta),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        match fs::symlink_metadata(&candidate) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if !avoid(&candidate) {
+                    return Ok(candidate);
+                }
+            }
             Err(e) => {
                 return Err(e)
                     .with_context(|| format!("checking {}", platform::shown_path(&candidate)));
             }
-        };
-        if choose(&candidate, meta.as_ref()) {
-            return Ok(candidate);
         }
         n += 1;
     }
@@ -1217,7 +1216,15 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("d/b.txt")],
         };
-        settle(out, &r, false, &Default::default(), &Default::default()).unwrap();
+        settle(
+            out,
+            &r,
+            false,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
         assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
     }
@@ -1238,7 +1245,15 @@ mod tests {
             keep: vec![],
             both: vec![PathBuf::from("b.txt")],
         };
-        let moved = settle(out, &r, false, &Default::default(), &Default::default()).unwrap();
+        let moved = settle(
+            out,
+            &r,
+            false,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(
             moved,
             vec![Beside {
@@ -1249,7 +1264,15 @@ mod tests {
         assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
         // Run again after it finished, nothing is left to rename.
         assert_eq!(
-            settle(out, &r, false, &Default::default(), &Default::default()).unwrap(),
+            settle(
+                out,
+                &r,
+                false,
+                &Default::default(),
+                &Default::default(),
+                &Default::default()
+            )
+            .unwrap(),
             Vec::new()
         );
     }
@@ -1292,17 +1315,33 @@ mod tests {
         let stages = [(PathBuf::from("photo.jpg"), [1; 16])]
             .into_iter()
             .collect();
-        let result = settle_with(out, &r, false, &Default::default(), &stages, |to| {
-            if to.exists() {
-                fs::rename(to, out.join("previous.jpg")).unwrap();
-            }
-            fs::write(to, b"later").unwrap();
-        });
+        let result = settle_with(
+            out,
+            &r,
+            false,
+            &Default::default(),
+            &stages,
+            &Default::default(),
+            |to| {
+                if to.exists() {
+                    fs::rename(to, out.join("previous.jpg")).unwrap();
+                }
+                fs::write(to, b"later").unwrap();
+            },
+        );
         assert_eq!(fs::read(&entry).unwrap(), b"later");
         assert!(result.is_err());
         assert_eq!(fs::read(&saved).unwrap(), b"first");
         assert_eq!(fs::read(out.join("photo (2).jpg")).unwrap(), b"first");
-        let moved = settle(out, &r, false, &Default::default(), &stages).unwrap();
+        let moved = settle(
+            out,
+            &r,
+            false,
+            &Default::default(),
+            &stages,
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(fs::read(&entry).unwrap(), b"first");
         assert_eq!(fs::read(out.join(&moved[0].beside)).unwrap(), b"later");
         remove_emptied(out).unwrap();
@@ -1505,6 +1544,7 @@ mod tests {
             false,
             &Default::default(),
             &Default::default(),
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(moved.len(), 1);
@@ -1533,7 +1573,7 @@ mod tests {
         fs::write(&path, b"orig").unwrap();
         fs::write(dir.path().join("a (2)"), b"existing").unwrap();
 
-        let cand = find_beside_with_limit(&path, 2, |_, meta| meta.is_none()).unwrap();
+        let cand = free_name_with_limit(&path, 2, |_| false).unwrap();
         assert_eq!(cand, dir.path().join("a (3)"));
 
         // A non-NotFound lookup error (embedded NUL -> InvalidInput) must fail instead of spinning.

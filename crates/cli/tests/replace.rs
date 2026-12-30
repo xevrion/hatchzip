@@ -836,19 +836,18 @@ fn a_missing_original_during_set_aside_does_not_skip_a_hard_link() {
 }
 
 #[test]
-fn a_legacy_run_resumes_between_the_keep_both_renames() {
+fn a_legacy_run_stops_between_the_keep_both_renames() {
     let (_tmp, archive, out) = linked_tar();
     fs::write(out.join("a (2)"), b"occupied").unwrap();
     let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")]);
     assert!(!first.status.success());
     fs::rename(out.join("a"), out.join(ASIDE).join("a")).unwrap();
     legacy_links(&archive);
-    assert_ok(&keep_both(&archive, &out, &[]));
-    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_legacy_refusal(&archive, &out);
+    assert_eq!(fs::read(out.join(ASIDE).join("a")).unwrap(), b"mine");
     assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"occupied");
     assert_eq!(fs::read(out.join("a (3)")).unwrap(), b"archive");
     assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
-    assert_consumed(&archive);
 }
 
 #[test]
@@ -859,18 +858,186 @@ fn a_legacy_run_refuses_an_unrelated_file_at_the_hard_link() {
     legacy_links(&archive);
     fs::remove_file(out.join("b")).unwrap();
     fs::write(out.join("b"), b"unrelated").unwrap();
-    let resumed = keep_both(&archive, &out, &[]);
-    assert!(!resumed.status.success());
-    assert!(stderr(&resumed).contains("a file of yours is already there"));
+    assert_legacy_refusal(&archive, &out);
     assert_eq!(fs::read(out.join("b")).unwrap(), b"unrelated");
     assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"archive");
     assert!(side_files(&archive)[0].exists());
+}
+
+#[test]
+fn a_legacy_resume_never_links_to_the_restored_original() {
+    let (_tmp, archive, out) = linked_tar();
+    assert!(
+        !keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")])
+            .status
+            .success()
+    );
+    legacy_links(&archive);
+    fs::remove_file(out.join("b")).unwrap();
+    assert_legacy_refusal(&archive, &out);
+    assert!(!out.join("b").exists());
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"archive");
+}
+
+fn assert_legacy_refusal(archive: &Path, out: &Path) {
+    let resumed = keep_both(archive, out, &[]);
+    assert!(!resumed.status.success());
+    assert!(
+        stderr(&resumed).contains("HatchZip version that started"),
+        "{}",
+        stderr(&resumed)
+    );
+    assert!(side_files(archive)[0].exists());
+    assert!(archive.exists());
+}
+
+#[test]
+fn a_missing_link_is_rebuilt_from_the_recorded_numbered_target() {
+    let (_tmp, archive, out) = linked_tar();
+    fs::write(out.join("a (2)"), b"occupied").unwrap();
+    assert!(
+        !keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")])
+            .status
+            .success()
+    );
+    fs::remove_file(out.join("b")).unwrap();
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::metadata(out.join("b")).unwrap().ino(),
+            fs::metadata(out.join("a (3)")).unwrap().ino()
+        );
+    }
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_legacy_link_matching_an_unrelated_numbered_file_is_refused() {
+    let (_tmp, archive, out) = linked_tar();
+    fs::write(out.join("a (2)"), b"occupied").unwrap();
+    assert!(
+        !keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")])
+            .status
+            .success()
+    );
+    legacy_links(&archive);
+    fs::remove_file(out.join("b")).unwrap();
+    fs::write(out.join("b"), b"occupied").unwrap();
+    assert_legacy_refusal(&archive, &out);
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"occupied");
+    assert_eq!(fs::read(out.join("a (3)")).unwrap(), b"archive");
+}
+
+#[test]
+fn restore_resumes_after_put_back_with_published_links() {
+    let (_tmp, archive, out) = linked_tar();
+    let before = fs::read(&archive).unwrap();
+    let first = run(
+        &[
+            "extract",
+            "--keep-archive",
+            "--keep-both",
+            "--yes",
+            "--keep-free",
+            "0",
+        ],
+        &archive,
+        &out,
+        &[("HATCHZIP_CRASH_AT", "before-settle")],
+    );
+    assert!(!first.status.success());
+    let interrupted = run(
+        &["restore"],
+        &archive,
+        &out,
+        &[("HATCHZIP_CRASH_AT", "put-back")],
+    );
+    assert!(!interrupted.status.success());
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_ok(&restore(&archive, &out));
+    assert_eq!(fs::read(&archive).unwrap(), before);
+    assert_no_side_files(&archive);
+}
+
+#[test]
+fn a_link_moved_beside_its_original_is_not_published_twice() {
+    for legacy in [false, true] {
+        let (_tmp, archive, out) = linked_tar();
+        fs::write(out.join("b"), b"original b").unwrap();
+        let first = keep_both(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_CRASH_AT", "moved-beside"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(!first.status.success());
+        assert_eq!(fs::read(out.join("b (2)")).unwrap(), b"archive");
+        if legacy {
+            legacy_links(&archive);
+            assert_legacy_refusal(&archive, &out);
+        } else {
+            assert_ok(&keep_both(&archive, &out, &[]));
+            assert_eq!(fs::read(out.join("b")).unwrap(), b"original b");
+            assert_consumed(&archive);
+        }
+        assert!(!out.join("b (3)").exists());
+        assert_eq!(fs::read(out.join("b (2)")).unwrap(), b"archive");
+    }
+}
+
+#[test]
+fn a_missing_link_refuses_a_substituted_target_even_with_identical_bytes() {
+    let (_tmp, archive, out) = linked_tar();
+    assert!(
+        !keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")])
+            .status
+            .success()
+    );
+    fs::remove_file(out.join("b")).unwrap();
+    fs::rename(out.join("a (2)"), out.join("saved")).unwrap();
+    fs::write(out.join("a (2)"), b"archive").unwrap();
+    let resumed = keep_both(&archive, &out, &[]);
+    assert!(!resumed.status.success());
+    assert!(!out.join("b").exists());
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert!(side_files(&archive)[0].exists());
+    fs::remove_file(out.join("a (2)")).unwrap();
+    fs::rename(out.join("saved"), out.join("a (2)")).unwrap();
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+    assert_consumed(&archive);
+}
+
+#[test]
+fn a_substitute_at_the_link_path_is_left_untouched() {
+    let (_tmp, archive, out) = linked_tar();
+    assert!(
+        !keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")])
+            .status
+            .success()
+    );
+    fs::remove_file(out.join("b")).unwrap();
+    fs::write(out.join("b"), b"archive").unwrap();
+    let resumed = keep_both(&archive, &out, &[]);
+    assert!(!resumed.status.success());
+    assert!(side_files(&archive)[0].exists());
+    fs::write(out.join("b"), b"mine now").unwrap();
+    assert_eq!(fs::read(out.join("a (2)")).unwrap(), b"archive");
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
 }
 
 fn legacy_links(archive: &Path) {
     let path = &side_files(archive)[0];
     let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     journal.as_object_mut().unwrap().remove("links_made");
+    journal.as_object_mut().unwrap().remove("published");
     journal["links"] = serde_json::json!([{"path":"b", "target":"a", "hard":true}]);
     fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
 }
@@ -951,6 +1118,8 @@ fn a_hard_link_survives_putting_its_target_back() {
             assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
             if legacy {
                 legacy_links(&archive);
+                assert_legacy_refusal(&archive, &out);
+                continue;
             }
             assert_ok(&run(&args, &archive, &out, &[]));
             assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");

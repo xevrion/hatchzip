@@ -40,6 +40,7 @@
 //! selected is read and discarded.
 
 pub mod nested;
+mod published;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -174,6 +175,14 @@ pub(crate) fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(va
     )
 }
 
+// Two identities, field names and numbering suffixes, plus both paths as
+// keys and again as the names chosen for Keep both.
+fn publication_bound(path: u64, target: u64) -> u64 {
+    path.saturating_add(target)
+        .saturating_mul(2)
+        .saturating_add(576)
+}
+
 /// The most a gzip resume point adds to a journal: its window of the last
 /// 32 KiB of output, written as hex, and the rest of the point, the path of
 /// the file it lies in aside. Points of the other formats carry a few
@@ -204,10 +213,15 @@ pub(crate) fn journal_bound_of(
             Kind::HardLink(to) => json_len(to),
             _ => continue,
         };
+        let path = json_len(&i.path);
         bytes = bytes
-            .saturating_add(json_len(&i.path))
+            .saturating_add(path)
             .saturating_add(link)
-            .saturating_add(64);
+            .saturating_add(64)
+            .saturating_add(publication_bound(
+                path,
+                if i.kind == Kind::Symlink { 0 } else { link },
+            ));
     }
     let longest = items()
         .map(|i| json_len(&i.path))
@@ -1476,7 +1490,19 @@ impl Job {
         job.owned.clone_from(&journal.owned);
         job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
-        job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
+        job.journal_len = serde_json::to_vec(journal).ok().map(|b| {
+            let mut size = b.len() as u64;
+            if journal.links_made == Some(false) {
+                // These links are already absent from the remaining units.
+                for link in &journal.links {
+                    size = size.saturating_add(publication_bound(
+                        json_len(&link.path),
+                        if link.hard { json_len(&link.target) } else { 0 },
+                    ));
+                }
+            }
+            size
+        });
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -7434,38 +7460,6 @@ pub(crate) fn as_made(links: &[Link]) -> Vec<Link> {
         .collect()
 }
 
-/// Older journals don't say whether settlement started. A missing backup
-/// alone proves nothing: the original could have moved during set-aside.
-fn legacy_link_settled(out: &Path, r: &crate::journal::Replace, link: &Link) -> Result<bool> {
-    let path = out.join(&link.path);
-    if link_on_the_way(out, &link.path).is_some() {
-        return Ok(false);
-    }
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return Ok(false);
-    };
-    if (r.keep.contains(&link.path) || r.both.contains(&link.path))
-        && !replace::set_aside_holds(out, &link.path)
-    {
-        // The person's file went back over the link itself.
-        return Ok(true);
-    }
-    if !link.hard || !meta.is_file() || link_on_the_way(out, &link.target).is_some() {
-        return Ok(false);
-    }
-    let target = out.join(&link.target);
-    if r.both.contains(&link.target)
-        && (!replace::set_aside_holds(out, &link.target)
-            || fs::symlink_metadata(&target).is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
-    {
-        // Includes the interval between moving the extracted target beside
-        // the original and putting the original back.
-        return replace::linked_beside(&target, &path);
-    }
-    // Skip removed the extracted target's name. The link is its surviving copy.
-    Ok(r.keep.contains(&link.target) && !replace::set_aside_holds(out, &link.target))
-}
-
 /// Makes the links and puts the replaced files back, unless an earlier run
 /// got past them. With folders still to set, the journal then says only
 /// they are left, so a resume never makes a link again inside a folder
@@ -7477,6 +7471,9 @@ fn make_links_and_settle(
     activity: &ActivityMonitor,
 ) -> Result<Vec<replace::Beside>> {
     activity.set(Activity::Finishing);
+    if journal.links_made == Some(true) {
+        published::recover(journal, paths, out)?;
+    }
     if journal.folders_left {
         return Ok(Vec::new());
     }
@@ -7487,7 +7484,7 @@ fn make_links_and_settle(
         let links = make_way_for_links(journal, paths, out)?;
         make_final_links(&links, out, true)?;
     } else {
-        let mut links = as_made(&journal.links);
+        let links = as_made(&journal.links);
         if journal.replace.as_ref().is_some_and(|r| r.merge) {
             // A missing backup can mean the user moved it. Only the saved
             // transition to settlement proves all links were published.
@@ -7509,13 +7506,7 @@ fn make_links_and_settle(
             if journal.links_made.is_none()
                 && let Some(r) = &journal.replace
             {
-                let mut pending = Vec::new();
-                for link in links {
-                    if !legacy_link_settled(out, r, &link)? {
-                        pending.push(link);
-                    }
-                }
-                links = pending;
+                published::check_legacy(&links, r)?;
             }
             make_final_links(&links, out, false)?;
         }
@@ -7535,11 +7526,19 @@ fn make_links_and_settle(
         {
             // All links and their folders are durable. Retire them before
             // the first rename, while their targets still have archive names.
+            journal.published = published::record(out, &as_made(&journal.links), r)?;
             journal.links_made = Some(true);
             journal.save(paths)?;
             crash_point("before-settle");
         }
-        beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
+        beside = replace::settle(
+            out,
+            r,
+            journal.shared,
+            &journal.owned,
+            &journal.settling,
+            &journal.published,
+        )?;
         if journal.shared || r.merge {
             replace::remove_emptied(out)?;
         } else {

@@ -676,6 +676,10 @@ fn put_back(
         return Ok((0, Vec::new()));
     }
     r.moved = false;
+    journal.published.clear();
+    if let Some(made) = &mut journal.links_made {
+        *made = false;
+    }
     let r = r.clone();
     journal.save(paths)?;
     let beside = match over {
