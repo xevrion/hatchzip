@@ -1,38 +1,39 @@
-# Unmaintained notices, not vulnerabilities. The same accepted risks as
-# deny.toml, for tools that read Cargo.lock with osv-scanner (OpenSSF
-# Scorecard among them). Each entry expires, so it gets looked at again.
+# Accepted advisories, mostly unmaintained notices. The same accepted risks
+# as deny.toml, for tools that read Cargo.lock with osv-scanner (OpenSSF
+# Scorecard among them). Each entry expires, so it gets looked at again; keep
+# this list in step with deny.toml.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2025-0141"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "bincode: build-time only, via Slint's compiler (i-slint-compiler, typed-index-collections); never sees archive data"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0192"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "ttf-parser: Wayland title bar font via winit's sctk-adwaita, never archive data"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "zvariant, merged into zbus 6: Linux accessibility D-Bus via accesskit_unix and atspi on zbus 5"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0371"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "zbus_names: same path as zvariant"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "zvariant_derive: same path as zvariant"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0441"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "pin-utils: used by spin_on inside slint-macros, a proc macro that runs at compile time and never sees archive data"
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-ignoreUntil = 2027-04-30
+effectiveUntil = 2027-04-30
 reason = "chrono: pulled in by i-slint-core for date and time widgets the GUI never uses; the engine and the CLI do not depend on it"
