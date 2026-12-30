@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon/png/hatchzip-256.png" width="128" height="128" alt="HatchZip icon"></p>
+
 <h1 align="center">HatchZip</h1>
 
 <p align="center">
