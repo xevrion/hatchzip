@@ -2,8 +2,9 @@
 //! the same observations, including the time a set last changed.
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,7 +20,8 @@ static QUIT: AtomicBool = AtomicBool::new(false);
 const STATE: &str = ".hatchzip-watch.json";
 const LOG: &str = ".hatchzip-watch.jsonl";
 
-type Stamp = BTreeMap<String, (u64, SystemTime)>;
+const LIMIT: u64 = 8 * 1024 * 1024;
+type Stamp = BTreeMap<String, hatchzip_core::FileIdentity>;
 type Records = BTreeMap<String, Record>;
 
 #[derive(Serialize, Deserialize)]
@@ -34,7 +36,7 @@ enum Status {
     Waiting(SystemTime),
     Incomplete,
     Running {
-        in_place: bool,
+        id: String,
         files: usize,
         bytes: u64,
     },
@@ -45,16 +47,53 @@ enum Status {
 fn save(dir: &Path, records: &Records) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&mut tmp, records)?;
+    anyhow::ensure!(
+        tmp.as_file().metadata()?.len() <= LIMIT,
+        "watch state too large. Use a smaller download folder"
+    );
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join(STATE))?;
+    hatchzip_core::sync_dir(dir)?;
     Ok(())
 }
 
-fn temporary(name: &str) -> bool {
-    name.split('.').any(|s| {
+fn load(dir: &Path) -> Result<Records> {
+    let path = dir.join(STATE);
+    let read = || -> Result<Records> {
+        let file = match hatchzip_core::open_read_no_follow(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Records::new()),
+            other => other?,
+        };
+        let mut data = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut data)?;
+        anyhow::ensure!(data.len() as u64 <= LIMIT, "state file too large");
+        Ok(serde_json::from_slice(&data)?)
+    };
+    match read() {
+        Ok(records) => Ok(records),
+        Err(e) => {
+            let backup = tempfile::Builder::new()
+                .prefix(".hatchzip-invalid-")
+                .tempdir_in(dir)?
+                .keep()
+                .join(STATE);
+            fs::rename(&path, &backup).context("setting aside invalid watch state")?;
+            eprintln!(
+                "warning: moved invalid watch state to {} ({e:#}). Starting fresh",
+                backup.display()
+            );
+            Ok(Records::new())
+        }
+    }
+}
+
+fn temporary(name: &str) -> Option<&str> {
+    name.match_indices('.').find_map(|(at, _)| {
+        let suffix = name[at + 1..].split('.').next()?;
         ["part", "crdownload", "!qb", "tmp"]
             .iter()
-            .any(|x| s.eq_ignore_ascii_case(x))
+            .any(|x| suffix.eq_ignore_ascii_case(x))
+            .then_some(&name[..at])
     })
 }
 
@@ -72,15 +111,13 @@ impl Scan {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if temporary(&name) {
-                if let Some((stem, _)) = name.rsplit_once('.') {
-                    scan.blocked.insert(stem.to_ascii_lowercase());
-                    scan.blocked.insert(
-                        session::default_output(Path::new(stem))
-                            .to_string_lossy()
-                            .to_ascii_lowercase(),
-                    );
-                }
+            if let Some(stem) = temporary(&name) {
+                scan.blocked.insert(stem.to_ascii_lowercase());
+                scan.blocked.insert(
+                    session::default_output(Path::new(stem))
+                        .to_string_lossy()
+                        .to_ascii_lowercase(),
+                );
                 continue;
             }
             let path = entry.path();
@@ -102,10 +139,11 @@ impl Scan {
                 scan.blocked.insert(key.to_ascii_lowercase());
                 continue;
             }
-            scan.sets
-                .entry(key)
-                .or_default()
-                .insert(name, (meta.len(), meta.modified()?));
+            let mut id = hatchzip_core::meta_identity(&path, &meta)
+                .with_context(|| format!("identifying {}", path.display()))?;
+            // Attribute-only changes do not make a failed download new.
+            id.ctime = (0, 0);
+            scan.sets.entry(key).or_default().insert(name, id);
         }
         Ok(scan)
     }
@@ -139,12 +177,7 @@ pub fn run(mut args: Watch) -> Result<u8> {
     crate::load_saved(&mut secret)?;
     let log = hatchzip_core::open_receipts(&dir.join(LOG))
         .with_context(|| format!("opening {LOG} in {}", dir.display()))?;
-    let records: Records = match fs::read(dir.join(STATE)) {
-        Ok(data) => serde_json::from_slice(&data)
-            .context("invalid watch state. Check .hatchzip-watch.json")?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Records::new(),
-        Err(e) => return Err(e).context("reading watch state"),
-    };
+    let records = load(dir).context("reading watch state")?;
     // The extractor has its own STOP flag. Let the active archive finish.
     let thread = std::thread::current();
     ctrlc::set_handler(move || {
@@ -183,17 +216,6 @@ impl Watcher {
     fn poll(&mut self) -> Result<bool> {
         let dir = &self.args.folder;
         let mut scan = Scan::read(dir).with_context(|| format!("scanning {}", dir.display()))?;
-        // The last truncation can leave no volumes, just the journal.
-        // Only take basenames from the state file back into the scan.
-        for (name, record) in &self.records {
-            if matches!(record.status, Status::Running { .. })
-                && Path::new(name)
-                    .file_name()
-                    .is_some_and(|n| n == name.as_str())
-            {
-                scan.sets.entry(name.clone()).or_default();
-            }
-        }
         // Receipts keep the history once a download disappears.
         let before = self.records.len();
         self.records.retain(|name, _| scan.sets.contains_key(name));
@@ -257,40 +279,56 @@ impl Watcher {
     fn process(&mut self, name: String, parts: Stamp) -> Result<bool> {
         let archive = self.args.folder.join(&name);
         let paths = session::locate(&archive)?.1;
-        let resume = match self.records.get(&name).map(|r| &r.status) {
-            Some(Status::Running {
-                in_place,
-                files,
-                bytes,
-            }) if paths.exists() => {
-                anyhow::ensure!(
-                    *in_place == self.args.in_place,
-                    "restart watch with the same --in-place setting to resume {name}"
-                );
-                Some((*files, *bytes))
+        let running = self.records.get(&name).filter(|r| r.parts == parts);
+        let resume = match running.map(|r| &r.status) {
+            Some(Status::Running { id, files, bytes }) if paths.exists() => {
+                Some((id.clone(), *files, *bytes))
             }
             _ => None,
         };
         if resume.is_none()
-            && (!parts.contains_key(&name) || !self.settled(&name, &parts) || paths.any_exist())
+            && (!parts.contains_key(&name) || paths.any_exist() || !self.settled(&name, &parts))
         {
             return Ok(false);
         }
-        if !parts
-            .keys()
-            .all(|p| hatchzip_core::available_for_reading(&self.args.folder.join(p)))
-        {
+        let ready = parts.iter().try_fold(true, |ready, (p, id)| {
+            anyhow::ensure!(
+                id.file != 0,
+                "the filesystem provides no stable identity for {p}"
+            );
+            hatchzip_core::available_for_reading(&self.args.folder.join(p))
+                .with_context(|| format!("checking {p} for writers"))
+                .map(|ok| ready && ok)
+        });
+        if matches!(ready, Ok(false)) {
             return Ok(false);
         }
+        let id = match &resume {
+            Some((id, ..)) => id.clone(),
+            None => tempfile::NamedTempFile::new_in(&self.args.folder)?
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        };
+        let watch = Arc::new(storage::Watch {
+            id: id.clone(),
+            resume: resume.is_some(),
+            parts: parts
+                .iter()
+                .map(|(p, stamp)| (self.args.folder.join(p), *stamp))
+                .collect(),
+        });
         let start = Instant::now();
         let mut output = session::default_output(&archive);
         if let Some(parent) = &self.args.output {
             output = parent.join(output.file_name().unwrap());
         }
-        let totals = match resume {
-            Some(t) => Ok(Some(t)),
-            None => inspect(&archive, &output, &parts, &self.secret),
-        };
+        let totals = ready.and_then(|_| match resume {
+            Some((_, files, bytes)) => Ok(Some((files, bytes))),
+            None => inspect(&archive, &output, &parts, &self.secret, watch.clone()),
+        });
         let (files, bytes) = match &totals {
             Ok(None) => {
                 self.records.insert(
@@ -313,27 +351,37 @@ impl Watcher {
         {
             return Ok(false);
         }
-        let status = Status::Running {
-            in_place: self.args.in_place,
-            files,
-            bytes,
-        };
+        let status = Status::Running { id, files, bytes };
         self.records.insert(name.clone(), Record { parts, status });
         self.flush()?;
-        let result = totals.and_then(|_| extract(&self.args, &archive, output, &self.secret));
+        let result =
+            totals.and_then(|_| extract(&self.args, &archive, output, &self.secret, watch));
+        if result
+            .as_ref()
+            .is_err_and(|e| e.is::<storage::DownloadChanged>())
+        {
+            self.records.remove(&name);
+            self.dirty = true;
+            return Ok(false);
+        }
         let record = self.records.get_mut(&name).unwrap();
         record.status = match &result {
             Ok(()) => Status::Done,
             Err(e) => {
                 eprintln!("{name}: {e:#}");
-                if self.args.in_place
-                    && let Some(parts) = Scan::read(&self.args.folder)?.sets.remove(&name)
-                {
-                    record.parts = parts;
-                }
                 Status::Failed(format!("{e:#}"))
             }
         };
+        if self.log.metadata()?.len() >= LIMIT {
+            // Keep the lock on the active log throughout rotation.
+            let mut previous = tempfile::NamedTempFile::new_in(&self.args.folder)?;
+            self.log.rewind()?;
+            std::io::copy(&mut self.log, &mut previous)?;
+            previous.as_file().sync_all()?;
+            previous.persist(self.args.folder.join(format!("{LOG}.1")))?;
+            self.log.set_len(0)?;
+            self.log.rewind()?;
+        }
         receipt(
             &mut self.log,
             &name,
@@ -355,12 +403,13 @@ fn inspect(
     output: &Path,
     parts: &Stamp,
     secret: &Secret,
+    watch: Arc<storage::Watch>,
 ) -> Result<Option<(usize, u64)>> {
     let paths = parts.keys().map(|p| archive.with_file_name(p)).collect();
     if !session::volumes_written(archive, &paths) {
         return Ok(None);
     }
-    let opened = crate::open(
+    let opened = crate::open_guarded(
         archive,
         Some(output.to_owned()),
         None,
@@ -371,6 +420,7 @@ fn inspect(
             given: &[],
             keep: true,
         },
+        Some(watch),
     );
     match opened {
         Ok((State::Fresh(job, _), _)) => {
@@ -390,6 +440,7 @@ fn inspect(
             Ok(Some((files, job.remaining_size())))
         }
         Ok(_) => Ok(None),
+        Err(e) if e.is::<storage::DownloadChanged>() => Err(e),
         Err(e) if e.is::<archive::MissingVolume>() => Ok(None),
         Err(e)
             if storage::names_a_volume(archive)
@@ -404,11 +455,17 @@ fn inspect(
     }
 }
 
-fn extract(args: &Watch, archive: &Path, output: PathBuf, secret: &Secret) -> Result<()> {
+fn extract(
+    args: &Watch,
+    archive: &Path,
+    output: PathBuf,
+    secret: &Secret,
+    watch: Arc<storage::Watch>,
+) -> Result<()> {
     let opts = Options {
-        keep: !args.in_place,
+        keep: true,
+        watch: Some(watch),
         yes: true,
-        verify_first: args.in_place,
         keep_free: args.space.keep_free,
         ..Default::default()
     };

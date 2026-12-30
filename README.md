@@ -386,7 +386,7 @@ hatchzip watch Downloads -o Unpacked --settle 60
 hatchzip watch Downloads --once
 ```
 
-Watch scans the top level of the folder. It waits until every part has kept the same size and modification time for 30 seconds, then extracts `game.zip` into `Downloads/game/` or `Unpacked/game/` with the second command. Archives stay in place unchanged by default. **Adding `--in-place` deletes each archive as it extracts, without confirmation.** Use a folder where the downloader publishes finished files by renaming them. A stalled download can look complete.
+Watch scans the top level of the folder. It waits until every part has kept the same size and modification time for 30 seconds, then extracts `game.zip` into `Downloads/game/` or `Unpacked/game/` with the second command. Watch always keeps the archive. For in-place extraction, run `hatchzip extract` manually once the download is known to be complete. Use a folder where the downloader publishes finished files by renaming them. A stalled download can look complete.
 
 `--once` records what it sees, processes ready archives and exits. Run it periodically so new downloads get a second observation. Watch remembers successes and failures across restarts. See [Watching downloads](docs/watch.md) for receipts, passwords, systemd and Docker.
 

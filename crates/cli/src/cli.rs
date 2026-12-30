@@ -262,7 +262,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Extract completed downloads in a folder, keeping archives by default
+    /// Extract completed downloads in a folder, always keeping archives
     #[command(after_long_help = WATCH_EXAMPLES)]
     Watch(Watch),
     /// Extract an archive, removing it progressively
@@ -1157,9 +1157,6 @@ pub struct Watch {
     /// Record observations, extract ready archives and exit
     #[arg(long)]
     pub once: bool,
-    /// Remove each archive progressively during extraction
-    #[arg(long)]
-    pub in_place: bool,
     /// Read a password from this file. Watch never prompts
     #[arg(long, value_hint = ValueHint::FilePath)]
     pub password_file: Option<PathBuf>,

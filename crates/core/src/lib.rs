@@ -52,11 +52,19 @@ pub use platform::shown_path;
 /// Used by the desktop history to recognize a paused archive on disk.
 pub use platform::{Identity as FileIdentity, meta_identity};
 
-/// Watch uses the same no-follow and writer sharing rules as pack. On Unix
-/// only cooperating writers can be detected without scanning other processes.
-pub fn available_for_reading(path: &std::path::Path) -> bool {
-    platform::open_source(path).is_ok_and(|file| file.try_lock_shared().is_ok())
+/// Watch skips busy downloads but reports permanent open or locking errors.
+pub fn available_for_reading(path: &std::path::Path) -> std::io::Result<bool> {
+    let Some(file) = platform::watch_open(path)? else {
+        return Ok(false);
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
+
+pub use platform::{open_read_no_follow, sync_dir};
 
 /// Keep one watcher per folder and never append receipts through a link.
 pub fn open_receipts(path: &std::path::Path) -> anyhow::Result<std::fs::File> {

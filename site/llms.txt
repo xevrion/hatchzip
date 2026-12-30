@@ -29,7 +29,7 @@ How it works: it extracts from the end of the archive and cuts each finished par
 ## Use
 
 - `hatchzip check game.zip`: shows whether it fits, changes nothing (exit 3 if it doesn't fit)
-- `hatchzip watch Downloads` extracts settled archives into separate folders, keeps the archives by default and remembers results across restarts. Use `--once` for scheduled scans or `--in-place` to delete archives during extraction. https://github.com/xevrion/hatchzip/blob/main/docs/watch.md
+- `hatchzip watch Downloads` extracts settled archives into separate folders, always keeps archives and remembers results across restarts. Use `--once` for scheduled scans. For in-place extraction, run `hatchzip extract` manually after confirming the download is complete. https://github.com/xevrion/hatchzip/blob/main/docs/watch.md
 - `hatchzip extract game.zip`: extracts into `game/` next to the archive and removes the archive as it goes; `-y` skips the confirmation, `-o DIR` extracts elsewhere
 - `hatchzip extract game.zip --verify-first`: read everything once before deleting anything
 - `hatchzip extract game.zip --skip-damaged` (from 0.2.0): go past damaged entries instead of stopping; what decodes of each is saved as `NAME.damaged`, listed in `hatchzip-damaged-entries.txt` in the output folder, and the run exits 6. ZIP (stored or deflated), 7z and RAR, encrypted RAR 5 included; refused for compressed tar, solid RAR, encrypted RAR 4 and other encrypted archives

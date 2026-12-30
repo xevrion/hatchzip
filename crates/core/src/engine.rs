@@ -1296,6 +1296,7 @@ impl Job {
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
+        storage.check_download()?;
         let storage = Arc::new(storage);
         let rule = match &renamed {
             Some(r) => crate::renames::RenameRule::Recorded {
@@ -1398,6 +1399,7 @@ impl Job {
             storage.check_volume_prefix(journal.committed_len)?;
         }
         storage.count_reads(reads);
+        storage.check_download()?;
         let storage = Arc::new(storage);
         let current = storage.current_len()?;
         if journal.keep {
