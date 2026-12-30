@@ -30,7 +30,7 @@ Utilities & tools. Secondary: Productivity.
 > - Can be stopped, or crash, at any moment and pick up where it left off.
 > - Checks every file's CRC as it goes; a damaged file stops the extraction and stays in the archive.
 > - Can also extract normally and keep the archive, extract only the files you pick, or test an archive without writing anything.
-> - Right-click an archive in File Explorer and choose Extract here with HatchZip (under Show more options on Windows 11), or open it in the app.
+> - Right-click an archive in File Explorer and choose HatchZip, then Extract here on Windows 11, or open it in the app.
 > - Includes the hatchzip command line tool (also as hz) for scripts and terminals.
 > - No network access, no telemetry, no accounts.
 >
@@ -49,15 +49,14 @@ Terms follow the app's zh_CN catalog and site/zh.html.
 > - 随时可以停止，即使中途崩溃也不要紧，再次运行会从中断处继续。
 > - 解压时逐个检查文件的 CRC；遇到损坏的文件会停止解压，该文件仍保留在压缩包中。
 > - 也可以常规解压并保留压缩包、只解压选中的文件，或在不写入任何内容的情况下测试压缩包。
-> - 在文件资源管理器中右键点击压缩包，选择 Extract here with HatchZip（在 Windows 11 上位于“显示更多选项”中），或在应用中打开它。
+> - 在文件资源管理器中右键点击压缩包，选择 HatchZip，再选择“解压到此处”（Windows 11），或在应用中打开它。
 > - 附带 hatchzip 命令行工具（也可用简短的 hz），适用于脚本和终端。
 > - 不使用网络，没有遥测，无需账户。
 >
 > HatchZip 是开源软件（MIT 或 Apache-2.0 许可），可在 hatchzip.dev 免费下载。Microsoft Store 版本是同一个应用，由 Microsoft 签名，并由 Store 自动更新。在这里购买可以支持它的开发。
 
-The right-click entries are English in every language: the package
-declares them without translations. Translating them means adding a
-`resources.pri` string table; not done yet.
+The Windows 11 menu follows the Windows display language. The classic
+file association verbs in the Store manifest are in English.
 
 ## Short feature list (up to 20, one line each)
 

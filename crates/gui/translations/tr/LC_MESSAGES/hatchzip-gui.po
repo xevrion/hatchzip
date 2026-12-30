@@ -1262,3 +1262,78 @@ msgstr "Çıkarma tamamlanıyor"
 
 msgid "Checking archive data"
 msgstr "Arşiv verileri kontrol ediliyor"
+
+msgid "Recovery from {}"
+msgstr "{} arşivinden kurtarma"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP hasarlı veya eksik."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "Tam dosyalar yeni bir klasöre kurtarılıyor…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "Kurtarma durdu. Arşiv değiştirilmedi."
+
+msgid "(recovered)"
+msgstr "(kurtarıldı)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP dizini eksik. Başka girdiler de eksik olabilir."
+
+msgid "{} ends before the file is complete."
+msgstr "{} tamamlanmadan ZIP sona eriyor."
+
+msgid "{} failed its checksum."
+msgstr "{} için sağlama toplamı eşleşmiyor."
+
+msgid "{} could not be decoded."
+msgstr "{} çözülemedi."
+
+msgid "{} is encrypted."
+msgstr "{} şifreli."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} desteklenmeyen {} sıkıştırma yöntemini kullanıyor."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{} için yol güvenli veya geçerli değil."
+
+msgid "A file already exists at the destination for {}."
+msgstr "{} için hedefte zaten bir dosya var."
+
+msgid "The link {} could not be created."
+msgstr "{} bağlantısı oluşturulamadı."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "{} konumunda okunamayan veri ({} bayt)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "{} dosya eksiksiz kurtarıldı. Arşiv değiştirilmedi."
+msgstr[1] "{} dosya eksiksiz kurtarıldı. Arşiv değiştirilmedi."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} girdi atlandı"
+msgstr[1] "{} girdi atlandı"
+
+msgid "Recover what can be read"
+msgstr "Okunabilenleri kurtar"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "Kurtarma, tam dosyaları ZIP'in yanındaki yeni bir klasöre kaydeder ve arşivi değiştirmez."
+
+msgid "Recovery cancelled."
+msgstr "Kurtarma iptal edildi."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "Bazı kurtarılan dosyalarda arşivin indirme işareti yok."
+
+msgid "Unnamed entry"
+msgstr "Adsız girdi"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "Ve {} öğe daha."
+msgstr[1] "Ve {} öğe daha."

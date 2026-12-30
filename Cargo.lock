@@ -2114,6 +2114,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hatchzip-explorer"
+version = "0.2.1"
+dependencies = [
+ "hatchzip-shell",
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "hatchzip-gui"
 version = "0.2.1"
 dependencies = [
@@ -2180,6 +2190,7 @@ name = "hatchzip-shell"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "sys-locale",
  "tempfile",
  "winreg",
 ]

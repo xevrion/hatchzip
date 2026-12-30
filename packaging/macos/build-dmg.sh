@@ -81,11 +81,14 @@ plutil -lint "$app/Contents/Info.plist"
 # hardened runtime's defaults fit it.
 identity="${MACOS_SIGN_IDENTITY:-}"
 if [ -n "$identity" ]; then
+    # The preview before the programs: signing hatchzip-gui, the bundle's
+    # main executable, checks the nested code, and an Intel preview has no
+    # signature from the linker.
+    [ -z "$preview" ] || codesign --force --timestamp --options runtime \
+        --entitlements packaging/macos/preview.entitlements --sign "$identity" "$appex"
     for bin in $bins; do
         codesign --force --timestamp --options runtime --sign "$identity" "$app/Contents/MacOS/$bin"
     done
-    [ -z "$preview" ] || codesign --force --timestamp --options runtime \
-        --entitlements packaging/macos/preview.entitlements --sign "$identity" "$appex"
     codesign --force --timestamp --options runtime --sign "$identity" "$app"
 else
     codesign --force --sign - "$app/Contents/MacOS/hatchzip"

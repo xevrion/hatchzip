@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon/png/hatchzip-256.png" width="128" height="128" alt="HatchZip icon"></p>
+
 <h1 align="center">HatchZip</h1>
 
 <p align="center">
@@ -44,7 +46,7 @@ It checks that the extraction will fit before it changes anything, keeps a safet
 No coding needed. **[Download for Windows](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-setup.exe)** (Windows 10 and 11), or for [macOS (Apple Silicon)](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-aarch64.dmg), [macOS (Intel)](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.dmg) and [Linux](#installation).
 
 1. Run the installer. Windows may show "Windows protected your PC" because the Windows downloads are not code-signed yet: choose **More info**, then **Run anyway**. On a Mac the app is signed and notarized, so at most macOS asks once whether to open an app downloaded from the internet.
-2. Right-click the archive, choose **HatchZip**, then **Extract here**. On Windows 11 the menu is under **Show more options**. On macOS the entries are under **Quick Actions**, once the menu is [turned on](#right-click-menu-on-macos) and the HatchZip actions are ticked once under **Quick Actions**, **Customize…** (macOS adds them turned off). To pick the destination folder first, choose **Extract files…** instead.
+2. Right-click the archive, choose **HatchZip**, then **Extract here**. On Windows 11, the Microsoft Store app and installers with the signed Explorer extension put HatchZip on the first menu. If it is missing, choose **Show more options**. On macOS the entries are under **Quick Actions**, once the menu is [turned on](#right-click-menu-on-macos) and the HatchZip actions are ticked once under **Quick Actions**, **Customize…** (macOS adds them turned off). To pick the destination folder first, choose **Extract files…** instead.
 3. Or open HatchZip from the Start menu, open the archive, and choose **Extract**.
 
 HatchZip is free. If it saves you space, you can [support it](https://hatchzip.dev/sponsor.html) ([中文](https://hatchzip.dev/zh-sponsor.html)).
@@ -130,6 +132,8 @@ The extra space HatchZip needs beyond the output is about the size of the larges
 
 ### Desktop app
 
+For a damaged or cut-off ZIP, **Recover what can be read** saves complete files in a new folder next to the archive and lists skipped entries with their reasons. [Recovery](#salvage-a-cut-off-zip) leaves the ZIP unchanged and is unavailable once in-place extraction has started.
+
 Download from the [latest release](https://github.com/xevrion/hatchzip/releases/latest):
 
 | System | File |
@@ -145,6 +149,20 @@ Download from the [latest release](https://github.com/xevrion/hatchzip/releases/
 | Any Linux | [`HatchZip-x86_64.AppImage`](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage) |
 
 The installers also put the `hatchzip` command (and its short name `hz`) on your `PATH`. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple, so they open without a warning beyond the usual question about an app downloaded from the internet (macOS 11 or later). The first update from an earlier build may ask once more for access to protected folders, because the signature changed. The Windows installers are not code-signed yet: choose **More info**, then **Run anyway**.
+
+### Linux file managers
+
+In **File > Settings > Integration**, turn on **Show in the file manager's context menu**. This adds per-user actions for Dolphin, GNOME Files (under **Scripts**), Nemo, Thunar, Caja, PCManFM-Qt and COSMIC Files. Keep the AppImage in its final location before turning this on.
+
+COSMIC Files versions with [custom actions](https://github.com/pop-os/cosmic-files/blob/667f8594689b98a51a05e02a57d624f8ad4c6380/src/context_action.rs) show the archive actions on all files and **Pack with HatchZip** on folders. COSMIC Files asks for confirmation before extraction that can remove the archive. If you have no personal action list, HatchZip copies any system presets into `~/.config/cosmic/com.system76.CosmicFiles/v1/context_actions` before adding its own actions. Turning the menu off leaves those presets in place.
+
+If the menu is missing, right-click one archive and choose **Open with...**, then **HatchZip**. This also works on older versions with the HatchZip desktop entry installed.
+
+### Steam Deck
+
+Switch to Desktop Mode and download the [Linux AppImage](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage). In Dolphin, open **Downloads**, right-click the AppImage and select **Properties > Permissions > Is executable**. Open the AppImage and choose the archive. HatchZip is not yet on Flathub.
+
+For a game on a microSD card, put the archive and its destination on the card so extraction can reuse the space it frees. See the [Steam Deck guide](https://hatchzip.dev/steam-deck.html) for file system limits and Dolphin integration. The AppImage has not been tested on Deck hardware.
 
 ### Right-click menu on macOS
 
@@ -683,7 +701,7 @@ hatchzip pack old-site --keep-source --level 9          # deflate level, 1 (fast
 
 On the command line, `--format 7z` with `--keep-source` packs regular files and folders, including empty ones. Each non-empty file gets its own LZMA2 block so in-place extraction can free the space for that file as soon as it finishes. HatchZip also decodes each block to check its CRC before giving the archive its final name. Use ZIP for symbolic links, `--level`, `--store` or `--remove-sources`. With `--encrypt`, every block and the archive's index are AES-256 encrypted, so names, sizes, modes and times need the password too; 7-Zip and HatchZip open it with the same password. See [Pack with a password](#pack-with-a-password).
 
-In the desktop app, **File**, **Pack a folder…** opens a pack screen that shows the space each mode needs, with a choice of ZIP or 7z; 7z keeps the folder. Right-clicking a folder and choosing **Pack with HatchZip** opens the same screen for that folder, once the right-click menu is on (under **Show more options** on Windows 11, under **Quick Actions** on macOS). The folder is kept unless **Remove files from the folder as they are packed** is ticked and the folder's name typed to confirm.
+In the desktop app, **File**, **Pack a folder…** opens a pack screen that shows the space each mode needs, with a choice of ZIP or 7z; 7z keeps the folder. Right-clicking a folder and choosing **Pack with HatchZip** opens the same screen for that folder, once the right-click menu is on (under **Quick Actions** on macOS). The folder is kept unless **Remove files from the folder as they are packed** is ticked and the folder's name typed to confirm.
 
 In a ZIP, every file, folder (empty ones included) and symbolic link inside the folder becomes an entry, with its path relative to the folder, its modification time and its Unix permissions. Files are compressed with deflate at level 6 unless `--store` or `--level` is given, and a file deflate would make larger is stored. ZIP64 is used where a file, the archive or the number of entries needs it. Without `-o`, the archive is the folder's name plus `.zip`, next to the folder. Before the archive gets its name, it is read back with the reader extraction uses, and every entry must come back at the path it was packed from, so HatchZip extracts the result in place like any other ZIP. 7-Zip, Info-ZIP `unzip`, `bsdtar`, macOS `ditto` and Python's `zipfile` read it too, ZIP64 included; Windows Explorer has not been tried yet.
 

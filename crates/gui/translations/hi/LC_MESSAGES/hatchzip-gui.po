@@ -1262,3 +1262,78 @@ msgstr "निष्कर्षण पूरा किया जा रहा �
 
 msgid "Checking archive data"
 msgstr "आर्काइव डेटा की जाँच की जा रही है"
+
+msgid "Recovery from {}"
+msgstr "{} से पुनर्प्राप्ति"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP क्षतिग्रस्त या अधूरा है।"
+
+msgid "Recovering complete files into a new folder…"
+msgstr "पूरी फ़ाइलें नए फ़ोल्डर में सहेजी जा रही हैं…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "पुनर्प्राप्ति रुक गई। आर्काइव में कोई बदलाव नहीं हुआ।"
+
+msgid "(recovered)"
+msgstr "(पुनर्प्राप्त)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP की अनुक्रमणिका नहीं मिली। कुछ और प्रविष्टियाँ भी गायब हो सकती हैं।"
+
+msgid "{} ends before the file is complete."
+msgstr "{} पूरा होने से पहले ही ZIP समाप्त हो गया।"
+
+msgid "{} failed its checksum."
+msgstr "{} का चेकसम मेल नहीं खाता।"
+
+msgid "{} could not be decoded."
+msgstr "{} को डिकोड नहीं किया जा सका।"
+
+msgid "{} is encrypted."
+msgstr "{} एन्क्रिप्टेड है।"
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} में इस्तेमाल की गई संपीड़न विधि {} समर्थित नहीं है।"
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{} का पथ असुरक्षित या अमान्य है।"
+
+msgid "A file already exists at the destination for {}."
+msgstr "{} के गंतव्य पर पहले से एक फ़ाइल है।"
+
+msgid "The link {} could not be created."
+msgstr "लिंक {} नहीं बनाया जा सका।"
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "बाइट {} पर डेटा पढ़ा नहीं जा सका ({} बाइट)।"
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "{} फ़ाइल पूरी तरह वापस मिली। आर्काइव में कोई बदलाव नहीं हुआ।"
+msgstr[1] "{} फ़ाइलें पूरी तरह वापस मिलीं। आर्काइव में कोई बदलाव नहीं हुआ।"
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} प्रविष्टि छोड़ी गई"
+msgstr[1] "{} प्रविष्टियाँ छोड़ी गईं"
+
+msgid "Recover what can be read"
+msgstr "जो पढ़ा जा सके उसे वापस पाएँ"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "पूरी फ़ाइलें ZIP के पास एक नए फ़ोल्डर में सहेजी जाती हैं। आर्काइव में कोई बदलाव नहीं होता।"
+
+msgid "Recovery cancelled."
+msgstr "पुनर्प्राप्ति रद्द कर दी गई।"
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "कुछ पुनर्प्राप्त फ़ाइलों में आर्काइव का डाउनलोड चिह्न नहीं है।"
+
+msgid "Unnamed entry"
+msgstr "बिना नाम की प्रविष्टि"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "और {} आइटम।"
+msgstr[1] "और {} आइटम।"

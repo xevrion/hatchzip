@@ -158,6 +158,11 @@ mod tests {
     #[test]
     fn every_documented_form_parses() {
         assert_eq!(parse(&[]).unwrap(), Launch::Main(None));
+        // The recovery offer opens a new preview, even for a flag-like name.
+        assert_eq!(
+            parse(&["--", "--extract-here"]).unwrap(),
+            Launch::Main(Some("--extract-here".into()))
+        );
         assert_eq!(
             parse(&["game.zip"]).unwrap(),
             Launch::Main(Some("game.zip".into()))
