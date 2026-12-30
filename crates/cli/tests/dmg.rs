@@ -10,6 +10,18 @@ use tempfile::TempDir;
 const MULTI: &[u8] = include_bytes!("fixtures/dmg/multi.dmg");
 const SEALED: &[u8] = include_bytes!("fixtures/dmg/sealed.dmg");
 
+fn check_link(path: &Path, target: &str) {
+    #[cfg(unix)]
+    assert_eq!(fs::read_link(path).unwrap(), Path::new(target));
+    // HatchZip stores the target as text on Windows even when the account
+    // has permission to create native symlinks.
+    #[cfg(not(unix))]
+    {
+        assert!(fs::symlink_metadata(path).unwrap().is_file());
+        assert_eq!(fs::read(path).unwrap(), target.as_bytes());
+    }
+}
+
 fn check_files(root: &Path) {
     let mut expected = vec![b'A'; 4096];
     expected.resize(8192, 0);
@@ -44,9 +56,6 @@ fn keeps_the_image_and_separates_volumes() {
         assert!(String::from_utf8_lossy(&refused.stderr).contains("--keep-archive"));
         assert_eq!(fs::read(&image).unwrap(), bytes);
         assert_no_side_files(&image);
-        if bytes == MULTI && !dangling_link(Path::new("missing"), &tmp.path().join("probe")) {
-            continue;
-        }
         assert_ok(&hatchzip(
             &[
                 "extract",
@@ -64,10 +73,7 @@ fn keeps_the_image_and_separates_volumes() {
                 fs::read(out.join("Volume 1/hello")).unwrap(),
                 b"hello from a disk image\n"
             );
-            assert_eq!(
-                fs::read_link(out.join("Volume 1/link")).unwrap(),
-                Path::new("hello")
-            );
+            check_link(&out.join("Volume 1/link"), "hello");
             check_files(&out.join("Volume 2"));
         } else {
             check_files(&out);
@@ -111,9 +117,6 @@ fn reads_hdiutil_images_without_mounting_them() {
         assert_eq!(file["modified_at"], "2024-01-01T21:34:05Z");
         assert_eq!(entries.len(), 3);
         assert_ok(&hatchzip(&["test", a], &[]));
-        if !dangling_link(Path::new("missing"), &tmp.path().join("probe")) {
-            continue;
-        }
         let out = tmp.path().join("out");
         assert_ok(&hatchzip(
             &[
@@ -131,10 +134,7 @@ fn reads_hdiutil_images_without_mounting_them() {
             fs::read(out.join("sub/hello")).unwrap(),
             b"hello from a disk image\n"
         );
-        assert_eq!(
-            fs::read_link(out.join("link")).unwrap(),
-            Path::new("sub/hello")
-        );
+        check_link(&out.join("link"), "sub/hello");
         assert_eq!(fs::read(&image).unwrap(), bytes);
         assert_no_side_files(&image);
     }
