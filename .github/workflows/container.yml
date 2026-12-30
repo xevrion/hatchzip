@@ -1,0 +1,99 @@
+name: NAS container
+
+on:
+  pull_request:
+    paths:
+      - packaging/docker/**
+      - .github/workflows/container.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - crates/cli/**
+      - crates/core/**
+      - vendor/**
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/xevrion/hatchzip
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request' || vars.PUBLISH_CONTAINER == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      amd64: ${{ steps.push.outputs.amd64 }}
+      arm64: ${{ steps.push.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test on the native runner
+        run: |
+          docker buildx create --driver docker-container --use
+          docker buildx build --load -f packaging/docker/Dockerfile -t hatchzip:test .
+          work=$(mktemp -d)
+          cd "$work"
+          printf 'NAS extraction test\n' > original
+          zip big.zip original
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$work:/data" hatchzip:test extract /data/big.zip -o /data/out --yes
+          cmp original out/original
+          test ! -e big.zip
+      - name: Push the tested image by digest
+        id: push
+        if: github.event_name == 'push' && vars.PUBLISH_CONTAINER == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build -f packaging/docker/Dockerfile --provenance=mode=max \
+            --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file build.json .
+          digest=$(jq -er '."containerimage.digest"' build.json)
+          echo "${{ matrix.arch }}=$digest" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && vars.PUBLISH_CONTAINER == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Publish the multi-platform index
+        id: index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags=(-t "$IMAGE:$GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            tags+=(-t "$IMAGE:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" --metadata-file index.json \
+            "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          echo "digest=$(jq -er '."containerimage.descriptor".digest' index.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
