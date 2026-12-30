@@ -157,7 +157,52 @@ const STUB_VERSION: u32 = 1000;
 pub struct Link {
     pub path: PathBuf,
     pub target: PathBuf,
-    pub hard: bool,
+    #[serde(rename = "hard")]
+    pub kind: LinkKind,
+}
+
+impl Link {
+    pub(crate) fn reference(item: &crate::archive::Item, target: &Path) -> Self {
+        Self {
+            path: item.path.clone(),
+            target: target.to_owned(),
+            kind: if matches!(item.kind, crate::archive::Kind::FileCopy(_)) {
+                LinkKind::Copy
+            } else {
+                LinkKind::Hard
+            },
+        }
+    }
+}
+
+// Preserve the boolean in existing journals. Older readers refuse null
+// instead of turning an independent copy into a hard link.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Option<bool>", into = "Option<bool>")]
+pub enum LinkKind {
+    Symbolic,
+    Hard,
+    Copy,
+}
+
+impl From<Option<bool>> for LinkKind {
+    fn from(hard: Option<bool>) -> Self {
+        match hard {
+            Some(false) => Self::Symbolic,
+            Some(true) => Self::Hard,
+            None => Self::Copy,
+        }
+    }
+}
+
+impl From<LinkKind> for Option<bool> {
+    fn from(kind: LinkKind) -> Self {
+        match kind {
+            LinkKind::Symbolic => Some(false),
+            LinkKind::Hard => Some(true),
+            LinkKind::Copy => None,
+        }
+    }
 }
 
 /// Where extraction of a large file can pick up again after a crash. Its
@@ -2084,7 +2129,7 @@ impl Journal {
                 && p.components().all(|c| matches!(c, Component::Normal(_)))
         };
         for link in &self.links {
-            if !inside(&link.path) || (link.hard && !inside(&link.target)) {
+            if !inside(&link.path) || (link.kind != LinkKind::Symbolic && !inside(&link.target)) {
                 bail!(
                     "{} is damaged: it records a link outside the output folder. Nothing was \
                      modified",

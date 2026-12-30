@@ -301,6 +301,17 @@ impl File {
         clean_name(&self.name, self.rar5)
     }
 
+    fn reference(&self) -> Option<(u64, &[u8])> {
+        match &self.redirect {
+            Some((kind @ (4 | 5), name))
+                if !self.dir && matches!(self.pieces.as_slice(), [(_, 0)]) =>
+            {
+                Some((*kind, name))
+            }
+            _ => None,
+        }
+    }
+
     fn item(&self) -> Result<Item> {
         let path = safe_path(&self.path_name()).ok_or_else(|| {
             anyhow!(
@@ -738,6 +749,40 @@ pub fn open(storage: &Arc<Storage>, resuming: bool, password: Option<&str>) -> R
         }
     }
 
+    // A reverse extraction can always recheck an uncommitted reference:
+    // its target is earlier, so the target header is still there on resume.
+    if files.iter().any(|f| f.reference().is_some()) {
+        let mut earlier = std::collections::HashMap::new();
+        for (f, item) in files
+            .iter()
+            .zip(units.iter_mut().flat_map(|u| &mut u.items))
+        {
+            if let Some((kind, raw)) = f.reference() {
+                let name =
+                    std::str::from_utf8(raw).context("invalid UTF-8 in a RAR file reference")?;
+                let target = safe_path(&clean_name(name, true))
+                    .filter(|_| !name.starts_with(['/', '\\']))
+                    .ok_or_else(|| {
+                        anyhow!(
+                            "'{}' refers outside the destination folder",
+                            crate::one_line(&f.name)
+                        )
+                    })?;
+                item.size = *earlier.get(&target).ok_or_else(|| anyhow!(
+                    "'{}' refers to '{}', which is not an earlier regular file in this RAR archive",
+                    crate::one_line(&f.name), crate::one_line(&target)
+                ))?;
+                item.kind = if kind == 4 {
+                    Kind::HardLink(target)
+                } else {
+                    Kind::FileCopy(target)
+                };
+            } else if item.kind == Kind::File {
+                earlier.insert(item.path.clone(), item.size);
+            }
+        }
+    }
+
     Ok(Opened {
         name: NAME,
         format: Box::new(Rar {
@@ -795,9 +840,12 @@ fn refuse_unsupported(files: &[File], resuming: bool) -> Result<()> {
             format!("The archive was not modified; {tool} can extract it")
         }
     };
-    if let Some(f) = files.iter().find(|f| f.link && f.symlink().is_none()) {
+    if let Some(f) = files
+        .iter()
+        .find(|f| f.link && f.symlink().is_none() && f.reference().is_none())
+    {
         bail!(
-            "'{}' is a hard link, a junction, a file reference, a Windows link to an absolute \
+            "'{}' is a junction, an unsupported file reference, a Windows link to an absolute \
              path, or an encrypted or split RAR 4 link. RAR archives with those are not \
              supported yet; other symbolic links are. {}",
             f.name,
@@ -2333,7 +2381,7 @@ impl RarWorker<'_> {
     fn extract_one(&mut self, index: usize, item: &Item, sink: &mut dyn Sink) -> Result<()> {
         let fmt = self.fmt;
         flip_after_open(&fmt.storage);
-        if item.kind == Kind::Dir {
+        if matches!(item.kind, Kind::Dir | Kind::HardLink(_) | Kind::FileCopy(_)) {
             // Nothing to decode; the walk steps over its header later.
             return sink.item(item, &mut io::empty());
         }

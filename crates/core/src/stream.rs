@@ -41,7 +41,7 @@ use crate::archive::tar::{data_size, describe, settle_label};
 use crate::archive::targz::{Group, HeaderTooLarge, MAX_HEADER, group};
 use crate::archive::{Damaged, Item, Kind};
 use crate::engine::{self, CaseClashes, PIPE_PART_SUFFIX, human, link_on_the_way};
-use crate::journal::Link;
+use crate::journal::{Link, LinkKind};
 use crate::one_line;
 use crate::{folders, fsutil, platform, session};
 
@@ -207,7 +207,7 @@ pub fn extract(input: impl Read, out: &Path, keep_free: u64) -> Result<Streamed>
     }
     let mut allowed = Vec::with_capacity(links.len());
     for link in links {
-        if link.hard && !written.contains(&link.target) {
+        if link.kind != LinkKind::Symbolic && !written.contains(&link.target) {
             done.not_linked.push(link.path);
         } else {
             allowed.push(link);
@@ -598,7 +598,7 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
     // nothing in it is the archive's content.
     if run.unnamed.is_some() {
         let link_into = match &item.kind {
-            Kind::HardLink(to) => Some(to.as_path()),
+            Kind::HardLink(to) | Kind::FileCopy(to) => Some(to.as_path()),
             _ => None,
         };
         if working_name(path) || link_into.is_some_and(working_name) {
@@ -663,14 +663,10 @@ fn entry<R: Read>(e: &mut ::tar::Entry<'_, R>, run: &mut Run<'_>) -> Result<()> 
             links.push(Link {
                 path: path.clone(),
                 target: PathBuf::from(target),
-                hard: false,
+                kind: LinkKind::Symbolic,
             });
         }
-        Kind::HardLink(to) => links.push(Link {
-            path: path.clone(),
-            target: to.clone(),
-            hard: true,
-        }),
+        Kind::HardLink(to) | Kind::FileCopy(to) => links.push(Link::reference(&item, to)),
         Kind::File => {
             let free = fsutil::available_space(out)?;
             if free < keep_free.saturating_add(item.size) {
@@ -727,7 +723,7 @@ impl Seen {
             Kind::Dir => None,
             Kind::File => Some("a file"),
             Kind::Symlink => Some("a symbolic link"),
-            Kind::HardLink(_) => Some("a hard link"),
+            Kind::HardLink(_) | Kind::FileCopy(_) => Some("a hard link"),
         };
         let folders = path
             .ancestors()
@@ -1026,7 +1022,7 @@ fn finish_unnamed(
 ) -> Result<()> {
     let mut by_source: BTreeMap<&Path, Vec<&Path>> = BTreeMap::new();
     for link in links {
-        if link.hard {
+        if link.kind != LinkKind::Symbolic {
             by_source.entry(&link.target).or_default().push(&link.path);
             continue;
         }

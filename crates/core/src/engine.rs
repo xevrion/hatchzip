@@ -60,7 +60,7 @@ use crate::archive::{
 };
 use crate::download_mark::{self, Mark};
 use crate::fsutil::Alloc;
-use crate::journal::{Damage, DamagedEntry, Journal, Link, Paths, Resume, TarAt};
+use crate::journal::{Damage, DamagedEntry, Journal, Link, LinkKind, Paths, Resume, TarAt};
 use crate::one_line;
 use crate::renames::Renames;
 use crate::session::FileBound;
@@ -199,7 +199,7 @@ pub(crate) fn journal_bound_of(
             // The target is the link's data, `size` bytes, any of which
             // JSON may have to escape.
             Kind::Symlink => i.size.saturating_mul(6),
-            Kind::HardLink(to) => json_len(to),
+            Kind::HardLink(to) | Kind::FileCopy(to) => json_len(to),
             _ => continue,
         };
         bytes = bytes
@@ -903,7 +903,7 @@ pub(crate) fn check_hard_links(units: &[Unit]) -> Result<()> {
         .map(|i| i.path.as_path())
         .collect();
     for item in items() {
-        if let Kind::HardLink(target) = &item.kind
+        if let Kind::HardLink(target) | Kind::FileCopy(target) = &item.kind
             && !linkable.contains(target.as_path())
         {
             bail!(
@@ -982,6 +982,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             Kind::File => "a file",
             Kind::Symlink => "a symbolic link",
             Kind::HardLink(_) => "a hard link",
+            Kind::FileCopy(_) => "a file copy",
         };
         match folders.get(item.path.as_path()) {
             Some(None) => bail!(
@@ -996,7 +997,7 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
             ),
             None => {}
         }
-        if let Kind::HardLink(target) = &item.kind
+        if let Kind::HardLink(target) | Kind::FileCopy(target) = &item.kind
             && !linkable.contains(target.as_path())
         {
             bail!(
@@ -1890,7 +1891,7 @@ impl Job {
         let targets: Vec<PathBuf> = items()
             .filter(|i| picks(&paths, &i.path))
             .filter_map(|i| match &i.kind {
-                Kind::HardLink(t) if !picks(&paths, t) => Some(t.clone()),
+                Kind::HardLink(t) | Kind::FileCopy(t) if !picks(&paths, t) => Some(t.clone()),
                 _ => None,
             })
             .collect();
@@ -4350,7 +4351,7 @@ fn renamed_symlinks(journal: &Journal) -> Vec<RenamedSymlink> {
     };
     let mut found = Vec::new();
     for l in as_made(&journal.links) {
-        if l.hard {
+        if l.kind != LinkKind::Symbolic {
             continue;
         }
         if journal
@@ -5702,14 +5703,12 @@ impl Run<'_> {
                             links.push(Link {
                                 path: item.path.clone(),
                                 target,
-                                hard: false,
+                                kind: LinkKind::Symbolic,
                             });
                         }
-                        Kind::HardLink(target) => links.push(Link {
-                            path: item.path.clone(),
-                            target: target.clone(),
-                            hard: true,
-                        }),
+                        Kind::HardLink(target) | Kind::FileCopy(target) => {
+                            links.push(Link::reference(&item, target))
+                        }
                         Kind::File => {
                             if let Some(parent) = dest.parent() {
                                 fs::create_dir_all(parent).with_context(what)?;
@@ -6443,13 +6442,15 @@ impl Run<'_> {
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
         let activity = &self.job.activity;
-        let beside = make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
+        let (beside, link_warning) =
+            make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
         // Last, since every file, link and put-back file changes its
         // folder's time.
         if self.journal.folders.is_some() {
             activity.set(Activity::SettingFolders);
         }
-        let warning = set_folders(&self.journal, &self.paths, out)?;
+        let warning =
+            download_mark::join(set_folders(&self.journal, &self.paths, out)?, link_warning);
         activity.set(Activity::Finishing);
         let warning = download_mark::join(warning, self.job.mark.warning());
         let done = Finished::of(&self.journal, warning, out, beside);
@@ -7358,8 +7359,9 @@ fn finish_orphaned_with(
     } else {
         None
     };
-    let beside = make_links_and_settle(journal, paths, &out, &ActivityMonitor::default())?;
-    let warning = set_folders(journal, paths, &out)?;
+    let (beside, link_warning) =
+        make_links_and_settle(journal, paths, &out, &ActivityMonitor::default())?;
+    let warning = download_mark::join(set_folders(journal, paths, &out)?, link_warning);
     let done = Finished::of(journal, warning, &out, beside);
     if journal.leave_archive {
         // Every entry is out, so what the archive still holds can go; the
@@ -7416,18 +7418,23 @@ fn finish_orphaned_with(
 pub(crate) fn as_made(links: &[Link]) -> Vec<Link> {
     let soft: HashMap<&Path, &Path> = links
         .iter()
-        .filter(|l| !l.hard)
+        .filter(|l| l.kind == LinkKind::Symbolic)
         .map(|l| (l.path.as_path(), l.target.as_path()))
         .collect();
     links
         .iter()
-        .map(|l| match soft.get(l.target.as_path()).filter(|_| l.hard) {
-            Some(target) => Link {
-                path: l.path.clone(),
-                target: target.to_path_buf(),
-                hard: false,
-            },
-            None => l.clone(),
+        .map(|l| {
+            match soft
+                .get(l.target.as_path())
+                .filter(|_| l.kind != LinkKind::Symbolic)
+            {
+                Some(target) => Link {
+                    path: l.path.clone(),
+                    target: target.to_path_buf(),
+                    kind: LinkKind::Symbolic,
+                },
+                None => l.clone(),
+            }
         })
         .collect()
 }
@@ -7441,24 +7448,33 @@ fn make_links_and_settle(
     paths: &Paths,
     out: &Path,
     activity: &ActivityMonitor,
-) -> Result<Vec<replace::Beside>> {
+) -> Result<(Vec<replace::Beside>, Option<String>)> {
     activity.set(Activity::Finishing);
     if journal.folders_left {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     if !journal.links.is_empty() {
         activity.set(Activity::MakingLinks);
     }
-    if journal.shared {
+    // A skipped target has no verified output. Never use a file someone
+    // else may have put at its name, even on a later resume.
+    let mut skipped = false;
+    let copied = if journal.shared {
         let links = make_way_for_links(journal, paths, out)?;
-        make_final_links(&links, out, true)?;
+        make_final_links(&links, out, true)?
     } else {
         let mut links = as_made(&journal.links);
+        let damaged: HashSet<_> = journal.damaged.iter().map(|d| d.path.as_path()).collect();
+        links.retain(|l| {
+            let missing = l.kind != LinkKind::Symbolic && damaged.contains(l.target.as_path());
+            skipped |= missing;
+            !missing
+        });
         if journal.replace.as_ref().is_some_and(|r| r.merge) {
             // A missing backup can mean the user moved it. Only the saved
             // transition to settlement proves all links were published.
             if journal.settling.is_empty() {
-                make_merge_links(&links, journal, paths, out)
+                let copied = make_merge_links(&links, journal, paths, out)
                     .context("finishing links. Check the destination and resume extraction")?;
                 // Every link is durable now. Once settlement starts its target
                 // may be back under the original name, so never redo links.
@@ -7470,6 +7486,9 @@ fn make_links_and_settle(
                         .insert(rel.clone(), crate::ownership::reserve(&from)?);
                 }
                 journal.save(paths)?;
+                copied
+            } else {
+                false
             }
         } else {
             // A file the person chose to keep goes back after the links are made,
@@ -7483,9 +7502,9 @@ fn make_links_and_settle(
                 })
             };
             links.retain(|l| !put_back(&l.path));
-            make_final_links(&links, out, false)?;
+            make_final_links(&links, out, false)?
         }
-    }
+    };
     activity.set(Activity::Finishing);
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
@@ -7504,7 +7523,11 @@ fn make_links_and_settle(
         journal.folders_left = true;
         journal.save(paths)?;
     }
-    Ok(beside)
+    let warning = copied.then(|| {
+        "The destination could not create hard links, so HatchZip made independent copies instead".to_owned()
+    });
+    let skipped = skipped.then(|| "Links and copies of damaged files were skipped".to_owned());
+    Ok((beside, download_mark::join(warning, skipped)))
 }
 
 /// Sets the saved folders' permissions and times. The journal stays until
@@ -7538,9 +7561,9 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// The last step of a run, when every file is extracted and the archive is
 /// gone: links still need to be made and flushed. The journal keeps the
 /// links so a resumed run can finish them.
-fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
+fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<bool> {
     let made = if shared {
-        make_each(links, out, |link| make_new_link(link, out))
+        make_each(links, out, |link| make_new_link(link, out).map(|()| false))
     } else {
         make_links(links, out)
     };
@@ -7556,7 +7579,7 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<()> {
 /// Makes and flushes `links` for extraction and restore. A symbolic link
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
-pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<()> {
+pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<bool> {
     make_each(links, out, |link| make_link(link, out))
 }
 
@@ -7575,7 +7598,7 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
             todo.push(link.clone());
             continue;
         };
-        if !link.hard && platform::symlink_is_ours(&path, &link.target) {
+        if link.kind == LinkKind::Symbolic && platform::symlink_is_ours(&path, &link.target) {
             continue;
         }
         let listed = journal
@@ -7623,9 +7646,11 @@ pub(crate) fn make_merge_links(
     journal: &mut Journal,
     paths: &Paths,
     out: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     make_each(links, out, |link| {
-        make_merge_link(link, journal, paths, out)
+        make_merge_link(link, journal, paths, out)?;
+        Ok(link.kind == LinkKind::Hard
+            && !platform::same_file(&out.join(&link.path), &out.join(&link.target)))
     })
 }
 
@@ -7639,7 +7664,7 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         )
     };
     if link_on_the_way(out, &link.path).is_some()
-        || (link.hard && link_on_the_way(out, &link.target).is_some())
+        || (link.kind != LinkKind::Symbolic && link_on_the_way(out, &link.target).is_some())
     {
         return Err(conflict());
     }
@@ -7650,7 +7675,7 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     if fs::symlink_metadata(&path).is_ok() {
         let record = recorded.ok_or_else(conflict)?;
         record.at(&path)?;
-        let matches = if link.hard {
+        let matches = if link.kind != LinkKind::Symbolic {
             platform::same_file(&path, &target) || same_content(&path, &target)
         } else {
             platform::symlink_is_ours(&path, &link.target)
@@ -7670,7 +7695,7 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     // The link target is already in journal.links. Reserve a private name
     // before creating anything, so the public name is never visible until
     // its identity is durable. A fallback copy uses the same reservation.
-    let text = !link.hard && platform::TEXT_LINKS;
+    let text = link.kind == LinkKind::Symbolic && platform::TEXT_LINKS;
     let stage = if !pending {
         let nonce = match journal.link_stages.get(&link.path) {
             Some(&nonce) => nonce,
@@ -7686,13 +7711,15 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         if exists && let Some(record) = recorded {
             record.at(&stage)?;
         }
-        let native = if link.hard {
+        let native = if link.kind != LinkKind::Symbolic {
             let source = journal
                 .owned
                 .get(&link.target)
                 .context("hard link target was not recorded")?;
             source.at(&target)?;
-            if exists {
+            if link.kind == LinkKind::Copy {
+                false
+            } else if exists {
                 let native = platform::same_file(&stage, &target);
                 if native {
                     source.at(&stage)?;
@@ -7744,7 +7771,7 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     } else {
         None
     };
-    let mut source = if link.hard {
+    let mut source = if link.kind != LinkKind::Symbolic {
         let file = platform::open_read_no_follow(&target)?;
         journal
             .owned
@@ -7770,7 +7797,10 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         // single name and bytes as for a writable part before publishing.
         let (mut file, read_only) = match platform::open_existing_no_follow(&part) {
             Ok(file) => (file, false),
-            Err(e) if link.hard && e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(e)
+                if link.kind != LinkKind::Symbolic
+                    && e.kind() == io::ErrorKind::PermissionDenied =>
+            {
                 (platform::open_read_no_follow(&part)?, true)
             }
             Err(e) => return Err(e.into()),
@@ -7847,28 +7877,37 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     Ok(())
 }
 
-fn make_each(links: &[Link], out: &Path, mut make: impl FnMut(&Link) -> Result<()>) -> Result<()> {
+fn make_each(
+    links: &[Link],
+    out: &Path,
+    mut make: impl FnMut(&Link) -> Result<bool>,
+) -> Result<bool> {
+    let mut copied = false;
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
             make(link)
-                .and_then(|()| flush_link(&out.join(&link.path)))
+                .and_then(|fallback| {
+                    copied |= fallback;
+                    flush_link(&out.join(&link.path))
+                })
                 .err()
                 .map(|e| (link, e))
         })
         .collect();
     if failed.is_empty() {
-        return flush_link_folders(links, out);
+        flush_link_folders(links, out)?;
+        return Ok(copied);
     }
     let mut msg = match failed.len() {
         1 => "1 link could not be created or flushed:".to_string(),
         n => format!("{n} links could not be created or flushed:"),
     };
     for (link, e) in failed.iter().take(10) {
-        let kind = if link.hard {
-            "hard link"
-        } else {
-            "symbolic link"
+        let kind = match link.kind {
+            LinkKind::Hard => "hard link",
+            LinkKind::Copy => "file copy",
+            LinkKind::Symbolic => "symbolic link",
         };
         msg.push_str(&format!(
             "\n  '{}' ({kind} to '{}'): {e:#}",
@@ -8075,7 +8114,8 @@ fn sync_other_filesystem(dir: &Path) -> Result<()> {
         .with_context(|| format!("flushing extracted files in {}", dir.display()))
 }
 
-fn make_link(link: &Link, out: &Path) -> Result<()> {
+/// Returns true when a hard link had to be copied.
+fn make_link(link: &Link, out: &Path) -> Result<bool> {
     // A run an older release started may hold a link inside another link.
     // Going through it would write outside the output folder.
     if let Some(via) = link_on_the_way(out, &link.path) {
@@ -8083,6 +8123,17 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             "'{}' is a link, and this one would be created through it",
             via.display()
         );
+    }
+    if link.kind != LinkKind::Symbolic {
+        if let Some(via) = link_on_the_way(out, &link.target) {
+            bail!(
+                "'{}' is a link, and the target would be reached through it",
+                via.display()
+            );
+        }
+        if !fs::symlink_metadata(out.join(&link.target)).is_ok_and(|m| m.is_file()) {
+            bail!("the extracted target is missing or is not a regular file");
+        }
     }
     let path = out.join(&link.path);
     let existing = fs::symlink_metadata(&path);
@@ -8097,7 +8148,7 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
     if let Ok(meta) = &existing {
         let target = out.join(&link.target);
         let target_len = fs::symlink_metadata(&target).map_or(0, |m| m.len());
-        let left = link.hard
+        let left = link.kind != LinkKind::Symbolic
             && empty_name_left(&path, meta, target_len)
             && holds_start_of(&part_path(&path), &target, true);
         if left {
@@ -8107,9 +8158,13 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
                 bail!("a file of yours is already there. Move it away, then run again");
             }
         } else {
-            let ours = if link.hard {
+            let ours = if link.kind != LinkKind::Symbolic {
                 meta.is_file()
-                    && (platform::same_file(&path, &target) || same_content(&path, &target))
+                    && if platform::same_file(&path, &target) {
+                        link.kind == LinkKind::Hard
+                    } else {
+                        same_content(&path, &target)
+                    }
             } else {
                 // A symlink on Unix, a small text file on Windows: the
                 // platform decides, so a run finds its own link again.
@@ -8121,110 +8176,102 @@ fn make_link(link: &Link, out: &Path) -> Result<()> {
             // A hard link already in place is the result wanted: re-making
             // it would change its inode, mode and modified time, and on
             // FAT32 or exFAT a copy would be repeated in full.
-            if link.hard {
-                return Ok(());
+            if link.kind != LinkKind::Symbolic {
+                return Ok(link.kind == LinkKind::Hard && !platform::same_file(&path, &target));
             }
         }
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    if link.hard {
-        if let Some(via) = link_on_the_way(out, &link.target) {
-            bail!(
-                "'{}' is a link, and the target would be reached through it",
-                via.display()
-            );
-        }
+    if link.kind != LinkKind::Symbolic {
         let target = out.join(&link.target);
-        match hard_link(out, link) {
-            Ok(()) => {}
-            // A file appeared at the path after the check above. Falling
-            // back to a copy would replace it, so this is refused instead.
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                return Err(e).with_context(|| {
-                    format!(
-                        "a file appeared at {} while the link was being made, so it was left \
-                         in place. Run again",
-                        path.display()
-                    )
-                });
-            }
-            // A folder on the way that is no longer a folder, or any other
-            // real failure: a copy made through the path would read
-            // whatever is there now.
-            Err(e)
-                if !platform::no_hard_links(&e)
-                    && test_knob("HATCHZIP_NO_HARD_LINKS").is_none() =>
-            {
-                return Err(e).with_context(|| {
-                    format!("linking {} to {}", path.display(), target.display())
-                });
-            }
-            // FAT32 and exFAT have no hard links; a copy is the next best
-            // thing. It is written under the part name and renamed without
-            // replacing a file that appeared meanwhile, so a crash, or
-            // another program, leaves nothing a resume could mistake for the
-            // person's file.
-            Err(_) => {
-                let part = part_path(&path);
-                // A copy a crashed run left: a file of its own that holds the
-                // start of the target. Anything else at the name can be a
-                // file another extraction into this folder is writing, the
-                // only copy of bytes it already cut from its archive, and is
-                // never removed or written to.
-                if let Ok(meta) = fs::symlink_metadata(&part) {
-                    let leftover = meta.is_file()
-                        && !platform::same_file(&part, &target)
-                        && holds_start_of(&part, &target, false);
-                    if !leftover {
-                        bail!(
-                            "{} is in the way of the copy made for this hard link, and it does \
-                             not hold the start of {}. Move it, then run the extraction again",
-                            part.display(),
-                            target.display()
-                        );
-                    }
-                    fs::remove_file(&part).with_context(|| {
-                        format!("removing the unfinished copy {}", part.display())
-                    })?;
-                }
-                let mut file = create_part(&part)?;
-                let copied = fs::File::open(&target)
-                    .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
-                    // Flushed before it has the name, even on Linux: the
-                    // `syncfs` of the output does not reach a copy on
-                    // another mount below it, which is where a hard link
-                    // fails with `EXDEV`.
-                    .and_then(|()| platform::flush_link_copy(&file));
-                drop(file);
-                if let Err(e) = copied
-                    .with_context(|| format!("copying {} to {}", target.display(), part.display()))
-                {
-                    let _ = fs::remove_file(&part);
-                    return Err(e);
-                }
-                if let Err(e) = platform::rename_no_replace(&part, &path) {
-                    let _ = fs::remove_file(&part);
+        if link.kind == LinkKind::Hard {
+            match hard_link(out, link) {
+                Ok(()) => return Ok(false),
+                // A file appeared at the path after the check above. Falling
+                // back to a copy would replace it, so this is refused instead.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     return Err(e).with_context(|| {
                         format!(
-                            "a file appeared at {} while the copy was being made, so it was left \
+                            "a file appeared at {} while the link was being made, so it was left \
                              in place. Run again",
                             path.display()
                         )
                     });
                 }
-                // Only now: on Windows a read-only part could not have been
-                // removed after a failed rename.
-                fs::metadata(&target)
-                    .and_then(|m| fs::set_permissions(&path, m.permissions()))
-                    .with_context(|| format!("setting the permissions of {}", path.display()))?;
+                // A folder on the way that is no longer a folder, or any other
+                // real failure: a copy made through the path would read
+                // whatever is there now.
+                Err(e)
+                    if !platform::no_hard_links(&e)
+                        && test_knob("HATCHZIP_NO_HARD_LINKS").is_none() =>
+                {
+                    return Err(e).with_context(|| {
+                        format!("linking {} to {}", path.display(), target.display())
+                    });
+                }
+                Err(_) => {}
             }
         }
+        // A requested copy and a hard link on FAT32 or exFAT use the same
+        // part file and no-replace rename, so either can be resumed.
+        let part = part_path(&path);
+        // A copy a crashed run left: a file of its own that holds the
+        // start of the target. Anything else at the name can be a
+        // file another extraction into this folder is writing, the
+        // only copy of bytes it already cut from its archive, and is
+        // never removed or written to.
+        if let Ok(meta) = fs::symlink_metadata(&part) {
+            let leftover = meta.is_file()
+                && !platform::same_file(&part, &target)
+                && holds_start_of(&part, &target, false);
+            if !leftover {
+                bail!(
+                    "{} is in the way of the copy made for this hard link, and it does \
+                     not hold the start of {}. Move it, then run the extraction again",
+                    part.display(),
+                    target.display()
+                );
+            }
+            fs::remove_file(&part)
+                .with_context(|| format!("removing the unfinished copy {}", part.display()))?;
+        }
+        let mut file = create_part(&part)?;
+        let copied = platform::open_read_no_follow(&target)
+            .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
+            // Flushed before it has the name, even on Linux: the
+            // `syncfs` of the output does not reach a copy on
+            // another mount below it, which is where a hard link
+            // fails with `EXDEV`.
+            .and_then(|()| platform::flush_link_copy(&file));
+        drop(file);
+        if let Err(e) =
+            copied.with_context(|| format!("copying {} to {}", target.display(), part.display()))
+        {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+        if let Err(e) = platform::rename_no_replace(&part, &path) {
+            let _ = fs::remove_file(&part);
+            return Err(e).with_context(|| {
+                format!(
+                    "a file appeared at {} while the copy was being made, so it was left \
+                     in place. Run again",
+                    path.display()
+                )
+            });
+        }
+        // Only now: on Windows a read-only part could not have been
+        // removed after a failed rename.
+        fs::metadata(&target)
+            .and_then(|m| fs::set_permissions(&path, m.permissions()))
+            .with_context(|| format!("setting the permissions of {}", path.display()))?;
+        return Ok(link.kind == LinkKind::Hard);
     } else {
         platform::create_symlink(&path, &link.target)?;
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Whether the file at `path` is the empty one a rename that must not
@@ -8255,7 +8302,7 @@ fn hard_link(out: &Path, link: &Link) -> io::Result<()> {
 /// Makes a symbolic link where nothing is, and replaces nothing: the way a
 /// link is made in a folder the run shares with its person.
 fn make_new_link(link: &Link, out: &Path) -> Result<()> {
-    if link.hard {
+    if link.kind != LinkKind::Symbolic {
         bail!("a hard link is not made in a folder that is in use");
     }
     if let Some(via) = link_on_the_way(out, &link.path) {
@@ -8494,16 +8541,12 @@ impl DiskSink<'_> {
                 self.links.push(Link {
                     path: item.path.clone(),
                     target,
-                    hard: false,
+                    kind: LinkKind::Symbolic,
                 });
                 return Ok(());
             }
-            Kind::HardLink(target) => {
-                self.links.push(Link {
-                    path: item.path.clone(),
-                    target: target.clone(),
-                    hard: true,
-                });
+            Kind::HardLink(target) | Kind::FileCopy(target) => {
+                self.links.push(Link::reference(item, target));
                 return Ok(());
             }
             Kind::File => {}
@@ -9206,7 +9249,7 @@ impl Sink for VerifySink<'_> {
 fn renamed_item<'a>(renamed: &Renames, item: &'a Item) -> Cow<'a, Item> {
     let path = renamed.path(&item.path);
     let target = match &item.kind {
-        Kind::HardLink(target) => match renamed.path(target) {
+        Kind::HardLink(target) | Kind::FileCopy(target) => match renamed.path(target) {
             Cow::Owned(t) => Some(t),
             Cow::Borrowed(_) => None,
         },
@@ -9218,6 +9261,7 @@ fn renamed_item<'a>(renamed: &Renames, item: &'a Item) -> Cow<'a, Item> {
     Cow::Owned(Item {
         path: path.into_owned(),
         kind: match target {
+            Some(t) if matches!(item.kind, Kind::FileCopy(_)) => Kind::FileCopy(t),
             Some(t) => Kind::HardLink(t),
             None => item.kind.clone(),
         },
@@ -10613,7 +10657,7 @@ mod tests {
         let links = ["occupied", "new"].map(|name| Link {
             path: name.into(),
             target: "target".into(),
-            hard: false,
+            kind: LinkKind::Symbolic,
         });
 
         let err = make_final_links(&links, out.path(), true).unwrap_err();
@@ -10640,7 +10684,7 @@ mod tests {
         let link = Link {
             path: "l".into(),
             target: "t".into(),
-            hard: true,
+            kind: LinkKind::Hard,
         };
         let made = make_link(&link, &out);
         fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
@@ -11708,7 +11752,7 @@ mod working_path_tests {
         let sym = |path: &str, target: &str| Link {
             path: PathBuf::from(path),
             target: PathBuf::from(target),
-            hard: false,
+            kind: LinkKind::Symbolic,
         };
         journal.links = vec![
             // Renamed folder in target -> reported.
@@ -11726,7 +11770,7 @@ mod working_path_tests {
             Link {
                 path: PathBuf::from("hard"),
                 target: PathBuf::from("d_/plain"),
-                hard: true,
+                kind: LinkKind::Hard,
             },
         ];
         let got = renamed_symlinks(&journal);

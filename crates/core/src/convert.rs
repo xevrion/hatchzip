@@ -197,7 +197,7 @@ impl Planned {
                     kind: match i.kind {
                         Kind::Dir => ListedKind::Dir,
                         Kind::Symlink | Kind::HardLink(_) => ListedKind::Link,
-                        Kind::File => ListedKind::File,
+                        Kind::File | Kind::FileCopy(_) => ListedKind::File,
                     },
                     size: i.size,
                 })
@@ -830,7 +830,7 @@ pub fn plan(job: &Job, space: &SpacePlan, method: Method, encrypt: bool) -> Plan
     let name = |p: &Path| p.to_string_lossy().len() as u64;
     let largest = items()
         .filter_map(|i| match i.kind {
-            Kind::File => Some(remove::worst_entry(
+            Kind::File | Kind::FileCopy(_) => Some(remove::worst_entry(
                 name(&i.path),
                 Some((i.size, true)),
                 method,

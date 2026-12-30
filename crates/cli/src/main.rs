@@ -1798,7 +1798,7 @@ fn list(archive: &Path, secret: Secret, rename_trailing: bool) -> Result<u8> {
         let path = one_line(&item.path);
         match &item.kind {
             Kind::Dir => println!("{:>10}  {path}/", ""),
-            Kind::File => println!("{:>10}  {path}", human(item.size)),
+            Kind::File | Kind::FileCopy(_) => println!("{:>10}  {path}", human(item.size)),
             Kind::Symlink => println!("{:>10}  {path} {DIM}(symlink){DIM:#}", ""),
             Kind::HardLink(t) => {
                 println!("{:>10}  {path} {DIM}(link to {}){DIM:#}", "", one_line(t))

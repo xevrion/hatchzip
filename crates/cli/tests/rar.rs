@@ -56,6 +56,13 @@
 //! appended the same way, into `rar5-through` (`-ma5`) and `rar4-through`
 //! (`-ma4`). `rar5-hardlink` is `game/hard.txt` ("hello\n") and its hard
 //! link `game/a.txt`, made with `rar a -r -idq -ma5 -m3 -oh`.
+//!
+//! RAR 7.30 for macOS made `rar5-refs-p` and `rar5-refs-hp` from `a`
+//! ("hello from HatchZip\n" repeated 1,000 times), its hard link `b`,
+//! `c` (noise(4600, 3)) and its independent copy `d`:
+//!
+//!   rar a -idq -m3 -oi1:1 -oh -v4k -psecret  set.rar a b c d
+//!   rar a -idq -m3 -oi1:1 -oh -v4k -hpsecret set.rar a b c d
 
 #![cfg(feature = "rar")]
 
@@ -3783,27 +3790,231 @@ fn a_rar_entry_inside_a_link_is_refused_untouched() {
     }
 }
 
-/// Hard links and file copies are still refused when the archive is
-/// opened, before anything is touched.
 #[test]
-fn a_rar_hard_link_is_still_refused_untouched() {
+fn rar5_hard_links_share_writes_unless_the_drive_needs_a_copy() {
+    for fallback in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set("rar5-hardlink", tmp.path());
+        let out = tmp.path().join("out");
+        let force = [("HATCHZIP_NO_HARD_LINKS", "1")];
+        let run = extract(&archive, &out, if fallback { &force } else { &[] });
+        assert_ok(&run);
+        assert_eq!(stderr(&run).contains("independent copies"), fallback);
+        let link = out.join("game/a.txt");
+        assert_eq!(fs::read(&link).unwrap(), b"hello\n");
+        fs::write(out.join("game/hard.txt"), b"edited").unwrap();
+        assert_eq!(
+            fs::read(link).unwrap(),
+            if fallback { b"hello\n" } else { b"edited" }
+        );
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn rar5_references_resume_across_volumes_and_after_the_last_commit() {
+    let v = Version::Five;
+    let data = noise(6000, 3);
+    let entries = [
+        entry("dir/source", data.clone()),
+        link_entry(v, "hard", 4, b"dir/source"),
+        link_entry(v, "copy", 5, b"dir/source"),
+    ];
+    for point in ["after-extract", "after-journal"] {
+        for after in 0u32.. {
+            let tmp = TempDir::new().unwrap();
+            let archive = write_rar(tmp.path(), v, &entries, Some(2048), Naming::Part);
+            let out = tmp.path().join("out");
+            let run = extract(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_BATCH_ENTRIES", "1"),
+                    ("HATCHZIP_CRASH_AT", point),
+                    ("HATCHZIP_CRASH_AFTER", &after.to_string()),
+                ],
+            );
+            if run.status.success() {
+                assert!(after > 0, "{point} never crashed");
+                break;
+            }
+            assert!(aborted(&run), "{point}#{after}: {}", text(&run));
+            assert!(!out.join("copy").exists());
+            assert!(!out.join("hard").exists());
+            assert_ok(&extract(&archive, &out, &[]));
+            assert_consumed(&archive);
+            assert!(volumes(tmp.path()).is_empty());
+            for path in ["dir/source", "hard", "copy"] {
+                assert_eq!(fs::read(out.join(path)).unwrap(), data);
+            }
+            fs::write(out.join("hard"), b"edited").unwrap();
+            assert_eq!(fs::read(out.join("dir/source")).unwrap(), b"edited");
+            assert_eq!(fs::read(out.join("copy")).unwrap(), data);
+        }
+    }
+}
+
+#[test]
+fn rar5_references_require_an_earlier_regular_file() {
+    let v = Version::Five;
+    for kind in [4, 5] {
+        for target in [
+            "absent",
+            "later",
+            "folder",
+            "sym",
+            "sym/child",
+            "hard",
+            "copy",
+            "../file",
+            "/file",
+            "C:/file",
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let entries = [
+                entry("file", b"hello".to_vec()),
+                Entry {
+                    dir: true,
+                    ..entry("folder", Vec::new())
+                },
+                link_entry(v, "sym", 1, b"file"),
+                link_entry(v, "hard", 4, b"file"),
+                link_entry(v, "copy", 5, b"file"),
+                link_entry(v, "bad", kind, target.as_bytes()),
+                entry("later", b"later".to_vec()),
+            ];
+            let archive = write_rar(tmp.path(), v, &entries, None, Naming::Old);
+            refused_as_unsupported(&archive, tmp.path(), "'bad' refers");
+        }
+    }
     let tmp = TempDir::new().unwrap();
-    let archive = copy_set("rar5-hardlink", tmp.path());
-    let before = snapshot_dir(tmp.path());
-    let out = extract(&archive, &tmp.path().join("out"), &[]);
-    assert!(!out.status.success());
+    let archive = with_link(tmp.path(), v, 3, b"game/a.txt");
+    refused_as_unsupported(&archive, tmp.path(), "junction");
+}
+
+#[test]
+fn rar5_references_to_encrypted_files_with_and_without_encrypted_names() {
+    for set in ["rar5-refs-p", "rar5-refs-hp"] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set(set, tmp.path());
+        let out = tmp.path().join("out");
+        let crashed = extract(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_PASSWORD", PW),
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+            ],
+        );
+        assert!(aborted(&crashed), "{set}: {}", text(&crashed));
+        assert_ok(&extract_with(&archive, &out, Some(PW)));
+        for name in ["a", "b"] {
+            assert_eq!(
+                fs::read(out.join(name)).unwrap(),
+                b"hello from HatchZip\n".repeat(1000)
+            );
+        }
+        for name in ["c", "d"] {
+            assert_eq!(fs::read(out.join(name)).unwrap(), noise(4600, 3));
+        }
+        fs::write(out.join("b"), b"edited").unwrap();
+        fs::write(out.join("d"), b"edited").unwrap();
+        assert_eq!(fs::read(out.join("a")).unwrap(), b"edited");
+        assert_eq!(fs::read(out.join("c")).unwrap(), noise(4600, 3));
+        assert!(volumes(tmp.path()).is_empty());
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn rar5_references_resume_after_a_failed_link_flush() {
+    for kind in [4, 5] {
+        let tmp = TempDir::new().unwrap();
+        let archive = with_link(tmp.path(), Version::Five, kind, b"game/a.txt");
+        let out = tmp.path().join("out");
+        let run = extract(&archive, &out, &[("HATCHZIP_FAIL_LINK_FLUSH", "1")]);
+        assert!(!run.status.success());
+        assert!(
+            stderr(&run).contains("simulated link flush failure"),
+            "{}",
+            text(&run)
+        );
+        assert_eq!(fs::read(out.join("game/link")).unwrap(), b"hello\n");
+        assert_ok(&extract(&archive, &out, &[]));
+        fs::write(out.join("game/a.txt"), b"edited").unwrap();
+        assert_eq!(
+            fs::read(out.join("game/link")).unwrap(),
+            if kind == 4 { b"edited" } else { b"hello\n" }
+        );
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn rar5_references_never_use_a_damaged_target() {
+    let tmp = TempDir::new().unwrap();
+    let data = noise(4096, 3);
+    let v = Version::Five;
+    let entries = [
+        entry("source", data.clone()),
+        link_entry(v, "hard", 4, b"source"),
+        link_entry(v, "copy", 5, b"source"),
+    ];
+    let archive = write_rar(tmp.path(), v, &entries, None, Naming::Old);
+    let damaged = damage_stored(tmp.path(), &data, 100);
+    let out = tmp.path().join("out");
+    let run = skip_with(&archive, &out, &[], &[]);
+    assert_eq!(run.status.code(), Some(SKIPPED), "{}", text(&run));
     assert!(
-        stderr(&out).contains("'game/a.txt' is a hard link"),
+        text(&run).contains("copies of damaged files"),
         "{}",
-        stderr(&out)
+        text(&run)
     );
+    assert_eq!(fs::read(out.join("source.damaged")).unwrap(), damaged);
+    for name in ["source", "hard", "copy"] {
+        assert!(!out.join(name).exists());
+    }
+    assert_consumed(&archive);
+}
+
+/// RAR restore can close a volume, but cannot recreate a reference
+/// header the run has already cut. The journal must survive for resume.
+#[test]
+fn rar5_restore_preserves_a_pending_reference_to_an_unextracted_file() {
+    let tmp = TempDir::new().unwrap();
+    let archive = with_link(tmp.path(), Version::Five, 5, b"game/a.txt");
+    let out = tmp.path().join("out");
+    let crashed = extract(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ],
+    );
+    assert!(aborted(&crashed), "{}", text(&crashed));
+    let before = snapshot_dir(tmp.path());
+    let restore = hatchzip(
+        &[
+            "restore",
+            archive.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(!restore.status.success());
     assert!(
-        stderr(&out).contains("The archive was not modified; WinRAR or unrar can extract it"),
+        stderr(&restore).contains("RAR file reference"),
         "{}",
-        stderr(&out)
+        text(&restore)
     );
     assert_unchanged(&before);
-    refused_untouched(tmp.path(), &out);
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("game/link")).unwrap(), b"hello\n");
+    assert_consumed(&archive);
 }
 
 /// A link written here: in RAR 4 a Unix file holding its target, in RAR 5
@@ -4044,7 +4255,11 @@ fn cleanup_does_not_vouch_for_data_under_a_rar_link() {
         fs::write(&archive, bytes).unwrap();
         set_mtime(&archive, 1_700_000_000);
         fs::write(tmp.path().join("a.txt"), b"text").unwrap();
-        std::os::unix::fs::symlink("a.txt", tmp.path().join("l")).unwrap();
+        if matches!(kind, 4 | 5) {
+            fs::write(tmp.path().join("l"), b"text").unwrap();
+        } else {
+            std::os::unix::fs::symlink("a.txt", tmp.path().join("l")).unwrap();
+        }
         cleanup_verdict(tmp.path())
     };
     let mut cases = Vec::new();
@@ -4055,7 +4270,10 @@ fn cleanup_does_not_vouch_for_data_under_a_rar_link() {
             cases.push((what, look(kind, size, &hidden), "unlisted"));
         }
     }
-    // Not opened at all.
+    for (kind, name) in [(4, "hard link"), (5, "file copy")] {
+        cases.push((format!("{name}, no data"), look(kind, 4, b""), "identical"));
+    }
+    // Junctions and references carrying packed data are refused at open.
     for (kind, name) in [(3, "junction"), (4, "hard link"), (5, "file copy")] {
         for size in [0, 3_000] {
             let what = format!("{name}, 3,000 bytes, size field {size}");

@@ -331,9 +331,14 @@ fn restore_loaded(
     // every link whose entry is already cut off. A tar hard link whose
     // target is still in the archive can't be made yet; it goes back in.
     let links = engine::as_made(&journal.links);
-    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links
-        .iter()
-        .partition(|l| l.hard && remaining.contains_key(l.target.as_path()));
+    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links.iter().partition(|l| {
+        l.kind != crate::journal::LinkKind::Symbolic && remaining.contains_key(l.target.as_path())
+    });
+    if job.format_name == archive::RAR && !back_in.is_empty() {
+        bail!(
+            "a RAR file reference still needs a file in the archive. Resume extraction before restoring the archive"
+        );
+    }
     let mut expected: Vec<(PathBuf, Kind, u64)> = job
         .units
         .iter()
