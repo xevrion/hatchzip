@@ -300,6 +300,7 @@ fn pack_journal(places: &Places) -> PathBuf {
 /// conversion.
 fn extract_options(places: &Places, journal: &Journal, args: &Args) -> Options {
     Options {
+        watch: None,
         keep: false,
         implied_keep: false,
         only: None,

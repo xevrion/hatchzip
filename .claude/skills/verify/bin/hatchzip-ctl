@@ -35,6 +35,7 @@ ARTIFACTS = REPO / ".verify-artifacts"
 MARKER = ".hatchzip-verify-run"
 FEATURES = [
     "zip-extract",
+    "watch",
     "7z-solid-extract",
     "tar-extract",
     "resume-after-crash",
@@ -515,6 +516,33 @@ def extract_flow(r: Run, kind: str, writer) -> dict:
 
 def drive_zip(r: Run) -> dict:
     return extract_flow(r, "zip", make_zip)
+
+
+def drive_watch(r: Run) -> dict:
+    make_tree(r.src)
+    archive = r.work / "sample.zip"
+    make_zip(r.src, archive)
+    before = sha256_file(archive)
+    r.save("source-manifest.txt", manifest(r.src))
+    cmd = [str(binary()), "watch", r.work, "--once", "--settle", "0", "--keep-free", "1MB"]
+    marker = r.work / "sample.zip.part"
+    marker.touch()
+    out = r.work / "sample"
+    r.run("download in progress", cmd)
+    r.check("no output while a marker exists", not out.exists())
+    marker.unlink()
+    r.run("complete download", cmd)
+    r.run("restart", cmd)
+    r.check("archive kept unchanged", archive.exists() and sha256_file(archive) == before)
+    r.check("no progress files left", not progress_files(archive))
+    log = (r.work / ".hatchzip-watch.jsonl").read_text()
+    r.save("receipts.jsonl", log)
+    lines = [json.loads(line) for line in log.splitlines()]
+    r.check("one success across restarts", len(lines) == 1 and lines[0]["result"] == "done", lines)
+    cmp = compare_trees(r.src, out)
+    r.check("output equals the generating files byte for byte", cmp["identical"])
+    r.save("output-manifest.txt", manifest(out))
+    return {"comparison": cmp}
 
 
 def drive_7z(r: Run) -> dict:
@@ -2234,6 +2262,7 @@ DRIVERS = {
     "gui-pack-resume": drive_gui_pack,
     "gui-name-encoding": drive_gui_names,
     "zip-extract": drive_zip,
+    "watch": drive_watch,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,
     "resume-after-crash": drive_resume,

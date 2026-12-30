@@ -364,6 +364,7 @@ pub struct Job {
     unflushed: Unflushed,
     /// How many threads write the large files of a unit decoded on one.
     writers: Writers,
+    activity: ActivityMonitor,
     /// Entries extracted under another name than the archive's, already
     /// applied to `units`; see [`Renames`].
     pub renamed: Renames,
@@ -1305,6 +1306,7 @@ impl Job {
         renamed: Option<Renames>,
     ) -> Result<Self> {
         storage.count_reads(reads);
+        storage.check_download()?;
         let storage = Arc::new(storage);
         let rule = match &renamed {
             Some(r) => crate::renames::RenameRule::Recorded {
@@ -1407,6 +1409,7 @@ impl Job {
             storage.check_volume_prefix(journal.committed_len)?;
         }
         storage.count_reads(reads);
+        storage.check_download()?;
         let storage = Arc::new(storage);
         let current = storage.current_len_from(journal.volumes_spent())?;
         if journal.keep {
@@ -1581,6 +1584,7 @@ impl Job {
             pending_links: Vec::new(),
             unflushed: Unflushed::default(),
             writers: Writers::Auto,
+            activity: ActivityMonitor::default(),
             renamed,
             rename_trailing,
             rename_case_pairs,
@@ -1594,6 +1598,12 @@ impl Job {
     /// hands over in order; see [`crate::writers`].
     pub fn set_writers(&mut self, writers: Writers) {
         self.writers = writers;
+    }
+
+    /// Share the run's current operation with a front end that samples it.
+    pub fn monitor(&mut self, activity: ActivityMonitor) {
+        activity.set(Activity::Preparing);
+        self.activity = activity;
     }
 
     /// Gives no extracted file the archive's download mark. `convert` gives
@@ -4204,6 +4214,41 @@ fn read_window(file: &mut File, written: u64) -> Result<Vec<u8>> {
     Ok(window)
 }
 
+/// The operation in progress, even when no decoded bytes are arriving.
+/// Decoders and writers can run concurrently within a batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    #[default]
+    Preparing,
+    CheckingStream,
+    DecodingAndWriting,
+    Flushing,
+    CheckingFiles,
+    ReadingBack,
+    SavingProgress,
+    RollingBack,
+    FreeingSpace,
+    MakingLinks,
+    SettingFolders,
+    Finishing,
+}
+
+/// Only the coordinator changes this, at batch and resume boundaries. A
+/// slow display must never hold the lock while drawing or writing to a pipe.
+#[derive(Clone, Default)]
+pub struct ActivityMonitor(Arc<Mutex<Activity>>);
+
+impl ActivityMonitor {
+    pub fn current(&self) -> Activity {
+        *self.0.lock().unwrap()
+    }
+
+    fn set(&self, activity: Activity) {
+        *self.0.lock().unwrap() = activity;
+    }
+}
+
 pub struct Progress {
     pub on_bytes: Box<dyn Fn(u64) + Sync>,
     pub on_commit: Box<dyn Fn(u64) + Sync>,
@@ -4492,6 +4537,7 @@ impl Run<'_> {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(Outcome::Paused);
             }
+            self.job.activity.set(Activity::Preparing);
             self.job.mark_gaps();
             if let Some(solid) = self.solid_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
@@ -4512,6 +4558,7 @@ impl Run<'_> {
                 // walk will meet has to pass. Damage stops the run here,
                 // with this unit still whole from its point on.
                 if !verified {
+                    self.job.activity.set(Activity::CheckingStream);
                     let checked = walk_of(from).and_then(|w| self.verify_stream(w));
                     let checked = checked.map_err(|e| {
                         let e = self.job.locate_damage(&self.job.units[next], e);
@@ -4521,6 +4568,7 @@ impl Run<'_> {
                         return Ok(Outcome::Paused);
                     }
                 }
+                self.job.activity.set(Activity::DecodingAndWriting);
                 let walk = walk_of(from)?;
                 // The writers count progress, and the stream needs `self`
                 // whole: the counter is lent to both for the stream.
@@ -4554,6 +4602,7 @@ impl Run<'_> {
             }
             if let Some(stream) = self.stream_now(next, reclaims, &out)? {
                 let what = describe(std::slice::from_ref(&self.job.units[next]));
+                self.job.activity.set(Activity::DecodingAndWriting);
                 let extracted = self
                     .stream_unit(next, &stream, &out)
                     .map_err(|e| self.job.locate_damage(&self.job.units[next], e));
@@ -4582,6 +4631,7 @@ impl Run<'_> {
             // full disk does.
             let retry = end - next > 1 && !self.job.shared;
             let lowest = batch.last().expect("batches are never empty").start;
+            self.job.activity.set(Activity::DecodingAndWriting);
             self.job
                 .storage
                 .read_ahead(lowest, self.journal.committed_len);
@@ -4801,6 +4851,7 @@ impl Run<'_> {
         let damaged = self.job.take_found();
         // The journal must never claim a file that a power cut could still
         // take back, since its archive bytes are about to be truncated.
+        self.job.activity.set(Activity::Flushing);
         self.job
             .flush_finished(out, self.journal.resume.is_none())?;
         if platform::SYNC_EACH_FILE {
@@ -4894,6 +4945,7 @@ impl Run<'_> {
         // skipped: some of its archive is already freed, so some of its
         // output may have no other copy, and a rerun resumes past it.
         if self.journal.resume.is_none() && written.len() != files().count() {
+            self.job.activity.set(Activity::CheckingFiles);
             // There the knob goes by the batch. Never both: twice would
             // undo a replacement.
             if written.is_empty() {
@@ -4924,11 +4976,15 @@ impl Run<'_> {
         // that a disk is never asked for more files at once than it was
         // given.
         let together = !self.job.format.serial() && !streamed;
+        if !written.is_empty() {
+            self.job.activity.set(Activity::ReadingBack);
+        }
         match read_back(&written, self.checking(out), together) {
             Err(e) if is_interrupt(&e) => return Ok(false),
             done => done?,
         }
 
+        self.job.activity.set(Activity::SavingProgress);
         // Record a solid RAR even when it fits in one pass. After a crash
         // the locked handle is gone and the name alone proves nothing.
         let volumes_out = if self.journal.keep {
@@ -5013,6 +5069,7 @@ impl Run<'_> {
         if self.journal.keep {
             return Ok(true);
         }
+        self.job.activity.set(Activity::FreeingSpace);
         let storage = &self.job.storage;
         if let Some(volumes) = &self.journal.volumes_out {
             // The first goes last, once the links are made.
@@ -5341,6 +5398,7 @@ impl Run<'_> {
                             Err(e) if is_interrupt(&e) => return Ok(None),
                             Err(e) => return Err(e),
                         };
+                    self.job.activity.set(Activity::DecodingAndWriting);
                     since_point = 0;
                     self.ensure_room(
                         out,
@@ -5392,6 +5450,7 @@ impl Run<'_> {
             file.set_modified(t)?;
         }
         platform::apply_mode(&file, item.mode)?;
+        self.job.activity.set(Activity::Flushing);
         file.sync_all()?;
         drop(file);
         // From here a crash leaves the finished file under its real name
@@ -5422,6 +5481,7 @@ impl Run<'_> {
         punching: Option<Punch>,
         stretch: Option<Written>,
     ) -> Result<Option<Punch>> {
+        self.job.activity.set(Activity::Flushing);
         flush_so_far(file).context("flushing the extracted file to disk")?;
         // The part file and the folders above it may be new; a point that
         // outlives its file would resume into nothing.
@@ -5437,10 +5497,12 @@ impl Run<'_> {
 
         if let Some(w) = &stretch {
             meddle_written(out, std::slice::from_ref(w));
+            self.job.activity.set(Activity::ReadingBack);
             w.read_back(&self.checking(out), &mut vec![0; BUF_SIZE])?;
         }
 
         self.job.check_gaps()?;
+        self.job.activity.set(Activity::SavingProgress);
         let prev = self.journal.resume.replace(point.clone());
         if let Err(e) = self
             .note_held()
@@ -5454,16 +5516,18 @@ impl Run<'_> {
 
         // Decoding restarts inside the byte holding `point.bit`, so that byte
         // and everything after it must stay.
-        if punching.is_some()
-            && !self
+        if punching.is_some() {
+            self.job.activity.set(Activity::FreeingSpace);
+            if !self
                 .job
                 .storage
                 .punch(stream.data_start, point.bit / 8)
                 .context("freeing extracted archive bytes")?
-        {
-            // The probe said this works; if the filesystem disagrees after
-            // all, the run continues without freeing anything mid-file.
-            return Ok(None);
+            {
+                // The probe said this works; if the filesystem disagrees after
+                // all, the run continues without freeing anything mid-file.
+                return Ok(None);
+            }
         }
         crash_point("stream-after-punch");
         Ok(punching)
@@ -5846,6 +5910,7 @@ impl Run<'_> {
                         .and_then(|s| s.inside.as_ref())
                         .map(|p| p.slot);
                     written.extend(open.as_ref().and_then(|f| f.unread(true)));
+                    self.job.activity.set(Activity::Flushing);
                     // The point claims what the writers have: the file they
                     // have open, up to here, written and flushed, and every
                     // one finished before it named.
@@ -5882,6 +5947,7 @@ impl Run<'_> {
                         Err(e) if is_interrupt(&e) => return Ok(None),
                         Err(e) => return Err(e),
                     };
+                    self.job.activity.set(Activity::DecodingAndWriting);
                     // The journal names the new snapshot now; the one it
                     // named before is no longer needed. Left behind, it is
                     // only space, and the commit deletes it anyway.
@@ -5982,8 +6048,12 @@ impl Run<'_> {
 
         meddle_written(out, written);
         // One thread wrote these files, one after the other.
+        if !written.is_empty() {
+            self.job.activity.set(Activity::ReadingBack);
+        }
         read_back(written, self.checking(out), false)?;
 
+        self.job.activity.set(Activity::SavingProgress);
         let byte = point.bit / 8;
         // Where the unit's punches may start: its start, or further in.
         let start = floor;
@@ -6016,6 +6086,7 @@ impl Run<'_> {
         crash_point("stream-after-journal");
 
         if let Some(punch) = punching {
+            self.job.activity.set(Activity::FreeingSpace);
             let storage = &self.job.storage;
             let freed = match (&pieces, self.journal.rar_point()) {
                 (Some(pieces), Some(volumes)) => volumes.free(storage, pieces),
@@ -6152,6 +6223,7 @@ impl Run<'_> {
     /// the way of the unit's next try.
     fn drop_batch(&self, start: usize, end: usize, out: &Path) -> bool {
         debug_assert!(!self.job.shared);
+        self.job.activity.set(Activity::RollingBack);
         self.job
             .unflushed
             .lock()
@@ -6355,10 +6427,15 @@ impl Run<'_> {
     }
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
-        let beside = make_links_and_settle(&mut self.journal, &self.paths, out)?;
+        let activity = &self.job.activity;
+        let beside = make_links_and_settle(&mut self.journal, &self.paths, out, activity)?;
         // Last, since every file, link and put-back file changes its
         // folder's time.
+        if self.journal.folders.is_some() {
+            activity.set(Activity::SettingFolders);
+        }
         let warning = set_folders(&self.journal, &self.paths, out)?;
+        activity.set(Activity::Finishing);
         let warning = download_mark::join(warning, self.job.mark.warning());
         let done = Finished::of(&self.journal, warning, out, beside);
         if self.journal.keep {
@@ -7294,7 +7371,7 @@ fn finish_orphaned_with(
     } else {
         None
     };
-    let beside = make_links_and_settle(journal, paths, &out)?;
+    let beside = make_links_and_settle(journal, paths, &out, &ActivityMonitor::default())?;
     let warning = set_folders(journal, paths, &out)?;
     let mut done = Finished::of(journal, warning, &out, beside);
     if journal.leave_archive {
@@ -7377,9 +7454,14 @@ fn make_links_and_settle(
     journal: &mut Journal,
     paths: &Paths,
     out: &Path,
+    activity: &ActivityMonitor,
 ) -> Result<Vec<replace::Beside>> {
+    activity.set(Activity::Finishing);
     if journal.folders_left {
         return Ok(Vec::new());
+    }
+    if !journal.links.is_empty() {
+        activity.set(Activity::MakingLinks);
     }
     if journal.shared {
         let links = make_way_for_links(journal, paths, out)?;
@@ -7399,6 +7481,7 @@ fn make_links_and_settle(
         links.retain(|l| !put_back(&l.path));
         make_final_links(&links, out, false)?;
     }
+    activity.set(Activity::Finishing);
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     let mut beside = Vec::new();
@@ -8962,8 +9045,8 @@ pub(crate) fn batch_room(avail: u64, total: u64) -> u64 {
     avail.saturating_sub((total / 16).clamp(1 << 20, 64 << 20))
 }
 
-/// A journal save that failed for want of space before the new journal
-/// took the old one's place, which is still in force.
+/// Roll back the resume point only if the old journal is still in place.
+/// A folder flush can fail after the new journal has replaced it.
 fn restore_resume_if_not_replaced(
     resume: &mut Option<Resume>,
     prev: Option<Resume>,
@@ -8974,6 +9057,8 @@ fn restore_resume_if_not_replaced(
     }
 }
 
+/// A journal save that failed for want of space before the new journal
+/// took the old one's place, which is still in force.
 fn journal_full(e: &anyhow::Error) -> bool {
     is_disk_full(e) && e.downcast_ref::<fsutil::NotReplaced>().is_some()
 }
@@ -10966,23 +11051,22 @@ mod space_errors {
 }
 
 #[cfg(test)]
-mod gap_tests {
+mod run_tests {
     use super::*;
 
-    fn run_job(job: Job, journal: Journal, p1: &Path) -> Result<Outcome> {
-        let stop = AtomicBool::new(false);
+    fn run(job: Job, journal: Journal, path: &Path) -> Run<'static> {
+        static STOP: AtomicBool = AtomicBool::new(false);
         Run {
             job,
             journal,
-            paths: Paths::for_archive(p1),
-            stop: &stop,
+            paths: Paths::for_archive(path),
+            stop: &STOP,
             progress: Progress {
                 on_bytes: Box::new(|_| {}),
                 on_commit: Box::new(|_| {}),
             },
             keep_free: 0,
         }
-        .execute()
     }
 
     fn tar_with(name: &str, data: &[u8]) -> Vec<u8> {
@@ -10993,6 +11077,51 @@ mod gap_tests {
         h.set_cksum();
         b.append_data(&mut h, name, data).unwrap();
         b.into_inner().unwrap()
+    }
+
+    fn extracted_batch(dir: &Path, keep: bool) -> Result<(Run<'static>, Extracted)> {
+        let path = dir.join("a.tar");
+        fs::write(&path, tar_with("a.bin", b"data"))?;
+        let out = dir.join("out");
+        let job = Job::open(&path, !keep, None, Arc::new(Reads::default()))?;
+        let journal =
+            crate::session::begin(&job, &Paths::for_archive(&path), out.clone(), keep, None)?;
+        let run = run(job, journal, &path);
+        fs::create_dir_all(&out)?;
+        let batch = run.extract_batch(&run.job.units, &out)?.unwrap();
+        Ok((run, batch))
+    }
+
+    // Check the monitor directly because rollback can fall between CLI samples.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn dropping_a_batch_reports_rollback_after_a_failed_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut run, batch) = extracted_batch(dir.path(), false)?;
+        let out = dir.path().join("out");
+        let end = run.job.units.len();
+        fsutil::fail_next_replace_for_test(true);
+        let err = run.commit(0, end, batch, false, &out).unwrap_err();
+        assert!(journal_full(&err), "{err:#}");
+        assert_eq!(run.job.activity.current(), Activity::SavingProgress);
+        assert!(run.drop_batch(0, end, &out));
+        assert_eq!(run.job.activity.current(), Activity::RollingBack);
+        assert!(!out.join("a.bin").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_archive_reports_file_checks_when_a_file_is_short() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut run, batch) = extracted_batch(dir.path(), true)?;
+        let out = dir.path().join("out");
+        fs::write(out.join("a.bin"), b"x")?;
+        assert!(
+            run.commit(0, run.job.units.len(), batch, false, &out)
+                .is_err()
+        );
+        assert_eq!(run.job.activity.current(), Activity::CheckingFiles);
+        Ok(())
     }
 
     #[test]
@@ -11032,7 +11161,8 @@ mod gap_tests {
         let journal = crate::session::begin(&job, &paths, out.clone(), false, None)?;
         fs::rename(&p2, &hidden)?;
 
-        let err = run_job(job, journal, &p1)
+        let err = run(job, journal, &p1)
+            .execute()
             .err()
             .expect("missing second volume must fail before committing");
         assert!(
@@ -11047,7 +11177,10 @@ mod gap_tests {
 
         fs::rename(&hidden, &p2)?;
         let job = Job::resume(&saved, tail, true, None, Arc::new(Reads::default()))?;
-        assert!(matches!(run_job(job, saved, &p1)?, Outcome::Finished(_)));
+        assert!(matches!(
+            run(job, saved, &p1).execute()?,
+            Outcome::Finished(_)
+        ));
         assert_eq!(fs::read(out.join("big.bin"))?, data);
         Ok(())
     }

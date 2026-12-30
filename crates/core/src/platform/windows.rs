@@ -33,7 +33,7 @@ unsafe extern "system" {
 
 /// Whether an open or a read failed because another program has the file
 /// open without sharing it, or holds a lock on its bytes.
-fn is_held(e: &io::Error) -> bool {
+pub(crate) fn is_held(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error(),
         Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
