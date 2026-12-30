@@ -1,0 +1,280 @@
+//! The service drives the batch loop on its IO dispatcher. Each detached
+//! descriptor has exactly one owner even when a later open fails.
+use super::*;
+use anyhow::bail;
+use hatchzip_core::pack::remove::held::{Pack, Request};
+use serde_json::{Value, json};
+
+pub(super) struct Active {
+    pack: Pack,
+    batch: Vec<(String, File)>,
+}
+
+impl Bridge {
+    pub fn pack(&self, operation: &str, arg: &str, file: Option<File>) -> BridgeResult<Value> {
+        if let Some(f) = &file {
+            check_descriptor(f)?;
+        }
+        core(self.dispatch_pack(operation, arg, file))
+    }
+
+    fn dispatch_pack(&self, operation: &str, arg: &str, file: Option<File>) -> Result<Value> {
+        match operation {
+            "packPlan" => return Ok(json!(serde_json::from_str::<Request>(arg)?.plan()?)),
+            "packPause" => {
+                self.pause_pack.store(true, Ordering::Relaxed);
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
+        let mut slot = lock(&self.packing);
+        match operation {
+            "packStart" | "packSettle" => {
+                if slot.is_some() {
+                    bail!("A pack is already running");
+                }
+                self.pause_pack.store(false, Ordering::Relaxed);
+                let request = serde_json::from_str::<Request>(arg)?;
+                let pack = request.start(operation == "packSettle")?;
+                *slot = Some(Active {
+                    pack,
+                    batch: vec![],
+                });
+                return Ok(Value::Null);
+            }
+            "packClose" => {
+                *slot = None;
+                return Ok(Value::Null);
+            }
+            "packFinish" | "packRestore" => {
+                let active = slot.take().context("no current pack")?;
+                let into = (operation == "packRestore").then(|| Path::new(arg));
+                return Ok(json!(active.pack.finish(into, &self.pause_pack)?));
+            }
+            _ => {}
+        }
+        let active = slot.as_mut().context("no current pack")?;
+        let pack = &mut active.pack;
+        match operation {
+            "packNeeds" => Ok(json!({"names":pack.needs()?,"report":pack.report()})),
+            "packFeed" => {
+                active
+                    .batch
+                    .push((arg.to_owned(), file.context("missing source descriptor")?));
+                Ok(Value::Null)
+            }
+            "packRemovable" => {
+                pack.feed(std::mem::take(&mut active.batch), &self.pause_pack)?;
+                Ok(json!(pack.removable()))
+            }
+            "packMatches" => Ok(json!(
+                pack.matches(arg, &file.context("reopen the document first")?)?
+            )),
+            "packRemoved" => {
+                pack.removed(serde_json::from_str(arg)?)?;
+                Ok(Value::Null)
+            }
+            _ => bail!("Unknown pack operation"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn request(dir: &Path, remove: bool) -> Value {
+        let source = dir.join("Camera");
+        fs::create_dir(&source).unwrap();
+        let path = source.join("a.jpg");
+        fs::write(&path, b"original photo").unwrap();
+        let m = path.metadata().unwrap();
+        json!({"id":"12345678901234567890123456789012","source":source,"archive":dir.join("Camera.zip"),
+        "compress":!remove,"remove":remove,"resume":false,"documents":[{
+            "name":"a.jpg","directory":false,"present":true,"size":m.len(),
+            "modified":m.mtime()*1000+m.mtime_nsec()/1_000_000
+        }]})
+    }
+
+    fn feed(b: &Bridge, src: &Path) -> Value {
+        let names = b.pack("packNeeds", "", None).unwrap();
+        assert_eq!(names["names"], json!(["a.jpg"]));
+        b.pack("packFeed", "a.jpg", Some(File::open(src).unwrap()))
+            .unwrap();
+        b.pack("packRemovable", "", None).unwrap()
+    }
+
+    #[test]
+    fn committed_sources_are_compared_again_and_replacements_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let src = dir.join("Camera/a.jpg");
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(feed(&b, &src), json!(["a.jpg"]));
+        assert!(dir.join("Camera.zip.hatchzip-pack").is_file());
+        assert!(!dir.join("Camera.zip").exists());
+        drop(b);
+        req["resume"] = json!(true);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(feed(&b, &src), json!(["a.jpg"]));
+        let matches = || {
+            b.pack("packMatches", "a.jpg", Some(File::open(&src).unwrap()))
+                .unwrap()
+        };
+        assert_eq!(matches(), true);
+        fs::rename(&src, dir.join("old")).unwrap();
+        fs::write(&src, b"original photo").unwrap();
+        assert_eq!(matches(), false);
+        b.pack("packRemoved", r#"["changed"]"#, None).unwrap();
+        let report = b.pack("packFinish", "", None).unwrap();
+        assert_eq!(report["kept"], json!([["a.jpg", "changed"]]));
+        assert!(src.exists());
+        check_zip(dir);
+    }
+
+    fn check_zip(dir: &Path) {
+        let mut zip = zip::ZipArchive::new(File::open(dir.join("Camera.zip")).unwrap()).unwrap();
+        let mut data = vec![];
+        zip.by_name("a.jpg")
+            .unwrap()
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data, b"original photo");
+    }
+
+    #[test]
+    fn keep_sources_never_offers_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let req = request(dir, false);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packPlan", &req.to_string(), None).unwrap();
+        assert!(!dir.join("Camera.zip.hatchzip-packing").exists());
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(feed(&b, &dir.join("Camera/a.jpg")), json!([]));
+        b.pack("packFinish", "", None).unwrap();
+        check_zip(dir);
+    }
+
+    #[test]
+    fn restore_after_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let src = dir.join("Camera/a.jpg");
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        assert_eq!(feed(&b, &src), json!(["a.jpg"]));
+        assert_eq!(
+            b.pack("packMatches", "a.jpg", Some(File::open(&src).unwrap()))
+                .unwrap(),
+            true
+        );
+        fs::remove_file(&src).unwrap();
+        b.pack("packRemoved", "[null]", None).unwrap();
+        b.pack("packClose", "", None).unwrap();
+        req["resume"] = json!(true);
+        req["documents"][0]["present"] = json!(false);
+        b.pack("packSettle", &req.to_string(), None).unwrap();
+        b.pack("packRestore", dir.join("Camera").to_str().unwrap(), None)
+            .unwrap();
+        assert_eq!(fs::read(src).unwrap(), b"original photo");
+    }
+
+    #[test]
+    fn a_corrupt_committed_entry_stops_before_removal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let src = dir.join("Camera/a.jpg");
+        let mut req = request(dir, true);
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        feed(&b, &src);
+        let work = dir.join("Camera.zip.hatchzip-packing");
+        let mut bytes = fs::read(&work).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&work, bytes).unwrap();
+        assert!(
+            b.pack("packMatches", "a.jpg", Some(File::open(&src).unwrap()))
+                .is_err()
+        );
+        b.pack("packClose", "", None).unwrap();
+        req["resume"] = json!(true);
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        b.pack("packFeed", "a.jpg", Some(File::open(&src).unwrap()))
+            .unwrap();
+        assert!(b.pack("packRemovable", "", None).is_err());
+        assert_eq!(fs::read(src).unwrap(), b"original photo");
+    }
+
+    #[test]
+    fn finish_here_does_not_request_or_remove_the_remaining_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut req = request(dir, true);
+        let src = dir.join("Camera/a.jpg");
+        let b = Bridge::new(dir.join("state"));
+        b.pack("packStart", &req.to_string(), None).unwrap();
+        feed(&b, &src);
+        b.pack("packClose", "", None).unwrap();
+        req["resume"] = json!(true);
+        b.pack("packSettle", &req.to_string(), None).unwrap();
+        assert_eq!(b.pack("packNeeds", "", None).unwrap()["names"], json!([]));
+        b.pack("packFinish", "", None).unwrap();
+        check_zip(dir);
+        assert_eq!(fs::read(src).unwrap(), b"original photo");
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn killed_during_a_held_batch() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "HATCHZIP_HELD_PACK_REQUEST";
+        if let Ok(arg) = std::env::var(CHILD) {
+            let dir = std::env::current_dir().unwrap();
+            let b = Bridge::new(dir.join("state"));
+            b.pack("packStart", &arg, None).unwrap();
+            feed(&b, &dir.join("Camera/a.jpg"));
+            panic!("missed the crash point");
+        }
+        for point in [
+            "pack-after-compress",
+            "pack-after-flush",
+            "pack-after-verify",
+            "pack-torn-record",
+            "pack-after-journal",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let src = dir.join("Camera/a.jpg");
+            let mut req = request(dir, true);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("bridge::pack::tests::killed_during_a_held_batch")
+                .arg("--exact")
+                .current_dir(dir)
+                .env(CHILD, req.to_string())
+                .env("HATCHZIP_CRASH_AT", point)
+                .status()
+                .unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGABRT), "{point}");
+            assert_eq!(fs::read(&src).unwrap(), b"original photo");
+            req["resume"] = json!(true);
+            let b = Bridge::new(dir.join("state"));
+            b.pack("packStart", &req.to_string(), None).unwrap();
+            assert_eq!(feed(&b, &src), json!(["a.jpg"]));
+            assert_eq!(
+                b.pack("packMatches", "a.jpg", Some(File::open(&src).unwrap()))
+                    .unwrap(),
+                true
+            );
+            fs::remove_file(&src).unwrap();
+            b.pack("packRemoved", "[null]", None).unwrap();
+            b.pack("packFinish", "", None).unwrap();
+            check_zip(dir);
+        }
+    }
+}

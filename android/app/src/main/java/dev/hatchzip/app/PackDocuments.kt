@@ -1,0 +1,189 @@
+package dev.hatchzip.app
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import dev.hatchzip.app.engine.Native
+import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal fun packFile(context: Context) = File(context.noBackupFilesDir, "pack.json")
+
+internal fun packArchive(parent: File, name: String): File {
+    require(name.isNotBlank() && '/' !in name && name != "." && name != "..")
+    var number = 1
+    while (true) {
+        val stem = if (number == 1) name else "$name ($number)"
+        val zip = File(parent, "$stem.zip")
+        if (listOf("", ".hatchzip-pack", ".hatchzip-packing", ".hatchzip").none { File(zip.path + it).exists() }) return zip
+        number++
+    }
+}
+
+internal fun excludedFromPack(name: String): Boolean = with(name.lowercase()) {
+    this == ".nomedia" || this == ".thumbnails" || startsWith(".trashed-") || startsWith(".pending-") ||
+        endsWith(".hatchzip-pack") || endsWith(".hatchzip-packing")
+}
+
+internal data class PackDocument(
+    val name: String,
+    val id: String,
+    val size: Long,
+    val modified: Long,
+    val directory: Boolean,
+    val present: Boolean = true,
+) {
+    fun json() = JSONObject().put("name", name).put("id", id).put("size", size)
+        .put("modified", modified).put("directory", directory).put("present", present)
+}
+
+internal data class PackJob(
+    val tree: String,
+    val source: String,
+    val archive: String,
+    val documents: List<PackDocument>,
+    val skipped: Int,
+    val id: String = UUID.randomUUID().toString().replace("-", ""),
+    val remove: Boolean = false,
+    val compress: Boolean = false,
+    val resume: Boolean = false,
+    val outputTree: String? = null,
+    val restoring: String? = null,
+) {
+    val grants get() = listOfNotNull(tree, outputTree)
+    val count get() = documents.count { !it.directory }
+    val bytes get() = documents.sumOf { it.size }
+
+    fun encode(): String = JSONObject().put("tree", tree).put("source", source).put("archive", archive)
+        .put("id", id).put("remove", remove).put("compress", compress).put("skipped", skipped)
+        .put("resume", resume).put("outputTree", outputTree).put("restoring", restoring)
+        .put("documents", JSONArray(documents.map { it.json() })).toString()
+
+    /** Keep the original selection across kills. Never add a new capture on resume. */
+    fun relisted(current: List<PackDocument>): PackJob {
+        val available = current.associateBy { it.id }
+        return copy(documents = documents.map { it.copy(present = available[it.id]?.name == it.name) })
+    }
+
+    fun save(file: File) {
+        val temp = File(file.path + ".tmp")
+        temp.outputStream().use {
+            it.write(encode().toByteArray())
+            it.fd.sync()
+        }
+        check(temp.renameTo(file))
+        FileChannel.open(file.parentFile!!.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    }
+
+    companion object {
+        fun load(file: File): PackJob? {
+            if (!file.isFile) return null
+            val o = JSONObject(file.readText())
+            val rows = o.getJSONArray("documents")
+            return PackJob(
+                o.getString("tree"), o.getString("source"), o.getString("archive"),
+                List(rows.length()) { i ->
+                    val row = rows.getJSONObject(i)
+                    PackDocument(row.getString("name"), row.getString("id"), row.getLong("size"),
+                        row.getLong("modified"), row.getBoolean("directory"), row.getBoolean("present"))
+                },
+                o.getInt("skipped"), o.getString("id"), o.getBoolean("remove"), o.getBoolean("compress"), true,
+                o.optString("outputTree").ifEmpty { null }, o.optString("restoring").ifEmpty { null },
+            )
+        }
+    }
+}
+
+internal fun packCall(op: String, arg: String = "", fd: Int = -1): Any {
+    val result = JSONObject(Native.pack(op, arg, fd))
+    if (result.has("err")) error(result.getJSONObject("err").getString("message"))
+    return result.get("ok")
+}
+
+internal class PackDocuments(private val resolver: ContentResolver, private val tree: Uri) {
+    private val root = DocumentsContract.getTreeDocumentId(tree)
+    private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+
+    fun list(parent: File): PackJob {
+        val source = treeFolderPath(tree.authority, root, Environment.getExternalStorageDirectory().path)
+        require(isPrimaryTree(root) && source != null && root != "primary:")
+        val files = mutableListOf<PackDocument>()
+        val pending = ArrayDeque<Pair<String, String>>()
+        pending.add(root to "")
+        val seen = mutableSetOf(root)
+        var skipped = 0
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
+        while (pending.isNotEmpty()) {
+            val (id, prefix) = pending.removeFirst()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            checkNotNull(resolver.query(children, columns, null, null, null)).use { cursor ->
+                check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING))
+                while (cursor.moveToNext()) {
+                    val child = cursor.getString(0)
+                    val name = cursor.getString(1)
+                    require(name !in listOf("", ".", "..") && '/' !in name && child == "$id/$name" && seen.add(child))
+                    val directory = cursor.getString(2) == Document.MIME_TYPE_DIR
+                    if (excludedFromPack(name) || (!directory && (cursor.isNull(3) || cursor.isNull(4) ||
+                            cursor.getInt(5) and Document.FLAG_SUPPORTS_DELETE == 0))) {
+                        skipped++
+                        continue
+                    }
+                    val relative = prefix + name
+                    if (directory) pending.add(child to "$relative/")
+                    files += PackDocument(relative, child, if (directory) 0 else cursor.getLong(3), cursor.getLong(4), directory)
+                }
+            }
+        }
+        return PackJob(tree.toString(), source, packArchive(parent, File(source).name).path, files, skipped)
+    }
+
+    private fun open(id: String) = checkNotNull(resolver.openFileDescriptor(uri(id), "r"))
+
+    /** The native comparison is against the descriptor for this fresh open.
+     * Keep it open until the provider answers the deletion request. */
+    private fun remove(document: PackDocument): String? {
+        val reopened = try { open(document.id) } catch (_: Exception) { return "unreadable" }
+        return reopened.use {
+            val fd = android.os.ParcelFileDescriptor.dup(it.fileDescriptor).detachFd()
+            if (packCall("packMatches", document.name, fd) != true) return "changed"
+            try {
+                if (DocumentsContract.deleteDocument(resolver, uri(document.id))) null else "delete"
+            } catch (_: Exception) {
+                "delete"
+            }
+        }
+    }
+
+    fun drive(job: PackJob, paused: () -> Boolean, update: (JSONObject) -> Unit): Boolean {
+        val byName = job.documents.filter { it.present && !it.directory }.associateBy { it.name }
+        while (!paused()) {
+            val step = packCall("packNeeds") as JSONObject
+            update(step.getJSONObject("report"))
+            val names = step.getJSONArray("names")
+            if (names.length() == 0) return true
+            for (i in 0 until names.length()) {
+                if (paused()) return false
+                val doc = byName.getValue(names.getString(i))
+                packCall("packFeed", doc.name, open(doc.id).detachFd())
+            }
+            val removable = packCall("packRemovable") as JSONArray
+            check(job.remove || removable.length() == 0)
+            val results = JSONArray()
+            for (i in 0 until removable.length()) {
+                if (paused()) return false
+                val doc = byName.getValue(removable.getString(i))
+                results.put(remove(doc) ?: JSONObject.NULL)
+            }
+            packCall("packRemoved", results.toString())
+        }
+        return false
+    }
+}

@@ -1,6 +1,6 @@
 # HatchZip for Android: design
 
-Status: design for milestone 1, not built yet. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
+Status: extraction and Pack implemented. Pack device verification is pending. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
 
 The Android app is a focused extractor, not a file manager. The person picks an archive (later also through "Open with" or the share sheet), the app checks the space, extracts in place into a folder of its own in `Download`, and continues where it stopped if Android kills the app or the phone restarts. Browsing and managing files is left to other apps.
 
@@ -456,9 +456,17 @@ Out:
 
 ## Milestone 2: Pack
 
-Status: design approved on 2026-12-15, nothing built. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
+Status: implemented for primary storage, pending emulator and phone verification. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
 
 The engine is `crates/core/src/pack/remove.rs` as it is on the desktop: batches of at most 512 files or 2 GiB, sized to the free space; each batch written after the last committed byte, flushed, read back and compared byte for byte with its source read again, journaled, and only then removed. Resume cuts the archive back to the journal's committed length and compares every committed entry whose source is still there before removing it. `finish` closes the archive with what is in it; `restore` finishes it and extracts it back into the folder. What changes on Android is how sources are listed, read and removed.
+
+### Implementation and verification
+
+The Check screen keeps originals by default. Enabling removal shows the permanent deletion warning and changes the confirmation button. The Play build checks Pro when opening the picker and starting a new pack. One pack can be unfinished at a time.
+
+`PackController` saves the original document IDs, sizes, times, grant URIs, options and a random run ID in app-private storage. A new listing on Continue is intersected with that selection. Files added later are never requested. The IO dispatcher drives the native calls through `Native.pack`. A paused batch releases its descriptors. The core in `pack/remove/held.rs` uses the same writer, comparison, journal format and index checks as the desktop. Only the Android provider removes documents. Restore probes file extensions in the original folder and records the chosen restore destination before extraction.
+
+The host bridge tests cover interrupted batches and file replacement. `NativePackTest` in the emulator job uses a shell-owned throwaway file and checks the ZIP contents after deletion. Phone measurements, power loss, gallery behavior and access after reinstall remain unverified. The private record does not survive uninstall. Keep both adjacent files for desktop recovery with `hatchzip pack --finish`.
 
 ### Picking the folder
 
@@ -530,7 +538,7 @@ The Start card for an unfinished pack has three actions:
 | Disk full | `NoSpace` pauses the run with the numbers, as on the desktop. |
 | App killed or phone restarted | Resume above. Power loss is the one case the emulator can't test. |
 | The person deletes the `.hatchzip-packing` file in a Files app | The files already removed are gone with it. Continue refuses and names them. Nothing prevents this; the Progress screen and notification name the file. |
-| App uninstalled mid-pack | Journal and archive stay in `Download/HatchZip`; reinstall and Continue, or finish it on a computer. |
+| App uninstalled mid-pack | Keep the journal and unfinished archive together and finish on a computer. The private selection is gone. |
 | A file the provider can't open (cloud placeholder, no `FLAG_SUPPORTS_DELETE`) | Left out, listed by the plan. |
 
 ### Screens

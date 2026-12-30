@@ -2,7 +2,7 @@
 
 Text to paste into Play Console, **Grow users**, **Store presence**, **Main
 store listing**, for the HatchZip Android app (`dev.hatchzip.app`). It
-describes milestone 1 as designed in [docs/android.md](../../docs/android.md).
+describes extraction and Pack as designed in [docs/android.md](../../docs/android.md).
 Before the submission, check every line against the build being uploaded
 and cut anything it does not do (the list under [The text](#the-text)).
 
@@ -28,13 +28,13 @@ English (United States), `en-US`. Milestone 1 is English only.
 The text itself is in [listing/en-US/](listing/en-US/), one file per Play
 field, in the layout fastlane's `supply` and F-Droid read
 (`title.txt`, `short_description.txt`, `full_description.txt`). Paste each
-file's contents as is. Lengths on 2026-12-14, counted with newlines, without the final one:
+file's contents as is. Lengths on 2026-12-30, counted with newlines, without the final one:
 
 | Field | File | Characters | Limit |
 |---|---|---|---|
 | App name | `title.txt` | 26 | 30 |
 | Short description | `short_description.txt` | 74 | 80 |
-| Full description | `full_description.txt` | 2,424 | 4,000 |
+| Full description | `full_description.txt` | 2,863 | 4,000 |
 
 Count again after any change:
 
@@ -77,33 +77,11 @@ release build on an Android 16 emulator:
 
 Before each later upload, check the same lines against that build.
 
-## Milestone 2: what changes when Pro is added
+## Pro
 
-Pro (a one-time purchase, about ₹149 / $2.99, decided 2026-12-11) was
-planned to unlock batch extraction, Open with and the share sheet, and
-themes. What it unlocks in the app is the list in
-`android/app/src/main/java/dev/hatchzip/app/Pro.kt` (`Pro.unlocks`): on
-2026-12-14 that is themes only, and batch extraction is not built yet. Open
-with and Share are in the free build since #405, and this listing says so;
-moving them behind Pro later would take a feature away from people who have
-it, so decide that before M2. The listing text below must match `Pro.unlocks`
-when it ships:
-
-- Remove the matching lines from "What this version does not do yet", and add:
-
-  ```
-  HatchZip Pro, a one-time purchase in the app, adds extracting several archives in a row, Open with and Share from other apps, and themes. Everything else is free. There is no subscription.
-  ```
-
-- Once they exist, say in the last paragraph that the GitHub and F-Droid
-  builds are free.
-  Decided 2026-12-11: those builds have everything Pro unlocks, with no
-  billing code (the `free` Gradle flavor). The sentence must match.
-- The internet line changes if the billing library's `INTERNET` permission
-  stays in the manifest. See [privacy-policy.md](privacy-policy.md#milestone-2-play-billing):
-  the line must stay true word for word, or be rewritten.
-- Play shows "In-app purchases" on the listing by itself once an in-app
-  product is active; nothing to write for that.
+The listing follows `Pro.unlocks` in the Play build. A purchase unlocks themes,
+the queue and starting a pack. Open with, Share and recovery remain free.
+The GitHub and F-Droid builds include all features without billing.
 
 ## Category and contact details
 

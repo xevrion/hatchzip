@@ -31,6 +31,8 @@
 //! name once it is complete. That is not the temporary name of a pack that
 //! keeps its sources, which the next such run removes as a leftover.
 
+pub mod held;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -1253,7 +1255,17 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
 /// cutting the archive back to it would cut away the only copy of files
 /// already removed. So before anything is cut, every entry found there is
 /// looked up in the folder, and one that is missing stops the run.
-fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
+fn refuse_stale(archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
+    check_tail(archive, places, journal, len, None)
+}
+
+fn check_tail(
+    mut archive: &File,
+    places: &Places,
+    journal: &Journal,
+    len: u64,
+    listing: Option<&HashMap<String, u64>>,
+) -> Result<()> {
     let mut at = journal.committed_len;
     let mut missing = Vec::new();
     // A journal can say any length was committed, one past any file included.
@@ -1314,7 +1326,16 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
         };
         // A folder's entry: folders are only ever removed at the very end.
         let folder = name.ends_with('/');
-        if !folder && !name.is_empty() {
+        if !folder
+            && !name.is_empty()
+            && let Some(files) = listing
+        {
+            match files.get(name) {
+                None => missing.push(name.to_owned()),
+                Some(n) if compressed == 0 && size == 0 && *n > 0 => break,
+                _ => {}
+            }
+        } else if !folder && !name.is_empty() {
             let path = places.source.join(name_path(name));
             match fs::symlink_metadata(&path) {
                 Ok(m) => {

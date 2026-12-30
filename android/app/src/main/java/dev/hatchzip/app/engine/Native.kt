@@ -10,6 +10,9 @@ internal object Native {
         System.loadLibrary("hatchzip_android")
     }
 
+    /** Owns fd when nonnegative, including on refusal. */
+    @JvmStatic external fun pack(operation: String, argument: String, fd: Int): String
+
     /** Names the folder for run records. Only the first call counts. */
     @JvmStatic external fun init(stateDir: String): String
 

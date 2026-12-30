@@ -350,7 +350,7 @@ pub(crate) fn new_id() -> String {
 
 /// Whether `name` is a path a journal may name: components below the source
 /// folder and nothing else, as the walk writes them.
-fn inside(name: &str) -> bool {
+pub(super) fn inside(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(['\\', ':', '\0'])
         && name

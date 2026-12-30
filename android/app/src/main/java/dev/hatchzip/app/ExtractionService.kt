@@ -1,6 +1,7 @@
 package dev.hatchzip.app
 
 import android.app.Notification
+import java.io.File
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -58,7 +59,7 @@ class ExtractionService : Service() {
      * A run is going, or a queue is, which may be between two runs, or its
      * loop is still letting go of an archive it was opening when paused.
      */
-    private fun busy(): Boolean = runs.state.value?.running == true || queue.state.value?.going == true || queue.working.value
+    private fun busy(): Boolean = app.packs.state.value.running || runs.state.value?.running == true || queue.state.value?.going == true || queue.working.value
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -93,7 +94,7 @@ class ExtractionService : Service() {
         manager().cancel(BootReceiver.NOTIFICATION_ID)
         if (watching == null) {
             watching = scope.launch {
-                combine(runs.state, queue.state, queue.working) { _, _, _ -> busy() }.collect { busy ->
+                combine(runs.state, queue.state, queue.working, app.packs.state) { _, _, _, _ -> busy() }.collect { busy ->
                     if (!busy) {
                         stop()
                         return@collect
@@ -153,6 +154,15 @@ class ExtractionService : Service() {
      * rides along on those posts, so it never adds one of its own.
      */
     private fun refreshNotification() {
+        val pack = app.packs.state.value
+        if (pack.running) {
+            if (shownPercent != pack.packed || shownPausing != pack.pausing) {
+                shownPercent = pack.packed
+                shownPausing = pack.pausing
+                manager().notify(NOTIFICATION_ID, notification())
+            }
+            return
+        }
         val a = runs.state.value ?: return
         val p = a.progress
         val position = queue.state.value?.takeIf { it.going }?.position ?: 0
@@ -180,6 +190,14 @@ class ExtractionService : Service() {
         // Without this, Android 12 and later may hold the notification back for 10 seconds.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        val pack = app.packs.state.value
+        if (pack.running) {
+            val count = pack.job?.count ?: 0
+            return builder.setContentTitle(File(pack.work).name)
+                .setContentText(resources.getQuantityString(R.plurals.progress_files, count, pack.packed, count))
+                .setProgress(count, pack.packed, count == 0 || pack.job?.restoring != null)
+                .addAction(pauseAction()).build()
         }
         // A queue's position, "3 of 12", on every archive of it.
         val q = queue.state.value?.takeIf { it.going }

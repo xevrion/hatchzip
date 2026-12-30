@@ -204,4 +204,20 @@
         <item quantity="one">Du valde %d arkiv. Att packa upp flera efter varandra ingår i HatchZip Pro. Ett arkiv i taget är fortfarande gratis.</item>
         <item quantity="other">Du valde %d arkiv. Att packa upp flera efter varandra ingår i HatchZip Pro. Ett arkiv i taget är fortfarande gratis.</item>
     </plurals>
+    <string name="pack_folder">Packa en mapp</string>
+    <string name="pack_progress">Packar</string>
+    <string name="pack_primary">Välj samma mapp i internminnet. Spara ZIP-filen utanför den.</string>
+    <string name="pack_regrant">Välj mappen igen</string>
+    <string name="pack_finish">Avsluta här</string>
+    <string name="pack_compress">Komprimera</string>
+    <string name="pack_remove">Ta bort original</string>
+    <string name="pack_and_remove">Packa och ta bort</string>
+    <string name="pack_keep">Packa och behåll original</string>
+    <string name="pack_files">Filer: %1$d · %2$s</string>
+    <string name="pack_removed">Borttagna filer: %1$d</string>
+    <string name="pack_skipped">Överhoppade objekt: %1$d. Skräp, pågående filer, dolda mediedata eller objekt som inte får tas bort.</string>
+    <string name="pack_changed">%1$s ändrades och lämnades kvar.</string>
+    <string name="pack_delete_failed">Det gick inte att ta bort %1$s. Båda kopiorna finns kvar.</string>
+    <string name="pack_missing">Det gick inte att öppna %1$s igen.</string>
+    <string name="pack_warning">Varje fil tas bort permanent efter kontroll i ZIP-filen. Den försvinner från galleriet utan att hamna i papperskorgen. Utan säkerhetskopia är ZIP-filen enda exemplaret. Spara det ofärdiga arkivet.</string>
 </resources>
