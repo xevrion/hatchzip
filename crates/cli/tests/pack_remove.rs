@@ -4207,3 +4207,90 @@ fn recovery_matches_the_legacy_index_to_the_journal() {
     assert_ok(&finish(&t));
     assert!(t.archive.exists());
 }
+
+#[test]
+fn recovery_checks_entries_after_an_empty_file() {
+    for op in ["resume", "finish", "restore"] {
+        let t = recovery_pair();
+        fs::rename(t.src.join("b"), t.src.join("photo")).unwrap();
+        fs::write(t.src.join("0"), b"zero").unwrap();
+        fs::write(t.src.join("1"), b"one").unwrap();
+        let killed = pack(
+            &t,
+            &["--store"],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "2"),
+                ("HATCHZIP_CRASH_AT", "pack-after-verify"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(!killed.status.success());
+        let work = fs::read(&t.work).unwrap();
+        assert!(work.ends_with(b"photo"));
+        let journal = fs::read(&t.journal).unwrap();
+        fs::write(t.src.join("a"), b"new").unwrap();
+        fs::remove_file(t.src.join("photo")).unwrap();
+        let out = match op {
+            "resume" => pack(&t, &["--store"], &[]),
+            "finish" => finish(&t),
+            _ => restore(&t, &[]),
+        };
+        assert!(!out.status.success(), "{op}");
+        assert_eq!(fs::read(&t.work).unwrap(), work);
+        assert_eq!(fs::read(&t.journal).unwrap(), journal);
+    }
+}
+
+#[test]
+fn recovery_checks_legacy_flags_and_methods() {
+    for delta in [8, 10] {
+        for resume in [false, true] {
+            let t = recovery_pair();
+            let out = pack(
+                &t,
+                &["--store"],
+                &[("HATCHZIP_CRASH_AT", "pack-after-done")],
+            );
+            assert!(!out.status.success());
+            let journal = serde_json::to_vec(&legacy_snapshot(&t)).unwrap();
+            fs::write(&t.journal, &journal).unwrap();
+            let mut work = fs::read(&t.work).unwrap();
+            let cd = work.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+            work[cd + delta] ^= if delta == 8 { 1 } else { 8 };
+            fs::write(&t.work, &work).unwrap();
+            let out = if resume {
+                pack(&t, &["--store"], &[])
+            } else {
+                finish(&t)
+            };
+            assert!(!out.status.success(), "delta={delta}, resume={resume}");
+            assert_eq!(fs::read(&t.work).unwrap(), work);
+            assert_eq!(fs::read(&t.journal).unwrap(), journal);
+            assert!(!t.archive.exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_stops_at_the_writers_provisional_header() {
+    for zip64 in [false, true] {
+        let t = recovery_pair();
+        let data = b"PK\x03\x04a nested archive header is just data";
+        fs::write(t.src.join("b"), data).unwrap();
+        let mut env = vec![
+            ("HATCHZIP_CRASH_AT", "pack-before-patch"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ];
+        if zip64 {
+            env.push(("HATCHZIP_PACK_ZIP64", "1"));
+        }
+        let killed = pack(&t, &["--store"], &env);
+        assert!(!killed.status.success());
+        assert!(fs::read(&t.work).unwrap().ends_with(data));
+        assert_ok(&pack(&t, &["--store"], &[]));
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        let mut actual = Vec::new();
+        zip.by_name("b").unwrap().read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, data);
+    }
+}

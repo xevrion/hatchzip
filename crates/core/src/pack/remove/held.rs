@@ -210,13 +210,7 @@ impl Request {
         let mut names = vec![];
         if resuming && !j.done {
             let f = platform::open_read_no_follow(&p.work)?;
-            check_tail(
-                &f,
-                &p,
-                &j,
-                f.metadata()?.len(),
-                Tail::List(&mut names, &self.documents),
-            )?;
+            check_tail(&f, &p, &j, f.metadata()?.len(), Tail::List(&mut names))?;
         }
         Ok(names)
     }

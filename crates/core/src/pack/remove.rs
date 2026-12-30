@@ -1266,7 +1266,7 @@ fn refuse_stale(archive: &File, places: &Places, journal: &Journal, len: u64) ->
 
 enum Tail<'a> {
     Folder,
-    List(&'a mut Vec<String>, &'a [held::Document]),
+    List(&'a mut Vec<String>),
     Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
 }
 
@@ -1383,13 +1383,14 @@ fn check_tail(
                 bail!("Invalid ZIP folder header. Nothing was cut");
             }
         } else {
-            // Only a checkpoint establishes that the whole tail is expendable.
-            // Older ZIPs can have a complete empty file at this offset.
-            let unpatched = journal.paired && compressed == 0 && size == 0;
+            // A completed empty file can precede more entries. Only the
+            // writer's provisional header marks the last, unfinished one.
+            let unpatched =
+                journal.paired && compressed == 0 && u32_at(14) == u64::from(writer::WRITING);
             let source = match &mut listing {
-                Tail::List(names, docs) => {
+                Tail::List(names) => {
                     names.push(name.to_owned());
-                    if unpatched && docs.iter().any(|d| d.name == name && d.size > 0) {
+                    if unpatched {
                         return Ok(());
                     }
                     None
@@ -1399,7 +1400,7 @@ fn check_tail(
                         missing.push(name.to_owned());
                         None
                     }
-                    Some(n) if unpatched && *n > 0 => {
+                    Some(n) if unpatched && *n == size => {
                         at = len;
                         break;
                     }
@@ -1412,7 +1413,7 @@ fn check_tail(
                 Tail::Folder => {
                     let path = places.source.join(name_path(name));
                     match fs::symlink_metadata(&path) {
-                        Ok(m) if unpatched && m.is_file() && m.len() > 0 => {
+                        Ok(m) if unpatched && m.is_file() && m.len() == size => {
                             at = len;
                             break;
                         }
@@ -2086,6 +2087,7 @@ fn verify_legacy_index(archive: &File, journal: &Journal) -> Result<()> {
             zip64_sizes: journal.zip64,
             aes: false,
         });
+        check_encoding(archive, &record, entry.central_header_start())?;
         let expected = Writer::local_header(&record, None)?;
         let mut header = vec![0; expected.len()];
         platform::read_exact_at(archive, &mut header, at)?;
@@ -2093,6 +2095,7 @@ fn verify_legacy_index(archive: &File, journal: &Journal) -> Result<()> {
         if header[..10] != expected[..10]
             || header[14..] != expected[14..]
             || entry.header_start() != at
+            || entry.name_raw() != name.as_bytes()
             || entry.crc32() != 0
             || entry.size() != 0
             || entry.compressed_size() != 0
@@ -2108,12 +2111,33 @@ fn verify_legacy_index(archive: &File, journal: &Journal) -> Result<()> {
     }
     for (i, e) in journal.entries.iter().enumerate() {
         let entry = zip.by_index_raw(journal.folders.len() + i)?;
+        check_encoding(archive, &record(e), entry.central_header_start())?;
         if entry.header_start() != e.offset
+            || entry.name_raw() != e.name.as_bytes()
             || entry.crc32() != e.crc
             || entry.size() != e.size
             || entry.compressed_size() != e.compressed
         {
             bail!("The ZIP index differs from the journal for {}", e.name);
+        }
+    }
+    Ok(())
+}
+
+/// A ZIP reader can normalize encryption and compression when exposing
+/// metadata. Compare the two on-disk fields with the writer's exact values.
+fn check_encoding(file: &File, record: &Record, central: u64) -> Result<()> {
+    let mut expected = [0; 4];
+    expected[..2].copy_from_slice(&writer::flags(record).to_le_bytes());
+    expected[2..].copy_from_slice(&writer::header_method(record).to_le_bytes());
+    for (offset, field) in [(record.offset, 6), (central, 8)] {
+        let mut actual = [0; 4];
+        let at = offset
+            .checked_add(field)
+            .context("invalid ZIP header offset")?;
+        platform::read_exact_at(file, &mut actual, at).context("reading ZIP flags and method")?;
+        if actual != expected {
+            bail!("The ZIP flags or compression method differ from the pack journal");
         }
     }
     Ok(())
@@ -3761,7 +3785,8 @@ mod tests {
             h[28..30].copy_from_slice(&extra.to_le_bytes());
             h
         };
-        let mut work = first(0, 0);
+        let mut work = first(0, 9);
+        work[14..18].copy_from_slice(&writer::WRITING.to_le_bytes());
         work.extend_from_slice(&zip64_local(b"inner/only-inside.txt", 4, 4));
         fs::write(&places.work, &work).unwrap();
         let file = File::open(&places.work).unwrap();

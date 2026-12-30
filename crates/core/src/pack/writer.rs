@@ -34,6 +34,9 @@ const DEFLATED: u16 = 8;
 /// The name is UTF-8. Nothing else is set: sizes are known before the next
 /// entry starts, so bit 3 (data descriptor) stays clear.
 pub(super) const FLAGS: u16 = 1 << 11;
+/// With zero compressed bytes a completed entry always has CRC zero.
+/// patch_local replaces this provisional value along with the sizes.
+pub(super) const WRITING: u32 = u32::from_le_bytes(*b"HZwp");
 /// Made on Unix (3), spec 6.3, so readers take the mode from the upper half
 /// of the external attributes whatever system the archive was made on.
 const MADE_BY: u16 = (3 << 8) | 63;
@@ -462,9 +465,13 @@ impl Writer {
             dos_date,
             unix_time: unix_time(meta.mtime),
             ntfs_time: ntfs_time(meta.mtime),
-            crc: 0,
+            crc: if self.checkpoint.is_some() {
+                WRITING
+            } else {
+                0
+            },
             compressed: 0,
-            size: 0,
+            size,
             offset: self.pos,
             external: meta.mode << 16,
             zip64_sizes: self.force_zip64 || needs_zip64_sizes(size, method, password.is_some()),
@@ -514,6 +521,10 @@ impl Writer {
         record.crc = if record.aes { 0 } else { crc.finalize() };
         record.size = total;
         record.compressed = compressed;
+        if crate::engine::crash_due("pack-before-patch") {
+            self.out.flush()?;
+            std::process::abort();
+        }
         self.patch_local(&record)?;
         self.pos = data_start + compressed;
         self.out.seek(SeekFrom::Start(self.pos))?;
@@ -754,11 +765,11 @@ fn aes_field(extra: &mut Vec<u8>, r: &Record) {
 }
 
 /// Bit 0 marks an encrypted entry.
-fn flags(r: &Record) -> u16 {
+pub(super) fn flags(r: &Record) -> u16 {
     FLAGS | u16::from(r.aes)
 }
 
-fn header_method(r: &Record) -> u16 {
+pub(super) fn header_method(r: &Record) -> u16 {
     if r.aes { aes::METHOD } else { r.method }
 }
 
