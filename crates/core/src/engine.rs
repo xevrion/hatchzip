@@ -7455,19 +7455,10 @@ fn make_links_and_settle(
         let links = make_way_for_links(journal, paths, out)?;
         make_final_links(&links, out, true)?;
     } else {
-        // A file the person chose to keep goes back after the links are made,
-        // and over them. One a crashed run already put back, whose copy in the
-        // folder is gone, is not in the way: its link is left out, or the pass
-        // would ask for the person's own file to be moved.
-        let put_back = |rel: &Path| {
-            journal.replace.as_ref().is_some_and(|r| {
-                (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
-                    && !replace::set_aside_holds(out, rel)
-            })
-        };
         let mut links = as_made(&journal.links);
-        links.retain(|l| !put_back(&l.path));
         if journal.replace.as_ref().is_some_and(|r| r.merge) {
+            // A missing backup can mean the user moved it. Only the saved
+            // transition to settlement proves all links were published.
             if journal.settling.is_empty() {
                 make_merge_links(&links, journal, paths, out)
                     .context("finishing links. Check the destination and resume extraction")?;
@@ -7483,6 +7474,17 @@ fn make_links_and_settle(
                 journal.save(paths)?;
             }
         } else {
+            // A file the person chose to keep goes back after the links are made,
+            // and over them. One a crashed run already put back, whose copy in the
+            // folder is gone, is not in the way: its link is left out, or the pass
+            // would ask for the person's own file to be moved.
+            let put_back = |rel: &Path| {
+                journal.replace.as_ref().is_some_and(|r| {
+                    (r.keep.iter().any(|p| p == rel) || r.both.iter().any(|p| p == rel))
+                        && !replace::set_aside_holds(out, rel)
+                })
+            };
+            links.retain(|l| !put_back(&l.path));
             make_final_links(&links, out, false)?;
         }
     }
@@ -7765,7 +7767,16 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     };
     let (mut file, record) = if pending {
         let record = recorded.ok_or_else(conflict)?;
-        let mut file = platform::open_existing_no_follow(&part)?;
+        // A finished copy may already have inherited a read-only mode.
+        // Never change its permissions to reopen it. Check the same identity,
+        // single name and bytes as for a writable part before publishing.
+        let (mut file, read_only) = match platform::open_existing_no_follow(&part) {
+            Ok(file) => (file, false),
+            Err(e) if link.hard && e.kind() == io::ErrorKind::PermissionDenied => {
+                (platform::open_read_no_follow(&part)?, true)
+            }
+            Err(e) => return Err(e.into()),
+        };
         let id = platform::file_identity(&file)?;
         record.check(&part, &id)?;
         // A native hard link moved to the part name must never become a
@@ -7777,7 +7788,15 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
             if platform::same_file(&part, &target) || !holds_start_of(&part, &target, false) {
                 return Err(conflict());
             }
-            from.seek(SeekFrom::Start(id.size))?;
+            if read_only {
+                if id.size != size || !file.metadata()?.permissions().readonly() {
+                    return Err(conflict());
+                }
+                // The copy was flushed before applying its final mode.
+                source = None;
+            } else {
+                from.seek(SeekFrom::Start(id.size))?;
+            }
         } else {
             let mut prefix = vec![0; id.size as usize];
             file.read_exact(&mut prefix)?;
@@ -7810,12 +7829,18 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     };
     if let Some(from) = &mut source {
         copy_in_chunks(from, &mut file)?;
-        file.set_permissions(from.metadata()?.permissions())?;
-    } else {
+        let permissions = from.metadata()?.permissions();
+        if permissions.readonly() {
+            // A retry may only be able to open the completed copy for reading.
+            platform::flush_link_copy(&file)?;
+        }
+        file.set_permissions(permissions)?;
+        platform::flush_link_copy(&file)?;
+    } else if text {
         let offset = file.stream_position()? as usize;
         file.write_all(&bytes.as_bytes()[offset..])?;
+        platform::flush_link_copy(&file)?;
     }
-    platform::flush_link_copy(&file)?;
     drop(file);
     crash_point("merge-link-copy");
     if record.at(&part)?.size != size {

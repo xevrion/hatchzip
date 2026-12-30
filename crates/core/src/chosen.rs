@@ -67,7 +67,11 @@ pub(crate) fn state_dir() -> Option<PathBuf> {
 /// `$XDG_STATE_HOME/hatchzip`, which defaults to `~/.local/state/hatchzip`,
 /// unless a front end named another folder.
 fn dir() -> Option<PathBuf> {
-    // The test suites keep their records away from the person running them.
+    test_dir().or_else(|| Some(state_dir()?.join("outputs")))
+}
+
+// The test suites keep their records away from the person running them.
+fn test_dir() -> Option<PathBuf> {
     if cfg!(test) {
         return Some(std::env::temp_dir().join("hatchzip-test-outputs"));
     }
@@ -76,7 +80,7 @@ fn dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(d));
     }
-    Some(state_dir()?.join("outputs"))
+    None
 }
 
 /// One file per archive, named after its path. Two paths sharing a name
@@ -459,11 +463,8 @@ impl MergeTail {
 
     fn path(&self) -> Option<PathBuf> {
         let hash = crc32fast::hash(&self.archive);
-        Some(
-            state_dir()?
-                .join("merge-tails")
-                .join(format!("{hash:08x}.json")),
-        )
+        let root = test_dir().or_else(state_dir)?;
+        Some(root.join("merge-tails").join(format!("{hash:08x}.json")))
     }
 
     pub fn remember(&self) -> Result<()> {
@@ -476,16 +477,30 @@ impl MergeTail {
             .with_context(|| format!("saving the merge record at {}", path.display()))
     }
 
-    pub fn matches(&self) -> bool {
-        self.path()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .as_ref()
-            == Some(self)
+    pub fn matches(&self) -> Result<bool> {
+        let Some(path) = self.path() else {
+            return Ok(false);
+        };
+        let bytes =
+            match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e).with_context(|| {
+                    format!(
+                        "cannot read the merge record at {}. Check its permissions and try again",
+                        path.display()
+                    )
+                }),
+            };
+        let saved: Self = serde_json::from_slice(&bytes).with_context(|| format!(
+            "damaged merge record at {}. To continue the merge, restore this record from a backup and retry. To start a separate extraction, move the record aside and choose an empty output folder",
+            path.display()
+        ))?;
+        Ok(&saved == self)
     }
 
     pub fn forget(&self) {
-        if self.matches()
+        if self.matches().unwrap_or(false)
             && let Some(path) = self.path()
         {
             let _ = fs::remove_file(path);

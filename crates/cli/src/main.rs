@@ -3498,7 +3498,7 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
         if opts.several {
             tail.remember()?;
         } else {
-            opts.merge_tail = tail.matches();
+            opts.merge_tail = tail.matches()?;
         }
     }
     let mut done = 0;

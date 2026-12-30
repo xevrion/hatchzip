@@ -911,3 +911,53 @@ fn merge_tail_requires_the_same_archive_and_output() {
     fs::copy(saved, &b).unwrap();
     refuse(&out);
 }
+
+#[test]
+fn merge_recovery_reports_a_damaged_tail_record() {
+    for both in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let a = export_zip(dir, "a", b"first");
+        let b = export_zip(dir, "b", b"first");
+        let out = dir.join("out");
+        let state = dir.join("state");
+        let mut args = vec![
+            "extract",
+            arg(&a),
+            arg(&b),
+            "-o",
+            arg(&out),
+            "-y",
+            "--keep-free",
+            "0",
+        ];
+        if both {
+            args.push("--keep-both");
+        }
+        let env = ("HATCHZIP_STATE_DIR", arg(&state));
+        let run = hatchzip(&args, &[env, ("HATCHZIP_CRASH_AT", "between-archives")]);
+        assert!(aborted(&run), "{run:?}");
+        args.remove(1);
+        let record = fs::read_dir(state.join("merge-tails"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let good = fs::read(&record).unwrap();
+        let before = fs::read(&b).unwrap();
+        fs::write(&record, b"{").unwrap();
+        let refused = hatchzip(&args, &[env]);
+        assert!(!refused.status.success());
+        let message = text(&refused);
+        assert!(
+            message.contains(record.file_name().unwrap().to_str().unwrap())
+                && message.contains("restore"),
+            "{message}"
+        );
+        assert_eq!(fs::read(&b).unwrap(), before);
+        fs::write(&record, good).unwrap();
+        assert_ok(&hatchzip(&args, &[env]));
+        assert_consumed(&b);
+    }
+}
