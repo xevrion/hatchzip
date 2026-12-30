@@ -11,6 +11,11 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Added
 
 - **Android can pack a folder into a ZIP.** Keep the originals or permanently remove each file after its copy has been flushed, compared and journaled. An interrupted pack can continue, finish with the files already packed, or restore them. Starting a pack requires Pro on Google Play. Recovery is always available. (#938)
+
+## [0.2.1] - 2026-12-30
+
+### Added
+
 - **Run HatchZip on a NAS** with a [Docker image](docs/nas.md) for Linux x86-64 and Arm64, including RAR support.
 - **Extract ar, .deb, ISO 9660 and UDF images in place**, with resume and restore like the other formats, and .rpm packages with `--keep-archive`. (#607, thanks @Xnick417x)
 - **A single compressed disk image keeps its runs of zeros sparse.** Extracting one `.gz`, `.bz2`, `.xz` or `.zst` file leaves holes for long, aligned runs of zeros, so the output can use less space than its size. The space plan still counts the full size. (#662, thanks @garvrao80)
