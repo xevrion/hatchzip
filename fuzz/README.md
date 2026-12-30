@@ -6,29 +6,30 @@ An error is the expected result for a damaged archive. Only a panic, a crash, a 
 
 ## Running a target
 
-cargo-fuzz needs a nightly toolchain:
+cargo-fuzz needs a nightly toolchain, pinned here and in CI:
 
 ```sh
-rustup toolchain install nightly --profile minimal
-cargo install cargo-fuzz --locked
+rustup toolchain install nightly-2026-12-29 --profile minimal
+cargo install cargo-fuzz --version 0.13.2 --locked
+export RUSTUP_TOOLCHAIN=nightly-2026-12-29
 ```
 
 From the repository root:
 
 ```sh
-cargo +nightly fuzz run zip
-cargo +nightly fuzz run zip -- -max_total_time=120 -max_len=262144 -timeout=60 -rss_limit_mb=4096
-cargo +nightly fuzz run rar --features rar
-TMPDIR=/dev/shm cargo +nightly fuzz run pack_journal
+cargo fuzz run zip
+cargo fuzz run zip -- -max_total_time=120 -max_len=262144 -timeout=60 -rss_limit_mb=4096
+cargo fuzz run rar --features rar
+TMPDIR=/dev/shm cargo fuzz run pack_journal
 ```
 
 The second line uses the limits the CI workflow (`.github/workflows/fuzz.yml`) uses. The last one keeps the inputs in memory, which on Linux makes the targets that write files faster. The records a run keeps in the profile go to a temporary folder too, never to the profile of whoever fuzzes. A finding is saved under `fuzz/artifacts/<target>/`, and running the target on that file alone reproduces it:
 
 ```sh
-cargo +nightly fuzz run zip fuzz/artifacts/zip/crash-<hash>
+cargo fuzz run zip fuzz/artifacts/zip/crash-<hash>
 ```
 
-New inputs that reach new code are added to `fuzz/corpus/<target>/` as the fuzzer runs. Only the seeds there are committed; the rest can be discarded with `git clean -f fuzz/corpus`.
+New inputs that reach new code are added to `fuzz/corpus/<target>/` as the fuzzer runs. Only the seeds there are committed; the rest can be discarded with `git clean -f fuzz/corpus`. CI keeps the inputs each target adds in an actions cache between runs, and checks that `fuzz/Cargo.lock` still matches `fuzz/Cargo.toml` before building.
 
 ## Targets
 
