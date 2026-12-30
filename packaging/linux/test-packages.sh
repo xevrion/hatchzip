@@ -102,6 +102,16 @@ if [ "$arch" = amd64 ]; then
     # AppImageLauncher read.
     unpacked=$(mktemp -d)
     (cd "$unpacked" && "$dist/HatchZip-x86_64.AppImage" --appimage-extract >/dev/null)
+    # The action must point at the persistent AppImage, never its mount.
+    (
+        export XDG_CONFIG_HOME="$unpacked/config" XDG_DATA_HOME="$unpacked/data"
+        app="$dist/HatchZip-x86_64.AppImage"
+        "$app" --appimage-extract-and-run --register-shell
+        cosmic="$XDG_CONFIG_HOME/cosmic/com.system76.CosmicFiles/v1/context_actions"
+        grep -Fq "HatchZip-x86_64.AppImage' --test %F" "$cosmic"
+        "$app" --appimage-extract-and-run --unregister-shell
+        [ ! -e "$cosmic" ]
+    )
     root="$unpacked/squashfs-root"
     for f in \
         usr/share/licenses/hatchzip/LICENSE-MIT \

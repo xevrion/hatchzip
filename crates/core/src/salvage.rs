@@ -91,6 +91,8 @@ impl Loss {
 /// One entry, or stretch of bytes, salvage did not write.
 #[derive(Debug, Clone)]
 pub struct Lost {
+    /// The local header ended before its name could be read.
+    pub unnamed: bool,
     /// The entry's name as stored, or a description for bytes without one.
     pub name: String,
     /// Where its local header starts in the archive.
@@ -107,6 +109,8 @@ impl Lost {
 /// What [`salvage_zip`] did.
 #[derive(Debug)]
 pub struct Salvaged {
+    /// Stopped between entries at the caller's request.
+    pub cancelled: bool,
     pub output: PathBuf,
     pub files: u64,
     pub bytes: u64,
@@ -146,6 +150,17 @@ impl Salvaged {
 /// ever replaced. `keep_free` is the space left free on the output's disk:
 /// the run stops before an entry would take it.
 pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Result<Salvaged> {
+    salvage_zip_until(archive, output, keep_free, &|| false)
+}
+
+/// Like [`salvage_zip`], but checks for cancellation before each entry.
+/// An entry already being written finishes before the scan stops.
+pub fn salvage_zip_until(
+    archive: &Path,
+    output: Option<&Path>,
+    keep_free: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Salvaged> {
     let archive =
         std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
     let paths = Paths::for_archive(&archive);
@@ -183,6 +198,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
     fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
 
     let mut done = Salvaged {
+        cancelled: false,
         output: out.clone(),
         files: 0,
         bytes: 0,
@@ -201,6 +217,10 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
     let mut index_cache = IndexCache::new(first);
     let mut at = first;
     loop {
+        if stop() {
+            done.cancelled = true;
+            break;
+        }
         let mut sig = [0; 4];
         if src.read_at(at, &mut sig)? < 4 {
             break;
@@ -222,6 +242,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
                     },
                 };
                 done.lost.push(Lost {
+                    unnamed: false,
                     name: "(damaged bytes)".into(),
                     at,
                     why: Loss::Unreadable { len: stop - at },
@@ -246,6 +267,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
                 // are damaged.
                 let next = index_cache.next_after(&mut src, at)?;
                 done.lost.push(Lost {
+                    unnamed: name.is_none(),
                     name: name.unwrap_or_else(|| "(entry without a name yet)".into()),
                     at,
                     why: if next.is_some() {
@@ -301,7 +323,7 @@ pub fn salvage_zip(archive: &Path, output: Option<&Path>, keep_free: u64) -> Res
     }
 
     done.warning = src.mark.warning();
-    if !done.complete() {
+    if !done.lost.is_empty() || (!done.cancelled && !done.index_reached) {
         let name = archive.file_name().unwrap_or_default().to_string_lossy();
         done.list = Some(engine::leave_list(&lost_list(&name, &done), &out)?);
     }
@@ -314,7 +336,9 @@ fn lost_list(archive: &str, done: &Salvaged) -> String {
         "Entries of {archive} that HatchZip could not salvage (--salvage).\n\
          The archive was only read, and is unchanged.\n"
     );
-    if !done.index_reached {
+    if done.cancelled {
+        text.push_str("Recovery stopped at your request. Later entries were not checked.\n");
+    } else if !done.index_reached {
         text.push_str(&format!(
             "The archive ends at byte {} without its index (central directory), so entries \
              stored after that point are not in the file and cannot be named here.\n",
@@ -403,6 +427,7 @@ fn salvage_one(
 ) -> Result<Next> {
     let lose = |done: &mut Salvaged, why: Loss| {
         done.lost.push(Lost {
+            unnamed: false,
             name: h.name.clone(),
             at: h.at,
             why,
@@ -908,6 +933,7 @@ fn apply_records(records: &[Record], written: Vec<Written>, done: &mut Salvaged)
                 match made {
                     Ok(()) => done.links += 1,
                     Err(e) => done.lost.push(Lost {
+                        unnamed: false,
                         name: w.name,
                         at: w.at,
                         why: Loss::Link(format!("{e:#}")),
@@ -2218,6 +2244,21 @@ mod tests {
         assert_eq!(done.lost.len(), 1);
         assert_eq!(done.lost[0].name, "x");
         assert_eq!(fs::read(out.join("after.txt")).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn cancellation_finishes_the_current_file_and_leaves_the_zip_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.zip");
+        let bytes = stored_zip(&[("one", b"whole"), ("two", b"later")]);
+        fs::write(&archive, &bytes).unwrap();
+        let out = tmp.path().join("out");
+        let done =
+            salvage_zip_until(&archive, Some(&out), 0, &|| out.join("one").exists()).unwrap();
+        assert!(done.cancelled && !done.complete());
+        assert_eq!(fs::read(out.join("one")).unwrap(), b"whole");
+        assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+        assert_eq!(fs::read(archive).unwrap(), bytes);
     }
 
     fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {

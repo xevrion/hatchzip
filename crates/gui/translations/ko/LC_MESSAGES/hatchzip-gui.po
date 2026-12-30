@@ -1230,3 +1230,75 @@ msgstr "압축 풀기 마무리 중"
 
 msgid "Checking archive data"
 msgstr "압축 파일 데이터 확인 중"
+
+msgid "Recovery from {}"
+msgstr "{}에서 복구"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP이 손상되었거나 불완전합니다."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "온전한 파일을 새 폴더에 복구하는 중…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "복구가 중지되었습니다. 압축 파일은 변경되지 않았습니다."
+
+msgid "(recovered)"
+msgstr "(복구됨)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP 색인이 없습니다. 다른 항목도 누락되었을 수 있습니다."
+
+msgid "{} ends before the file is complete."
+msgstr "{} 파일이 끝나기 전에 ZIP이 잘렸습니다."
+
+msgid "{} failed its checksum."
+msgstr "{}의 체크섬이 일치하지 않습니다."
+
+msgid "{} could not be decoded."
+msgstr "{}을(를) 디코딩할 수 없습니다."
+
+msgid "{} is encrypted."
+msgstr "{}은(는) 암호화되어 있습니다."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{}은(는) 지원되지 않는 압축 방식 {}을(를) 사용합니다."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{}의 경로가 안전하지 않거나 잘못되었습니다."
+
+msgid "A file already exists at the destination for {}."
+msgstr "{}의 대상 위치에 이미 파일이 있습니다."
+
+msgid "The link {} could not be created."
+msgstr "{} 링크를 만들 수 없습니다."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "{}바이트 위치에서 읽을 수 없는 데이터({}바이트)가 있습니다."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "파일 {}개를 온전히 복구했습니다. 압축 파일은 변경되지 않았습니다."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "항목 {}개를 건너뛰었습니다"
+
+msgid "Recover what can be read"
+msgstr "읽을 수 있는 내용 복구"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "ZIP 옆의 새 폴더에 온전한 파일을 저장하며 압축 파일은 변경하지 않습니다."
+
+msgid "Recovery cancelled."
+msgstr "복구가 취소되었습니다."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "일부 복구된 파일에 압축 파일의 다운로드 표시가 없습니다."
+
+msgid "Unnamed entry"
+msgstr "이름 없는 항목"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "그 외 {}개 항목."

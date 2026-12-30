@@ -308,6 +308,7 @@ fn flow(
     assert_eq!(ui.get_screen(), Screen::Error);
     assert_eq!(*cancelled.borrow(), [asked]);
     assert_eq!(ui.get_error_text(), refused);
+    assert_eq!(ui.get_can_recover(), asked == "game.zip.003");
     let detail = ui.get_error_detail();
     match why {
         Some(why) => {
@@ -426,6 +427,7 @@ fn wrong_pick_flow() {
     });
     assert_eq!(ui.get_screen(), Screen::Error);
     assert_eq!(*asked.borrow(), ["game.zip.003", "game.zip.004"]);
+    assert!(!ui.get_can_recover());
     assert_unchanged(&before);
     assert_no_side_files(&first);
 

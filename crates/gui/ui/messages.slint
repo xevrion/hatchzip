@@ -3,6 +3,19 @@
 import { Phase } from "parts.slint";
 
 export global Messages {
+    public function recover-title(name: string) -> string { return @tr("Recovery from {}", name); }
+    public pure function zip-damage() -> string { return @tr("The ZIP is damaged or incomplete."); }
+    public function recover-busy() -> string { return @tr("Recovering complete files into a new folder…"); }
+    public function recover-failed() -> string { return @tr("Recovery stopped. The archive was not changed."); }
+    public function recovered-suffix() -> string { return @tr("(recovered)"); }
+    public function missing-index() -> string { return @tr("The ZIP index is missing. More entries may be missing."); }
+    public function cancelled-recovery() -> string { return @tr("Recovery cancelled."); }
+    public function mark-failed() -> string { return @tr("Some recovered files lack the archive's download mark."); }
+    public function more-lost(n: int, number: string) -> string { return @tr("And {} more item." | "And {} more items." % n, number); }
+    public function recovered(n: int, number: string) -> string { return @tr("{} file recovered whole. The archive was not changed." | "{} files recovered whole. The archive was not changed." % n, number); }
+    public function skipped(n: int, number: string) -> string { return @tr("{} entry skipped" | "{} entries skipped" % n, number); }
+    public pure function recover-note() -> string { return @tr("Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."); }
+
     public function recent-missing() -> string { return @tr("This run is no longer available."); }
     // n is the build's age in whole months, at least two.
     public function old-version(n: int) -> string { return @tr("This version is {} month old. Newer versions may have fixes." | "This version is {} months old. Newer versions may have fixes." % n, n); }

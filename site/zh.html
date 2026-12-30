@@ -126,7 +126,7 @@
 <h3>使用方法</h3>
 <ol>
 <li>安装。Windows 下载文件目前尚未进行代码签名，因此 Windows 可能会显示“Windows 已保护你的电脑”：请点击“更多信息”，再点击“仍要运行”。在 Mac 上，应用已签名并经过 Apple 公证，macOS 最多只会询问一次是否打开它。</li>
-<li>右键点击压缩包，选择 HatchZip，再选择 Extract here。在 Windows 11 上，该菜单位于“显示更多选项”中。在 Mac 上，先在“设置”的“系统集成”中开启“在“访达”右键菜单中显示”，然后在“访达”中右键点按压缩包，选择“快速操作”，再选择“自定…”，勾选 HatchZip 的操作；之后这些操作就会出现在“快速操作”中。</li>
+<li>右键点击压缩包，选择 HatchZip，再选择“解压到此处”。在 Windows 11 上，使用包含已签名资源管理器扩展的安装程序或从 Microsoft Store 安装后，HatchZip 会直接显示在右键菜单中。如果没有看到它，请选择“显示更多选项”。在 Mac 上，先在“设置”的“系统集成”中开启“在“访达”右键菜单中显示”，然后在“访达”中右键点按压缩包，选择“快速操作”，再选择“自定…”，勾选 HatchZip 的操作；之后这些操作就会出现在“快速操作”中。</li>
 <li>也可以打开 HatchZip 应用，打开压缩包或把它拖到窗口上，然后选择“解压”。</li>
 </ol>
 <p>HatchZip 会在开始解压前告诉你文件能否放得下。压缩包会随着文件解压出来而逐步删除，因此解压完成后，只剩下解压出的文件。</p>
@@ -164,7 +164,7 @@
 <tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_amd64.deb">hatchzip_amd64.deb</a></td><td data-label="类型">deb 软件包</td></tr>
 <tr><th scope="row">Linux ARM64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip_arm64.deb">hatchzip_arm64.deb</a></td><td data-label="类型">deb 软件包</td></tr>
 <tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/hatchzip-x86_64.rpm">hatchzip-x86_64.rpm</a></td><td data-label="类型">rpm 软件包</td></tr>
-<tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="类型">AppImage</td></tr>
+<tr><th scope="row">Linux x64</th><td data-label="文件"><a href="https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage">HatchZip-x86_64.AppImage</a></td><td data-label="类型">AppImage（<a href="zh-steam-deck.html">Steam Deck 指南</a>）</td></tr>
 </tbody>
 </table>
 <p class="note">MSI 安装的是与安装程序相同的应用，供部署工具使用；两者任选其一安装即可。便携版 zip 包含同样的应用和命令行工具：解压到任意位置后运行 <code>hatchzip-gui.exe</code> 即可。从 0.1.12 起，macOS 应用、dmg 和命令行工具均使用 Developer ID 签名并经过 Apple 公证，需要 macOS 11 或更高版本。从旧版本首次更新时，由于签名发生了变化，macOS 可能会再询问一次是否允许访问受保护的文件夹。Windows 下载文件目前尚未进行代码签名，将通过 SignPath Foundation 签名，详见<a href="code-signing.html">代码签名政策（英文）</a>。在 Windows 上请点击“更多信息”，再点击“仍要运行”。</p>
@@ -209,6 +209,7 @@
 <li>一次解压释放 5 GB 或更多空间后，应用和命令行会显示一行请求支持的提示，每 30 天最多一次，且不会出现在脚本或 JSON 输出中。在“设置”中关闭“大型解压后请求支持”，或设置 <code>HATCHZIP_NO_SUPPORT=1</code>，即可关闭。显示这行提示不会进行任何网络连接。</li>
 <li>解压时逐个检查文件的 CRC-32。遇到损坏的文件会停止解压，该文件仍保留在压缩包中。使用 <code>hatchzip extract --skip-damaged</code> 时，会跳过 ZIP、7z 和 RAR（包括加密的 RAR 5）中损坏的条目继续解压：每个损坏条目能解码出的部分保存为 <code>NAME.damaged</code>，所有损坏条目都会列出，也写入输出文件夹中的 <code>hatchzip-damaged-entries.txt</code>，最后以退出码 6 结束。这些条目的数据会像其他条目一样从压缩包中删除，因此不会在未经要求时这样做。在应用中，“跳过损坏的条目并继续”的作用相同。</li>
 <li>每个文件刷新到磁盘后会被重新读回，并与写入的内容比较，然后才截掉压缩包中对应的部分。如果某个文件被杀毒软件拦截或隔离，或被其他程序改动，解压会在截掉更多压缩包内容之前停止，并说明压缩包中还剩哪些内容。</li>
+<li>在桌面应用中，选择<strong>恢复可读取的内容</strong>，即可将损坏或截断的 ZIP 中完整的文件保存到旁边的新文件夹。应用会列出跳过的条目并说明原因，原压缩包保持不变。</li>
 <li>能从末尾缺失的 ZIP（例如中途停止的下载）中尽量恢复内容：<code>hatchzip extract partial.zip --salvage</code> 可恢复未压缩的条目和用 Deflate 压缩的条目，只写出数据完整、大小相符且通过 CRC-32 校验的条目，列出其余条目，并且从不改动压缩包。从 0.2.1 起，还可以恢复用 Bzip2 或 Zstandard 压缩的条目。分卷（<code>.zip.001</code>、<code>.z01</code>）会读取所有分卷；再次恢复到同一文件夹时，之前恢复写出的文件会算作已存在。</li>
 <li>如果压缩包旁边有与其同名的 <code>.sfv</code> 文件，会在开始解压前用它校验每个分卷。</li>
 <li>在做任何改动之前检查压缩包的 SHA-256 或 SHA-512，避免用掉不完整或不同的下载文件：如果旁边的 <code>game.zip.sha256</code>、<code>game.zip.sha512</code>、<code>SHA256SUMS</code>、<code>sha256sums.txt</code>、<code>SHA512SUMS</code> 或 <code>sha512sums.txt</code> 按名称列出了该压缩包，就用它校验；也可以用 <code>--sha256</code> 给出校验值。不一致时会停止解压，不修改任何内容；<code>--no-checksum-file</code> 可跳过该文件。</li>

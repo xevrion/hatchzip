@@ -1235,3 +1235,75 @@ msgstr "正在完成解压"
 
 msgid "Checking archive data"
 msgstr "正在校验压缩包数据"
+
+msgid "Recovery from {}"
+msgstr "从 {} 恢复"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP 已损坏或不完整。"
+
+msgid "Recovering complete files into a new folder…"
+msgstr "正在将完整的文件恢复到新文件夹…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "恢复已停止。压缩包未改动。"
+
+msgid "(recovered)"
+msgstr "(已恢复)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP 索引缺失，可能还有其他条目丢失。"
+
+msgid "{} ends before the file is complete."
+msgstr "ZIP 在文件 {} 结束前已截断。"
+
+msgid "{} failed its checksum."
+msgstr "{} 的校验和不匹配。"
+
+msgid "{} could not be decoded."
+msgstr "无法解码 {}。"
+
+msgid "{} is encrypted."
+msgstr "{} 已加密。"
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} 使用了不支持的压缩方法 {}。"
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{} 的路径不安全或无效。"
+
+msgid "A file already exists at the destination for {}."
+msgstr "{} 的目标位置已有文件。"
+
+msgid "The link {} could not be created."
+msgstr "无法创建链接 {}。"
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "从第 {} 字节开始的数据无法读取（共 {} 字节）。"
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "已完整恢复 {} 个文件。压缩包未改动。"
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "已跳过 {} 个条目"
+
+msgid "Recover what can be read"
+msgstr "恢复可读取的内容"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "恢复时会将完整的文件保存到 ZIP 旁的新文件夹中，原压缩包保持不变。"
+
+msgid "Recovery cancelled."
+msgstr "恢复已取消。"
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "部分恢复的文件未保留压缩包的下载标记。"
+
+msgid "Unnamed entry"
+msgstr "未命名条目"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "另有 {} 项。"
