@@ -2019,7 +2019,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "anstream",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-android"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-io",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-quicklook"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "hatchzip-shell"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "tempfile",

@@ -179,6 +179,7 @@ fn in_place_extraction() {
         .collect();
     assert!(extracting.len() >= 2, "{extracting:#?}");
     let first = extracting[0];
+    assert_eq!(first["activity"], "preparing");
     assert_eq!(first["bytes_done"], 0);
     assert_eq!(first["archive_bytes_left"], size);
     assert_eq!(first["archive_bytes_freed"], 0);
@@ -192,6 +193,7 @@ fn in_place_extraction() {
         assert_eq!(e["archive_bytes_freed"].as_u64().unwrap() + left, size);
     }
     let last = extracting.last().unwrap();
+    assert!(last["activity"].is_null());
     assert_eq!(last["bytes_done"], total(&files));
     assert_eq!(last["archive_bytes_left"], 0);
     assert_eq!(last["archive_bytes_freed"], size);
@@ -210,6 +212,38 @@ fn in_place_extraction() {
     for (name, data) in &files {
         assert_eq!(&fs::read(out_dir.join(name)).unwrap(), data, "{name}");
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_slow_write_reports_activity_between_commits() {
+    let tmp = TempDir::new().unwrap();
+    let mut files = Files::new();
+    files.insert("data.bin".into(), noise(1024 * 1024, 7));
+    let zip = zip_of(tmp.path(), "slow.zip", &files);
+    let out = tmp.path().join("out");
+    let run = hatchzip(
+        &[
+            "extract",
+            zip.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--keep-free",
+            "0",
+            "--yes",
+            "--progress-json",
+        ],
+        &[("HATCHZIP_SLOW_DISK", "1000")],
+    );
+    assert_ok(&run);
+    let samples = events(&run);
+    assert!(
+        samples.iter().any(|e| e["event"] == "extracting"
+            && e["activity"] == "decoding_and_writing"
+            && e["archive_bytes_freed"] == 0),
+        "{samples:#?}"
+    );
+    assert_eq!(fs::read(out.join("data.bin")).unwrap(), files["data.bin"]);
 }
 
 #[test]

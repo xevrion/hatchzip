@@ -907,8 +907,29 @@ fn open_any(
             paths.journal.display()
         );
     }
-    if paths.exists() {
+    let resuming = paths.exists();
+    if let Some(watch) = &reads.watch
+        && resuming != watch.resume
+    {
+        return Err(storage::DownloadChanged.into());
+    }
+    if resuming {
         let (mut journal, tail) = Journal::load(paths)?;
+        if let Some(watch) = &reads.watch {
+            if !journal.keep
+                || journal.watch_id.as_ref() != Some(&watch.id)
+                || journal.restoring.is_some()
+                || journal.parts.len() != watch.parts.len()
+            {
+                return Err(storage::DownloadChanged.into());
+            }
+            for (path, _) in &journal.parts {
+                if !watch.parts.contains_key(path) {
+                    return Err(storage::DownloadChanged.into());
+                }
+                watch.check_path(path)?;
+            }
+        }
         // Only the front end that started it deletes the archive, so only it
         // can go on with the run or finish it. Anything else would report a
         // finished extraction with the archive and its progress files left.
@@ -1395,6 +1416,9 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
              extraction first",
             journal.output.display()
         );
+    }
+    if let Output::Computed(path) = given {
+        refuse_linked_default(path)?;
     }
     let named = matches!(given, Output::Named(_));
     let chosen = if journal.selected_volumes() {

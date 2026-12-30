@@ -424,8 +424,8 @@ msgstr "Väntar på disken"
 msgid "Waiting for free space: free {} more to continue. Progress is saved."
 msgstr "Väntar på ledigt utrymme: frigör ytterligare {} för att fortsätta. Förloppet har sparats."
 
-msgid "{}/s, {} remaining"
-msgstr "{}/s, {} kvar"
+msgid "{}/s, about {} remaining"
+msgstr "{}/s, cirka {} kvar"
 
 msgid "less than 5 seconds"
 msgstr "mindre än 5 sekunder"
@@ -1226,3 +1226,39 @@ msgstr "Alternativ"
 
 msgid "You have {}."
 msgstr "Du har version {}."
+
+msgid "Preparing output"
+msgstr "Förbereder utdata"
+
+msgid "Decoding and writing files"
+msgstr "Avkodar och skriver filer"
+
+msgid "Flushing files to disk"
+msgstr "Skriver buffrade filer till disk"
+
+msgid "Checking extracted files"
+msgstr "Kontrollerar extraherade filer"
+
+msgid "Removing uncommitted files"
+msgstr "Tar bort filer som ännu inte registrerats"
+
+msgid "Reading files back to check them"
+msgstr "Läser filerna igen för kontroll"
+
+msgid "Saving progress to disk"
+msgstr "Sparar förloppet på disk"
+
+msgid "Freeing archive space"
+msgstr "Frigör utrymme från arkivet"
+
+msgid "Creating links"
+msgstr "Skapar länkar"
+
+msgid "Setting folder times and permissions"
+msgstr "Ställer in tider och behörigheter för mappar"
+
+msgid "Finishing extraction"
+msgstr "Slutför uppackningen"
+
+msgid "Checking archive data"
+msgstr "Kontrollerar arkivdata"

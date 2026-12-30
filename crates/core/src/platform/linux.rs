@@ -678,10 +678,6 @@ fn shared_extents(file: &File) -> io::Result<super::Held> {
 ///
 /// The names come from `/proc`, which shows only this user's processes.
 /// Where there is no lease, finding one there still answers yes.
-#[cfg_attr(
-    not(any(test, debug_assertions)),
-    expect(dead_code, reason = "only the debug build's in-place lab asks")
-)]
 pub fn open_elsewhere(path: &Path) -> io::Result<super::OpenElsewhere> {
     use super::OpenElsewhere;
     // Of fcntl.h; the libc crate lacks it here.

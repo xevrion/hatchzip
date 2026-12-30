@@ -3,6 +3,7 @@ mod cli;
 mod events;
 mod json;
 mod select;
+mod watch;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -179,6 +180,10 @@ fn resolve(secret: &mut Secret) -> Result<()> {
         };
         secret.password = Some(v.to_string());
     }
+    load_saved(secret)
+}
+
+fn load_saved(secret: &mut Secret) -> Result<()> {
     if secret.saved_passwords {
         let list = SavedPasswords::system()
             .and_then(|s| s.load())
@@ -311,6 +316,29 @@ fn open(
     rename_trailing: bool,
     volumes: session::Volumes,
 ) -> Result<(State, Paths)> {
+    open_guarded(
+        archive,
+        output,
+        only,
+        writable,
+        secret,
+        rename_trailing,
+        volumes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_guarded(
+    archive: &Path,
+    output: Option<PathBuf>,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    secret: Secret,
+    rename_trailing: bool,
+    volumes: session::Volumes,
+    watch: Option<Arc<hatchzip_core::archive::storage::Watch>>,
+) -> Result<(State, Paths)> {
     // Opened as a file, a folder fails with "Is a directory" and no path.
     if archive.is_dir() {
         let path = shown_path(archive);
@@ -319,7 +347,8 @@ fn open(
         );
     }
     let (primary, paths) = locate(archive)?;
-    let reads = Arc::new(Reads::default());
+    let computed = watch.is_some();
+    let reads = Arc::new(watch.map_or_else(Reads::default, Reads::watching));
     let mut reading = Some(Reading::show(&reads));
     let mut tries = 0;
     let mut earlier = secret.typed.borrow().clone();
@@ -331,8 +360,11 @@ fn open(
     let mut said_slow = false;
     let mut asked = false;
     let can_prompt = can_prompt(&secret);
-    // A folder given here was typed with `-o`.
-    let output = output.map_or(session::Output::Default, session::Output::Named);
+    let output = match output {
+        Some(path) if computed => session::Output::Computed(path),
+        Some(path) => session::Output::Named(path),
+        None => session::Output::Default,
+    };
     let opened = session::open_encrypted_with(
         &primary,
         &paths,
@@ -504,6 +536,7 @@ fn run(mut command: Command) -> Result<u8> {
         _ => {}
     }
     match command {
+        Command::Watch(args) => watch::run(args),
         Command::Extract {
             target,
             keep,
@@ -538,6 +571,7 @@ fn run(mut command: Command) -> Result<u8> {
                 }));
             }
             let opts = Options {
+                watch: None,
                 // The entries left out stay in the archive, so it is kept.
                 keep: keep.keep_archive || !only.is_empty() || !exclude.is_empty(),
                 implied_keep: !keep.keep_archive && (!only.is_empty() || !exclude.is_empty()),
@@ -3356,8 +3390,9 @@ fn wait_time(d: Duration) -> String {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Options {
+    watch: Option<Arc<hatchzip_core::archive::storage::Watch>>,
     keep: bool,
     /// The archive is kept because of `--only` or `--exclude`, not
     /// `--keep-archive`.
@@ -3826,7 +3861,7 @@ fn extract(
         keep: opts.keep,
     };
     let only = chosen(archive, output.as_ref(), &secret, volumes, opts)?;
-    let (state, paths) = open(
+    let (state, paths) = open_guarded(
         archive,
         output,
         only.as_deref(),
@@ -3834,6 +3869,7 @@ fn extract(
         secret,
         opts.rename_trailing,
         volumes,
+        opts.watch.clone(),
     )?;
     let mut kept: Vec<PathBuf> = Vec::new();
     // With --verify-first the bar fills twice, so each pass is named and
@@ -4120,18 +4156,16 @@ fn extract(
     // What the run frees by the end, for the thank-you line. A kept
     // archive frees nothing.
     let freed = if keep { 0 } else { job.storage.original_len() };
-    let bar = progress_bar(
+    let bar = styled_bar(
         journal.total_size,
         if checked_first {
             "Step 2/2 extracting"
         } else {
             "Extracting"
         },
+        "{prefix} [{bar:24}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}\n{msg}",
     );
     bar.set_position(journal.total_size.saturating_sub(job.remaining_size()));
-    if !keep {
-        bar.set_message(format!("archive: {}", human(journal.committed_len)));
-    }
 
     let output = journal.output.clone();
     let count = job.item_count();
@@ -4150,7 +4184,7 @@ fn extract(
         .filter(|i| i.kind == hatchzip_core::archive::Kind::File)
         .map(|i| i.path.clone())
         .collect();
-    let (b1, b2) = (bar.clone(), bar.clone());
+    let b1 = bar.clone();
     let ticker = Arc::new(events::Ticker::new(
         journal.total_size,
         journal.total_size.saturating_sub(job.remaining_size()),
@@ -4160,6 +4194,7 @@ fn extract(
     ));
     let (t1, t2) = (ticker.clone(), ticker.clone());
     let mut job = job;
+    job.monitor(ticker.activity.clone());
     job.set_writers(opts.writers);
     if opts.converting.is_some() {
         // The conversion gives it to the ZIP instead.
@@ -4176,13 +4211,12 @@ fn extract(
                 t1.bytes(n);
             }),
             on_commit: Box::new(move |len| {
-                b2.set_message(format!("archive: {}", human(len)));
                 t2.commit(len);
             }),
         },
         keep_free,
     };
-    let outcome = run.execute();
+    let outcome = ticker.follow(&bar, || run.execute());
     bar.finish_and_clear();
 
     match outcome {
@@ -4553,16 +4587,22 @@ fn confirm(archive: &str, output: &Path, skip_damaged: Option<bool>) -> Result<(
 }
 
 fn progress_bar(total: u64, prefix: &'static str) -> ProgressBar {
+    styled_bar(
+        total,
+        prefix,
+        "{prefix} [{bar:32}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}  eta {eta}  {msg}",
+    )
+}
+
+fn styled_bar(total: u64, prefix: &'static str, template: &str) -> ProgressBar {
     if QUIET.load(Ordering::Relaxed) || events::on() {
         return ProgressBar::hidden();
     }
     let bar = ProgressBar::new(total);
     bar.set_style(
-        ProgressStyle::with_template(
-            "{prefix} [{bar:32}] {binary_bytes}/{binary_total_bytes}  {binary_bytes_per_sec}  eta {eta}  {msg}",
-        )
-        .expect("valid template")
-        .progress_chars("=> "),
+        ProgressStyle::with_template(template)
+            .expect("valid template")
+            .progress_chars("=> "),
     );
     bar.set_prefix(prefix);
     bar.enable_steady_tick(Duration::from_millis(200));
