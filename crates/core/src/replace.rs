@@ -205,8 +205,14 @@ pub(crate) fn set_aside(
                 platform::shown_path(&to)
             );
         }
-        // A rename moves a link itself, never what it points to.
-        platform::rename_flushed(&from, &to, flush_names).with_context(|| {
+        // A saved name can be taken after the check above.
+        let moved = if merging.is_some() {
+            engine::appear(&to);
+            platform::rename_no_replace(&from, &to)
+        } else {
+            platform::rename_flushed(&from, &to, flush_names)
+        };
+        moved.with_context(|| {
             format!(
                 "moving {} to {}",
                 platform::shown_path(&from),

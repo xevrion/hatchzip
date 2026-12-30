@@ -655,6 +655,10 @@ fn put_back(
     let Some(r) = journal.replace.as_mut() else {
         return Ok((0, Vec::new()));
     };
+    if r.merge && r.both.is_empty() {
+        // The journal records the merge policy, but no folder was created.
+        return Ok((0, Vec::new()));
+    }
     r.moved = false;
     let r = r.clone();
     journal.save(paths)?;

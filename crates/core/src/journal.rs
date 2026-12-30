@@ -1586,7 +1586,7 @@ impl Journal {
                     || journal
                         .replace
                         .as_ref()
-                        .is_some_and(|r| !r.keep.is_empty() || r.both.is_empty())))
+                        .is_some_and(|r| !r.keep.is_empty() || (!r.moved && r.both.is_empty()))))
         {
             bail!("{} is damaged", paths.journal.display());
         }

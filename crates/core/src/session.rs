@@ -2678,10 +2678,12 @@ fn begin_with(
             .collect()
     };
     let replace = replace
-        .filter(|_| !found.is_empty())
+        // Remember merge mode even when nothing needs to wait aside.
+        // New files can appear while this archive is being extracted.
+        .filter(|_| start == Start::Merge || !found.is_empty())
         .map(|c| crate::journal::Replace {
             merge: start == Start::Merge,
-            moved: false,
+            moved: found.is_empty(),
             keep: only_found(&c.keep),
             both: only_found(&c.both),
         });
@@ -2921,9 +2923,19 @@ fn clear_output(
             _ => true,
         });
     }
+    // A suffix alone cannot identify a merge's temporary files. A
+    // journaled open stream is already excluded by uncommitted_files.
+    if job.merging
+        && let Some((path, _)) = found.first()
+    {
+        bail!(
+            "{} cannot be identified as a file this extraction created. Move it away and run the same command again. Nothing was removed",
+            path.display()
+        );
+    }
     let checker = compare.unwrap_or(job);
     let (same, unchecked) = if compare.is_some() || !discard {
-        same_as_entries_stopping(checker, out, &named, true, stop)?
+        same_as_entries_stopping(checker, out, &named, !job.merging, stop)?
     } else {
         (HashMap::new(), Vec::new())
     };

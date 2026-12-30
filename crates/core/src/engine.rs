@@ -337,6 +337,8 @@ pub struct Job {
     /// The output folder is one its person goes on using; see
     /// [`Journal::shared`]. Only the part files are this run's then.
     shared: bool,
+    /// An export set can share the destination even before its first collision.
+    pub(crate) merging: bool,
     /// This run may save a damaged entry as far as it decoded and go on,
     /// instead of stopping at it: see [`Job::allow_skip`].
     skip: bool,
@@ -444,17 +446,17 @@ pub(crate) fn place(part: &Path, dest: &Path, shared: bool, flush: bool) -> Resu
 /// Lets the test suite put a file at an entry's path just before the run
 /// gives its own file that name, as the folder's person might:
 /// `HATCHZIP_APPEAR=<file name>`. Once, and in debug builds only.
-fn appear(dest: &Path) {
+pub(crate) fn appear(dest: &Path) {
     static DONE: AtomicBool = AtomicBool::new(false);
     if !cfg!(debug_assertions) {
         return;
     }
     let named = std::env::var_os("HATCHZIP_APPEAR");
-    if named.is_some()
-        && named.as_deref() == dest.file_name()
+    if named.as_deref().is_some_and(|name| dest.ends_with(name))
         && !DONE.swap(true, Ordering::Relaxed)
+        && let Ok(mut file) = platform::create_new_no_follow(dest)
     {
-        let _ = fs::write(dest, b"appeared while the files were put back");
+        let _ = file.write_all(b"appeared while the files were put back");
     }
 }
 
@@ -1463,6 +1465,7 @@ impl Job {
         }
         job.started = journal.replace.as_ref().is_none_or(|r| r.moved);
         job.shared = journal.shared;
+        job.merging = journal.replace.as_ref().is_some_and(|r| r.merge);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
@@ -1566,6 +1569,7 @@ impl Job {
             case_clashes: Box::default(),
             only: None,
             shared: false,
+            merging: false,
             skip: false,
             skipped: false,
             found: Mutex::default(),
@@ -4447,6 +4451,13 @@ impl Run<'_> {
             r.moved = true;
             self.journal.save(&self.paths)?;
             self.job.started = true;
+            crash_point("after-set-aside");
+        }
+        // Use the shared writer for every merge, including streamed and
+        // pooled files. Its exclusive rename also prevents a full-disk retry
+        // from taking back names that someone else may now own.
+        if self.journal.replace.as_ref().is_some_and(|r| r.merge) {
+            self.job.share();
         }
         let mut next = 0;
         let mut one_at_a_time = false;
@@ -4714,6 +4725,14 @@ impl Run<'_> {
     /// An error from extracting `what`, before any commit: says so when the
     /// disk filled up or antivirus software refused a file.
     fn not_written(&self, e: anyhow::Error, what: &str) -> anyhow::Error {
+        if !self.journal.shared
+            && let Some(InTheWay(path)) = e.downcast_ref::<InTheWay>()
+        {
+            return anyhow!(
+                "{} appeared during extraction and was left in place. Move it away and resume extraction",
+                path.display()
+            );
+        }
         let e = self.say_shared(out_of_space(e, what));
         blocked(e, what, self.journal.resume.is_none())
     }
@@ -7274,7 +7293,9 @@ fn make_links_and_settle(
     // Before the journal goes, so a crash in between deletes the rest on
     // resume rather than leaving it.
     let mut beside = Vec::new();
-    if let Some(r) = &journal.replace {
+    if let Some(r) = &journal.replace
+        && !(r.merge && r.both.is_empty())
+    {
         beside = replace::settle(out, r, journal.shared)?;
         if journal.shared || r.merge {
             replace::remove_emptied(out)?;

@@ -565,3 +565,83 @@ fn merge_resume_keeps_a_backup_left_in_the_aside_folder() {
         b"first"
     );
 }
+
+fn merge_with_arrival(when: &str) {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let a = zip_of(
+        dir,
+        "a.zip",
+        &Files::from([("shared".into(), b"first".to_vec())]),
+    );
+    let b = zip_of(
+        dir,
+        "b.zip",
+        &Files::from([
+            ("shared".into(), b"first".to_vec()),
+            ("photo.jpg".into(), b"photo".to_vec()),
+        ]),
+    );
+    let out = dir.join("out");
+    let args = [
+        "extract",
+        arg(&a),
+        arg(&b),
+        "-o",
+        arg(&out),
+        "-y",
+        "--keep-free",
+        "0",
+    ];
+    let path = out.join(when);
+    let resume = || {
+        hatchzip(
+            &[
+                "extract",
+                arg(&b),
+                "-o",
+                arg(&out),
+                "-y",
+                "--keep-free",
+                "0",
+            ],
+            &[],
+        )
+    };
+    let run = if when.ends_with(".hatchzip-part") {
+        let stopped = hatchzip(&args, &[("HATCHZIP_CRASH_AT", "after-set-aside")]);
+        assert!(!stopped.status.success());
+        assert_consumed(&a);
+        assert!(out.join(".hatchzip-replaced/shared").exists());
+        fs::write(&path, b"appeared while the files were put back").unwrap();
+        resume()
+    } else {
+        hatchzip(&args, &[("HATCHZIP_APPEAR", when)])
+    };
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"appeared while the files were put back"
+    );
+    assert!(!run.status.success(), "{}", text(&run));
+    assert_consumed(&a);
+    assert!(b.exists());
+    fs::rename(&path, dir.join("saved")).unwrap();
+    assert_ok(&resume());
+    assert_eq!(fs::read(out.join("shared")).unwrap(), b"first");
+    assert_eq!(fs::read(out.join("photo.jpg")).unwrap(), b"photo");
+}
+
+#[test]
+fn merge_arrival_at_publication() {
+    merge_with_arrival("photo.jpg");
+}
+
+#[test]
+fn merge_arrival_at_set_aside() {
+    merge_with_arrival(".hatchzip-replaced/shared");
+}
+
+#[test]
+fn merge_arrival_before_resume() {
+    merge_with_arrival("photo.jpg.hatchzip-part");
+}
