@@ -41,6 +41,8 @@ When a version is tagged, the release workflow publishes its section below as th
 - **App: the progress view shows how much of the archive is already given back** while it is extracted in place, and the free space on the disk. (#807)
 - **App: recent extractions on the start screen,** with the space each gave back. A stopped run can be continued from the list after its archive is checked to be the same file, and Open folder shows the output. Settings turns the history off or clears it; neither touches extracted files or progress files. (#810, #865, thanks @samyyy2311)
 - **App: a Reduce motion setting,** also taken from the system's setting on macOS, Windows and GNOME. (#809)
+- **App: copy files and folders out of an archive.** Use Ctrl+C, Cmd+C on macOS or the row menu, then paste into your file manager before closing HatchZip. The archive stays intact. (#901)
+- **`extract --rename-trailing` replaces each space or dot at the end of a file or folder name with `_`.** This lets Windows extract names it would otherwise refuse. A resumed run keeps the new names. (#924, thanks @AnityaLab)
 
 ### Changed
 
@@ -54,6 +56,8 @@ When a version is tagged, the release workflow publishes its section below as th
 - **macOS: a new app icon,** the size of the other icons in the Dock. (#798)
 - **The install script for Linux and macOS shows the download's progress** in a terminal, instead of nothing until it is done. (#797)
 - **`pack --remove-sources` flushes the drive once before it counts the data a copy or a snapshot shares,** instead of once per file, on btrfs, XFS and APFS. (#852)
+- **Building from source now requires Rust 1.95.** (#877)
+- **Command line help lists which options cannot be used with standard input** and shows that `pack` accepts a file or folder. (#877)
 
 ### Fixed
 
@@ -127,6 +131,41 @@ When a version is tagged, the release workflow publishes its section below as th
 - **Site: the space calculator says when parts of a split ZIP are missing or a tar is cut off** instead of reporting that it fits, and reads split ZIPs with a short last part and tars with multi-line extended headers correctly. (#757, #758, #765, thanks @AbhikRao)
 - **Site: the space calculator calls the result an estimate when the unpacked size was typed in,** instead of saying that the files fit. (#733, thanks @AbhikRao)
 - **Site: the space calculator's two unit lists have names of their own for screen readers,** and without JavaScript the page links straight to the command line downloads. (#784, #787, thanks @AbhikRao)
+- **Resuming an extraction stops and names files you changed while it was paused** instead of deleting them to extract those entries again. (#793, thanks @samyyy2311)
+- **macOS: a resumed disk image keeps the hole at the end of the partial file** when APFS would otherwise allocate space for it again. (#682, #696)
+- **A failed save of a resume point no longer leaves a stray part file.** Simultaneous space checks in one folder no longer interfere. (#928, thanks @samyyy2311)
+- **Windows recognises its own links stored as text files during a resumed restore.** (#928, thanks @samyyy2311)
+- **With `--only` and `--skip-damaged`, both passes now check file sizes the same way.** (#928, thanks @samyyy2311)
+- **`convert` resumes when `--name-encoding` matches the ZIP encoding it detected** on the first run. (#900)
+- **Resuming or restoring an encrypted ZIP pack tries every form of the password** before reporting an entry as damaged. (#763)
+- **`--password-file` and `--password-stdin` leave a leading byte order mark out of the password.** UTF-16 password files work too. (#922, thanks @AbhikRao)
+- **Turkish ZIP names such as `Şehir.txt` and `İstanbul.txt` are detected as CP857** even when they contain only one group of Turkish letters. (#916, thanks @011010)
+- **`--salvage` no longer extracts files inside a damaged nested ZIP as top-level files.** It can recover later entries after a bad ZIP64 size and intact entries missing from the index. (#887, thanks @samyyy2311)
+- **`extract -` accepts zero padding after a `.tar.gz` or `.tar.bz2`** as extraction from a file already did. (#921, thanks @AbhikRao)
+- **Linux: extracting a tar from a pipe sets folder permissions and times** even with a umask such as `0002`. (#925, thanks @dark13b)
+- **A `.tar.zst` can resume at a frame that ends one byte past a buffer boundary.** (#927, thanks @samyyy2311)
+- **A split ZIP part whose name differs in case is reported missing** instead of skipped. (#927, thanks @samyyy2311)
+- **A single compressed file gets a safe output name** if its original name cannot be used. (#927, thanks @samyyy2311)
+- **A damaged Zstandard resume file with impossible byte counts is refused** instead of crashing the decoder. (#755)
+- **A 7z with inconsistent BCJ2 stream sizes or a short stored stream is reported as damaged.** (#919, thanks @samyyy2311)
+- **`ar` refuses oversized BSD names and GNU names that start inside another name.** (#923, thanks @samyyy2311)
+- **Resuming an XZ stream detects invalid footer flags and excess index padding.** (#923, thanks @samyyy2311)
+- **ISO images keep Rock Ridge symbolic links and permissions when HatchZip uses Joliet names.** (#888, thanks @samyyy2311)
+- **An ISO with only some Rock Ridge names, or a link or moved folder pointing into file data, is refused in place.** It can still be extracted with `--keep-archive`. (#897, #904)
+- **UDF images with a root that is not a folder or with missing or out-of-range folder blocks are reported as damaged.** (#902, #905, thanks @samyyy2311)
+- **macOS: Quick Look counts skipped tar data towards its size and time limits** and marks shortened names with an ellipsis. (#814)
+- **Linux and macOS: copying, dragging or previewing a read-only folder no longer leaves temporary files behind.** (#908, thanks @samyyy2311)
+- **Linux: AppImage updates work when programs cannot run from `/tmp`.** (#792)
+- **The updater checks the exact version you chose,** including the build tag, and asks you to check again if it changed. It refuses `--app-pid 0` and cleans up incomplete downloads. (#918, thanks @samyyy2311)
+- **The update window keeps its buttons at their usual height** after choosing Later or after a failed install. (#779, thanks @garvrao80)
+- **App: the password prompts for packing are translated into Indonesian.** (#756, thanks @Xnick417x)
+- **Android: the queue recognises a run that finished before cancellation took effect** and no longer waits indefinitely for a cancelled run to stop. (#721)
+- **Android: the licence list in About matches the Rust libraries the app ships.** (#759, #929)
+- **Arch Linux: software centres no longer list RAR support for the AUR source package.** The binary package still supports RAR. (#768, thanks @garvrao80)
+
+### Security
+
+- **Linux: updated `zbus` and `zvariant` to fix security issues in D-Bus message handling.** (#910, #930, thanks @011010)
 
 ## [0.2.0] - 2026-12-15
 
