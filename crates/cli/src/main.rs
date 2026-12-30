@@ -69,6 +69,7 @@ macro_rules! tell {
 
 // After the macros, which it uses.
 mod convert;
+mod edit;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -547,6 +548,7 @@ fn run(mut command: Command) -> Result<u8> {
     }
     match command {
         Command::Watch(args) => watch::run(args),
+        Command::Edit(args) => edit::run(args),
         Command::Extract {
             target,
             keep,

@@ -39,6 +39,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 ## Features
 
 - [Watch a download folder](./watch.md) covers incomplete downloads, extraction and restart.
+- [Edit a ZIP](./zip-edit.md) covers a crash, cleanup, replacement and extraction.
 - [Extract a ZIP in place](./zip-extract.md) covers list, check, test, extract and the archive's removal for a ZIP.
 - [Extract a 7z with solid blocks](./7z-solid-extract.md) covers a multi-block 7z, the one format where block size sets the space cost.
 - [Extract a tar in place](./tar-extract.md) covers a plain tar, which has no index and is cut at its truncation point.

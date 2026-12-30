@@ -6,6 +6,35 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// An inherited Linux ACL can grant access as soon as the name exists.
+/// Mode 0600 masks all named entries until the inherited ACL is removed.
+#[cfg(unix)]
+pub(crate) fn create_edit_file(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    linux::clear_edit_acl(&file)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) use windows::create_new_no_follow as create_edit_file;
+
+/// NTFS tunneling can give a renamed file the prior occupant's creation
+/// time. On Windows, rely on the volume, file ID and edit token or digest.
+pub(crate) fn edit_creation_matches(
+    file: &fs::File,
+    recorded: Option<std::time::SystemTime>,
+) -> bool {
+    cfg!(windows) || recorded == file.metadata().ok().and_then(|m| m.created().ok())
+}
+
 pub(crate) const TEXT_LINKS: bool = cfg!(windows);
 
 /// Unix advisory locks alone miss downloaders that never take a lock.

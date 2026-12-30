@@ -91,7 +91,8 @@ Ticked when it is merged and tested, not when it is started.
 ## Formats
 
 - [x] ZIP, ZIP64, self-extracting `.exe` ZIPs
-- [ ] ZIP only: append, remove and rename entries in place, keeping the original until the new ZIP is verified (never solid 7z or RAR)
+- [x] ZIP only: append, remove and rename entries from the command line, keeping the original until the new ZIP is verified (never solid 7z or RAR)
+- [ ] Add file, remove and rename actions to the desktop ZIP browser
 - [x] ZIP names without the UTF-8 flag in CP932, GBK, Big5, EUC-KR or CP866, detected per archive, CP437 when unsure, `--name-encoding` to choose; recorded in the journal (version 14) so a resume reads them the same way
 - [x] The app: show the encoding ZIP names were read as in the contents view, and let it be changed
 - [x] 7z, freed one solid block at a time
