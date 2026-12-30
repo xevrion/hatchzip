@@ -213,7 +213,11 @@ mod no_pipe_tree {
             match *self {}
         }
 
-        pub fn restore_root(&self) -> io::Result<()> {
+        pub fn folder_header(&mut self, _rel: &Path) {
+            match *self {}
+        }
+
+        pub fn restore_root(&mut self) -> io::Result<()> {
             match *self {}
         }
     }
