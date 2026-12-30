@@ -407,11 +407,7 @@ fn restore_loaded(
         session::clear_for_restore(&job, decrypting.as_ref().unwrap_or(&job), &out, false)?;
     drop(decrypting);
     let make: Vec<Link> = make.into_iter().cloned().collect();
-    let made = if job.merging {
-        engine::make_merge_links(&make, &mut journal, paths, &out)
-    } else {
-        engine::make_links(&make, &out)
-    };
+    let made = engine::make_recorded_links(&make, &mut journal, paths, &out);
     let copied = made.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \

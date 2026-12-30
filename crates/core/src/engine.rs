@@ -2085,20 +2085,24 @@ impl Job {
             // block streams depends on how far the search for its restart
             // points got, and the plan must not.
             let mut growth = journal_bound_of(&self.units, true, skip, parts, longest);
-            // A pending RAR reference can still gain its target digest.
+            // A pending RAR reference can still gain its target digest,
+            // a staging name and a creation record.
             if self.format_name == archive::RAR {
-                growth = growth.saturating_add(160 * self.pending_links.len() as u64);
+                for path in &self.pending_links {
+                    growth = growth
+                        .saturating_add(json_len(path).saturating_mul(2))
+                        .saturating_add(384);
+                }
             }
             if self.merging {
                 // Input bindings, including header and cut samples.
                 growth = growth.saturating_add(4096 * self.storage.parts().len() as u64);
+            }
+            if self.merging || self.format_name == archive::RAR {
                 // Four u64s, field names and punctuation, plus the key.
-                for file in self
-                    .units
-                    .iter()
-                    .flat_map(|u| &u.items)
-                    .filter(|i| i.kind != Kind::Dir)
-                {
+                for file in self.units.iter().flat_map(|u| &u.items).filter(|i| {
+                    (self.merging && i.kind != Kind::Dir) || matches!(i.kind, Kind::FileCopy(_))
+                }) {
                     // The batch also reserves a staging name for each file.
                     growth = growth
                         .saturating_add(json_len(&file.path).saturating_mul(2))
@@ -7531,7 +7535,7 @@ fn make_links_and_settle(
     let mut skipped = false;
     let copied = if journal.shared {
         let links = make_way_for_links(journal, paths, out)?;
-        make_final_links(&links, out, true)?
+        make_final_links(&links, out, None)?
     } else {
         let mut links = as_made(&journal.links);
         skipped = skip_damaged_targets(&mut links, &journal.damaged);
@@ -7539,7 +7543,7 @@ fn make_links_and_settle(
             // A missing backup can mean the user moved it. Only the saved
             // transition to settlement proves all links were published.
             if journal.settling.is_empty() {
-                let copied = make_merge_links(&links, journal, paths, out)
+                let copied = make_recorded_links(&links, journal, paths, out)
                     .context("finishing links. Check the destination and resume extraction")?;
                 // Every link is durable now. Once settlement starts its target
                 // may be back under the original name, so never redo links.
@@ -7567,7 +7571,7 @@ fn make_links_and_settle(
                 })
             };
             links.retain(|l| !put_back(&l.path));
-            make_final_links(&links, out, false)?
+            make_final_links(&links, out, Some((journal, paths)))?
         }
     };
     activity.set(Activity::Finishing);
@@ -7637,11 +7641,15 @@ fn set_folders(journal: &Journal, paths: &Paths, out: &Path) -> Result<Option<St
 /// The last step of a run, when every file is extracted and the archive is
 /// gone: links still need to be made and flushed. The journal keeps the
 /// links so a resumed run can finish them.
-fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<bool> {
-    let made = if shared {
-        make_each(links, out, |link| make_new_link(link, out).map(|()| false))
+fn make_final_links(
+    links: &[Link],
+    out: &Path,
+    progress: Option<(&mut Journal, &Paths)>,
+) -> Result<bool> {
+    let made = if let Some((journal, paths)) = progress {
+        make_recorded_links(links, journal, paths, out)
     } else {
-        make_links(links, out)
+        make_each(links, out, |link| make_new_link(link, out).map(|()| false))
     };
     made.map_err(|e| {
         anyhow!(
@@ -7652,7 +7660,7 @@ fn make_final_links(links: &[Link], out: &Path, shared: bool) -> Result<bool> {
     })
 }
 
-/// Makes and flushes `links` for extraction and restore. A symbolic link
+/// Makes and flushes `links` for a stream without a journal. A symbolic link
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<bool> {
@@ -7717,20 +7725,36 @@ fn make_way_for_links(journal: &mut Journal, paths: &Paths, out: &Path) -> Resul
 
 /// A retry may find a finished link or a copy that stopped before publication.
 /// Neither a matching target nor a matching prefix identifies its creator.
-pub(crate) fn make_merge_links(
+pub(crate) fn make_recorded_links(
     links: &[Link],
     journal: &mut Journal,
     paths: &Paths,
     out: &Path,
 ) -> Result<bool> {
-    make_each(links, out, |link| {
-        make_merge_link(link, journal, paths, out)?;
+    let merging = journal.replace.as_ref().is_some_and(|r| r.merge);
+    let copied = make_each(links, out, |link| {
+        // Ordinary copies need the same reservation as merge copies.
+        // Their final mode may require unlocking them on retry.
+        if !merging && link.kind != LinkKind::Copy {
+            return make_link(link, out);
+        }
+        make_recorded_link(link, journal, paths, out)?;
         Ok(link.kind == LinkKind::Hard
             && !platform::same_file(&out.join(&link.path), &out.join(&link.target)))
-    })
+    })?;
+    for link in links.iter().filter(|l| restricted_copy(l)) {
+        let file = checked_copy(link, out, journal)?;
+        platform::apply_mode(&file, link.copy_mode)
+            .and_then(|()| platform::flush_link_copy(&file))
+            .with_context(|| format!("setting permissions on {}", link.path.display()))?;
+    }
+    if !links.is_empty() {
+        crash_point("after-final-links");
+    }
+    Ok(copied)
 }
 
-fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
+fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
     use crate::ownership::Created;
     let path = out.join(&link.path);
     let conflict = || {
@@ -7749,10 +7773,14 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     let pending = fs::symlink_metadata(&part).is_ok();
     let target = out.join(&link.target);
     if fs::symlink_metadata(&path).is_ok() {
-        let record = recorded.ok_or_else(conflict)?;
-        record.at(&path)?;
+        if link.kind == LinkKind::Copy {
+            check_copy_identity(journal, link, &path)?;
+        } else {
+            recorded.ok_or_else(conflict)?.at(&path)?;
+        }
         let matches = if restricted_copy(link) {
-            checked_copy(link, out).is_ok()
+            // Checked on the handle that gets the final mode after flushing.
+            true
         } else if link.kind != LinkKind::Symbolic {
             platform::same_file(&path, &target) || same_content(&path, &target)
         } else {
@@ -7789,15 +7817,15 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
         if exists && let Some(record) = recorded {
             record.at(&stage)?;
         }
-        let native = if link.kind != LinkKind::Symbolic {
+        let native = if link.kind == LinkKind::Copy {
+            false
+        } else if link.kind == LinkKind::Hard {
             let source = journal
                 .owned
                 .get(&link.target)
                 .context("hard link target was not recorded")?;
             source.at(&target)?;
-            if link.kind == LinkKind::Copy {
-                false
-            } else if exists {
+            if exists {
                 let native = platform::same_file(&stage, &target);
                 if native {
                     source.at(&stage)?;
@@ -7851,11 +7879,13 @@ fn make_merge_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path
     };
     let mut source = if link.kind != LinkKind::Symbolic {
         let file = platform::open_read_no_follow(&target)?;
-        journal
-            .owned
-            .get(&link.target)
-            .context("hard link target was not recorded")?
-            .check(&target, &platform::file_identity(&file)?)?;
+        if journal.replace.as_ref().is_some_and(|r| r.merge) {
+            journal
+                .owned
+                .get(&link.target)
+                .context("hard link target was not recorded")?
+                .check(&target, &platform::file_identity(&file)?)?;
+        }
         Some(file)
     } else {
         if !text {
@@ -8022,10 +8052,29 @@ fn restricted_copy(link: &Link) -> bool {
     link.kind == LinkKind::Copy && platform::mode_hides(link.copy_mode)
 }
 
+fn check_copy_identity(
+    journal: &Journal,
+    link: &Link,
+    path: &Path,
+) -> Result<crate::ownership::Created> {
+    let conflict = || anyhow!("a file of yours is already there. Move it away, then run again");
+    let record = journal
+        .owned
+        .get(&link.path)
+        .copied()
+        .ok_or_else(conflict)?;
+    let id =
+        platform::path_identity(path).with_context(|| format!("checking {}", path.display()))?;
+    if !record.complete(&id) {
+        return Err(conflict());
+    }
+    Ok(record)
+}
+
 // A previous run may already have set the final mode. As in comparison,
 // reopen temporarily, but only for a single name. Verify the bytes on
 // the handle that will get the final permissions.
-fn checked_copy(link: &Link, out: &Path) -> Result<File> {
+fn checked_copy(link: &Link, out: &Path, journal: &Journal) -> Result<File> {
     let path = out.join(&link.path);
     let conflict = || {
         anyhow!(
@@ -8041,8 +8090,10 @@ fn checked_copy(link: &Link, out: &Path) -> Result<File> {
     if !meta.is_file() || platform::names(&path, &meta)? != 1 {
         return Err(conflict());
     }
-    let mut file = open_compared(&path, false).0.ok_or_else(conflict)?;
-    if platform::names(&path, &file.metadata()?)? != 1
+    let record = check_copy_identity(journal, link, &path)?;
+    let mut file = open_compared(&path, false)?.0.ok_or_else(conflict)?;
+    if !record.complete(&platform::file_identity(&file)?)
+        || platform::names(&path, &file.metadata()?)? != 1
         || Some(hash_reference_file(&mut file, &path)?) != link.target_hash
     {
         return Err(conflict());
@@ -8071,15 +8122,6 @@ fn make_each(
         .collect();
     if failed.is_empty() {
         flush_link_folders(links, out)?;
-        for link in links.iter().filter(|l| restricted_copy(l)) {
-            let file = checked_copy(link, out)?;
-            platform::apply_mode(&file, link.copy_mode)
-                .and_then(|()| platform::flush_link_copy(&file))
-                .with_context(|| format!("setting permissions on {}", link.path.display()))?;
-        }
-        if !links.is_empty() {
-            crash_point("after-final-links");
-        }
         return Ok(copied);
     }
     let mut msg = match failed.len() {
@@ -8299,6 +8341,7 @@ fn sync_other_filesystem(dir: &Path) -> Result<()> {
 
 /// Returns true when a hard link had to be copied.
 fn make_link(link: &Link, out: &Path) -> Result<bool> {
+    debug_assert!(link.kind != LinkKind::Copy);
     // A run an older release started may hold a link inside another link.
     // Going through it would write outside the output folder.
     if let Some(via) = link_on_the_way(out, &link.path) {
@@ -8341,9 +8384,7 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
                 bail!("a file of yours is already there. Move it away, then run again");
             }
         } else {
-            let ours = if restricted_copy(link) {
-                checked_copy(link, out).is_ok()
-            } else if link.kind != LinkKind::Symbolic {
+            let ours = if link.kind != LinkKind::Symbolic {
                 meta.is_file()
                     && if platform::same_file(&path, &target) {
                         link.kind == LinkKind::Hard
@@ -8399,8 +8440,7 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
                 Err(_) => {}
             }
         }
-        // A requested copy and a hard link on FAT32 or exFAT use the same
-        // part file and no-replace rename, so either can be resumed.
+        // Publish a fallback copy with a no-replace rename.
         let part = part_path(&path);
         // A copy a crashed run left: a file of its own that holds the
         // start of the target. Anything else at the name can be a
@@ -8425,7 +8465,6 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
         let mut file = create_part(&part)?;
         let copied = platform::open_read_no_follow(&target)
             .and_then(|mut from| copy_in_chunks(&mut from, &mut file))
-            .and_then(|()| copy_metadata(link, &file))
             // Flushed before it has the name, even on Linux: the
             // `syncfs` of the output does not reach a copy on
             // another mount below it, which is where a hard link
@@ -9141,7 +9180,7 @@ impl CompareSink<'_> {
                     match item.kind {
                         Kind::File if done == 0 => {
                             let path = self.out.join(&item.path);
-                            let (file, unreadable) = open_compared(&path, self.partial);
+                            let (file, unreadable) = open_compared(&path, self.partial)?;
                             let before =
                                 file.as_ref().and_then(|f| platform::file_identity(f).ok());
                             let after = file.as_ref().and_then(|f| f.try_clone().ok());
@@ -9221,24 +9260,25 @@ struct StreamFile {
     ended: bool,
 }
 
-fn open_compared(path: &Path, partial: bool) -> (Option<File>, bool) {
-    match platform::open_source(path) {
+fn open_compared(path: &Path, partial: bool) -> Result<(Option<File>, bool)> {
+    Ok(match platform::open_source(path) {
         Ok(file) => (Some(file), false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             if let Ok(Some(mode)) = platform::unlock_file_no_follow(path) {
                 let opened = platform::open_source(path);
-                let _ = platform::set_mode_no_follow(path, mode);
-                return match opened {
+                platform::set_mode_no_follow(path, mode)
+                    .with_context(|| format!("restoring the permissions of {}", path.display()))?;
+                return Ok(match opened {
                     Ok(file) => (Some(file), false),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
                     Err(_) => (None, partial),
-                };
+                });
             }
             (None, partial)
         }
         Err(_) => (None, partial),
-    }
+    })
 }
 
 fn compare_chunk(
@@ -9306,7 +9346,7 @@ impl Sink for CompareSink<'_> {
         }
         match item.kind {
             Kind::File => {
-                let (file, unreadable) = open_compared(&path, self.partial);
+                let (file, unreadable) = open_compared(&path, self.partial)?;
                 let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
                 let after = file.as_ref().and_then(|f| f.try_clone().ok());
                 let equal = self.file(data, file).with_context(what)?;
@@ -10854,7 +10894,7 @@ mod tests {
             copy_mtime: None,
         });
 
-        let err = make_final_links(&links, out.path(), true).unwrap_err();
+        let err = make_final_links(&links, out.path(), None).unwrap_err();
         assert!(err.to_string().contains("1 link could not be created"));
         assert_eq!(fs::read(out.path().join("occupied")).unwrap(), b"user data");
         assert!(platform::symlink_is_ours(

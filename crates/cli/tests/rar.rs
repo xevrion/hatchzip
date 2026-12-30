@@ -4252,6 +4252,47 @@ fn rar5_write_only_copies_resume_after_final_links() {
     check_restricted_copies(&out);
 }
 
+#[cfg(unix)]
+#[test]
+fn rar5_resume_refuses_an_identical_replacement_copy() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let tmp = TempDir::new().unwrap();
+    let archive = restricted_copies(tmp.path());
+    let out = tmp.path().join("out");
+    let crash = extract(
+        &archive,
+        &out,
+        &[("HATCHZIP_CRASH_AT", "after-final-links")],
+    );
+    assert!(aborted(&crash), "{}", text(&crash));
+
+    let copy = out.join("ref-other");
+    let saved = tmp.path().join("saved");
+    fs::rename(&copy, &saved).unwrap();
+    let bytes = noise(512, 4);
+    fs::write(&copy, &bytes).unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mtime(&copy, 1_700_000_000);
+    let before = fs::metadata(&copy).unwrap();
+    assert_ne!(before.ino(), fs::metadata(&saved).unwrap().ino());
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert!(
+        text(&run).contains("a file of yours is already there"),
+        "{}",
+        text(&run)
+    );
+    let after = fs::metadata(&copy).unwrap();
+    assert_eq!(after.ino(), before.ino());
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!(after.mtime(), before.mtime());
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+
+    fs::rename(saved, copy).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    check_restricted_copies(&out);
+}
+
 #[test]
 fn rar5_missing_copy_source_explains_how_to_resume() {
     let tmp = TempDir::new().unwrap();

@@ -51,6 +51,10 @@ impl Created {
         }
     }
 
+    pub(crate) fn complete(self, id: &platform::Identity) -> bool {
+        (self.volume, self.file, self.size) == (id.volume, id.file, id.size)
+    }
+
     pub fn check(self, path: &Path, id: &platform::Identity) -> Result<()> {
         if (self.volume, self.file) != (id.volume, id.file)
             || !(self.checkpoint..=self.size).contains(&id.size)
