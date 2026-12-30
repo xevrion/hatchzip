@@ -66,9 +66,15 @@ jobs:
           workspaces: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The sanitizer and coverage flags cargo-fuzz passes need nightly.
+      # The date pins it so a new nightly cannot change what is built, and
       # cargo-fuzz itself builds with the pinned stable toolchain.
-      - run: rustup toolchain install nightly --profile minimal
+      - run: rustup toolchain install nightly-2026-12-29 --profile minimal
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # cargo-fuzz 0.13 has no --locked, so check the committed lockfile
+      # resolves as it is before any build can rewrite it.
+      - run: cargo metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
+        env:
+          RUSTUP_TOOLCHAIN: nightly-2026-12-29
       # cc-rs reads these for UnRAR's C++ build; the other targets keep the
       # default compiler for their C code. unrar-ng-sys asks for libc++
       # whenever the compiler accepts the flag, which clang does even where
@@ -81,18 +87,34 @@ jobs:
             echo "CXX=clang++"
             echo "CXXFLAGS=-stdlib=libstdc++ -fsanitize=address -fsanitize=fuzzer-no-link"
           } >> "$GITHUB_ENV"
+      # Keep the inputs libFuzzer adds between runs, so each run starts from
+      # every corpus the target has found so far. The run id makes the key
+      # new, and restore-keys picks up the latest cache for this target.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+      # The cache was restored over the checkout: put back any seed file
+      # changed in the repository, keeping the untracked inputs it added.
+      - run: git checkout -- "fuzz/corpus/$TARGET" 2>/dev/null || true
+        env:
+          TARGET: ${{ matrix.target }}
       # -max_len matches MAX_INPUT in fuzz/src/lib.rs. An input that takes
       # over a minute is a hang. Decoders allocate the dictionary an archive
       # declares in one piece, just under 4 GiB at most for LZMA, so memory
       # and any single allocation are limited just above that; anything more
-      # is a finding.
+      # is a finding. RUSTUP_TOOLCHAIN pins the cargo and rustc that
+      # cargo-fuzz starts for the build.
       - run: >-
-          cargo +nightly fuzz run "$TARGET" ${FEATURES:+--features "$FEATURES"} --
+          cargo fuzz run "$TARGET" ${FEATURES:+--features "$FEATURES"} --
           -max_total_time=120
           -max_len=262144
           -timeout=60
           -rss_limit_mb=4096
         env:
+          RUSTUP_TOOLCHAIN: nightly-2026-12-29
           TARGET: ${{ matrix.target }}
           FEATURES: ${{ matrix.features }}
       - if: failure()

@@ -126,6 +126,27 @@ pub(crate) use unix::create_symlink_new as create_salvaged_symlink;
 #[cfg(not(windows))]
 pub use fs4::available_space;
 
+/// The total size of the file system holding `path`, zero when it can't be
+/// read. On Windows the query goes through a directory handle, as
+/// `allocation_unit` does, so it resolves the destination itself.
+pub(crate) fn total_space(path: &Path) -> u64 {
+    #[cfg(windows)]
+    if let Ok((_, total)) = windows::directory_space(path) {
+        return total;
+    }
+    fs4::total_space(path).unwrap_or(0)
+}
+
+/// `path` as text with `/` between components, so a Windows path compares
+/// with the `/`-separated names a journal records.
+pub(crate) fn forward_slashes(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    return text.replace('\\', "/");
+    #[cfg(not(windows))]
+    text.into_owned()
+}
+
 /// What is at a path inside a [`PipeTree`], without following a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lookup {

@@ -1,6 +1,6 @@
 # HatchZip for Android: design
 
-Status: design for milestone 1, not built yet. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
+Status: milestone 1 is built (`crates/android` and `android/app`) and its first public test build has not shipped yet; Pack and `Android/data` and `Android/obb` are designs. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
 
 The Android app is a focused extractor, not a file manager. The person picks an archive (later also through "Open with" or the share sheet), the app checks the space, extracts in place into a folder of its own in `Download`, and continues where it stopped if Android kills the app or the phone restarts. Browsing and managing files is left to other apps.
 
@@ -328,7 +328,7 @@ On `armeabi-v7a` the C library's `off_t` is 32 bits, so every call that takes a 
 
 ### APK size
 
-Not measured yet: nothing is built during the design phase. The first build pull request reports the measured size of each ABI's library and of the APK, and the README quotes those figures only. The `APK and library sizes` step of `android.yml` prints them on every run. The APK carries all three ABIs, so `armeabi-v7a` adds its library's size to it; the APKs Play installs from the bundle carry one ABI each.
+The `APK and library sizes` step of `android.yml` prints the measured size of each ABI's library and of the APK on every run, and the README quotes those figures only. The APK carries all three ABIs, so `armeabi-v7a` adds its library's size to it; the APKs Play installs from the bundle carry one ABI each.
 
 ### CI
 
