@@ -1573,7 +1573,7 @@ fn decode_and_compare(
     mut archive: &File,
     e: &journal::Entry,
     data_at: u64,
-    mut source: Option<&mut File>,
+    mut source: Option<&mut dyn Read>,
     password: Option<&Password>,
 ) -> Result<Option<String>> {
     archive.seek(SeekFrom::Start(data_at))?;
@@ -1738,8 +1738,14 @@ fn compare(
         }
     };
     let before = source.as_ref().map(platform::file_identity).transpose();
-    let differs =
-        decode_and_compare(archive, e, data_at, source.as_mut(), password).map_err(unreadable)?;
+    let differs = decode_and_compare(
+        archive,
+        e,
+        data_at,
+        source.as_mut().map(|f| f as &mut dyn Read),
+        password,
+    )
+    .map_err(unreadable)?;
     let Some(source) = source else {
         return Ok(Compared::Gone);
     };

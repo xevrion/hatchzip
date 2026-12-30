@@ -69,15 +69,25 @@ internal fun PackScreen(
             }
             if (job == null) return@Body
             Text(File(job.source).name, style = MaterialTheme.typography.headlineMedium)
-            Text(if (state.done) job.restoring ?: job.archive else state.work)
+            if (state.running || state.done || job.resume) {
+                Text(job.restoring ?: if (state.done) job.archive else state.work)
+            }
+            if (state.missingGrant != null && !job.resume) {
+                BigButton(stringResource(R.string.pack_regrant), pick)
+                return@Body
+            }
             val report = state.report
             if (state.running || state.done || job.resume) {
                 Text(stringResource(when {
                     state.done -> R.string.progress_finished
+                    state.running && job.restoring != null -> R.string.action_restore
                     state.running -> R.string.pack_progress
                     else -> R.string.progress_paused_title
                 }), style = MaterialTheme.typography.titleLarge)
-                if (state.running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (state.running) {
+                    if (job.restoring != null || job.count == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(progress = { state.packed.toFloat() / job.count }, modifier = Modifier.fillMaxWidth())
+                }
                 Text(pluralStringResource(R.plurals.progress_files, job.count, state.packed, job.count))
                 Text(stringResource(R.string.progress_freed, formatBytes(report?.optLong("freed") ?: 0L, locale)))
                 if (state.done) {
@@ -107,7 +117,7 @@ internal fun PackScreen(
             Section {
                 Text(stringResource(R.string.pack_files, job.count, formatBytes(job.bytes, locale)))
                 if (job.skipped > 0) Text(stringResource(R.string.pack_skipped, job.skipped))
-                Text(job.archive)
+                Fact(stringResource(R.string.check_output), job.archive)
                 TextButton(onClick = onDestination) { Text(stringResource(R.string.check_choose_folder)) }
                 if (job.outputTree != null) TextButton(onClick = {
                     controller.options(job.remove, job.compress, defaultFolder = true)
@@ -116,8 +126,8 @@ internal fun PackScreen(
                 Option(R.string.pack_remove, job.remove) { controller.options(it, job.compress) }
             }
             Section {
-                Text(stringResource(R.string.check_free) + "  " + formatBytes(state.free, locale))
-                Text(stringResource(R.string.check_needed) + "  " + formatBytes(state.needed, locale))
+                Fact(stringResource(R.string.check_free), formatBytes(state.free, locale))
+                Fact(stringResource(R.string.check_needed), formatBytes(state.needed, locale))
                 Text(if (state.free >= state.needed) stringResource(R.string.check_fits)
                     else stringResource(R.string.check_needs_more, formatBytes(state.needed - state.free, locale)))
             }

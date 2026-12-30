@@ -7,6 +7,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -35,19 +36,31 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
     private val resolver = app.contentResolver
     val state = MutableStateFlow(PackState(busy = true))
 
+    private var loaded = false
+
     init {
-        scope.launch(Dispatchers.IO) {
-            try {
-                val job = PackJob.load(record)
-                job?.grants?.forEach(GrantsInUse::hold)
-                state.value = PackState(job, missingGrant = job?.grants?.firstOrNull { !app.grants.holds(it) })
-            } catch (e: Exception) {
-                state.value = PackState(problem = e.message)
-            }
+        scope.launch(Dispatchers.IO) { load() }
+    }
+
+    // The grant sweep and Home can arrive in either order. Register the
+    // holds before either one can let another run release a shared tree.
+    @Synchronized
+    private fun load() {
+        if (loaded) return
+        loaded = true
+        try {
+            val job = PackJob.load(record)?.takeUnless { it.settled() && record.delete() }
+            job?.grants?.forEach(GrantsInUse::hold)
+            state.value = PackState(job, missingGrant = job?.grants?.firstOrNull { !app.grants.holds(it) })
+        } catch (e: Exception) {
+            state.value = PackState(problem = e.message)
         }
     }
 
-    fun grantUris() = PackJob.load(record)?.grants.orEmpty().toSet() + state.value.job?.grants.orEmpty()
+    fun grantUris(): Set<String> {
+        load()
+        return state.value.job?.grants.orEmpty().toSet()
+    }
 
     private fun release(uri: String) {
         GrantsInUse.letGo(uri)
@@ -65,7 +78,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
 
     fun pick(uri: Uri) {
         val previous = state.value
-        if (previous.busy || previous.running) return
+        if (previous.busy || previous.running || previous.job?.resume == true && previous.missingGrant == null && !previous.done) return
         state.value = previous.copy(busy = true)
         scope.launch(Dispatchers.IO) {
             val key = uri.toString()
@@ -76,7 +89,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                     isPrimaryTree(DocumentsContract.getTreeDocumentId(uri)) &&
                     (!renewing || key == previous.missingGrant)) { app.getString(R.string.pack_primary) }
                 if (!renewing) {
-                    check(!record.exists())
+                    check(!record.exists()) { previous.problem ?: app.getString(R.string.progress_stopped) }
                     GrantsInUse.hold(key)
                     held = true
                 }
@@ -116,7 +129,7 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                         GrantsInUse.hold(chosen.treeUri)
                     }
                     val parent = File(chosen?.path ?: outputParent())
-                    require(!parent.path.startsWith(job.source, ignoreCase = true)) { app.getString(R.string.pack_primary) }
+                    require(!parent.path.equals(job.source, true) && !parent.path.startsWith(job.source + "/", ignoreCase = true)) { app.getString(R.string.pack_primary) }
                     updated = updated.copy(outputTree = chosen?.treeUri, archive = packArchive(parent, File(job.source).name).path)
                 }
                 plan(updated)
@@ -138,8 +151,11 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
     fun pause() {
         val current = state.value
         if (!current.running) return
-        state.value = current.copy(pausing = true)
-        scope.launch(Dispatchers.IO) { packCall("packPause") }
+        state.update { if (it.running) it.copy(pausing = true) else it }
+        scope.launch(Dispatchers.IO) {
+            initialize()
+            if (state.value.pausing) packCall("packPause")
+        }
     }
 
     fun start(action: PackAction) {
@@ -175,18 +191,24 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                 packCall(if (settle) "packSettle" else "packStart", active.encode())
                 opened = true
                 active = active.copy(resume = true)
-                state.value = state.value.copy(job = active)
-                if (!settle && !tree.drive(active, { state.value.pausing }) {
-                        state.value = state.value.copy(report = it)
-                    }) return@launch
+                state.update { it.copy(job = active) }
+                if (!settle) {
+                    val complete = tree.drive(active, { state.value.pausing }) { report ->
+                        state.update { it.copy(report = report) }
+                    }
+                    if (!complete) return@launch
+                }
                 if (state.value.pausing) return@launch
+                active.copy(finalizing = true).save(record)
                 val report = if (action == PackAction.Restore) {
                     packCall("packRestore", checkNotNull(active.restoring))
                 } else packCall("packFinish")
                 check(record.delete() || !record.exists())
                 active.grants.forEach(::release)
-                state.value = state.value.copy(done = true, report = report as JSONObject)
+                state.update { it.copy(done = true, report = report as JSONObject) }
             } catch (e: Exception) {
+                if (!job.resume && !opened && !File(job.archive + ".hatchzip-pack").exists() &&
+                    !File(job.archive + ".hatchzip-packing").exists()) record.delete()
                 val stopped = state.value.pausing
                 state.value = state.value.copy(
                     job = active.copy(resume = record.isFile),
@@ -194,8 +216,12 @@ internal class PackController(private val app: HatchZipApp, private val scope: C
                     problem = if (stopped) null else e.message ?: app.getString(R.string.progress_stopped),
                 )
             } finally {
-                if (opened) packCall("packClose")
-                state.value = state.value.copy(running = false, pausing = false)
+                try {
+                    if (opened) packCall("packClose")
+                } finally {
+                    state.update { it.copy(running = false, pausing = false) }
+                    ExtractionService.showPackEnd(app, state.value)
+                }
             }
         }
     }

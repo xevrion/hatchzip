@@ -82,7 +82,7 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
 
     fn request(dir: &Path, remove: bool) -> Value {
         let source = dir.join("Camera");
@@ -100,9 +100,13 @@ mod tests {
     fn feed(b: &Bridge, src: &Path) -> Value {
         let names = b.pack("packNeeds", "", None).unwrap();
         assert_eq!(names["names"], json!(["a.jpg"]));
-        b.pack("packFeed", "a.jpg", Some(File::open(src).unwrap()))
+        let mut provider = File::open(src).unwrap();
+        provider.seek(SeekFrom::Start(4)).unwrap();
+        b.pack("packFeed", "a.jpg", Some(provider.try_clone().unwrap()))
             .unwrap();
-        b.pack("packRemovable", "", None).unwrap()
+        let names = b.pack("packRemovable", "", None).unwrap();
+        assert_eq!(provider.stream_position().unwrap(), 4);
+        names
     }
 
     #[test]

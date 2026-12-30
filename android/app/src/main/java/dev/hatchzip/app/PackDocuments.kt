@@ -56,6 +56,7 @@ internal data class PackJob(
     val resume: Boolean = false,
     val outputTree: String? = null,
     val restoring: String? = null,
+    val finalizing: Boolean = false,
 ) {
     val grants get() = listOfNotNull(tree, outputTree)
     val count get() = documents.count { !it.directory }
@@ -63,13 +64,23 @@ internal data class PackJob(
 
     fun encode(): String = JSONObject().put("tree", tree).put("source", source).put("archive", archive)
         .put("id", id).put("remove", remove).put("compress", compress).put("skipped", skipped)
-        .put("resume", resume).put("outputTree", outputTree).put("restoring", restoring)
+        .put("finalizing", finalizing).put("resume", resume).put("outputTree", outputTree).put("restoring", restoring)
         .put("documents", JSONArray(documents.map { it.json() })).toString()
 
     /** Keep the original selection across kills. Never add a new capture on resume. */
     fun relisted(current: List<PackDocument>): PackJob {
         val available = current.associateBy { it.id }
-        return copy(documents = documents.map { it.copy(present = available[it.id]?.name == it.name) })
+        return copy(documents = documents.map { original ->
+            val now = available[original.id]
+            original.copy(present = now != null && now.name == original.name && now.directory == original.directory)
+        })
+    }
+
+    /** A kill after native cleanup can leave the private record behind.
+     * Never start another pack from that record after the journal is gone. */
+    fun settled(): Boolean {
+        if (!finalizing || File("$archive.hatchzip-pack").exists() || File("$archive.hatchzip-packing").exists()) return false
+        return if (restoring == null) File(archive).isFile else !File(archive).exists() && File(restoring).isDirectory
     }
 
     fun save(file: File) {
@@ -96,6 +107,7 @@ internal data class PackJob(
                 },
                 o.getInt("skipped"), o.getString("id"), o.getBoolean("remove"), o.getBoolean("compress"), true,
                 o.optString("outputTree").ifEmpty { null }, o.optString("restoring").ifEmpty { null },
+                o.optBoolean("finalizing"),
             )
         }
     }
@@ -131,8 +143,11 @@ internal class PackDocuments(private val resolver: ContentResolver, private val 
                     val name = cursor.getString(1)
                     require(name !in listOf("", ".", "..") && '/' !in name && child == "$id/$name" && seen.add(child))
                     val directory = cursor.getString(2) == Document.MIME_TYPE_DIR
-                    if (excludedFromPack(name) || (!directory && (cursor.isNull(3) || cursor.isNull(4) ||
-                            cursor.getInt(5) and Document.FLAG_SUPPORTS_DELETE == 0))) {
+                    val flags = cursor.getInt(5)
+                    val unavailable = cursor.isNull(3) || cursor.isNull(4) ||
+                        flags and Document.FLAG_SUPPORTS_DELETE == 0 ||
+                        flags and (Document.FLAG_VIRTUAL_DOCUMENT or Document.FLAG_PARTIAL) != 0
+                    if (excludedFromPack(name) || (!directory && unavailable)) {
                         skipped++
                         continue
                     }

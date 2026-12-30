@@ -413,7 +413,7 @@ impl Writer {
     pub fn add_file(
         &mut self,
         meta: &Meta,
-        src: &mut File,
+        src: &mut (impl Read + Seek),
         size: u64,
         method: Method,
         stop: &AtomicBool,
@@ -437,7 +437,7 @@ impl Writer {
     fn write_file(
         &mut self,
         meta: &Meta,
-        src: &mut File,
+        src: &mut dyn Read,
         size: u64,
         method: Method,
         stop: &AtomicBool,
@@ -676,7 +676,7 @@ impl Writer {
 
 /// Copies `src` to its end into `sink`, adding what it reads to `crc`.
 fn copy(
-    src: &mut File,
+    src: &mut dyn Read,
     sink: &mut dyn Write,
     crc: &mut crc32fast::Hasher,
     stop: &AtomicBool,

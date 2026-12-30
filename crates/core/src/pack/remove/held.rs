@@ -40,6 +40,33 @@ pub struct Report {
     pub kept: Vec<(String, String)>,
 }
 
+/// Another descriptor in the provider may share the file offset. Each pass
+/// starts at zero and never moves that offset, even on a deflate retry.
+struct Input<'a> {
+    file: &'a File,
+    offset: u64,
+}
+
+impl Read for Input<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = platform::read_at(self.file, buf, self.offset)?;
+        self.offset += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Input<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.offset = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(n) => self.offset.checked_add_signed(n),
+            SeekFrom::End(n) => self.file.metadata()?.len().checked_add_signed(n),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.offset)
+    }
+}
+
 pub struct Pack {
     places: Places,
     journal: Journal,
@@ -341,7 +368,7 @@ impl Pack {
             .context("the archive has already finished")?;
         writer.reposition()?;
         let mut pending = vec![];
-        for (i, (name, mut file)) in files.into_iter().enumerate() {
+        for (i, (name, file)) in files.into_iter().enumerate() {
             if stop.load(Ordering::Relaxed) {
                 return Err(Stopped.into());
             }
@@ -364,7 +391,10 @@ impl Pack {
                 }
                 e.clone()
             } else {
-                file.rewind()?;
+                let mut input = Input {
+                    file: &file,
+                    offset: 0,
+                };
                 let mark = writer.mark();
                 let meta = Meta {
                     name: &name,
@@ -372,7 +402,7 @@ impl Pack {
                     mtime: file.metadata()?.modified().ok(),
                 };
                 if let Err(err) =
-                    writer.add_file(&meta, &mut file, id.size, j.method(), stop, &mut |_| {})
+                    writer.add_file(&meta, &mut input, id.size, j.method(), stop, &mut |_| {})
                 {
                     if err
                         .get_ref()
@@ -414,10 +444,13 @@ impl Pack {
         crash_point("pack-after-flush");
         let before = (j.entries.len(), j.kept.len());
         let mut verified = vec![];
-        for (entry, mut file, id) in pending {
-            file.rewind()?;
+        for (entry, file, id) in pending {
+            let mut input = Input {
+                file: &file,
+                offset: 0,
+            };
             let data = read_header(archive, &entry)?;
-            let diff = decode_and_compare(archive, &entry, data, Some(&mut file), None)?;
+            let diff = decode_and_compare(archive, &entry, data, Some(&mut input), None)?;
             if diff.is_some() || platform::file_identity(&file)? != id {
                 self.report
                     .kept

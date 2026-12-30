@@ -20,6 +20,17 @@ class PackTest {
     }
 
     @Test
+    fun onlyANamedArchiveWithoutItsJournalSettlesAClosingRecord() {
+        val zip = folder.newFile("Camera.zip")
+        val job = PackJob("tree", "/Camera", zip.path, emptyList(), 0)
+        assertFalse(job.settled())
+        val closing = job.copy(finalizing = true)
+        assertTrue(closing.settled())
+        folder.newFile("Camera.zip.hatchzip-pack")
+        assertFalse(closing.settled())
+    }
+
+    @Test
     fun excludesProviderFiles() {
         for (name in listOf(".NoMedia", ".thumbnails", ".trashed-12-a", ".pending-33-b")) {
             assertTrue(excludedFromPack(name))

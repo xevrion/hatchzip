@@ -283,6 +283,25 @@ class ExtractionService : Service() {
             context.getSystemService(NotificationManager::class.java).notify(END_NOTIFICATION_ID, n)
         }
 
+        internal fun showPackEnd(context: Context, state: PackState) {
+            val job = state.job ?: return
+            ensureChannel(context)
+            val title = job.restoring ?: if (state.done) job.archive else state.work
+            val label = when {
+                state.done -> R.string.progress_finished
+                state.problem != null -> R.string.progress_stopped
+                else -> R.string.notification_paused
+            }
+            val notification = Notification.Builder(context, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_hatchzip)
+                .setContentTitle(File(title).name)
+                .setContentText(context.getString(label))
+                .setAutoCancel(true)
+                .setContentIntent(openApp(context))
+                .build()
+            context.getSystemService(NotificationManager::class.java).notify(END_NOTIFICATION_ID, notification)
+        }
+
         /** Once the last archive of a queue has ended: how many were extracted, and whether any was skipped. */
         fun showQueueEnd(context: Context, q: Queue) {
             ensureChannel(context)
