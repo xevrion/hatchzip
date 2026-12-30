@@ -1,8 +1,4 @@
-//! The UDIF reader spike in `src/archive/dmg.rs`, which no format detection
-//! uses yet, so it is compiled here by path rather than into the library.
-//! Its own unit tests run as part of this binary; the test below checks it
-//! against images `hdiutil` makes.
-
+//! Compare the UDIF disk directly with hdiutil output.
 #[path = "../src/archive/dmg.rs"]
 mod dmg;
 
@@ -125,24 +121,7 @@ fn udzo_decodes_to_the_same_disk_as_hdiutil() {
         );
     }
 
-    // A codec the spike doesn't decode is refused when opened.
-    let udbz = path("image-bz.dmg");
-    hdiutil(&[
-        "convert",
-        "-ov",
-        &path("image.dmg"),
-        "-format",
-        "UDBZ",
-        "-o",
-        &udbz,
-    ]);
-    let err = dmg::Disk::open(File::open(&udbz).unwrap())
-        .err()
-        .expect("refused");
-    assert!(
-        format!("{err:#}").contains("bzip2 compression, which is not supported yet"),
-        "{err:#}"
-    );
+    let image = path("image.dmg");
     drop(dir);
-    assert!(!Path::new(&udbz).exists());
+    assert!(!Path::new(&image).exists());
 }

@@ -11,6 +11,9 @@ keywords = ["zip", "7z", "extract", "archive", "disk-space"]
 categories = ["compression", "filesystem"]
 
 [dependencies]
+lzfse_rust = "=0.2.1"
+hfsplus = "=0.7.0"
+apfs = "=0.6.0"
 anyhow.workspace = true
 bzip2 = "0.6.1"
 crc32fast = "1.5.3"

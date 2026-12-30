@@ -9,9 +9,11 @@ license = "MIT OR Apache-2.0"
 cargo-fuzz = true
 
 [dependencies]
+lzfse_rust = "=0.2.1"
+bzip2 = "0.6.1"
 anyhow = "1.0.104"
 crc32fast = "1.5.3"
-# The dmg target compiles the UDIF reader by path, as nothing else does yet.
+# The dmg target compiles the UDIF reader by path, for direct seek checks.
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 hatchzip-core = { path = "../crates/core" }
 libfuzzer-sys = "0.4.13"

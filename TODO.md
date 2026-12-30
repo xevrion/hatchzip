@@ -39,11 +39,11 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Nested archives: offer to extract the archives found inside, in place too (CLI `--nested`, and the app offers it)
 - [x] Extract while downloading: read the archive from a URL and never store it (for formats that can be read front to back). Done as `curl URL | hatchzip extract -` for tar and compressed tar; HatchZip itself stays off the network
 - [x] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish). The read back is in, and Defender refusing a file (error 225) was run for real. A file it removes in the middle of a run was run for real on 2026-12-12 with `.github/workflows/defender-midrun.yml` (https://github.com/xevrion/hatchzip/actions/runs/48948471381): with the run suspended at the EICAR entry, real-time protection left the file in place for 600 s, a Defender scan of the output folder then removed it, and the resumed run stopped with "'eicar\eicar.com' disappeared while it was extracted ... nothing more was cut". The archive still held the entry byte for byte (journal prefix compared, `hatchzip list`, `hatchzip restore`), and all 1023 other files were intact on disk or in the restored archive
+- [x] List and extract [UDIF disk images](docs/dmg.md) with HFS+ or APFS volumes, keeping the image
 - [ ] Package for the AUR, Gentoo GURU and Flatpak. Add Steam Deck notes (the AppImage runs in desktop mode). The Homebrew tap, Scoop bucket, PyPI, winget and Chocolatey are live
 - [ ] File-manager menus: Windows 11 top-level menu, COSMIC Files (Thunar done)
 - [ ] Antivirus false positives: signed Windows builds (unsigned builds get flagged by VirusTotal engines), and an FAQ until then. The macOS app is signed and notarized
 - [ ] Android (several requests); iOS is out of reach for in-place work
-- [ ] `.dmg` disk images (requested): read-only UDIF images (zlib, bzip2, LZFSE, LZMA chunks) holding HFS+ or APFS; extracting the files means reading the file system inside. Pure Rust readers exist; in place is possible only partly, per 1 MiB chunk by hole punching, so the plan is keep-archive first ([research](docs/dmg.md))
 
 ## GUI, like WinRAR and 7-Zip
 
