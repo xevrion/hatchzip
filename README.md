@@ -148,6 +148,20 @@ Download from the [latest release](https://github.com/xevrion/hatchzip/releases/
 
 The installers also put the `hatchzip` command (and its short name `hz`) on your `PATH`. From 0.1.12 the macOS app, the dmg and the command line tool are signed with a Developer ID and notarized by Apple, so they open without a warning beyond the usual question about an app downloaded from the internet (macOS 11 or later). The first update from an earlier build may ask once more for access to protected folders, because the signature changed. The Windows installers are not code-signed yet: choose **More info**, then **Run anyway**.
 
+### Linux file managers
+
+In **File > Settings > Integration**, turn on **Show in the file manager's context menu**. This adds per-user actions for Dolphin, GNOME Files (under **Scripts**), Nemo, Thunar, Caja, PCManFM-Qt and COSMIC Files. Keep the AppImage in its final location before turning this on.
+
+COSMIC Files versions with [custom actions](https://github.com/pop-os/cosmic-files/blob/667f8594689b98a51a05e02a57d624f8ad4c6380/src/context_action.rs) show the archive actions on all files and **Pack with HatchZip** on folders. COSMIC Files asks for confirmation before extraction that can remove the archive. HatchZip skips the COSMIC menu if it would hide system actions or overwrite edits inside its own block in `~/.config/cosmic/com.system76.CosmicFiles/v1/context_actions`.
+
+If the menu is missing, right-click one archive and choose **Open with...**, then **HatchZip**. This also works on older versions with the HatchZip desktop entry installed.
+
+### Steam Deck
+
+Switch to Desktop Mode and download the [Linux AppImage](https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x86_64.AppImage). In Dolphin, open **Downloads**, right-click the AppImage and select **Properties > Permissions > Is executable**. Open the AppImage and choose the archive. HatchZip is not yet on Flathub.
+
+For a game on a microSD card, put the archive and its destination on the card so extraction can reuse the space it frees. See the [Steam Deck guide](https://hatchzip.dev/steam-deck.html) for file system limits and Dolphin integration. The AppImage has not been tested on Deck hardware.
+
 ### Right-click menu on macOS
 
 The macOS app adds its Finder entries when asked: move HatchZip to Applications, open it, and turn on **Show in the Finder context menu** in the Settings menu. The setting refuses while HatchZip runs from the disk image or from the temporary copy macOS makes of an app that was never moved, since the entries would stop working once that copy is gone. Right-click or Control-click an archive in Finder, then choose **Quick Actions** to find **HatchZip: Extract here**, **HatchZip: Extract here (keep archive)**, **HatchZip: Extract files…**, **HatchZip: Extract to a new folder** and **HatchZip: Test archive**; on a folder, **Pack with HatchZip**. macOS adds these turned off, and HatchZip leaves that system setting alone. Turn them on once: right-click an archive in Finder, choose **Quick Actions**, then **Customize…**, and tick the HatchZip actions.
