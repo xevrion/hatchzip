@@ -1196,6 +1196,51 @@ fn keep_both_resumes_after_the_final_commit_before_links() {
 }
 
 #[test]
+fn a_pending_hard_link_refuses_a_truncated_target() {
+    let (_tmp, archive, out) = linked_tar();
+    let first = keep_both(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+        ],
+    );
+    assert!(!first.status.success());
+    let target = out.join("a");
+    assert_eq!(fs::read(&target).unwrap(), b"archive");
+    let journal = fs::read(&side_files(&archive)[0]).unwrap();
+    let remaining = fs::read(&archive).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    let resumed = keep_both(&archive, &out, &[]);
+    assert!(!resumed.status.success());
+    assert!(stderr(&resumed).contains("not the file this extraction recorded"));
+
+    // A same-length edit preserves the file number too. Set a distinct
+    // timestamp explicitly even on disks with coarse write times.
+    fs::write(&target, b"changed").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+        .unwrap();
+    let edited = keep_both(&archive, &out, &[]);
+    assert!(!edited.status.success());
+    assert!(stderr(&edited).contains("changed since extraction"));
+    assert_eq!(fs::read(&archive).unwrap(), remaining);
+    assert_eq!(fs::read(&side_files(&archive)[0]).unwrap(), journal);
+    assert_eq!(fs::read(out.join(ASIDE).join("a")).unwrap(), b"mine");
+    assert!(!out.join("b").exists());
+    assert!(!out.join("a (2)").exists());
+}
+
+#[test]
 fn a_stop_before_the_link_checkpoint_cannot_publish_a_substituted_target() {
     let (_tmp, archive, out) = linked_tar();
     let first = keep_both(

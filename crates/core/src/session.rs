@@ -3559,6 +3559,54 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn replacement_journal_and_its_temporary_copy_fit_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("many.tar");
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let mut tar = ::tar::Builder::new(Vec::new());
+        for n in 0..2000 {
+            let name = format!("f{n:04}");
+            let mut header = ::tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(0);
+            tar.append_data(&mut header, &name, &[][..]).unwrap();
+            fs::write(out.join(name), []).unwrap();
+        }
+        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+        let (primary, paths) = locate(&archive).unwrap();
+        let State::Fresh(job, out) = open(
+            &primary,
+            &paths,
+            Output::Named(out),
+            None,
+            false,
+            None,
+            &Arc::default(),
+        )
+        .unwrap() else {
+            panic!("a new archive opens fresh");
+        };
+        let alloc = fsutil::Alloc::of(&out);
+        let bound = job.journal_bound(&out);
+        let fresh = job.side_files(&out, true, alloc);
+        let temporary = job.side_files(&out, false, alloc);
+        let journal = begin(
+            &job,
+            &paths,
+            out,
+            false,
+            Some(&crate::replace::Choices::default()),
+        )
+        .unwrap();
+        assert_eq!(journal.discard_backups.len(), 2000);
+        let measured = fs::metadata(&paths.journal).unwrap().len();
+        assert!(bound >= measured, "{bound} < {measured}");
+        assert!(temporary >= alloc.file(measured));
+        assert!(fresh >= 2 * temporary);
+    }
+
     /// A resumed job takes its journal as it was loaded, whose lists of
     /// files set aside and folders made are fixed: the files a batch wrote
     /// but never claimed, at the paths of entries left to do, do not count

@@ -180,6 +180,11 @@ pub(crate) fn json_len<T: serde::Serialize + ?Sized + AsRef<std::ffi::OsStr>>(va
 /// bytes of state at most.
 const POINT_BOUND: u64 = 2 * 32 * 1024 + 1024;
 
+/// Besides its path key, a backup identity takes at most 173 JSON bytes
+/// (three u64s, two timestamp pairs, field names and punctuation). A
+/// finished hard link target with its checkpoint and mtime takes less.
+const IDENTITY_BOUND: u64 = 176;
+
 /// What the journal of a run over `units` holds at most, besides what
 /// depends on the output folder ([`journal_bound_in`]) and on the archive's
 /// volumes: its fixed fields, every link with its path and target, a resume
@@ -202,7 +207,9 @@ pub(crate) fn journal_bound_of(
             // JSON may have to escape.
             Kind::Symlink => i.size.saturating_mul(6),
             // The last commit can also record the pending target's file ID.
-            Kind::HardLink(to) => json_len(to).saturating_mul(2).saturating_add(128),
+            Kind::HardLink(to) => json_len(to)
+                .saturating_mul(2)
+                .saturating_add(IDENTITY_BOUND),
             _ => continue,
         };
         bytes = bytes
@@ -241,7 +248,11 @@ pub(crate) fn journal_bound_in(units: &[Unit], out: &Path, case_folders: u64) ->
     let mut folders: BTreeSet<&Path> = BTreeSet::new();
     for i in units.iter().flat_map(|u| &u.items) {
         if fs::symlink_metadata(out.join(&i.path)).is_ok() && i.kind != Kind::Dir {
-            bytes = bytes.saturating_add(json_len(&i.path)).saturating_add(8);
+            // The choice may be Replace, which records the original's
+            // identity under this path instead of just listing its name.
+            bytes = bytes
+                .saturating_add(json_len(&i.path))
+                .saturating_add(IDENTITY_BOUND);
         }
         let own = (i.kind == Kind::Dir).then_some(i.path.as_path());
         folders.extend(own.into_iter().chain(i.path.ancestors().skip(1)));
@@ -1492,7 +1503,7 @@ impl Job {
                 .filter(|l| l.hard)
                 .fold(b.len() as u64, |len, link| {
                     len.saturating_add(json_len(&link.target))
-                        .saturating_add(128)
+                        .saturating_add(IDENTITY_BOUND)
                 })
         });
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
@@ -4569,6 +4580,9 @@ impl Run<'_> {
         if let Some(r) = self.journal.replace.as_mut()
             && !r.moved
         {
+            // Cache the temporary journal reservation while the collisions
+            // are still visible, even when the caller skipped the space plan.
+            self.job.journal_bound(&out);
             replace::set_aside(&self.job, &out, flush_names, r.merge.then_some(&r.both))?;
             r.moved = true;
             self.journal.save(&self.paths)?;
@@ -5091,7 +5105,7 @@ impl Run<'_> {
                     .with_context(|| format!("checking hard link target {}", path.display()))?;
                 self.journal
                     .owned
-                    .insert(link.target, crate::ownership::Created::new(id, id.size));
+                    .insert(link.target, crate::ownership::Created::finished(id));
             }
         }
         self.job.resume = None;
@@ -7513,7 +7527,7 @@ pub(crate) fn check_pending_replacements(journal: &Journal, paths: &Paths) -> Re
                 .owned
                 .get(&pending.target)
                 .with_context(|| format!("Missing file record for {}", path.display()))?
-                .at(&path)?;
+                .check_finished(&path)?;
         }
         return Ok(());
     }
@@ -11374,7 +11388,7 @@ mod tests {
         fs::write(out.join("g.txt"), b"there").unwrap();
         let there = journal_bound_in(&units, &out, 0);
         // `g.txt` is listed to be set aside, and `a/b` is made inside `a`.
-        let listed = json_len(Path::new("g.txt")) + 8 + json_len(Path::new("a/b")) + 8;
+        let listed = json_len(Path::new("g.txt")) + IDENTITY_BOUND + json_len(Path::new("a/b")) + 8;
         assert_eq!(there, fresh - 16 + listed);
     }
 }
