@@ -1314,15 +1314,15 @@ fn a_changed_source_or_extra_bytes_stop_the_first_encrypted_commit() {
     let bytes = fs::read(&partial).unwrap();
     let record = suffixed(&zip, ".hatchzip-pack");
     let saved = fs::read(&record).unwrap();
-    for change_source in [true, false] {
-        let mut current = bytes.clone();
-        if change_source {
-            fs::write(&photo, b"replaced").unwrap();
-        } else {
-            fs::write(&photo, b"original").unwrap();
-            current.push(1);
-            fs::write(&partial, &current).unwrap();
-        }
+    let mut extra = bytes.clone();
+    extra.push(1);
+    for (contents, current) in [
+        (b"replaced", bytes.as_slice()),
+        (b"replaced", &[]),
+        (b"original", &extra),
+    ] {
+        fs::write(&photo, contents).unwrap();
+        fs::write(&partial, current).unwrap();
         for args in [&["--restore"][..], &["--encrypt-password-file", s(&other)]] {
             let run = convert(&archive, args, &[]);
             assert_not_converted(&run, &zip, "changed before first commit");
@@ -2229,12 +2229,37 @@ fn first_conversion_digest_is_gone_before_removal() {
 
 #[test]
 fn first_conversion_torn_entry_can_be_recovered() {
-    for restore in [false, true] {
-        let (tmp, archive, zip, pw) = first_conversion_crash("pack-after-entry");
-        let path = suffixed(&zip, ".hatchzip-packing");
-        let mut data = fs::read(&path).unwrap();
+    recover_first_entry(|_, path| {
+        let mut data = fs::read(path).unwrap();
         data.pop().unwrap();
         fs::write(path, data).unwrap();
+    });
+}
+
+#[test]
+fn first_conversion_missing_work_file_can_be_recreated() {
+    recover_first_entry(|_, path| {
+        fs::rename(path, path.with_extension("saved")).unwrap();
+    });
+}
+
+#[test]
+fn first_conversion_empty_work_file_with_legacy_digest_can_be_recovered() {
+    recover_first_entry(|zip, path| {
+        let (record, mut value) = local_pack_record(zip);
+        let first = value["first"].as_object_mut().unwrap();
+        first.remove("work").unwrap();
+        // Any digest of a nonempty entry differs from that of an empty file.
+        first.insert("stored".into(), serde_json::to_value([1u8; 32]).unwrap());
+        fs::write(record, serde_json::to_vec(&value).unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    });
+}
+
+fn recover_first_entry(damage: impl Fn(&Path, &Path)) {
+    for restore in [false, true] {
+        let (tmp, archive, zip, pw) = first_conversion_crash("pack-after-entry");
+        damage(&zip, &suffixed(&zip, ".hatchzip-packing"));
         let mut args = vec!["--encrypt-password-file", s(&pw)];
         if restore {
             args.push("--restore");

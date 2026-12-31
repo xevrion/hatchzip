@@ -1433,10 +1433,13 @@ fn check_tail(
     if matches!(listing, Tail::Folder(_))
         && let Some(first) = first_conversion_entry(journal)
     {
-        let same_work = match first.work {
-            Some(id) => len <= id.size && platform::file_identity(archive)?.file == id.file,
-            None => Some(held::stored_hash(archive, 0, len)?) == first.stored,
-        };
+        // An empty work file may have just been recreated. There are no
+        // bytes to discard, but the source must still match below.
+        let same_work = len == 0
+            || match first.work {
+                Some(id) => len <= id.size && platform::file_identity(archive)?.file == id.file,
+                None => Some(held::stored_hash(archive, 0, len)?) == first.stored,
+            };
         if !journal::inside(&first.name) || !same_work {
             bail!("The first converted ZIP entry changed. Nothing was cut");
         }
