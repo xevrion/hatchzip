@@ -1713,10 +1713,13 @@ impl Journal {
         #[derive(Deserialize)]
         struct Versioned {
             version: u32,
+            base_version: Option<u32>,
         }
-        let version = serde_json::from_slice::<Versioned>(&bytes)
-            .with_context(|| format!("{} is damaged", paths.journal.display()))?
-            .version;
+        let Versioned {
+            version,
+            base_version,
+        } = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} is damaged", paths.journal.display()))?;
         if version == STUB_VERSION {
             bail!(
                 "{} marks {} as the last part of a split ZIP being extracted from its .z01 part. \
@@ -1742,23 +1745,41 @@ impl Journal {
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
         journal.held_run = paths.identity.is_some();
+        // Unwrap the reference version before validating any settings.
+        // Only the underlying version distinguishes picked volumes from
+        // siblings. For early reference journals use the saved volume
+        // choices if they match this archive and output.
+        if version == RAR_REFERENCE_VERSION {
+            if !journal.needs_reference_reader() {
+                bail!("{} is damaged", paths.journal.display());
+            }
+            journal.version = match base_version {
+                Some(v) if READABLE.contains(&v) && v != RAR_REFERENCE_VERSION => v,
+                Some(_) => bail!("{} is damaged", paths.journal.display()),
+                None if journal.chosen_volumes(&paths.archive) => {
+                    if journal.keep {
+                        SELECTED_KEEP_VERSION
+                    } else {
+                        SELECTED_IN_PLACE_VERSION
+                    }
+                }
+                None => {
+                    journal.version = journal.version_now();
+                    journal.disk_version()
+                }
+            };
+        } else if base_version.is_some() {
+            bail!("{} is damaged", paths.journal.display());
+        }
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
         // the point.
         // Nor does the version of a run left to its front end, or a renamed
         // run (version 20 is newer than both 15 and 17, so builds that read
         // it know both resume points too).
-        // Reference journals can also leave the archive or merge files.
-        // Validate those settings just as their own versions would.
-        let references = version == RAR_REFERENCE_VERSION;
-        if references && !journal.needs_reference_reader() {
-            bail!("{} is damaged", paths.journal.display());
-        }
-        let leaves = version == LEAVE_ARCHIVE_VERSION
-            || version == LEAVE_INSIDE_VERSION
-            || (references && journal.leave_archive);
-        let merge = version == MERGE_VERSION
-            || (references && journal.replace.as_ref().is_some_and(|r| r.merge));
+        let version = journal.version;
+        let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
+        let merge = version == MERGE_VERSION;
         if merge != journal.replace.as_ref().is_some_and(|r| r.merge)
             || (merge
                 && (journal.shared
@@ -1806,7 +1827,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || leaves || merge || references {
+        let version = if sevenz_point || inside_point || leaves || merge {
             journal.version_now()
         } else {
             version
@@ -1945,14 +1966,12 @@ impl Journal {
                 .any(|link| link.kind == LinkKind::Copy || link.target_hash.is_some())
     }
 
-    pub fn save(&self, paths: &Paths) -> Result<()> {
+    fn disk_version(&self) -> u32 {
         // Selected volumes keep their own version: it records where the
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.needs_reference_reader() {
-            RAR_REFERENCE_VERSION
-        } else if self.replace.as_ref().is_some_and(|r| r.merge) {
+        if self.replace.as_ref().is_some_and(|r| r.merge) {
             MERGE_VERSION
         } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
@@ -1968,10 +1987,23 @@ impl Journal {
         } else if self.inside_point() && !self.selected_volumes() {
             INSIDE_POINT_VERSION
         } else {
+            self.version
+        }
+    }
+
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        let version = self.disk_version();
+        let references = self.needs_reference_reader();
+        if !references && version == self.version {
             return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
-        };
+        }
         let mut value = serde_json::to_value(self)?;
-        value["version"] = version.into();
+        if references {
+            value["base_version"] = version.into();
+            value["version"] = RAR_REFERENCE_VERSION.into();
+        } else {
+            value["version"] = version.into();
+        }
         fsutil::write_atomic(&paths.journal, &serde_json::to_vec(&value)?)
     }
 
@@ -2122,10 +2154,9 @@ impl Journal {
         if self.selected_volumes() {
             // A restore may patch the archive in place, as it does in one
             // folder; the bytes it saved are checked below, and so are the
-            // links of the other formats, like any journal's.
+            // links, like any journal's.
             if self.resume.is_some()
                 || (self.keep && self.restoring.is_some())
-                || (rar && !self.links.is_empty())
                 || !paths.beside_archive()
                 || !self.chosen_volumes(&paths.archive)
             {
@@ -2226,6 +2257,44 @@ mod tests {
         identity.check(&file, &journal).unwrap();
     }
 
+    // Exercise the wrapper independently of which formats produce references.
+    fn check_reference_version(paths: &Paths, base: u32) -> Journal {
+        let (mut journal, _) = Journal::load(paths).unwrap();
+        journal.skipped_references.insert("reference".into());
+        journal.save(paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], RAR_REFERENCE_VERSION);
+        assert_eq!(saved["base_version"], base);
+        let (loaded, _) = Journal::load(paths).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::to_value(&journal).unwrap()
+        );
+        loaded
+    }
+
+    #[test]
+    fn reference_version_preserves_the_underlying_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (version, fields) in [
+            (KEEP_VERSION, r#","keep":true"#),
+            (CASE_VERSION, r#","case_folders":["a"]"#),
+            (FOLDERS_VERSION, r#","folders":{"count":1,"crc":0}"#),
+            (SELECT_VERSION, r#","keep":true,"only":["a"]"#),
+            (DAMAGED_VERSION, r#","skip_damaged":true"#),
+            (SHARED_VERSION, r#","shared":true"#),
+            (NAMES_VERSION, r#","names":"cp932""#),
+            (
+                EXPLICIT_NAMES_VERSION,
+                r#","names":"cp437","names_explicit":true"#,
+            ),
+            (RENAMED_VERSION, r#","renamed":[["a ","a_"]]"#),
+        ] {
+            check_reference_version(&write_with(tmp.path(), version, fields), version);
+        }
+    }
+
     #[test]
     fn rar_references_require_a_newer_reader_than_0_2_1() {
         const LAST_0_2_1: u64 = 20;
@@ -2267,6 +2336,7 @@ mod tests {
                     serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
                 assert!(saved["version"].as_u64().unwrap() > LAST_0_2_1);
                 assert_eq!(saved["version"], 23);
+                assert_eq!(saved["base_version"], version);
                 let (loaded, _) = Journal::load(&paths).unwrap();
                 assert_eq!(loaded.replace, journal.replace);
                 assert_eq!(loaded.leave_archive, journal.leave_archive);
@@ -2376,6 +2446,18 @@ mod tests {
             assert_eq!(journal.version, version);
             assert_eq!(journal.keep, keep);
             assert_eq!(journal.active_parts(), parts);
+            let loaded = check_reference_version(&paths, version);
+            assert!(loaded.selected_volumes());
+            assert!(loaded.volume_bindings().unwrap() == (!keep).then_some(bindings));
+            if keep {
+                assert_eq!(loaded.kept_volume_samples().unwrap().len(), parts.len());
+            }
+            let wrapped: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            let mut early = wrapped.clone();
+            early.as_object_mut().unwrap().remove("base_version");
+            fs::write(&paths.journal, serde_json::to_vec(&early).unwrap()).unwrap();
+            assert_eq!(Journal::load(&paths).unwrap().0.version, version);
 
             for (field, value) in [
                 ("shared", json!(true)),
@@ -2386,14 +2468,15 @@ mod tests {
                 ),
                 ("keep", json!(!keep)),
             ] {
-                let mut incompatible = record.clone();
-                incompatible[field] = value;
-                fs::write(&paths.journal, serde_json::to_vec(&incompatible).unwrap()).unwrap();
-                let error = Journal::load(&paths).err().expect("the setting is refused");
-                assert!(
-                    error.to_string().contains("is damaged"),
-                    "{version} {field}: {error}"
-                );
+                for mut incompatible in [record.clone(), wrapped.clone()] {
+                    incompatible[field] = value.clone();
+                    fs::write(&paths.journal, serde_json::to_vec(&incompatible).unwrap()).unwrap();
+                    let error = Journal::load(&paths).err().expect("the setting is refused");
+                    assert!(
+                        error.to_string().contains("is damaged"),
+                        "{version} {field}: {error}"
+                    );
+                }
             }
         }
         crate::chosen::forget(&archive);
@@ -2555,7 +2638,8 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
         assert_eq!(saved["version"], LEAVE_ARCHIVE_VERSION);
-        assert!(Journal::load(&write_7z(SEVENZ_POINT_VERSION, point)).is_ok());
+        check_reference_version(&paths, LEAVE_ARCHIVE_VERSION);
+        check_reference_version(&write_7z(SEVENZ_POINT_VERSION, point), SEVENZ_POINT_VERSION);
         for refused in [
             write_7z(SEVENZ_POINT_VERSION, &format!("{leaving}{point}")),
             write_7z(LEAVE_ARCHIVE_VERSION, point),
@@ -2613,6 +2697,7 @@ mod tests {
             let saved: serde_json::Value =
                 serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
             assert_eq!(saved["version"], version);
+            check_reference_version(&paths, version);
         }
         for refused in [
             write_xz(LEAVE_ARCHIVE_VERSION, &format!("{leaving}{point}")),

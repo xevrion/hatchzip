@@ -3904,6 +3904,74 @@ fn rar5_empty_copy_refuses_a_replaced_staging_file() {
 }
 
 #[test]
+fn rar5_picked_reference_volumes_stay_bound_on_resume() {
+    let v = Version::Five;
+    let entries = [
+        entry("source", noise(6000, 3)),
+        link_entry(v, "hard", 4, b"source"),
+        link_entry(v, "copy", 5, b"source"),
+    ];
+    let clean = TempDir::new().unwrap();
+    let expected = clean.path().join("out");
+    let first = write_rar(clean.path(), v, &entries, Some(2048), Naming::Part);
+    assert_ok(&extract(&first, &expected, &[]));
+    for keep in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        let first = write_rar(tmp.path(), v, &entries, Some(2048), Naming::Part);
+        let second = other.path().join("set.part2.rar");
+        fs::rename(tmp.path().join("set.part2.rar"), &second).unwrap();
+        let out = tmp.path().join("out");
+        let mut args = vec![
+            "extract",
+            "--parts",
+            "--keep-free",
+            "0",
+            "--yes",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if keep {
+            args.push("--keep-archive");
+        }
+        args.extend([first.to_str().unwrap(), second.to_str().unwrap()]);
+        let crash = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+            ],
+        );
+        assert!(aborted(&crash), "{}", text(&crash));
+        let journal = fs::read(&side_files(&first)[0]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&journal).unwrap()["version"],
+            23
+        );
+        let saved = other.path().join("original");
+        fs::rename(&second, &saved).unwrap();
+        let mut swapped = fs::read(&saved).unwrap();
+        swapped[100] ^= 1;
+        fs::write(&second, &swapped).unwrap();
+        let refused = extract(&first, &out, &[]);
+        assert!(!refused.status.success(), "{}", text(&refused));
+        assert_eq!(fs::read(&second).unwrap(), swapped);
+        assert_eq!(fs::read(&side_files(&first)[0]).unwrap(), journal);
+        fs::remove_file(&second).unwrap();
+        fs::rename(&saved, &second).unwrap();
+        assert_ok(&extract(&first, &out, &[]));
+        assert_eq!(first.exists(), keep);
+        assert_eq!(second.exists(), keep);
+        for name in ["source", "hard", "copy"] {
+            assert_eq!(
+                fs::read(out.join(name)).unwrap(),
+                fs::read(expected.join(name)).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn rar5_references_resume_across_volumes_and_after_the_last_commit() {
     let v = Version::Five;
     let data = noise(6000, 3);
