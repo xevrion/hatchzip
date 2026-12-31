@@ -53,6 +53,7 @@ FEATURES = [
     "rar-skip-damaged",
     "tar-links-and-stray-part",
     "held-extract",
+    "rar-links",
     "rar-extract",
     "tar-compressed-extract",
     "convert",
@@ -1936,6 +1937,50 @@ def volumes_flow(r: Run, label: str, volumes: list) -> dict:
     return {"volumes": len(volumes), "archive_bytes_before": sum(sizes.values()), "comparison": cmp}
 
 
+def drive_rar_links(r: Run) -> dict:
+    """Append two RAR 5 references to a stored archive, then lose a batch."""
+    make_tree(r.src)
+    archive, = make_rar5(r.src, r.work, "links", None)
+    raw = archive.read_bytes()
+    source = r.src / "data/random2.bin"
+
+    def reference(kind: int, name: bytes, target: bytes) -> bytes:
+        record = bytes([5, kind, 0]) + rar_vint(len(target)) + target
+        extra = rar_vint(len(record)) + record
+        # File header with extra records, no packed data, Windows attributes.
+        body = bytes([2, 3]) + rar_vint(len(extra)) + bytes([0, 0])
+        body += rar_vint(source.stat().st_size) + bytes([0x20, 0, 0])
+        return rar_block(body + rar_vint(len(name)) + name + extra)
+
+    cmd = [str(binary()), "extract", archive, "-o", r.out, "-y", "--keep-free", "1MB"]
+    bad = raw[:-8] + reference(5, b"copy", b"../outside") + raw[-8:]
+    archive.write_bytes(bad)
+    refusal = r.run("refuse an outside target", cmd, expect=(1,))
+    r.check("outside target refused before extraction", "outside the destination" in refusal.stderr
+            and archive.read_bytes() == bad and not progress_files(archive) and not r.out.exists())
+
+    refs = reference(4, b"hard", b"data/random2.bin") + reference(5, b"copy", b"data/random2.bin")
+    archive.write_bytes(raw[:-8] + refs + raw[-8:])
+    os.link(source, r.src / "hard")
+    shutil.copyfile(source, r.src / "copy")
+    r.save("source-manifest.txt", manifest(r.src))
+    crash = {"HATCHZIP_BATCH_ENTRIES": "1", "HATCHZIP_CRASH_AT": "after-journal", "HATCHZIP_CRASH_AFTER": "1"}
+    r.run("stop after journaling both references", cmd, env_extra=crash, expect="nonzero")
+    journal = Path(str(archive) + ".hatchzip")
+    r.check("references deferred until the target is committed", journal.exists() and archive.exists()
+            and not (r.out / "hard").exists() and not (r.out / "copy").exists())
+    r.save("journal-after-crash.json", journal.read_text())
+    r.run("resume in place", cmd)
+    r.check("archive and progress removed", not archive.exists() and not progress_files(archive))
+    result = compare_trees(r.src, r.out)
+    r.check("output matches byte for byte", result["identical"])
+    target = r.out / "data/random2.bin"
+    r.check("hard link shares the target", target.samefile(r.out / "hard"))
+    r.check("copy is independent", not target.samefile(r.out / "copy"))
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"comparison": result}
+
+
 def drive_rar_extract(r: Run) -> dict:
     """A stored RAR 5 written by make_rar5, as one file and as a set of 1 MB
     volumes, each extracted in place."""
@@ -2334,6 +2379,7 @@ DRIVERS = {
     "7z-solid-single-block": drive_7z_single_block,
     "rar-skip-damaged": drive_rar_skip_damaged,
     "tar-links-and-stray-part": drive_tar_links_and_stray_part,
+    "rar-links": drive_rar_links,
     "rar-extract": drive_rar_extract,
     "tar-compressed-extract": drive_tar_compressed_extract,
     "convert": drive_convert,

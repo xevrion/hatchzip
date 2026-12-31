@@ -122,7 +122,7 @@
 <li>FAT32. HatchZip cannot write a file of 4 GiB or more to a FAT32 drive either. Format the drive as exFAT or NTFS.</li>
 <li>A disk quota that leaves your account less space than the files need.</li>
 <li>A solid RAR. It decodes from front to back in one pass, so HatchZip extracts it only while keeping the archive, which needs as much space as WinRAR does.</li>
-<li>RAR archives with hard links, junctions, file references, Windows links to an absolute path, or RAR 4 links that are encrypted or split across volumes. HatchZip refuses them before changing anything. Symbolic links are extracted, and so are archives with encrypted file names, with the password.</li>
+<li>RAR archives with junctions, Windows links to an absolute path, or RAR 4 links that are encrypted or split across volumes. HatchZip refuses them before changing anything. RAR 5 hard links and file copies work when they point to an earlier regular file in the archive. Symbolic links are extracted, and so are archives with encrypted file names, with the password.</li>
 <li>Keeping the archive. In-place extraction uses it up.</li>
 </ul>
 </section>

@@ -35,7 +35,6 @@ Updated 2026-12-30.
 
 From [TODO.md](TODO.md) and the format notes:
 
-- **RAR hard links and file copies.**
 - **`.dmg` disk images**, kept while extracting at first ([docs/dmg.md](docs/dmg.md)).
 - **Decide whether `--verify-first` becomes the default.**
 

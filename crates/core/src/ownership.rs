@@ -51,6 +51,10 @@ impl Created {
         }
     }
 
+    pub(crate) fn complete(self, id: &platform::Identity) -> bool {
+        (self.volume, self.file, self.size) == (id.volume, id.file, id.size)
+    }
+
     pub fn check(self, path: &Path, id: &platform::Identity) -> Result<()> {
         if (self.volume, self.file) != (id.volume, id.file)
             || !(self.checkpoint..=self.size).contains(&id.size)
@@ -68,6 +72,21 @@ impl Created {
             .with_context(|| format!("checking {}", path.display()))?;
         self.check(path, &id)?;
         Ok(id)
+    }
+
+    /// On FAT a rename or the first allocation can change the file number.
+    /// Only the original handle held across that operation can supply the
+    /// new number. Never infer it from the path on a later run.
+    pub(crate) fn after_copy_step(self, file: &File, path: &Path) -> Result<Option<Self>> {
+        let id = platform::file_identity(file)
+            .with_context(|| format!("checking the copied file {}", path.display()))?;
+        let updated = Self {
+            file: id.file,
+            ..self
+        };
+        updated.check(path, &id)?;
+        updated.at(path)?;
+        Ok((self.file != id.file).then_some(updated))
     }
 
     pub fn open(self, path: &Path) -> Result<File> {
@@ -218,5 +237,32 @@ impl Job {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renamed_copy_takes_its_new_number_only_from_the_open_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let part = dir.path().join("part");
+        let file = platform::create_new_no_follow(&stage).unwrap();
+        platform::rename_no_replace(&stage, &part).unwrap();
+        // Simulate a drive that assigned a different number to the stage.
+        let mut before = platform::file_identity(&file).unwrap();
+        before.file ^= 1;
+        let old = Created::new(before, 10);
+        assert!(old.at(&part).is_err());
+        let new = old.after_copy_step(&file, &part).unwrap().unwrap();
+        new.at(&part).unwrap();
+        assert!(new.after_copy_step(&file, &part).unwrap().is_none());
+
+        // A different empty file at the new name is never adopted.
+        platform::rename_no_replace(&part, &stage).unwrap();
+        fs::write(&part, []).unwrap();
+        assert!(old.after_copy_step(&file, &part).is_err());
     }
 }
