@@ -452,7 +452,7 @@ fn beside_of(out: &Path, rel: &Path, beside: &Path) -> Beside {
     }
 }
 
-/// Shared runs and merges may find files the run never put aside.
+/// A run may find files it never put aside.
 /// Remove only folders that end empty and report anything left.
 pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     fn prune(dir: &Path) -> io::Result<bool> {
@@ -544,7 +544,7 @@ pub(crate) fn put_back(out: &Path, over: Option<&dyn Fn(&Path) -> bool>) -> Resu
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     flush(out, &rels)?;
     if stay == 0 {
-        remove(out)?;
+        remove_emptied(out)?;
     }
     Ok(stay)
 }
@@ -993,16 +993,29 @@ fn set_aside_holds(out: &Path, rel: &Path) -> bool {
     fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
-/// Deletes the files set aside, once the extraction is complete.
-pub(crate) fn remove(out: &Path) -> Result<()> {
+/// A renamed backup or a file added between runs must survive cleanup.
+/// Older journals lack these records, so leave their backups for inspection.
+pub(crate) fn remove_recorded(
+    out: &Path,
+    records: &std::collections::BTreeMap<PathBuf, platform::Identity>,
+) -> Result<()> {
     let aside = folder(out);
-    // Never follows a link: one in the folder is removed, not its target.
-    match fs::remove_dir_all(&aside) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", platform::shown_path(&aside)))
-        }
-        _ => Ok(()),
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
     }
+    for (rel, record) in records {
+        let path = aside.join(rel);
+        // A rename changes ctime, but leaves the file number, size and mtime.
+        if engine::link_on_the_way(&aside, rel).is_none()
+            && let Ok(id) = platform::path_identity(&path)
+            && (id.volume, id.file, id.size, id.mtime)
+                == (record.volume, record.file, record.size, record.mtime)
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", platform::shown_path(&path)))?;
+        }
+    }
+    Ok(())
 }
 
 /// The files and links under `dir`, relative to `root`.

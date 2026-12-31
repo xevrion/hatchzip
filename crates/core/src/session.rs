@@ -2765,7 +2765,23 @@ fn begin_with(
     // Looked at before anything is created, and saved with the first
     // journal, so a restore later knows which folders are the run's.
     let made = crate::folders::made(&job.units, &output);
+    let mut discard_backups = std::collections::BTreeMap::new();
+    if let Some(r) = &replace
+        && !r.merge
+        && !shared
+    {
+        let preserved: HashSet<_> = r.keep.iter().chain(&r.both).collect();
+        for rel in found {
+            if !preserved.contains(&rel) {
+                let path = output.join(&rel);
+                let id = crate::platform::path_identity(&path)
+                    .with_context(|| format!("checking {}", path.display()))?;
+                discard_backups.insert(rel, id);
+            }
+        }
+    }
     let plan = Plan {
+        discard_backups,
         format: job.format_name,
         tail_start: job.tail_start,
         output,

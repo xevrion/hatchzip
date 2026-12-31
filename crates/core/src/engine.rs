@@ -5082,10 +5082,9 @@ impl Run<'_> {
         self.journal.done = end == self.job.units.len();
         // The marker rules out a restored original, but the person can
         // still replace a target between the final commit and link creation.
-        let pending = self.journal.done
-            && self.journal.links_retired_before_settle
-            && puts_files_back(&self.journal);
+        let pending = self.journal.done && puts_files_back(&self.journal);
         if pending {
+            self.journal.links_retired_before_settle = true;
             for link in as_made(&self.journal.links).into_iter().filter(|l| l.hard) {
                 let path = out.join(&link.target);
                 let id = platform::path_identity(&path)
@@ -7505,12 +7504,10 @@ pub(crate) fn check_pending_replacements(journal: &Journal, paths: &Paths) -> Re
     if journal.folders_left || !puts_files_back(journal) {
         return Ok(());
     }
-    let Some(link) = journal.links.first() else {
-        return Ok(());
-    };
+    let links = as_made(&journal.links);
     let out = &journal.output;
     if journal.links_retired_before_settle {
-        for pending in as_made(&journal.links).iter().filter(|l| l.hard) {
+        for pending in links.iter().filter(|l| l.hard) {
             let path = out.join(&pending.target);
             journal
                 .owned
@@ -7520,6 +7517,14 @@ pub(crate) fn check_pending_replacements(journal: &Journal, paths: &Paths) -> Re
         }
         return Ok(());
     }
+    let r = journal.replace.as_ref().unwrap();
+    let restored: HashSet<_> = r.keep.iter().chain(&r.both).collect();
+    let Some(link) = links
+        .iter()
+        .find(|l| l.hard && (restored.contains(&l.path) || restored.contains(&l.target)))
+    else {
+        return Ok(());
+    };
     let aside = replace::folder(out);
     let next = if journal.keep {
         format!(
@@ -7606,11 +7611,8 @@ fn make_links_and_settle(
         && !(r.merge && r.both.is_empty())
     {
         beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
-        if journal.shared || r.merge {
-            replace::remove_emptied(out)?;
-        } else {
-            replace::remove(out)?;
-        }
+        replace::remove_recorded(out, &journal.discard_backups)?;
+        replace::remove_emptied(out)?;
     }
     if journal.folders.is_some() {
         journal.folders_left = true;

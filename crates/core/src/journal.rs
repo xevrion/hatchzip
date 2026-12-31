@@ -123,7 +123,9 @@ const RENAMED_VERSION: u32 = 20;
 // Older readers can move a file that appeared after the journal was
 // written without recording it among the copies to put back.
 const MERGE_VERSION: u32 = 21;
-const READABLE: [u32; 20] = [
+// Older builds could replay pending links onto originals restored between runs.
+const PENDING_TARGETS_VERSION: u32 = 22;
+const READABLE: [u32; 21] = [
     2,
     3,
     4,
@@ -144,6 +146,7 @@ const READABLE: [u32; 20] = [
     EXPLICIT_NAMES_VERSION,
     RENAMED_VERSION,
     MERGE_VERSION,
+    PENDING_TARGETS_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -304,6 +307,9 @@ pub struct Journal {
     /// An older writer could leave those links listed during settlement.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub links_retired_before_settle: bool,
+    /// Only these originals were chosen for deletion after extraction.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -1187,6 +1193,7 @@ fn remove_one(p: &Path) -> Result<()> {
 }
 
 pub struct Plan {
+    pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
     pub format: &'static str,
     pub tail_start: u64,
     pub output: PathBuf,
@@ -1587,6 +1594,7 @@ impl Journal {
             committed_len: storage.original_len(),
             links: Vec::new(),
             links_retired_before_settle: true,
+            discard_backups: plan.discard_backups,
             resume: None,
             done: false,
             restoring: None,
@@ -1644,10 +1652,11 @@ impl Journal {
         #[derive(Deserialize)]
         struct Versioned {
             version: u32,
+            pending_base_version: Option<u32>,
         }
-        let version = serde_json::from_slice::<Versioned>(&bytes)
-            .with_context(|| format!("{} is damaged", paths.journal.display()))?
-            .version;
+        let header = serde_json::from_slice::<Versioned>(&bytes)
+            .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        let version = header.version;
         if version == STUB_VERSION {
             bail!(
                 "{} marks {} as the last part of a split ZIP being extracted from its .z01 part. \
@@ -1672,6 +1681,17 @@ impl Journal {
         }
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        // Unwrap the temporary version before checking the normal format,
+        // including selected volumes and archives left to the front end.
+        if version == PENDING_TARGETS_VERSION {
+            let base = header
+                .pending_base_version
+                .filter(|v| READABLE.contains(v) && *v < PENDING_TARGETS_VERSION)
+                .filter(|_| journal.pending_targets())
+                .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+            journal.version = base;
+        }
+        let version = journal.version;
         journal.held_run = paths.identity.is_some();
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
@@ -1817,7 +1837,12 @@ impl Journal {
         // Each is joined to the output folder and renamed, so each must stay
         // inside it.
         if let Some(r) = &journal.replace
-            && !r.keep.iter().chain(&r.both).all(inside)
+            && !r
+                .keep
+                .iter()
+                .chain(&r.both)
+                .chain(journal.discard_backups.keys())
+                .all(inside)
         {
             bail!("{} is damaged", paths.journal.display());
         }
@@ -1859,6 +1884,14 @@ impl Journal {
         Ok((journal, tail))
     }
 
+    fn pending_targets(&self) -> bool {
+        self.done
+            && self.links_retired_before_settle
+            && !self.owned.is_empty()
+            && !self.shared
+            && self.replace.as_ref().is_some_and(|r| !r.merge && r.chose())
+    }
+
     pub fn save(&self, paths: &Paths) -> Result<()> {
         // Selected volumes keep their own version: it records where the
         // volumes are. Such a run never streams, and a load refuses a 7z
@@ -1880,10 +1913,19 @@ impl Journal {
         } else if self.inside_point() && !self.selected_volumes() {
             INSIDE_POINT_VERSION
         } else {
-            return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
+            self.version
         };
+        let pending = self.pending_targets();
+        if !pending && version == self.version {
+            return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
+        }
         let mut value = serde_json::to_value(self)?;
-        value["version"] = version.into();
+        if pending {
+            value["pending_base_version"] = version.into();
+            value["version"] = PENDING_TARGETS_VERSION.into();
+        } else {
+            value["version"] = version.into();
+        }
         fsutil::write_atomic(&paths.journal, &serde_json::to_vec(&value)?)
     }
 
@@ -2921,7 +2963,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, MERGE_VERSION + 1))
+        let err = Journal::load(&write(&dir, PENDING_TARGETS_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

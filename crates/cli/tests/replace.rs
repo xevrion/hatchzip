@@ -795,12 +795,20 @@ fn a_skipped_file_at_a_link_path_resumes() {
 }
 
 fn linked_tar() -> (TempDir, PathBuf, PathBuf) {
+    linked_tar_with_extra(false)
+}
+
+fn linked_tar_with_extra(extra: bool) -> (TempDir, PathBuf, PathBuf) {
     let tmp = TempDir::new().unwrap();
     let archive = tmp.path().join("links.tar");
     let mut tar = tar::Builder::new(Vec::new());
     let mut file = tar::Header::new_gnu();
     file.set_size(7);
     file.set_mode(0o644);
+    if extra {
+        tar.append_data(&mut file, "extra", &b"another"[..])
+            .unwrap();
+    }
     tar.append_data(&mut file, "a", &b"archive"[..]).unwrap();
     let mut link = tar::Header::new_gnu();
     link.set_entry_type(tar::EntryType::Link);
@@ -813,6 +821,141 @@ fn linked_tar() -> (TempDir, PathBuf, PathBuf) {
     fs::write(out.join("a"), b"mine").unwrap();
 
     (tmp, archive, out)
+}
+
+#[test]
+fn settlement_preserves_a_renamed_backup() {
+    let (_tmp, archive, out) = linked_tar_with_extra(true);
+    fs::write(out.join("extra"), b"my extra").unwrap();
+    let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")]);
+    assert!(!first.status.success());
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    let aside = out.join(ASIDE);
+    let saved = aside.join("extra.saved");
+    fs::rename(aside.join("extra"), &saved).unwrap();
+    let resumed = keep_both(&archive, &out, &[]);
+    assert_eq!(fs::read(&saved).unwrap(), b"my extra");
+    assert!(!resumed.status.success());
+    assert!(stderr(&resumed).contains(ASIDE));
+    fs::rename(saved, aside.join("extra")).unwrap();
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("extra")).unwrap(), b"my extra");
+    assert_eq!(fs::read(out.join("extra (2)")).unwrap(), b"another");
+}
+
+#[test]
+fn replace_leaves_a_substituted_backup_alone() {
+    let (tmp, archive, out) = linked_tar();
+    let first = replace(&archive, &out, &[("HATCHZIP_CRASH_AT", "after-set-aside")]);
+    assert!(!first.status.success());
+    let backup = out.join(ASIDE).join("a");
+    fs::rename(&backup, tmp.path().join("saved")).unwrap();
+    fs::write(&backup, b"new").unwrap();
+    let resumed = replace(&archive, &out, &[]);
+    assert!(!resumed.status.success());
+    assert!(stderr(&resumed).contains(ASIDE));
+    assert_eq!(fs::read(&backup).unwrap(), b"new");
+    fs::remove_file(backup).unwrap();
+    assert_ok(&replace(&archive, &out, &[]));
+    assert_consumed(&archive);
+}
+
+#[test]
+fn pending_targets_block_downgrade_during_restore() {
+    let (_tmp, archive, out) = linked_tar();
+    let first = run(
+        &[
+            "extract",
+            "--keep-archive",
+            "--keep-both",
+            "--yes",
+            "--keep-free",
+            "0",
+        ],
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_CRASH_AT", "after-journal"),
+            ("HATCHZIP_BATCH_ENTRIES", "100"),
+        ],
+    );
+    assert!(!first.status.success());
+    let journal = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&side_files(&archive)[0]).unwrap())
+            .unwrap()
+    };
+    let before = journal();
+    assert_eq!(before["done"], true);
+    assert!(
+        !run(
+            &["restore"],
+            &archive,
+            &out,
+            &[("HATCHZIP_CRASH_AT", "put-back")]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_eq!(journal()["version"], 22);
+    assert_eq!(before["version"], 22);
+    assert_ok(&restore(&archive, &out));
+}
+
+fn make_legacy_commit(archive: &Path, out: &Path, batch: &str, done: bool) {
+    assert!(
+        !keep_both(
+            archive,
+            out,
+            &[
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_BATCH_ENTRIES", batch)
+            ]
+        )
+        .status
+        .success()
+    );
+    let path = &side_files(archive)[0];
+    let mut journal: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(journal["done"].as_bool().unwrap_or(false), done);
+    journal["version"] = 6.into();
+    for key in [
+        "links_retired_before_settle",
+        "owned",
+        "pending_base_version",
+    ] {
+        journal.as_object_mut().unwrap().remove(key);
+    }
+    fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
+}
+
+#[test]
+fn legacy_commit_accepts_an_unrelated_collision() {
+    let (_tmp, archive, out) = linked_tar_with_extra(true);
+    fs::rename(out.join("a"), out.join("extra")).unwrap();
+    make_legacy_commit(&archive, &out, "100", true);
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("extra")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
+    assert_consumed(&archive);
+}
+
+#[test]
+fn legacy_partial_run_upgrades_at_the_final_commit() {
+    let (_tmp, archive, out) = linked_tar();
+    make_legacy_commit(&archive, &out, "1", false);
+    assert!(
+        !keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "after-journal")])
+            .status
+            .success()
+    );
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+    assert_eq!(journal["done"], true);
+    assert_eq!(journal["links_retired_before_settle"], true);
+    assert_ok(&keep_both(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("b")).unwrap(), b"archive");
 }
 
 #[test]
@@ -952,6 +1095,7 @@ fn stop_kept_run(archive: &Path, out: &Path, point: &str) {
     let journal: serde_json::Value =
         serde_json::from_slice(&fs::read(&side_files(archive)[0]).unwrap()).unwrap();
     assert_eq!(journal["links"], serde_json::json!([]));
+    assert_eq!(journal["version"], 6);
 }
 
 #[test]
