@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-use hatchzip_shell::{ACTIONS, Action, EXTENSIONS, PACK};
+use hatchzip_shell::{ACTIONS, Action, PACK};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::*;
@@ -152,11 +152,7 @@ impl Verb {
         if let Some(items) = items.as_ref() {
             for i in 0..unsafe { items.GetCount()? }.min(limit) {
                 let p = path(&unsafe { items.GetItemAt(i)? })?;
-                if !pack
-                    && !p
-                        .extension()
-                        .is_some_and(|ext| EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
-                {
+                if !pack && !super::selection::is_archive(&p) {
                     return Err(E_INVALIDARG.into());
                 }
                 paths.push(p);

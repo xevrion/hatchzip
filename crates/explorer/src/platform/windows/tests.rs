@@ -71,6 +71,50 @@ fn load_explorer_dll() {
             let many = long_selection(temp.path());
             assert_eq!(root.GetState(&many, false).unwrap_err().code(), E_PENDING);
             assert_eq!(root.GetState(&many, true).unwrap(), ECS_ENABLED.0 as u32);
+            let split_dir = temp.path().join("split");
+            std::fs::create_dir_all(&split_dir).unwrap();
+            let make = |names: &[&str]| {
+                let paths: Vec<PathBuf> = names
+                    .iter()
+                    .map(|n| {
+                        let p = split_dir.join(n);
+                        std::fs::write(&p, []).unwrap();
+                        p
+                    })
+                    .collect();
+                (selection_of(&paths), paths)
+            };
+            let (split_7z, split_7z_paths) = make(&["game.7z.002", "game.7z.001", "game.7z.003"]);
+            let (split_zip, split_zip_paths) = make(&["game.z02", "game.z01", "game.zip"]);
+            let (mixed, _) = make(&["game.7z.001", "game.7z.002", "readme.txt"]);
+            let (non_volume, _) = make(&["foo.002"]);
+            assert_eq!(
+                root.GetState(&split_7z, true).unwrap(),
+                ECS_ENABLED.0 as u32
+            );
+            assert_eq!(
+                root.GetState(&split_zip, true).unwrap(),
+                ECS_ENABLED.0 as u32
+            );
+            assert_eq!(root.GetState(&mixed, true).unwrap(), ECS_ENABLED.0 as u32);
+            assert_eq!(
+                root.GetState(&non_volume, true).unwrap(),
+                ECS_HIDDEN.0 as u32
+            );
+            let (split_rar, split_rar_paths) = make(&["game.r01", "game.rar", "game.r00"]);
+            #[cfg(feature = "rar")]
+            assert_eq!(
+                root.GetState(&split_rar, true).unwrap(),
+                ECS_ENABLED.0 as u32
+            );
+            #[cfg(not(feature = "rar"))]
+            {
+                let _ = &split_rar_paths;
+                assert_eq!(
+                    root.GetState(&split_rar, true).unwrap(),
+                    ECS_HIDDEN.0 as u32
+                );
+            }
             let children = root.EnumSubCommands().unwrap();
             drop(root);
             assert_eq!(unload(), S_FALSE);
@@ -82,6 +126,34 @@ fn load_explorer_dll() {
                 if action.id == "extract-here-keep" {
                     child.Invoke(&many, None).unwrap();
                     check_records(temp.path());
+
+                    clear_records(temp.path());
+                    child.Invoke(&split_7z, None).unwrap();
+                    assert_eq!(wait_for_records(temp.path(), 3), split_7z_paths);
+
+                    clear_records(temp.path());
+                    child.Invoke(&split_zip, None).unwrap();
+                    assert_eq!(wait_for_records(temp.path(), 3), split_zip_paths);
+
+                    #[cfg(feature = "rar")]
+                    {
+                        clear_records(temp.path());
+                        child.Invoke(&split_rar, None).unwrap();
+                        assert_eq!(wait_for_records(temp.path(), 3), split_rar_paths);
+                    }
+
+                    clear_records(temp.path());
+                    assert_eq!(child.Invoke(&mixed, None).unwrap_err().code(), E_INVALIDARG);
+                    assert_eq!(
+                        child.Invoke(&non_volume, None).unwrap_err().code(),
+                        E_INVALIDARG
+                    );
+                    #[cfg(not(feature = "rar"))]
+                    assert_eq!(
+                        child.Invoke(&split_rar, None).unwrap_err().code(),
+                        E_INVALIDARG
+                    );
+                    assert!(record_files(temp.path()).is_empty());
                 }
                 assert_eq!(child.GetState(&zip, false).unwrap(), ECS_ENABLED.0 as u32);
             }
@@ -94,6 +166,59 @@ fn load_explorer_dll() {
         FreeLibrary(module).unwrap();
         CoUninitialize();
     }
+}
+
+fn selection_of(paths: &[PathBuf]) -> IShellItemArray {
+    let mut ids = Vec::with_capacity(paths.len());
+    for file in paths {
+        let id = unsafe { ILCreateFromPathW(&HSTRING::from(file.as_path())) };
+        assert!(!id.is_null());
+        ids.push(id.cast_const());
+    }
+    let items = unsafe { SHCreateShellItemArrayFromIDLists(&ids) }.unwrap();
+    for id in ids {
+        unsafe { CoTaskMemFree(Some(id.cast())) };
+    }
+    items
+}
+
+fn record_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "txt"))
+        .collect()
+}
+
+fn clear_records(dir: &std::path::Path) {
+    for path in record_files(dir) {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+fn wait_for_records(dir: &std::path::Path, expected: usize) -> Vec<PathBuf> {
+    let mut received = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..200 {
+        for record in record_files(dir) {
+            if !seen.insert(record.clone()) {
+                continue;
+            }
+            let args = std::fs::read_to_string(record).unwrap();
+            let paths = args
+                .strip_prefix("--keep-archive\n--extract-here\n")
+                .unwrap();
+            for path in paths.lines() {
+                received.push(PathBuf::from(path));
+            }
+        }
+        if received.len() >= expected {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(seen.len(), 1);
+    received
 }
 
 const COUNT: usize = 2000;
