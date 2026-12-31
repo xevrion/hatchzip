@@ -278,11 +278,30 @@ impl Plan {
 }
 
 fn needs_original_password(j: &Journal, work: &Path) -> bool {
-    any_encrypted(j)
-        || (j.encrypted
-            && !j.done
-            && fs::metadata(work).is_ok_and(|m| m.len() > j.committed_len)
-            && first_conversion_entry(j).is_none())
+    if any_encrypted(j) {
+        return true;
+    }
+    if !j.encrypted || j.done || first_conversion_entry(j).is_some() {
+        return false;
+    }
+    // A link is stored in the clear. A nonempty tail alone cannot
+    // confirm a password. Ask once only if recovery will check encrypted
+    // data before allowing the pack to continue.
+    let Ok(file) = platform::open_read_no_follow(work) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    meta.len() > j.committed_len
+        && check_tail(
+            &file,
+            &Places::of(&j.source, &j.archive),
+            j,
+            meta.len(),
+            Tail::Password,
+        )
+        .is_err_and(|err| err.is::<PasswordNeeded>())
 }
 
 fn first_conversion_entry(j: &Journal) -> Option<chosen::FirstEntry> {
@@ -1288,6 +1307,7 @@ fn refuse_stale(
 }
 
 enum Tail<'a> {
+    Password,
     Folder(Option<&'a Password>),
     List(&'a mut Vec<(String, u64, u64)>),
     Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
@@ -1406,14 +1426,18 @@ fn check_tail(
         journal.check_continuity(&places.journal)?;
         journal.verify(archive)?;
     }
-    // A conversion's first batch has just one entry. The local record
-    // binds its exact stored bytes to the source bytes read by the writer.
-    // A new password can replace the old one only if both still match.
-    if len > 0
-        && matches!(listing, Tail::Folder(_))
+    // The first conversion batch covers a single file. The local record
+    // binds its work file to the source bytes read by the writer.
+    // A torn write can lose part of that entry. Never drop bytes beyond
+    // its recorded end or a different file, and always recheck the source.
+    if matches!(listing, Tail::Folder(_))
         && let Some(first) = first_conversion_entry(journal)
     {
-        if !journal::inside(&first.name) || held::stored_hash(archive, 0, len)? != first.stored {
+        let same_work = match first.work {
+            Some(id) => len <= id.size && platform::file_identity(archive)?.file == id.file,
+            None => Some(held::stored_hash(archive, 0, len)?) == first.stored,
+        };
+        if !journal::inside(&first.name) || !same_work {
             bail!("The first converted ZIP entry changed. Nothing was cut");
         }
         let path = places.source.join(name_path(&first.name));
@@ -1502,7 +1526,7 @@ fn check_tail(
             if writing_folders || (entry.aes && !provisional && entry.crc != 0) {
                 bail!("Invalid ZIP file header. Nothing was cut");
             }
-            let partial = if provisional {
+            let partial = if provisional && !matches!(listing, Tail::Password) {
                 let password = match &listing {
                     Tail::Folder(p) => *p,
                     _ => None,
@@ -1512,6 +1536,14 @@ fn check_tail(
                 None
             };
             let source = match &mut listing {
+                Tail::Password => {
+                    // Inspect headers only. The prompt must not open source
+                    // paths from a journal before the run is authorized.
+                    if entry.aes && (!provisional || compressed > aes::HEAD) {
+                        return Err(PasswordNeeded.into());
+                    }
+                    None
+                }
                 Tail::List(names) => {
                     names.push((name.to_owned(), size, partial.map_or(size, |(n, _)| n)));
                     None
@@ -2401,6 +2433,16 @@ impl Run<'_> {
         }
     }
 
+    // A crash can separate the durable commit from this cleanup. Repeat
+    // it on resume before any committed source is removed.
+    fn clear_first_entry(&self) -> Result<()> {
+        let p = self.places;
+        if chosen::first_entry(&p.archive, &p.source, &self.journal.id).is_some() {
+            chosen::remember_pack(&p.archive, &p.source, &self.journal.id)?;
+        }
+        Ok(())
+    }
+
     /// For every committed entry whose source is still in the folder,
     /// compares the two byte for byte and removes the source only if they
     /// are equal. This is what makes a journal that is wrong harmless: the
@@ -2413,6 +2455,9 @@ impl Run<'_> {
         // back below files already gone.
         self.journal
             .make_durable(&places.journal, self.writer.file())?;
+        if any_encrypted(&self.journal) {
+            self.clear_first_entry()?;
+        }
         crash_point("pack-after-durable");
         let source = &places.source;
         let archive = self.writer.settle()?;
@@ -2642,9 +2687,11 @@ impl Run<'_> {
                     return Ok(Err("it changed while it was read".into()));
                 }
                 if let Some(hash) = digest {
-                    let len = self.writer.mark().0;
-                    let stored = held::stored_hash(self.writer.settle()?, 0, len)?;
-                    self.writer.reposition()?;
+                    let archive = self.writer.settle()?;
+                    archive
+                        .sync_all()
+                        .context("flushing the first converted entry")?;
+                    let work = platform::file_identity(archive)?;
                     chosen::remember_first(
                         &self.places.archive,
                         source,
@@ -2652,7 +2699,8 @@ impl Run<'_> {
                         chosen::FirstEntry {
                             name: e.name.clone(),
                             source: hash,
-                            stored,
+                            stored: None,
+                            work: Some(work),
                         },
                     )?;
                 }
@@ -2724,6 +2772,9 @@ impl Run<'_> {
             self.journal.entries.truncate(before.1);
             self.unsure = true;
             return Err(e);
+        }
+        if before.1 == 0 && pending.iter().any(|p| p.entry.encrypted) {
+            self.clear_first_entry()?;
         }
         crash_point("pack-after-journal");
         touch("committed", source, None);

@@ -329,7 +329,7 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
     let parent = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(anyhow::Error::from)
-        .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| fsutil::write_private(&file, &bytes))
         .and_then(|()| Ok(platform::flush_renamed(&file)?))
         .with_context(|| {
             format!(
@@ -341,12 +341,16 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
 }
 
 /// A conversion can choose a new password until its first commit. Keep
-/// the two digests private, bound to this pack, never beside the ZIP.
+/// the source digest private, bound to this pack, never beside the ZIP.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct FirstEntry {
     pub name: String,
     pub source: [u8; 32],
-    pub stored: [u8; 32],
+    // Old records bound the entire entry and cannot identify a torn one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<[u8; 32]>,
+    #[serde(default)]
+    pub work: Option<platform::Identity>,
 }
 
 fn local_pack(archive: &Path, source: &Path, id: &str) -> Option<(PathBuf, PackRecord)> {
@@ -367,7 +371,7 @@ pub(crate) fn remember_first(
     let (path, mut record) =
         local_pack(archive, source, id).context("Cannot confirm the original pack")?;
     record.first = Some(first);
-    fsutil::write_atomic(&path, &serde_json::to_vec(&record)?)
+    fsutil::write_private(&path, &serde_json::to_vec(&record)?)
         .with_context(|| format!("recording the first converted entry in {}", path.display()))
 }
 
@@ -464,7 +468,7 @@ pub(crate) fn remember_convert(archive: &Path, out: &Path, id: &str) -> Result<(
     let parent = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(anyhow::Error::from)
-        .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| fsutil::write_private(&file, &bytes))
         .and_then(|()| Ok(platform::flush_renamed(&file)?))
         .with_context(|| {
             format!(

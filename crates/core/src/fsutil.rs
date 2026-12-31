@@ -218,6 +218,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// A held pack shares its destination with other apps. Use a fresh suffix
 /// there so an existing temporary file is never claimed as ours.
 pub(crate) fn write_atomic_with_suffix(path: &Path, bytes: &[u8], suffix: &str) -> Result<()> {
+    write_atomic_using(path, bytes, suffix, platform::create_new_no_follow)
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_using(path, bytes, ".tmp", platform::create_private_file)
+}
+
+fn write_atomic_using(
+    path: &Path,
+    bytes: &[u8],
+    suffix: &str,
+    create: fn(&Path) -> std::io::Result<fs::File>,
+) -> Result<()> {
     // `game.zip.hatchzip.tmp`: every file its own temporary name, under its
     // own. Swapping the extension gave the journal and the saved tail the
     // same one, `game.zip.tmp`, a name that may well be someone else's.
@@ -246,7 +259,7 @@ pub(crate) fn write_atomic_with_suffix(path: &Path, bytes: &[u8], suffix: &str) 
     // A failed create leaves the name alone: whatever is there now appeared
     // after the removal above and is not this call's to remove.
     let mut f = full_for_test(true)
-        .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
+        .map_or_else(|| create(&tmp), Err)
         .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
         .map_err(|e| e.context(NotReplaced(path.to_path_buf())))?;
     let written = f
