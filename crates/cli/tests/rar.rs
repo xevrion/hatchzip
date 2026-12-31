@@ -3825,6 +3825,83 @@ fn rar5_hard_links_share_writes_unless_the_drive_needs_a_copy() {
 }
 
 #[test]
+fn rar5_hard_link_fallback_leaves_an_unowned_matching_part() {
+    let tmp = TempDir::new().unwrap();
+    let archive = copy_set("rar5-hardlink", tmp.path());
+    let out = tmp.path().join("out");
+    let force = ("HATCHZIP_NO_HARD_LINKS", "1");
+    let crash = extract(
+        &archive,
+        &out,
+        &[force, ("HATCHZIP_CRASH_AT", "after-journal")],
+    );
+    assert!(aborted(&crash), "{}", text(&crash));
+    let part = out.join("game/a.txt.hatchzip-part");
+    fs::write(&part, b"hel").unwrap();
+    let run = extract(&archive, &out, &[force]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert_eq!(fs::read(&part).unwrap(), b"hel");
+    assert!(!out.join("game/a.txt").exists());
+    fs::rename(part, tmp.path().join("saved")).unwrap();
+    let crash = extract(
+        &archive,
+        &out,
+        &[force, ("HATCHZIP_CRASH_AT", "merge-link-copy")],
+    );
+    assert!(aborted(&crash), "{}", text(&crash));
+    assert_ok(&extract(&archive, &out, &[force]));
+    assert_eq!(fs::read(out.join("game/a.txt")).unwrap(), b"hello\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn rar5_empty_copy_refuses_a_replaced_staging_file() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    for point in ["merge-link-created", "merge-link-unrecorded"] {
+        let tmp = TempDir::new().unwrap();
+        let mut copy = link_entry(Version::Five, "copy", 5, b"source");
+        copy.unix = Some((0, 1_600_000_000));
+        let archive = write_rar(
+            tmp.path(),
+            Version::Five,
+            &[entry("source", vec![]), copy],
+            None,
+            Naming::Old,
+        );
+        let out = tmp.path().join("out");
+        let crash = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", point)]);
+        assert!(aborted(&crash), "{}", text(&crash));
+        let stage = fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".hatchzip-")
+            })
+            .unwrap();
+        let saved = tmp.path().join("saved");
+        fs::rename(&stage, &saved).unwrap();
+        fs::write(&stage, []).unwrap();
+        fs::set_permissions(&stage, fs::Permissions::from_mode(0o644)).unwrap();
+        let before = fs::metadata(&stage).unwrap();
+        let run = extract(&archive, &out, &[]);
+        assert!(!run.status.success(), "{}", text(&run));
+        assert!(!out.join("copy").exists());
+        let after = fs::metadata(&stage).unwrap();
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.mode(), before.mode());
+        fs::rename(&stage, tmp.path().join("replacement")).unwrap();
+        if point == "merge-link-created" {
+            fs::rename(saved, stage).unwrap();
+        }
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(fs::metadata(out.join("copy")).unwrap().mode() & 0o777, 0);
+    }
+}
+
+#[test]
 fn rar5_references_resume_across_volumes_and_after_the_last_commit() {
     let v = Version::Five;
     let data = noise(6000, 3);

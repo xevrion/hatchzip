@@ -2101,7 +2101,8 @@ impl Job {
             if self.merging || self.format_name == archive::RAR {
                 // Four u64s, field names and punctuation, plus the key.
                 for file in self.units.iter().flat_map(|u| &u.items).filter(|i| {
-                    (self.merging && i.kind != Kind::Dir) || matches!(i.kind, Kind::FileCopy(_))
+                    (self.merging && i.kind != Kind::Dir)
+                        || matches!(i.kind, Kind::FileCopy(_) | Kind::HardLink(_))
                 }) {
                     // The batch also reserves a staging name for each file.
                     growth = growth
@@ -7664,7 +7665,7 @@ fn make_final_links(
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<bool> {
-    make_each(links, out, |link| make_link(link, out))
+    make_each(links, out, |link| make_link(link, out, None))
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -7736,7 +7737,9 @@ pub(crate) fn make_recorded_links(
         // Ordinary copies need the same reservation as merge copies.
         // Their final mode may require unlocking them on retry.
         if !merging && link.kind != LinkKind::Copy {
-            return make_link(link, out);
+            let fallback = (journal.format == archive::RAR && link.kind == LinkKind::Hard)
+                .then_some((&mut *journal, paths));
+            return make_link(link, out, fallback);
         }
         make_recorded_link(link, journal, paths, out)?;
         Ok(link.kind == LinkKind::Hard
@@ -7756,6 +7759,7 @@ pub(crate) fn make_recorded_links(
 
 fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
     use crate::ownership::Created;
+    let merging = journal.replace.as_ref().is_some_and(|r| r.merge);
     let path = out.join(&link.path);
     let conflict = || {
         anyhow!(
@@ -7817,7 +7821,9 @@ fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &P
         if exists && let Some(record) = recorded {
             record.at(&stage)?;
         }
-        let native = if link.kind == LinkKind::Copy {
+        // An ordinary RAR hard link only reaches this path after the
+        // destination refused a native link.
+        let native = if link.kind == LinkKind::Copy || !merging {
             false
         } else if link.kind == LinkKind::Hard {
             let source = journal
@@ -7879,7 +7885,7 @@ fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &P
     };
     let mut source = if link.kind != LinkKind::Symbolic {
         let file = platform::open_read_no_follow(&target)?;
-        if journal.replace.as_ref().is_some_and(|r| r.merge) {
+        if merging {
             journal
                 .owned
                 .get(&link.target)
@@ -7945,7 +7951,16 @@ fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &P
     } else {
         let (stage, exists) = stage.context("missing link reservation")?;
         let file = if exists {
+            // The reservation protects the name, not the file at it. A kill
+            // before the identity was saved leaves no proof it is ours.
+            let record = recorded.with_context(|| {
+                format!(
+                    "{} is not recorded by this extraction. Move it away and resume extraction",
+                    stage.display()
+                )
+            })?;
             let file = platform::open_existing_no_follow(&stage)?;
+            record.check(&stage, &platform::file_identity(&file)?)?;
             let meta = file.metadata()?;
             if meta.len() != 0 || platform::names(&stage, &meta)? != 1 {
                 return Err(conflict());
@@ -7954,10 +7969,11 @@ fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &P
         } else {
             create_part(&stage)?
         };
-        crash_point("merge-link-created");
+        crash_point("merge-link-unrecorded");
         let record = Created::new(platform::file_identity(&file)?, size);
         journal.owned.insert(link.path.clone(), record);
         journal.save(paths)?;
+        crash_point("merge-link-created");
         drop(file);
         record.at(&stage)?;
         platform::rename_no_replace(&stage, &part)?;
@@ -8340,7 +8356,11 @@ fn sync_other_filesystem(dir: &Path) -> Result<()> {
 }
 
 /// Returns true when a hard link had to be copied.
-fn make_link(link: &Link, out: &Path) -> Result<bool> {
+fn make_link(
+    link: &Link,
+    out: &Path,
+    mut fallback: Option<(&mut Journal, &Paths)>,
+) -> Result<bool> {
     debug_assert!(link.kind != LinkKind::Copy);
     // A run an older release started may hold a link inside another link.
     // Going through it would write outside the output folder.
@@ -8362,7 +8382,16 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
         }
     }
     let path = out.join(&link.path);
+    // Never infer ownership from a common prefix. A started fallback
+    // stays a copy even if this drive now allows hard links.
     let existing = fs::symlink_metadata(&path);
+    if let Some((journal, paths)) = fallback.as_mut()
+        && ((existing.is_err() && journal.link_stages.contains_key(&link.path))
+            || fs::symlink_metadata(part_path(&path)).is_ok())
+    {
+        make_recorded_link(link, journal, paths, out)?;
+        return Ok(true);
+    }
     if existing.as_ref().is_ok_and(|m| m.is_dir()) {
         bail!("a folder already exists at this location");
     }
@@ -8439,6 +8468,10 @@ fn make_link(link: &Link, out: &Path) -> Result<bool> {
                 }
                 Err(_) => {}
             }
+        }
+        if let Some((journal, paths)) = fallback {
+            make_recorded_link(link, journal, paths, out)?;
+            return Ok(true);
         }
         // Publish a fallback copy with a no-replace rename.
         let part = part_path(&path);
@@ -10923,7 +10956,7 @@ mod tests {
             copy_mode: None,
             copy_mtime: None,
         };
-        let made = make_link(&link, &out);
+        let made = make_link(&link, &out, None);
         fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
         if !ignored {
             assert!(made.is_err());
