@@ -3972,6 +3972,73 @@ fn rar5_picked_reference_volumes_stay_bound_on_resume() {
 }
 
 #[test]
+fn rar5_keep_both_resumes_after_settling_a_reference_target() {
+    let v = Version::Five;
+    let data = noise(6000, 3);
+    let entries = [
+        entry("source", data.clone()),
+        link_entry(v, "hard", 4, b"source"),
+        link_entry(v, "copy", 5, b"source"),
+    ];
+    for (keep, base) in [(false, 13), (true, 12)] {
+        let tmp = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        let first = write_rar(tmp.path(), v, &entries, Some(2048), Naming::Part);
+        let second = other.path().join("set.part2.rar");
+        fs::rename(tmp.path().join("set.part2.rar"), &second).unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("source"), b"mine").unwrap();
+        let mut args = vec![
+            "extract",
+            "--parts",
+            "--keep-both",
+            "--keep-free",
+            "0",
+            "--yes",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if keep {
+            args.push("--keep-archive");
+        }
+        args.extend([first.to_str().unwrap(), second.to_str().unwrap()]);
+        let crash = hatchzip(
+            &args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "100"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+            ],
+        );
+        assert!(aborted(&crash), "{}", text(&crash));
+        let journal = || {
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&side_files(&first)[0]).unwrap())
+                .unwrap()
+        };
+        let pending = journal();
+        assert_eq!(pending["version"], 23);
+        assert_eq!(pending["base_version"], 22);
+        assert_eq!(pending["pending_base_version"], base);
+        let crash = extract(&first, &out, &[("HATCHZIP_CRASH_AT", "settle")]);
+        assert!(aborted(&crash), "{}", text(&crash));
+        assert_eq!(journal()["version"], base);
+        assert_eq!(fs::read(out.join("source")).unwrap(), b"mine");
+        assert_ok(&extract(&first, &out, &[]));
+        assert_eq!(fs::read(out.join("source")).unwrap(), b"mine");
+        for name in ["source (2)", "hard", "copy"] {
+            assert_eq!(fs::read(out.join(name)).unwrap(), data);
+        }
+        fs::write(out.join("hard"), b"edited").unwrap();
+        assert_eq!(fs::read(out.join("source (2)")).unwrap(), b"edited");
+        assert_eq!(fs::read(out.join("copy")).unwrap(), data);
+        assert_eq!(first.exists(), keep);
+        assert_eq!(second.exists(), keep);
+        assert!(!out.join(".hatchzip-replaced").exists());
+        assert!(!side_files(&first)[0].exists());
+    }
+}
+
+#[test]
 fn rar5_references_resume_across_volumes_and_after_the_last_commit() {
     let v = Version::Five;
     let data = noise(6000, 3);

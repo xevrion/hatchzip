@@ -39,6 +39,8 @@ pub(crate) struct Created {
     file: u64,
     size: u64,
     checkpoint: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mtime: Option<(i64, u32)>,
 }
 
 impl Created {
@@ -48,7 +50,30 @@ impl Created {
             file: id.file,
             size,
             checkpoint: 0,
+            mtime: None,
         }
+    }
+
+    pub(crate) fn finished(id: platform::Identity) -> Self {
+        Self {
+            checkpoint: id.size,
+            mtime: Some(id.mtime),
+            ..Self::new(id, id.size)
+        }
+    }
+
+    pub(crate) fn check_finished(mut self, path: &Path) -> Result<()> {
+        // Early version 22 journals recorded a zero checkpoint even for a
+        // finished target. A partial file can never serve as a link target.
+        self.checkpoint = self.size;
+        let id = self.at(path)?;
+        if self.mtime.is_some_and(|mtime| mtime != id.mtime) {
+            bail!(
+                "{} changed since extraction. Restore the extracted file before resuming",
+                path.display()
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn complete(self, id: &platform::Identity) -> bool {
