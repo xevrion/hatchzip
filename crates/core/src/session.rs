@@ -60,6 +60,11 @@ pub fn prepare_merge_set(archives: &[PathBuf], output: &Output) -> Result<bool> 
     let mut continuing = false;
     for archive in archives {
         let (primary, paths) = locate(archive)?;
+        // A folder or a link given alone is refused by the extraction
+        // itself, which says what to do; opening it here would not.
+        if !several && primary.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            continue;
+        }
         if paths.exists() {
             if several {
                 let (journal, _) = Journal::load(&paths)?;
