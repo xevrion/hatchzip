@@ -422,6 +422,7 @@ dependencies = [
  "unicode-normalization",
  "unrar-ng-sys",
  "windows-sys 0.61.2",
+ "xattr",
  "zeroize",
  "zip",
  "zstd",
