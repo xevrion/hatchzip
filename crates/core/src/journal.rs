@@ -122,14 +122,13 @@ const EXPLICIT_NAMES_VERSION: u32 = 19;
 const RENAMED_VERSION: u32 = 20;
 // Older readers can move a file that appeared after the journal was
 // written without recording it among the copies to put back.
-const LEGACY_MERGE_VERSION: u32 = 21;
+const MERGE_VERSION: u32 = 21;
 // Older builds could replay pending links onto originals restored between runs.
 const PENDING_TARGETS_VERSION: u32 = 22;
 // Older readers can link to a changed target and discard a skipped
 // reference's original file when settling replacements.
 const RAR_REFERENCE_VERSION: u32 = 23;
-const MERGE_VERSION: u32 = 24;
-const READABLE: [u32; 23] = [
+const READABLE: [u32; 22] = [
     2,
     3,
     4,
@@ -149,10 +148,9 @@ const READABLE: [u32; 23] = [
     LEAVE_INSIDE_VERSION,
     EXPLICIT_NAMES_VERSION,
     RENAMED_VERSION,
-    LEGACY_MERGE_VERSION,
+    MERGE_VERSION,
     PENDING_TARGETS_VERSION,
     RAR_REFERENCE_VERSION,
-    MERGE_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -1803,7 +1801,7 @@ impl Journal {
         // it know both resume points too).
         let version = journal.version;
         let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
-        let merge = matches!(version, LEGACY_MERGE_VERSION | MERGE_VERSION);
+        let merge = version == MERGE_VERSION;
         if merge != journal.replace.as_ref().is_some_and(|r| r.merge)
             || (merge
                 && (journal.shared
@@ -2396,7 +2394,7 @@ mod tests {
             let fields =
                 format!(r#","replace":{{"merge":true,"moved":{moved},"both":["photo.jpg"]}}"#);
             assert!(Journal::load(&write_with(tmp.path(), CHOOSE_VERSION, &fields)).is_err());
-            let paths = write_with(tmp.path(), LEGACY_MERGE_VERSION, &fields);
+            let paths = write_with(tmp.path(), MERGE_VERSION, &fields);
             let (journal, _) = Journal::load(&paths).unwrap();
             journal.save(&paths).unwrap();
             let saved: serde_json::Value =
@@ -3245,7 +3243,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, MERGE_VERSION + 1))
+        let err = Journal::load(&write(&dir, RAR_REFERENCE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
