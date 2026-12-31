@@ -67,6 +67,7 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+pub use zip::edit;
 #[cfg(all(test, zstd_snapshot))]
 mod zstd_snapshot_tests;
 
