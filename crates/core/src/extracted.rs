@@ -32,7 +32,7 @@ const STILL_ARRIVING: Duration = Duration::from_secs(60);
 /// What browsers and download managers add to a file's name for the part
 /// not yet downloaded, or for their own record of it, while the file itself
 /// may already have its final name and even its full length.
-const DOWNLOAD_SUFFIXES: [&str; 6] = [
+pub const DOWNLOAD_SUFFIXES: [&str; 6] = [
     ".part",
     ".crdownload",
     ".download",
