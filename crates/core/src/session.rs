@@ -283,6 +283,14 @@ pub fn nested_offer(path: &Path, written: &HashSet<PathBuf>) -> Option<PathBuf> 
 /// files show: a set missing its last segments before the `.zip` passes,
 /// and only opening it, which checks the index, finds that.
 pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
+    let written_keys: HashSet<Vec<u8>> = written
+        .iter()
+        .map(|p| crate::platform::path_key(p))
+        .collect();
+    let primary_key = crate::platform::path_key(primary);
+    if !written_keys.contains(&primary_key) {
+        return false;
+    }
     let mut volumes = Vec::new();
     if storage::is_split_zip(primary) {
         for disk in 0.. {
@@ -309,10 +317,16 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             volumes.push(volume);
         }
     }
+    let volume_keys: HashSet<Vec<u8>> = volumes
+        .iter()
+        .map(|v| crate::platform::path_key(v))
+        .collect();
     let beyond_a_gap = written.iter().any(|w| {
-        w.parent() == primary.parent()
-            && !volumes.contains(w)
-            && storage::first_volume(w) == primary
+        w.parent()
+            .zip(primary.parent())
+            .is_some_and(|(a, b)| a == b || fsutil::same_path(a, b))
+            && !volume_keys.contains(&crate::platform::path_key(w))
+            && crate::platform::path_key(&storage::first_volume(w)) == primary_key
     });
     if beyond_a_gap {
         return false;
@@ -320,8 +334,7 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
     volumes
         .iter()
         .filter(|v| v.exists())
-        .all(|v| written.contains(v))
-        && written.contains(primary)
+        .all(|v| written_keys.contains(&crate::platform::path_key(v)))
 }
 
 /// Where an extraction goes, and who said so. A half-extracted archive's
@@ -959,7 +972,7 @@ fn open_any(
                 return Err(storage::DownloadChanged.into());
             }
             for (path, _) in &journal.parts {
-                if !watch.parts.contains_key(path) {
+                if !watch.has_part(path) {
                     return Err(storage::DownloadChanged.into());
                 }
                 watch.check_path(path)?;

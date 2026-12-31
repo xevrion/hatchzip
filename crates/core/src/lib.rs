@@ -65,7 +65,7 @@ pub fn available_for_reading(path: &std::path::Path) -> std::io::Result<bool> {
     }
 }
 
-pub use platform::{open_read_no_follow, sync_dir};
+pub use platform::{open_read_no_follow, path_key, sync_dir};
 
 /// Keep one watcher per folder and never append receipts through a link.
 pub fn open_receipts(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
