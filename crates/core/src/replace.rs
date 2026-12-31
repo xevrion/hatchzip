@@ -477,8 +477,8 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     }
     if !prune(&aside).with_context(|| format!("removing {}", platform::shown_path(&aside)))? {
         bail!(
-            "{} still holds files that were in the folder and could not be put back. Move them \
-             where they belong, then run the same command again",
+            "{} still holds files. Move them somewhere safe outside the output folder \
+             without overwriting any extracted files, then run the same command again",
             platform::shown_path(&aside)
         );
     }
@@ -993,8 +993,53 @@ fn set_aside_holds(out: &Path, rel: &Path) -> bool {
     fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
+/// Older runs replaced everything except the explicit Skip and Keep both
+/// choices. Leave hard link endpoints for inspection, since an old run may
+/// already have put the original back. Compare file IDs so a difference in
+/// spelling on a case-insensitive volume cannot hide a protected backup.
+pub(crate) fn remove_legacy_backups(
+    out: &Path,
+    r: &Replace,
+    links: &[crate::journal::Link],
+) -> Result<()> {
+    let aside = folder(out);
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let endpoints = links
+        .iter()
+        .filter(|l| l.hard)
+        .flat_map(|l| [&l.path, &l.target]);
+    let mut protected = HashSet::new();
+    for rel in r.keep.iter().chain(&r.both).chain(endpoints) {
+        let path = aside.join(rel);
+        match platform::path_identity(&path) {
+            Ok(id) => {
+                protected.insert((id.volume, id.file));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("checking {}", platform::shown_path(&path)));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&aside, &aside, &mut files)?;
+    for rel in files {
+        let path = aside.join(&rel);
+        if engine::link_on_the_way(out, &rel).is_none()
+            && fs::symlink_metadata(out.join(&rel)).is_ok_and(|m| !m.is_dir())
+            && let Ok(id) = platform::path_identity(&path)
+            && !protected.contains(&(id.volume, id.file))
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", platform::shown_path(&path)))?;
+        }
+    }
+    Ok(())
+}
+
 /// A renamed backup or a file added between runs must survive cleanup.
-/// Older journals lack these records, so leave their backups for inspection.
 pub(crate) fn remove_recorded(
     out: &Path,
     records: &std::collections::BTreeMap<PathBuf, platform::Identity>,

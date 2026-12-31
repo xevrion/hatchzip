@@ -307,6 +307,10 @@ pub struct Journal {
     /// An older writer could leave those links listed during settlement.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub links_retired_before_settle: bool,
+    /// A partial legacy run gains the link marker at its final commit, but
+    /// still needs the original Replace policy until its backups are settled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) legacy_backups: bool,
     /// Only these originals were chosen for deletion after extraction.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
@@ -1594,6 +1598,7 @@ impl Journal {
             committed_len: storage.original_len(),
             links: Vec::new(),
             links_retired_before_settle: true,
+            legacy_backups: false,
             discard_backups: plan.discard_backups,
             resume: None,
             done: false,

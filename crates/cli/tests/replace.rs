@@ -823,9 +823,111 @@ fn linked_tar_with_extra(extra: bool) -> (TempDir, PathBuf, PathBuf) {
     (tmp, archive, out)
 }
 
+// Keep the real archive offsets and tail checksum, but write the policy and
+// progress fields as 0.2.1 did, without backup identities or a link marker.
+fn legacy_replace_fixture(archive: &Path, out: &Path, mixed: bool) {
+    let first = replace(
+        archive,
+        out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "after-extract"),
+        ],
+    );
+    assert!(!first.status.success());
+    let path = &side_files(archive)[0];
+    let current: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(current["replace"]["moved"], true);
+    let mut legacy = serde_json::json!({
+        "version": 5, "format": "tar", "parts": current["parts"],
+        "tail_start": current["tail_start"], "tail_crc": current["tail_crc"],
+        "output": current["output"], "total_size": current["total_size"],
+        "committed_len": current["committed_len"], "links": [], "resume": null,
+        "replace": {"moved": true}
+    });
+    if mixed {
+        legacy["version"] = 6.into();
+        legacy["replace"]["both"] = serde_json::json!(["a"]);
+    }
+    fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+}
+
+#[test]
+fn legacy_replace_finishes_with_unlinked_backups() {
+    for mixed in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("x.tar");
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, bytes) in [("extra", b"another"), ("a", b"archive")] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(7);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, &bytes[..]).unwrap();
+        }
+        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+        fs::write(out.join("extra"), b"my extra").unwrap();
+        if mixed {
+            fs::write(out.join("a"), b"mine").unwrap();
+        }
+        legacy_replace_fixture(&archive, &out, mixed);
+        if mixed {
+            // Upgrading the link marker must not lose the old backup policy.
+            let stopped = replace(
+                &archive,
+                &out,
+                &[
+                    ("HATCHZIP_CRASH_AT", "after-journal"),
+                    ("HATCHZIP_BATCH_ENTRIES", "100"),
+                ],
+            );
+            assert!(!stopped.status.success());
+            let journal: serde_json::Value =
+                serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
+            assert_eq!(journal["done"], true);
+            assert_eq!(journal["links_retired_before_settle"], true);
+        }
+        assert_ok(&replace(&archive, &out, &[]));
+        assert_eq!(fs::read(out.join("extra")).unwrap(), b"another");
+        if mixed {
+            assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+        }
+        assert_eq!(
+            fs::read(out.join(if mixed { "a (2)" } else { "a" })).unwrap(),
+            b"archive"
+        );
+        assert!(!out.join(ASIDE).exists());
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn legacy_replace_only_leaves_backups_involved_in_hard_links() {
+    let (tmp, archive, out) = linked_tar_with_extra(true);
+    fs::write(out.join("extra"), b"my extra").unwrap();
+    legacy_replace_fixture(&archive, &out, false);
+    let stopped = replace(&archive, &out, &[]);
+    assert!(!stopped.status.success());
+    assert!(
+        stderr(&stopped).contains("outside the output folder"),
+        "{}",
+        stderr(&stopped)
+    );
+    assert!(!out.join(ASIDE).join("extra").exists());
+    fs::rename(out.join(ASIDE).join("a"), tmp.path().join("saved")).unwrap();
+    assert_ok(&replace(&archive, &out, &[]));
+    assert_eq!(fs::read(tmp.path().join("saved")).unwrap(), b"mine");
+    assert_eq!(fs::read(out.join("extra")).unwrap(), b"another");
+    for name in ["a", "b"] {
+        assert_eq!(fs::read(out.join(name)).unwrap(), b"archive");
+    }
+    assert_consumed(&archive);
+}
+
 #[test]
 fn settlement_preserves_a_renamed_backup() {
-    let (_tmp, archive, out) = linked_tar_with_extra(true);
+    let (tmp, archive, out) = linked_tar_with_extra(true);
     fs::write(out.join("extra"), b"my extra").unwrap();
     let first = keep_both(&archive, &out, &[("HATCHZIP_CRASH_AT", "settle")]);
     assert!(!first.status.success());
@@ -837,10 +939,13 @@ fn settlement_preserves_a_renamed_backup() {
     assert_eq!(fs::read(&saved).unwrap(), b"my extra");
     assert!(!resumed.status.success());
     assert!(stderr(&resumed).contains(ASIDE));
-    fs::rename(saved, aside.join("extra")).unwrap();
+    assert!(stderr(&resumed).contains("outside the output folder"));
+    assert!(!stderr(&resumed).contains("where they belong"));
+    fs::rename(saved, tmp.path().join("saved")).unwrap();
     assert_ok(&keep_both(&archive, &out, &[]));
-    assert_eq!(fs::read(out.join("extra")).unwrap(), b"my extra");
-    assert_eq!(fs::read(out.join("extra (2)")).unwrap(), b"another");
+    assert_eq!(fs::read(tmp.path().join("saved")).unwrap(), b"my extra");
+    assert_eq!(fs::read(out.join("extra")).unwrap(), b"another");
+    assert_consumed(&archive);
 }
 
 #[test]

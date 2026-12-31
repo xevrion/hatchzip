@@ -540,7 +540,9 @@ The journal marks the start of settlement only after every merge link is publish
 
 At the end of each archive, HatchZip reserves the comparison names in one journal save before moving extracted copies aside. Resume finds each copy by its reservation and checks its identity, whether or not the saved file has gone back yet. HatchZip restores saved files without replacing anything. It drops an extracted duplicate only after checking its identity and comparing the sizes and bytes of the two regular files again. A difference or a read error keeps both. Cleanup removes only empty folders.
 
-The space plan reserves room for backup identities in both the journal and its temporary copy. Cleanup deletes only backups chosen for replacement whose recorded file number, volume, size and modification time still match. If any other files remain in `.hatchzip-replaced`, including backups from an older run without these records, HatchZip leaves them there and asks the user to move them before resuming.
+The space plan reserves room for backup identities in both the journal and its temporary copy. For new runs, cleanup deletes only backups chosen for replacement whose recorded file number, volume, size and modification time still match.
+
+Older journals list the files to keep without recording backup identities. Once the links are durable, HatchZip discards a legacy backup with a matching output file unless the name was selected for Skip or Keep both or is a hard link or its target. If files remain in `.hatchzip-replaced`, move them somewhere safe outside the output folder without overwriting any extracted files, then run the same command again.
 
 ### A stop while putting files back
 
