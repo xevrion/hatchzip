@@ -1320,8 +1320,7 @@ fn rebuild_from(t: &[u8], tail_start: u64, eocd: usize, keep: u64) -> Result<Vec
         let comment_len = u16_at(t, at + 32).ok_or_else(damaged_tail)? as usize;
         let len = 46 + name_len + extra_len + comment_len;
         let record = t.get(at..at + len).ok_or_else(damaged_tail)?;
-        let extra = &record[46 + name_len..46 + name_len + extra_len];
-        let offset = local_header_offset(record, extra).ok_or_else(damaged_tail)?;
+        let offset = local_header_offset(record).ok_or_else(damaged_tail)?;
         if offset.checked_add(shift).ok_or_else(damaged_tail)? < keep {
             records.extend_from_slice(record);
             count += 1;
@@ -1397,27 +1396,13 @@ fn end_records(
 }
 
 /// The record's local header offset, from its ZIP64 extra field when the
-/// 32-bit one is saturated. That field lists only the saturated values, in a
-/// fixed order: uncompressed size, compressed size, offset.
-fn local_header_offset(record: &[u8], mut extra: &[u8]) -> Option<u64> {
+/// 32-bit one is saturated.
+fn local_header_offset(record: &[u8]) -> Option<u64> {
     let offset = u32_at(record, 42)?;
     if offset != 0xFFFF_FFFF {
         return Some(offset.into());
     }
-    while extra.len() >= 4 {
-        let id = u16_at(extra, 0)?;
-        let len = u16_at(extra, 2)? as usize;
-        let body = extra.get(4..4 + len)?;
-        if id == 0x0001 {
-            let skip = [24, 20]
-                .iter()
-                .filter(|&&field| u32_at(record, field) == Some(0xFFFF_FFFF))
-                .count();
-            return u64_at(body, skip * 8);
-        }
-        extra = &extra[4 + len..];
-    }
-    None
+    record_values(record).map(|v| v.offset)
 }
 
 /// The format name of a native split ZIP (`game.z01`, ..., `game.zip`) in
@@ -1464,9 +1449,10 @@ fn joined(parts: &[Part], disk: u64, off: u64) -> Option<u64> {
     (off < p.len || (!last && off == p.len)).then_some(p.start + off)
 }
 
-/// A central directory record's sizes, local header offset and disk. The
-/// ZIP64 extra field lists only the fixed fields that are saturated, in
-/// this order.
+/// A central directory record's sizes, local header offset and disk.
+/// APPNOTE 4.5.3 lists only the fixed fields that are saturated, in this
+/// order, though some writers emit the full 24-byte or 28-byte block (or
+/// pair both sizes) whenever any field overflows.
 struct RecordValues {
     uncompressed: u64,
     compressed: u64,
@@ -1493,11 +1479,41 @@ fn record_values(record: &[u8]) -> Option<RecordValues> {
     if !saturated.contains(&true) {
         return Some(v);
     }
+    let compact_len = 8 * usize::from(saturated[0])
+        + 8 * usize::from(saturated[1])
+        + 8 * usize::from(saturated[2])
+        + 4 * usize::from(saturated[3]);
     while extra.len() >= 4 {
         let id = u16_at(extra, 0)?;
         let len = u16_at(extra, 2)? as usize;
         let body = extra.get(4..4 + len)?;
         if id == 0x0001 {
+            // A 24-byte block cannot hold a saturated disk number (8*k + 4 is
+            // never 24), so refuse it rather than reading offset bytes as disk.
+            if saturated[3] && body.len() == 24 {
+                return None;
+            }
+            let full_layout = body.len() > compact_len
+                && ((body.len() == 24 && !saturated[3]) || body.len() == 28);
+            let paired_sizes = body.len() > compact_len
+                && !saturated[2]
+                && body.len() == 16 + 4 * usize::from(saturated[3]);
+            if full_layout || paired_sizes {
+                if saturated[0] {
+                    v.uncompressed = u64_at(body, 0)?;
+                }
+                if saturated[1] {
+                    v.compressed = u64_at(body, 8)?;
+                }
+                if saturated[2] {
+                    v.offset = u64_at(body, 16)?;
+                }
+                if saturated[3] {
+                    let disk_at = if full_layout { 24 } else { 16 };
+                    v.disk = u32_at(body, disk_at)?.into();
+                }
+                return Some(v);
+            }
             let mut at = 0;
             for (i, field) in [&mut v.uncompressed, &mut v.compressed, &mut v.offset]
                 .into_iter()
@@ -3641,6 +3657,212 @@ mod tests {
         assert!(why.contains("holds 65538 entries"), "{why}");
         assert!(why.contains("lists 2"), "{why}");
         assert_eq!(std::fs::read(&path)?, buf);
+        Ok(())
+    }
+
+    #[test]
+    fn non_strict_full_zip64_extra_blocks_read_fixed_slots() -> Result<()> {
+        fn cdfh(
+            uncompressed32: u32,
+            compressed32: u32,
+            offset32: u32,
+            disk16: u16,
+            zip64_body: &[u8],
+        ) -> Vec<u8> {
+            let name = b"entry.bin";
+            let extra_len = (4 + zip64_body.len()) as u16;
+            let mut r = Vec::new();
+            r.extend_from_slice(&CDFH.to_le_bytes());
+            r.extend_from_slice(&45u16.to_le_bytes());
+            r.extend_from_slice(&45u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u32.to_le_bytes());
+            r.extend_from_slice(&compressed32.to_le_bytes());
+            r.extend_from_slice(&uncompressed32.to_le_bytes());
+            r.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            r.extend_from_slice(&extra_len.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&disk16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u32.to_le_bytes());
+            r.extend_from_slice(&offset32.to_le_bytes());
+            r.extend_from_slice(name);
+            r.extend_from_slice(&0x0001u16.to_le_bytes());
+            r.extend_from_slice(&(zip64_body.len() as u16).to_le_bytes());
+            r.extend_from_slice(zip64_body);
+            r
+        }
+
+        // 24-byte [uncompressed, compressed, offset] with compressed < 4 GiB not saturated.
+        let mut body24 = Vec::new();
+        body24.extend_from_slice(&5_000_000_000u64.to_le_bytes());
+        body24.extend_from_slice(&2_000_000_000u64.to_le_bytes());
+        body24.extend_from_slice(&4_500_000_000u64.to_le_bytes());
+        let rec24 = cdfh(0xFFFF_FFFF, 2_000_000_000, 0xFFFF_FFFF, 0, &body24);
+        assert_eq!(local_header_offset(&rec24), Some(4_500_000_000));
+        let v24 = record_values(&rec24).expect("24-byte full ZIP64 block");
+        assert_eq!(v24.uncompressed, 5_000_000_000);
+        assert_eq!(v24.compressed, 2_000_000_000);
+        assert_eq!(v24.offset, 4_500_000_000);
+        assert_eq!(v24.disk, 0);
+
+        // 24-byte block when disk is saturated (0xFFFF) is missing the 4-byte disk field.
+        let bad_disk = cdfh(0xFFFF_FFFF, 2_000_000_000, 0xFFFF_FFFF, 0xFFFF, &body24);
+        assert!(record_values(&bad_disk).is_none());
+
+        // 28-byte [uncompressed, compressed, offset, disk] with both saturated and unsaturated disk.
+        let mut body28 = body24.clone();
+        body28.extend_from_slice(&70_000u32.to_le_bytes());
+        let rec28_sat_disk = cdfh(0xFFFF_FFFF, 1234, 0xFFFF_FFFF, 0xFFFF, &body28);
+        assert_eq!(local_header_offset(&rec28_sat_disk), Some(4_500_000_000));
+        let v28 = record_values(&rec28_sat_disk).expect("28-byte full ZIP64 block");
+        assert_eq!(v28.uncompressed, 5_000_000_000);
+        assert_eq!(v28.compressed, 1234);
+        assert_eq!(v28.offset, 4_500_000_000);
+        assert_eq!(v28.disk, 70_000);
+
+        let rec28_unsat_disk = cdfh(100, 80, 0xFFFF_FFFF, 3, &body28);
+        let v28_u = record_values(&rec28_unsat_disk).expect("28-byte block with unsaturated disk");
+        assert_eq!(v28_u.uncompressed, 100);
+        assert_eq!(v28_u.compressed, 80);
+        assert_eq!(v28_u.offset, 4_500_000_000);
+        assert_eq!(v28_u.disk, 3);
+
+        // Rebuild a single-file ZIP index whose entries carry 24-byte full ZIP64 blocks while
+        // sizes stay unsaturated in the fixed CDFH fields.
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        w.start_file("a.txt", opts)?;
+        w.write_all(b"alpha")?;
+        w.start_file("b.txt", opts)?;
+        w.write_all(b"bravo")?;
+        let base = w.finish()?.into_inner();
+        let eocd = base.len() - 22;
+        let cd_len = u32_at(&base, eocd + 12).unwrap() as usize;
+        let cd_at = u32_at(&base, eocd + 16).unwrap() as usize;
+
+        let mut custom_cd = Vec::new();
+        let mut offsets = Vec::new();
+        let mut at = cd_at;
+        for _ in 0..2 {
+            let nlen = u16_at(&base, at + 28).unwrap() as usize;
+            let elen = u16_at(&base, at + 30).unwrap() as usize;
+            let clen = u16_at(&base, at + 32).unwrap() as usize;
+            let len = 46 + nlen + elen + clen;
+            let mut r = base[at..at + len].to_vec();
+            let orig_uncomp = u32_at(&r, 24).unwrap() as u64;
+            let orig_comp = u32_at(&r, 20).unwrap() as u64;
+            let orig_off = u32_at(&r, 42).unwrap() as u64;
+            offsets.push(orig_off);
+            r[42..46].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            let mut field = Vec::with_capacity(28);
+            field.extend_from_slice(&0x0001u16.to_le_bytes());
+            field.extend_from_slice(&24u16.to_le_bytes());
+            field.extend_from_slice(&orig_uncomp.to_le_bytes());
+            field.extend_from_slice(&orig_comp.to_le_bytes());
+            field.extend_from_slice(&orig_off.to_le_bytes());
+            let new_elen = (elen + field.len()) as u16;
+            r[30..32].copy_from_slice(&new_elen.to_le_bytes());
+            r.splice(46 + nlen..46 + nlen, field);
+            custom_cd.extend_from_slice(&r);
+            at += len;
+        }
+        assert_eq!(at, cd_at + cd_len);
+
+        let mut archive = base[..cd_at].to_vec();
+        archive.extend_from_slice(&custom_cd);
+        end_records(
+            &mut archive,
+            false,
+            0,
+            2,
+            custom_cd.len() as u64,
+            cd_at as u64,
+            &[],
+        );
+        let tail = Tail {
+            start: 0,
+            bytes: archive,
+        };
+        let rebuilt = rebuild_index(&tail, offsets[1])?;
+        // Only the first entry lies below `keep = offsets[1]`.
+        let rebuilt_eocd = rebuilt.len() - 22;
+        assert_eq!(u16_at(&rebuilt, rebuilt_eocd + 10), Some(1));
+
+        // Split ZIP with non-strict 24-byte and 28-byte ZIP64 extra blocks where sizes stay
+        // unsaturated in the fixed CDFH fields.
+        let (zip, files) = many_files();
+        for full_len in [24usize, 28usize] {
+            let (mut joined, mut parts) = split_set(&zip, 7_000, false);
+            let orig = parse_split(&mut read_joined(&joined), 0, &parts)?;
+            let prefix_len = orig.cd_start as usize;
+            let mut new_cd = Vec::new();
+            for (_, range) in &orig.entries {
+                let mut r = orig.records[range.clone()].to_vec();
+                let nlen = u16_at(&r, 28).unwrap() as usize;
+                let elen = u16_at(&r, 30).unwrap() as usize;
+                let uncomp = u32_at(&r, 24).unwrap() as u64;
+                let comp = u32_at(&r, 20).unwrap() as u64;
+                let off = u32_at(&r, 42).unwrap() as u64;
+                let disk = u16_at(&r, 34).unwrap() as u32;
+                // Keep sizes unsaturated; saturate offset (and disk for the 28-byte variant).
+                r[42..46].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+                if full_len == 28 {
+                    r[34..36].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                }
+                let mut field = Vec::with_capacity(4 + full_len);
+                field.extend_from_slice(&0x0001u16.to_le_bytes());
+                field.extend_from_slice(&(full_len as u16).to_le_bytes());
+                field.extend_from_slice(&uncomp.to_le_bytes());
+                field.extend_from_slice(&comp.to_le_bytes());
+                field.extend_from_slice(&off.to_le_bytes());
+                if full_len == 28 {
+                    field.extend_from_slice(&disk.to_le_bytes());
+                }
+                r[30..32].copy_from_slice(&((elen + field.len()) as u16).to_le_bytes());
+                r.splice(46 + nlen..46 + nlen, field);
+                new_cd.extend_from_slice(&r);
+            }
+            let last_idx = parts.len() - 1;
+            let cd_disk = parts.partition_point(|p| p.start <= orig.cd_start) - 1;
+            assert_eq!(cd_disk, last_idx);
+            let cd_off = orig.cd_start - parts[last_idx].start;
+            joined.truncate(prefix_len);
+            joined.extend_from_slice(&new_cd);
+            end_records(
+                &mut joined,
+                false,
+                last_idx as u32,
+                orig.entries.len() as u64,
+                new_cd.len() as u64,
+                cd_off,
+                &[],
+            );
+            parts[last_idx].len = joined.len() as u64 - parts[last_idx].start;
+
+            let parsed = parse_split(&mut read_joined(&joined), 0, &parts)?;
+            assert_eq!(
+                parsed.entries.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
+                orig.entries.iter().map(|(h, _)| *h).collect::<Vec<_>>()
+            );
+            let normalized = normalize(&parsed)?;
+            let mut one_file = joined[..parsed.cd_start as usize].to_vec();
+            one_file.extend_from_slice(&normalized);
+            let mut z = ZipArchive::with_config(
+                Config {
+                    archive_offset: ArchiveOffset::Known(0),
+                },
+                Cursor::new(one_file),
+            )?;
+            for (name, data) in &files {
+                let mut out = Vec::new();
+                z.by_name(name)?.read_to_end(&mut out)?;
+                assert_eq!(&out, data);
+            }
+        }
         Ok(())
     }
 }
