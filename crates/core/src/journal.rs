@@ -123,7 +123,10 @@ const RENAMED_VERSION: u32 = 20;
 // Older readers can move a file that appeared after the journal was
 // written without recording it among the copies to put back.
 const MERGE_VERSION: u32 = 21;
-const READABLE: [u32; 20] = [
+// Older readers can link to a changed target and discard a skipped
+// reference's original file when settling replacements.
+const RAR_REFERENCE_VERSION: u32 = 23;
+const READABLE: [u32; 21] = [
     2,
     3,
     4,
@@ -144,6 +147,7 @@ const READABLE: [u32; 20] = [
     EXPLICIT_NAMES_VERSION,
     RENAMED_VERSION,
     MERGE_VERSION,
+    RAR_REFERENCE_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -1744,8 +1748,17 @@ impl Journal {
         // Nor does the version of a run left to its front end, or a renamed
         // run (version 20 is newer than both 15 and 17, so builds that read
         // it know both resume points too).
-        let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
-        let merge = version == MERGE_VERSION;
+        // Reference journals can also leave the archive or merge files.
+        // Validate those settings just as their own versions would.
+        let references = version == RAR_REFERENCE_VERSION;
+        if references && !journal.needs_reference_reader() {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        let leaves = version == LEAVE_ARCHIVE_VERSION
+            || version == LEAVE_INSIDE_VERSION
+            || (references && journal.leave_archive);
+        let merge = version == MERGE_VERSION
+            || (references && journal.replace.as_ref().is_some_and(|r| r.merge));
         if merge != journal.replace.as_ref().is_some_and(|r| r.merge)
             || (merge
                 && (journal.shared
@@ -1793,7 +1806,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        let version = if sevenz_point || inside_point || leaves || merge {
+        let version = if sevenz_point || inside_point || leaves || merge || references {
             journal.version_now()
         } else {
             version
@@ -1924,12 +1937,22 @@ impl Journal {
         Ok((journal, tail))
     }
 
+    fn needs_reference_reader(&self) -> bool {
+        !self.skipped_references.is_empty()
+            || self
+                .links
+                .iter()
+                .any(|link| link.kind == LinkKind::Copy || link.target_hash.is_some())
+    }
+
     pub fn save(&self, paths: &Paths) -> Result<()> {
         // Selected volumes keep their own version: it records where the
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.replace.as_ref().is_some_and(|r| r.merge) {
+        let version = if self.needs_reference_reader() {
+            RAR_REFERENCE_VERSION
+        } else if self.replace.as_ref().is_some_and(|r| r.merge) {
             MERGE_VERSION
         } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
@@ -2201,6 +2224,57 @@ mod tests {
         identity.above = Some(sample(u64::MAX, 1));
         let file = fs::File::open(&paths.archive).unwrap();
         identity.check(&file, &journal).unwrap();
+    }
+
+    #[test]
+    fn rar_references_require_a_newer_reader_than_0_2_1() {
+        const LAST_0_2_1: u64 = 20;
+        let tmp = tempfile::tempdir().unwrap();
+        for (version, fields) in [
+            (VERSION, ""),
+            (REPLACE_VERSION, r#","replace":{"moved":true}"#),
+            (
+                CHOOSE_VERSION,
+                r#","replace":{"moved":true,"keep":["reference"]}"#,
+            ),
+            (
+                MERGE_VERSION,
+                r#","replace":{"merge":true,"moved":true,"both":["reference"]}"#,
+            ),
+            (LEAVE_ARCHIVE_VERSION, r#","leave_archive":true"#),
+        ] {
+            for (kind, hash, skipped) in [
+                (LinkKind::Hard, Some([7; 32]), false),
+                (LinkKind::Copy, None, false),
+                (LinkKind::Hard, None, true),
+            ] {
+                let paths = write_with(tmp.path(), version, fields);
+                let (mut journal, _) = Journal::load(&paths).unwrap();
+                journal.format = crate::archive::RAR.to_owned();
+                journal.links.push(Link {
+                    path: "reference".into(),
+                    target: "source".into(),
+                    kind,
+                    target_hash: hash,
+                    copy_mode: None,
+                    copy_mtime: None,
+                });
+                if skipped {
+                    journal.skipped_references.insert("reference".into());
+                }
+                journal.save(&paths).unwrap();
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+                assert!(saved["version"].as_u64().unwrap() > LAST_0_2_1);
+                assert_eq!(saved["version"], 23);
+                let (loaded, _) = Journal::load(&paths).unwrap();
+                assert_eq!(loaded.replace, journal.replace);
+                assert_eq!(loaded.leave_archive, journal.leave_archive);
+                assert_eq!(loaded.skipped_references, journal.skipped_references);
+                assert!(loaded.links[0].kind == kind);
+                assert_eq!(loaded.links[0].target_hash, hash);
+            }
+        }
     }
 
     #[test]
@@ -2992,7 +3066,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, MERGE_VERSION + 1))
+        let err = Journal::load(&write(&dir, RAR_REFERENCE_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
@@ -3005,6 +3079,7 @@ mod tests {
             LEAVE_INSIDE_VERSION,
             EXPLICIT_NAMES_VERSION,
             RENAMED_VERSION,
+            RAR_REFERENCE_VERSION,
         ] {
             let err = Journal::load(&write(&dir, version)).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");

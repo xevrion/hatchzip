@@ -7630,7 +7630,7 @@ impl LinkReport {
             self.warning(skipped),
             kept.then(|| {
                 format!(
-                    "Some names are already in use. The original files are in {}",
+                    "some names are already in use. The original files are in {}",
                     replace::FOLDER
                 )
             }),
