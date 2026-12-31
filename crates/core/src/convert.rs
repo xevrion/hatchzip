@@ -83,11 +83,33 @@ fn is_empty_folder(path: &Path) -> bool {
 }
 
 /// `game.7z`, `game.tar.gz` and `game.part1.rar` become `game.zip` next to
-/// them.
+/// them, and one compressed file, `game.img.xz`, becomes `game.img.zip`.
 pub fn default_out(primary: &Path) -> PathBuf {
+    if let Some(name) = compressed_file_name(primary) {
+        return primary.with_file_name(name + ".zip");
+    }
     let mut s = session::default_output(primary).into_os_string();
     s.push(".zip");
     PathBuf::from(s)
+}
+
+/// `game.img` for `game.img.xz` or a part of `game.img.xz.001`. `None` for a
+/// compressed tar and for any other archive, which [`session::default_output`]
+/// names; it knows no ending for one compressed file and adds `-extracted`.
+fn compressed_file_name(primary: &Path) -> Option<String> {
+    let name = primary.file_name()?.to_string_lossy();
+    let name = match name.rsplit_once('.') {
+        Some((stem, n)) if n.len() >= 3 && n.bytes().all(|b| b.is_ascii_digit()) => stem,
+        _ => &name,
+    };
+    let (stem, ext) = name.rsplit_once('.')?;
+    let compressed = ["xz", "zst", "zstd", "gz", "gzip", "bz2"]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x));
+    (compressed
+        && !stem.to_ascii_lowercase().ends_with(".tar")
+        && !stem.chars().all(|c| c == '.' || c == ' '))
+    .then(|| stem.to_owned())
 }
 
 /// The ZIP for `primary`: `given`, or [`default_out`]. A folder means the
@@ -1176,6 +1198,10 @@ mod tests {
             ("/d/game.7z", "/d/game.zip"),
             ("/d/game.tar.gz", "/d/game.zip"),
             ("/d/game.7z.001", "/d/game.zip"),
+            ("/d/game.img.xz", "/d/game.img.zip"),
+            ("/d/dump.sql.GZ", "/d/dump.sql.zip"),
+            ("/d/game.img.zst.001", "/d/game.img.zip"),
+            ("/d/game.tar.xz.001", "/d/game.zip"),
         ] {
             assert_eq!(default_out(Path::new(archive)), Path::new(zip), "{archive}");
         }
