@@ -93,6 +93,16 @@ pub fn default_out(primary: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// The name an earlier HatchZip gave the ZIP of one compressed file,
+/// `game.img.xz-extracted.zip`, which a conversion it began may still be
+/// under. `None` for any other archive, whose ZIP is named as it was.
+pub fn earlier_default_name(primary: &Path) -> Option<std::ffi::OsString> {
+    compressed_file_name(primary)?;
+    let mut name = session::default_output(primary).file_name()?.to_owned();
+    name.push(".zip");
+    Some(name)
+}
+
 /// `game.img` for `game.img.xz` or a part of `game.img.xz.001`. `None` for a
 /// compressed tar and for any other archive, which [`session::default_output`]
 /// names; it knows no ending for one compressed file and adds `-extracted`.
