@@ -542,13 +542,13 @@ At the end of each archive, HatchZip reserves the comparison names in one journa
 
 The space plan reserves room for backup identities in both the journal and its temporary copy. For new runs, cleanup deletes only backups chosen for replacement whose recorded file number, volume, size and modification time still match.
 
-Older journals list the files to keep without recording backup identities. Once the links are durable, HatchZip discards a legacy backup with a matching output file unless the name was selected for Skip or Keep both or is a hard link or its target. If files remain in `.hatchzip-replaced`, move them somewhere safe outside the output folder without overwriting any extracted files, then run the same command again.
+Older journals list the files to keep without recording backup identities. Only a plain Replace run can discard a legacy backup with a matching output file, and only if the path is neither a hard link nor its target. A run with any Skip or Keep both choice leaves unrecognized backups for manual recovery. If files remain in `.hatchzip-replaced`, move them somewhere safe outside the output folder without overwriting any extracted files, then run the same command again.
 
 ### A stop while putting files back
 
 For ordinary Skip and Keep both runs, HatchZip flushes all links and their folders, then saves the journal with an empty link list before putting back any original. A resume never recreates those links. Deleting an extracted link between runs has the same effect as deleting an extracted regular file. After a restart the individual symbolic link names are no longer available for the warning about renamed targets.
 
-With `links_retired_before_settle` set, links still listed after the final commit are pending. Before making a hard link, HatchZip checks the target against the volume, file number, exact size and modification time saved in `owned` at that commit. While these identities are needed, the journal uses version 22 so older builds cannot replay links after a stopped restore. The journal returns to its usual version when the links and identities are cleared.
+With `links_retired_before_settle` set, links still listed after the final commit are pending. Before making a hard link, HatchZip checks the target against the volume, file number, exact size and modification time saved in `owned` at that commit. While these identities are needed, the journal uses version 22 so older builds cannot replay links after a stopped restore. The journal records its usual version in `pending_base_version`, so loading it still checks selected volume locations and bindings. It returns to that version when the links and identities are cleared.
 
 A partial run continued by this build gains the marker at the final commit. Without the marker, an older run may already have started putting files back. HatchZip stops if a hard link or its target is among the names to put back. Check the extracted files and links, including numbered copies, and preserve any originals still in `.hatchzip-replaced`.
 

@@ -307,10 +307,6 @@ pub struct Journal {
     /// An older writer could leave those links listed during settlement.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub links_retired_before_settle: bool,
-    /// A partial legacy run gains the link marker at its final commit, but
-    /// still needs the original Replace policy until its backups are settled.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) legacy_backups: bool,
     /// Only these originals were chosen for deletion after extraction.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
@@ -1598,7 +1594,6 @@ impl Journal {
             committed_len: storage.original_len(),
             links: Vec::new(),
             links_retired_before_settle: true,
-            legacy_backups: false,
             discard_backups: plan.discard_backups,
             resume: None,
             done: false,
@@ -2278,6 +2273,46 @@ mod tests {
             assert_eq!(journal.version, version);
             assert_eq!(journal.keep, keep);
             assert_eq!(journal.active_parts(), parts);
+
+            // Version 22 wraps the selected-volume version. A split RPM
+            // can reach this state when kept. Exercise the in-place binding
+            // too, independently of which formats support hard links today.
+            let mut pending = journal;
+            pending.format = "rpm".into();
+            pending.done = true;
+            pending.links_retired_before_settle = true;
+            pending.replace = Some(Replace {
+                both: vec!["a".into()],
+                ..replace(true)
+            });
+            pending.links.push(Link {
+                path: "b".into(),
+                target: "a".into(),
+                hard: true,
+            });
+            let id = crate::platform::path_identity(&archive).unwrap();
+            pending
+                .owned
+                .insert("a".into(), crate::ownership::Created::finished(id));
+            pending.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], PENDING_TARGETS_VERSION);
+            assert_eq!(saved["pending_base_version"], version);
+            let (mut resumed, _) = Journal::load(&paths).unwrap();
+            assert!(resumed.selected_volumes());
+            assert_eq!(resumed.version, version);
+            assert_eq!(resumed.active_parts(), parts);
+            assert!(
+                resumed.volume_bindings().unwrap().as_deref()
+                    == (!keep).then_some(bindings.as_slice())
+            );
+            resumed.links.clear();
+            resumed.owned.clear();
+            resumed.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], version);
 
             for (field, value) in [
                 ("shared", json!(true)),

@@ -5098,7 +5098,6 @@ impl Run<'_> {
         // still replace a target between the final commit and link creation.
         let pending = self.journal.done && puts_files_back(&self.journal);
         if pending {
-            self.journal.legacy_backups |= !self.journal.links_retired_before_settle;
             self.journal.links_retired_before_settle = true;
             for link in as_made(&self.journal.links).into_iter().filter(|l| l.hard) {
                 let path = out.join(&link.target);
@@ -7608,15 +7607,16 @@ fn make_links_and_settle(
             }
         } else {
             make_final_links(&links, out, false)?;
-            // The old journal lists the names to keep, not the ones to
-            // discard. Consult the links before retiring their names.
-            if let Some(r) = &journal.replace
-                && (journal.legacy_backups || !journal.links_retired_before_settle)
+            // Only plain Replace authorized discarding every original.
+            // A legacy choice journal cannot identify a renamed backup.
+            if !journal.links_retired_before_settle
                 && journal.discard_backups.is_empty()
+                && journal
+                    .replace
+                    .as_ref()
+                    .is_some_and(|r| r.keep.is_empty() && r.both.is_empty())
             {
-                replace::remove_legacy_backups(out, r, &links)?;
-                journal.legacy_backups = false;
-                journal.links_retired_before_settle = true;
+                replace::remove_legacy_backups(out, &links)?;
             }
             if !links.is_empty() && puts_files_back(journal) {
                 // The links and their folders are durable. Once settlement

@@ -993,15 +993,10 @@ fn set_aside_holds(out: &Path, rel: &Path) -> bool {
     fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
-/// Older runs replaced everything except the explicit Skip and Keep both
-/// choices. Leave hard link endpoints for inspection, since an old run may
-/// already have put the original back. Compare file IDs so a difference in
+/// Plain legacy Replace had no backup identities. Leave hard link endpoints
+/// for inspection. Compare file IDs so a difference in
 /// spelling on a case-insensitive volume cannot hide a protected backup.
-pub(crate) fn remove_legacy_backups(
-    out: &Path,
-    r: &Replace,
-    links: &[crate::journal::Link],
-) -> Result<()> {
+pub(crate) fn remove_legacy_backups(out: &Path, links: &[crate::journal::Link]) -> Result<()> {
     let aside = folder(out);
     if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
         return Ok(());
@@ -1011,7 +1006,7 @@ pub(crate) fn remove_legacy_backups(
         .filter(|l| l.hard)
         .flat_map(|l| [&l.path, &l.target]);
     let mut protected = HashSet::new();
-    for rel in r.keep.iter().chain(&r.both).chain(endpoints) {
+    for rel in endpoints {
         let path = aside.join(rel);
         match platform::path_identity(&path) {
             Ok(id) => {

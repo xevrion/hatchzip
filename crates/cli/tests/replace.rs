@@ -852,22 +852,85 @@ fn legacy_replace_fixture(archive: &Path, out: &Path, mixed: bool) {
     fs::write(path, serde_json::to_vec(&legacy).unwrap()).unwrap();
 }
 
+fn unlinked_tar() -> (TempDir, PathBuf, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let archive = tmp.path().join("x.tar");
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, bytes) in [("extra", b"another"), ("a", b"archive")] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(7);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, &bytes[..]).unwrap();
+    }
+    fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+    fs::write(out.join("extra"), b"my extra").unwrap();
+    (tmp, archive, out)
+}
+
 #[test]
-fn legacy_replace_finishes_with_unlinked_backups() {
-    for mixed in [false, true] {
-        let tmp = TempDir::new().unwrap();
-        let archive = tmp.path().join("x.tar");
-        let out = tmp.path().join("out");
-        fs::create_dir(&out).unwrap();
-        let mut tar = tar::Builder::new(Vec::new());
-        for (name, bytes) in [("extra", b"another"), ("a", b"archive")] {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(7);
-            header.set_mode(0o644);
-            tar.append_data(&mut header, name, &bytes[..]).unwrap();
+fn legacy_choices_preserve_unlisted_backups() {
+    for choice in ["--keep-both", "--skip-existing"] {
+        for renamed in [true, false] {
+            let (tmp, archive, out) = unlinked_tar();
+            let extract = |env: &[(&str, &str)]| {
+                run(
+                    &["extract", choice, "--keep-free", "0", "--yes"],
+                    &archive,
+                    &out,
+                    env,
+                )
+            };
+            let stopped = extract(&[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-extract"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ]);
+            assert!(!stopped.status.success());
+            let path = &side_files(&archive)[0];
+            let mut journal: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(journal["version"], 6);
+            journal
+                .as_object_mut()
+                .unwrap()
+                .remove("links_retired_before_settle");
+            fs::write(path, serde_json::to_vec(&journal).unwrap()).unwrap();
+            let backup = out.join(ASIDE).join("a");
+            if renamed {
+                fs::rename(out.join(ASIDE).join("extra"), &backup).unwrap();
+            } else {
+                fs::write(&backup, b"my extra").unwrap();
+            }
+            let resumed = extract(&[]);
+            assert!(!resumed.status.success(), "{choice}, renamed={renamed}");
+            assert!(
+                stderr(&resumed).contains("still holds files"),
+                "{}",
+                stderr(&resumed)
+            );
+            assert_eq!(fs::read(&backup).unwrap(), b"my extra");
+            fs::rename(&backup, tmp.path().join("safe")).unwrap();
+            assert_ok(&extract(&[]));
+            assert_eq!(fs::read(out.join("a")).unwrap(), b"archive");
+            assert_eq!(
+                fs::read(out.join("extra")).unwrap(),
+                if renamed {
+                    &b"another"[..]
+                } else {
+                    &b"my extra"[..]
+                }
+            );
+            assert_consumed(&archive);
         }
-        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
-        fs::write(out.join("extra"), b"my extra").unwrap();
+    }
+}
+
+#[test]
+fn legacy_replace_discards_backups_only_for_plain_replace() {
+    for mixed in [false, true] {
+        let (tmp, archive, out) = unlinked_tar();
         if mixed {
             fs::write(out.join("a"), b"mine").unwrap();
         }
@@ -887,6 +950,12 @@ fn legacy_replace_finishes_with_unlinked_backups() {
                 serde_json::from_slice(&fs::read(&side_files(&archive)[0]).unwrap()).unwrap();
             assert_eq!(journal["done"], true);
             assert_eq!(journal["links_retired_before_settle"], true);
+            let stopped = replace(&archive, &out, &[]);
+            assert!(!stopped.status.success());
+            assert!(stderr(&stopped).contains("still holds files"));
+            let backup = out.join(ASIDE).join("extra");
+            assert_eq!(fs::read(&backup).unwrap(), b"my extra");
+            fs::rename(backup, tmp.path().join("safe")).unwrap();
         }
         assert_ok(&replace(&archive, &out, &[]));
         assert_eq!(fs::read(out.join("extra")).unwrap(), b"another");
