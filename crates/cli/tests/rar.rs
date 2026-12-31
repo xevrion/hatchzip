@@ -3843,12 +3843,14 @@ fn rar5_hard_link_fallback_leaves_an_unowned_matching_part() {
     assert_eq!(fs::read(&part).unwrap(), b"hel");
     assert!(!out.join("game/a.txt").exists());
     fs::rename(part, tmp.path().join("saved")).unwrap();
-    let crash = extract(
-        &archive,
-        &out,
-        &[force, ("HATCHZIP_CRASH_AT", "merge-link-copy")],
-    );
-    assert!(aborted(&crash), "{}", text(&crash));
+    for point in [
+        "merge-link-part",
+        "merge-link-first-write",
+        "merge-link-copy",
+    ] {
+        let crash = extract(&archive, &out, &[force, ("HATCHZIP_CRASH_AT", point)]);
+        assert!(aborted(&crash), "{point}: {}", text(&crash));
+    }
     assert_ok(&extract(&archive, &out, &[force]));
     assert_eq!(fs::read(out.join("game/a.txt")).unwrap(), b"hello\n");
 }

@@ -7974,12 +7974,31 @@ fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &P
         journal.owned.insert(link.path.clone(), record);
         journal.save(paths)?;
         crash_point("merge-link-created");
-        drop(file);
-        record.at(&stage)?;
+        if record.at(&stage)?.size != 0 {
+            return Err(conflict());
+        }
         platform::rename_no_replace(&stage, &part)?;
-        (record.open(&part)?, record)
+        (file, record)
     };
+    let mut refresh = |record: Created, file: &File, name: &Path| -> Result<Created> {
+        if let Some(updated) = record.after_copy_step(file, name)? {
+            journal.owned.insert(link.path.clone(), updated);
+            journal.save(paths)?;
+            return Ok(updated);
+        }
+        Ok(record)
+    };
+    let mut record = refresh(record, &file, &part)?;
+    crash_point("merge-link-part");
     if let Some(from) = &mut source {
+        // exFAT can switch from a directory entry number to a cluster
+        // number as soon as the empty part gets data. Record that change
+        // before copying the rest, so an interrupted copy can resume.
+        if size != 0 && file.stream_position()? == 0 {
+            io::copy(&mut from.take(64 * 1024), &mut file)?;
+            record = refresh(record, &file, &part)?;
+            crash_point("merge-link-first-write");
+        }
         copy_in_chunks(from, &mut file)?;
         let permissions = from.metadata()?.permissions();
         // Group or other write bits do not mean the owner can reopen it.
@@ -7995,13 +8014,12 @@ fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &P
         file.write_all(&bytes.as_bytes()[offset..])?;
         platform::flush_link_copy(&file)?;
     }
-    drop(file);
     crash_point("merge-link-copy");
     if record.at(&part)?.size != size {
         return Err(conflict());
     }
     platform::rename_no_replace(&part, &path)?;
-    record.at(&path)?;
+    refresh(record, &file, &path)?;
     Ok(())
 }
 
