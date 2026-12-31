@@ -106,11 +106,30 @@ struct Scan {
 impl Scan {
     fn read(dir: &Path) -> Result<Self> {
         let mut scan = Self::default();
+        let mut entries = Vec::new();
+        let mut all_names = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
+            all_names.push(name.clone());
+            entries.push((name, entry));
+        }
+        // Key a set under the folder's own spelling of its first volume, so
+        // every part of one set lands in the same map on a folder that
+        // ignores case.
+        let fold = !session::case_sensitive(dir);
+        let actual = |name: &str| -> String {
+            if all_names.iter().any(|n| n == name) {
+                return name.to_owned();
+            }
+            if fold && let Some(n) = all_names.iter().find(|n| n.eq_ignore_ascii_case(name)) {
+                return n.clone();
+            }
+            name.to_owned()
+        };
+        for (name, entry) in entries {
             let path = entry.path();
             // A name that ends as an archive is a download's own, even with
             // "Part" or "tmp" in its title, as in "Movie.Part.1.zip".
@@ -134,7 +153,8 @@ impl Scan {
             if archive::named_format(&first).is_none() && !storage::is_split_zip(&first) {
                 continue;
             }
-            let key = first.file_name().unwrap().to_string_lossy().into_owned();
+            let first_name = first.file_name().unwrap().to_string_lossy();
+            let key = actual(&first_name);
             let Ok(meta) = entry.metadata() else {
                 scan.blocked.insert(key.to_ascii_lowercase());
                 continue;

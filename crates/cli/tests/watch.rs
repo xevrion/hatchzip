@@ -192,6 +192,30 @@ fn native_split_zip_waits_for_its_index() {
 }
 
 #[test]
+fn mixed_case_split_zip_extracts_as_one_set() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    let first = split_zip_of(
+        dir,
+        &files,
+        &Split {
+            upper: true,
+            ..Split::default()
+        },
+    );
+    let last = first.with_extension("ZIP");
+    let temp = dir.join("game.zip.tmp");
+    fs::rename(&last, &temp).unwrap();
+    fs::rename(&temp, dir.join("game.Zip")).unwrap();
+    once(dir, "0", &[]);
+    assert_tree(&dir.join("game"), &files);
+    let log = receipts(dir);
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0]["result"], "done");
+}
+
+#[test]
 fn watch_never_removes_an_active_download() {
     use std::io::Write;
     let tmp = TempDir::new().unwrap();

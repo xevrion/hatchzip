@@ -270,6 +270,20 @@ pub fn nested_offer(path: &Path, written: &HashSet<PathBuf>) -> Option<PathBuf> 
     Some(primary)
 }
 
+/// Whether two paths name the same volume: equal, or the same name in
+/// another case in a folder that ignores case.
+fn same_volume_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || (a.parent() == b.parent()
+            && a.file_name()
+                .zip(b.file_name())
+                .is_some_and(|(_, name)| crate::fsutil::same_name(a, name)))
+}
+
+fn written_has(written: &HashSet<PathBuf>, path: &Path) -> bool {
+    written.contains(path) || written.iter().any(|w| same_volume_path(w, path))
+}
+
 /// Whether every volume of the set whose first volume is `primary` that
 /// exists on disk is in `written`. A set that is not split has one volume.
 ///
@@ -289,30 +303,36 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             let Some(segment) = storage::split_zip_segment(primary, disk) else {
                 break;
             };
-            if !segment.exists() {
+            let Some(segment) = storage::existing_volume(&segment) else {
                 break;
-            }
+            };
             volumes.push(segment);
         }
-        match storage::split_zip_last(primary) {
-            Some(last) if last.exists() => volumes.push(last),
-            _ => return false,
-        }
+        let Some(last) =
+            storage::split_zip_last(primary).and_then(|last| storage::existing_volume(&last))
+        else {
+            return false;
+        };
+        volumes.push(last);
     } else {
         for index in 0.. {
             let Some(volume) = storage::volume_path(primary, index) else {
                 break;
             };
-            if index > 0 && !volume.exists() {
-                break;
+            if index > 0 {
+                let Some(volume) = storage::existing_volume(&volume) else {
+                    break;
+                };
+                volumes.push(volume);
+            } else {
+                volumes.push(volume);
             }
-            volumes.push(volume);
         }
     }
     let beyond_a_gap = written.iter().any(|w| {
         w.parent() == primary.parent()
-            && !volumes.contains(w)
-            && storage::first_volume(w) == primary
+            && !volumes.iter().any(|v| same_volume_path(w, v))
+            && same_volume_path(&storage::first_volume(w), primary)
     });
     if beyond_a_gap {
         return false;
@@ -320,8 +340,8 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
     volumes
         .iter()
         .filter(|v| v.exists())
-        .all(|v| written.contains(v))
-        && written.contains(primary)
+        .all(|v| written_has(written, v))
+        && written_has(written, primary)
 }
 
 /// Where an extraction goes, and who said so. A half-extracted archive's
@@ -3617,6 +3637,45 @@ mod tests {
         assert!(keeps_archive(&journal, false).unwrap());
         assert!(keeps_archive(&journal, true).unwrap());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn volumes_written_sees_a_gap_across_a_rollover_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for n in (1..=8).chain([10]) {
+            fs::write(d.join(format!("set.part{n}.rar")), b"x").unwrap();
+        }
+        let (primary, _) = locate(&d.join("set.part10.rar")).unwrap();
+        assert_eq!(primary, d.join("set.part1.rar"));
+        let written: HashSet<PathBuf> = (1..=8)
+            .chain([10])
+            .map(|n| d.join(format!("set.part{n}.rar")))
+            .collect();
+        assert!(!volumes_written(&primary, &written));
+        fs::write(d.join("set.part9.rar"), b"x").unwrap();
+        let whole: HashSet<PathBuf> = (1..=10)
+            .map(|n| d.join(format!("set.part{n}.rar")))
+            .collect();
+        assert!(volumes_written(&primary, &whole));
+    }
+
+    #[test]
+    fn mixed_case_split_zip_names_resolve_to_the_same_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for name in ["Game.Z01", "Game.Zip"] {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        let written: HashSet<PathBuf> = ["Game.Z01", "Game.Zip"]
+            .into_iter()
+            .map(|n| d.join(n))
+            .collect();
+        let (primary, _) = locate(&d.join("Game.Zip")).unwrap();
+        assert_eq!(primary, d.join("Game.Z01"));
+        assert!(volumes_written(&primary, &written));
+        let missing_last: HashSet<PathBuf> = [d.join("Game.Z01")].into_iter().collect();
+        assert!(!volumes_written(&primary, &missing_last));
     }
 
     #[test]
