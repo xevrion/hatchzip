@@ -21,19 +21,18 @@ targets = [
 
 [advisories]
 # RustSec. Vulnerabilities, unsound and unmaintained crates fail the check by
-# default; an entry here needs a reason next to it. All four below are
-# "unmaintained" notices, not vulnerabilities, for crates that only the Linux
-# build of the desktop app pulls in, through Slint's windowing layer. They go
-# when Slint moves off them; remove each entry then.
+# default; an entry here needs a reason next to it. The notices below are for
+# crates the desktop app's toolchain and Linux windowing layer pull in. They go
+# when those crates move; remove each entry then. Keep this list in step with
+# osv-scanner.toml.
 ignore = [
+    { id = "RUSTSEC-2025-0141", reason = "bincode, unmaintained: build-time only, via Slint's compiler (i-slint-compiler, typed-index-collections); never sees archive data" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser, unmaintained: reads the system font for the Wayland title bar (winit's sctk-adwaita), never archive data" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant, merged into zbus 6: D-Bus on Linux for accessibility in the desktop app (accesskit_unix, atspi) and for the saved password list in the app and the command line (secret-service, zbus-secret-service-keyring-store), all on zbus 5; it decodes replies from the session bus, never archive data" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, merged into zbus 6: same path as zvariant" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, merged into zbus 6: same path as zvariant" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils, unmaintained: used by spin_on inside slint-macros, a proc macro that runs at compile time and never sees archive data" },
     { id = "RUSTSEC-2026-0543", reason = "chrono, unmaintained: pulled in by i-slint-core for the date and time widgets the GUI never uses; the engine and the CLI do not depend on it and archive timestamps never go through it" },
-    # A vulnerability, unlike the rest: fixed only in zbus 6, which accesskit_unix, atspi, secret-service and Slint's winit backend don't accept yet. Remove it once they move to zbus 6.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5, a peer's message with an unknown header field stops the connection: HatchZip is a client on the session bus only (accessibility in the desktop app, the saved password list in the app and the command line), so a peer can at worst cut those off for the session, as it could by other means; no archive data goes over D-Bus" },
 ]
 
 [licenses]

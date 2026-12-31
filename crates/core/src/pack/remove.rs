@@ -123,7 +123,7 @@ fn present(path: &Path) -> Result<bool> {
 
 /// A pack that keeps its sources must not write an archive another run is
 /// still packing a folder into.
-pub(super) fn refuse_if_packing(archive: &Path) -> Result<()> {
+pub(crate) fn refuse_if_packing(archive: &Path) -> Result<()> {
     let places = Places::of(Path::new(""), archive);
     for p in [&places.journal, &places.work] {
         if present(p)? {

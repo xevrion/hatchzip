@@ -827,6 +827,20 @@ What opens a ZIP pack, as tested: `hatchzip extract`, 7-Zip 26.06 (`7zz x -p`, a
 
 With `--remove-sources`, every entry of a batch is decrypted with the password, its authentication code checked and its bytes compared with the file before the file is removed. The password is never written anywhere but into the archive's entries, as the format puts it there: the journal only says the pack encrypts. So a resume, and `--restore`, ask for the password again, check it by decrypting the smallest file already packed, and refuse a password that does not decrypt it with status 5, before anything is cut, packed or removed. Before any encrypted entry is written, the command line asks twice for a new password. Once an encrypted entry has been written, even an unfinished batch needs the original password so HatchZip can compare its contents with the source files. If `--finish` cannot verify such a batch, resume the pack or use `--restore` with the original password. A pack that began without a password cannot resume with one. In the desktop app, **Protect with a password** asks for the password and its confirmation, with **Show password**.
 
+### Edit a ZIP
+
+```sh
+hatchzip edit game.zip --remove 'cache/**' --rename old.txt=notes.txt --dry-run
+hatchzip edit game.zip --remove 'cache/**' --rename old.txt=notes.txt --add patch.bin=data/patch.bin
+hatchzip edit game.zip --add readme.txt license.txt --yes
+```
+
+Leave room beside the original for the edited ZIP and the free space reserve (2 GB by default, adjustable with `--keep-free`). HatchZip checks the input, shows the changes and asks before writing. It verifies the new ZIP before replacing the original. Use `--dry-run` to preview or `--yes` to confirm in a script.
+
+Use `/` between folders. A rename matches one exact entry. A removal matches a name or a folder and its contents, with `*` and `?` within a name and `**` across folders. Quote patterns to keep the shell from expanding them. Add regular files by path, optionally followed by `=` and a name in the ZIP. The default is the file's last path component.
+
+For an encrypted ZIP, supply the password with `--password-file`, `--password-stdin`, `--password` or `HATCHZIP_PASSWORD`. New files in that ZIP use AES-256. Additions to an unencrypted ZIP stay unencrypted. After an interruption, run `hatchzip edit game.zip --cleanup` to remove the unfinished copy. Run `hatchzip list game.zip` before deciding which changes remain. See [ZIP editing](docs/zip-edit.md) for limits and verification.
+
 ### Convert an archive into a ZIP
 
 `convert` re-packs any archive `extract` reads in place (7z, RAR, tar, compressed tar, ZIP, split sets) into a ZIP, on a disk without room for both. It extracts the archive in place into a work folder next to the ZIP, removing the archive as it goes, then packs that folder as `pack --remove-sources` does, removing each file once it is in the ZIP, flushed, read back and compared byte for byte. The disk needs the larger of what each half needs, never the archive, the files and the ZIP at once.

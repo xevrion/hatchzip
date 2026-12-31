@@ -3773,7 +3773,7 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         let mut compared = None;
         // The mode to put back if the file is not taken back after all.
         let mut had = None;
-        if at.shared {
+        if at.shared && at.owned.is_none() {
             compared = Some(finished_here(dest, &meta, at)?);
             checked = true;
         } else if let Some(head) = at.head {
@@ -11074,6 +11074,31 @@ mod tests {
             assert_eq!(fs::read(&part).unwrap(), b"hello!");
             fs::remove_file(&part).unwrap();
         }
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn owned_shared_finished_file_is_taken_back_without_crc() {
+        let out = scratch("open-part-shared-owned");
+        let (dest, part) = (out.join("a"), part_path(&out.join("a")));
+        fs::write(&dest, b"hello, archive").unwrap();
+        let owned = crate::ownership::Created::new(platform::path_identity(&dest).unwrap(), 14);
+        let stop = AtomicBool::new(false);
+        let taken = Taken {
+            owned: Some(owned),
+            written: 5,
+            resumed: true,
+            head: None,
+            size: 14,
+            crc: None,
+            shared: true,
+            stop: &stop,
+        };
+        let mut file = open_part(&dest, &part, &taken).unwrap();
+        file.write_all(b"!").unwrap();
+        drop(file);
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&part).unwrap(), b"hello!");
         fs::remove_dir_all(&out).unwrap();
     }
 
