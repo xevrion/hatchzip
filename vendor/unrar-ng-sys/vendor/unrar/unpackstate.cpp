@@ -237,9 +237,12 @@ int Unpack::DecodePiece(Archive &Arc,int64 Target,uint64 *Cursor)
       H.PackSize<=0 || H.UnpSize<=0 || Target<=0 || Cursor[2]>0xffffffff ||
       Cursor[0]>=uint64(H.PackSize) || Cursor[1]>=uint64(H.UnpSize) ||
       (Cursor[0]==0)!=(Cursor[1]==0) || Arc.NextBlockPos<H.PackSize ||
-      H.Solid || H.WinSize>0x4000000 || H.Method==0 || H.Method>5)
+      (H.Solid && Window==nullptr) || H.WinSize>0x4000000 || H.Method==0 || H.Method>5)
     return ERAR_BAD_DATA;
   int64 Left=H.PackSize-int64(Cursor[0]);
+  // The same decoder can have finished a preceding solid member.
+  PieceEnded=false;
+  PieceRead=0;
   PieceStart=int64(Cursor[1]);
   PieceTarget=Min(Target,H.UnpSize);
   if (PieceTarget<=PieceStart || (PieceStart!=0 && Window==nullptr))
@@ -254,11 +257,13 @@ int Unpack::DecodePiece(Archive &Arc,int64 Target,uint64 *Cursor)
   UnpIO->SetPackedSizeToRead(Left);
   UnpIO->UnpHash.Init(HASH_CRC32,1);
   UnpIO->UnpHash.ResumeCRC32(uint(Cursor[2]));
-  bool Continued=PieceStart!=0;
+  bool Continued=H.Solid || PieceStart!=0;
   Init(H.WinSize,Continued);
   SetDestSize(H.UnpSize);
   ExtraDist=false;
   Unpack5(Continued);
+  // Subsequent whole members inherit the window, never this output offset.
+  PieceTarget=0;
   if (!Filters.empty() || WrPtr!=UnpPtr || WrittenFileSize!=PieceStart+UnpIO->CurUnpWrite)
     return ERAR_BAD_DATA;
   if (PieceEnded)

@@ -132,7 +132,11 @@ pub(crate) const LEAVE_RAR_VERSION: u32 = 22;
 // byte-aligned cut. Older builds must never restart it from byte zero.
 pub(crate) const MEMBER_VERSION: u32 = 23;
 const LEAVE_MEMBER_VERSION: u32 = 24;
-const READABLE: [u32; 23] = [
+const SOLID_BLOCK_VERSION: u32 = 25;
+const LEAVE_SOLID_BLOCK_VERSION: u32 = 26;
+const READABLE: [u32; 25] = [
+    SOLID_BLOCK_VERSION,
+    LEAVE_SOLID_BLOCK_VERSION,
     LEAVE_MEMBER_VERSION,
     MEMBER_VERSION,
     2,
@@ -1627,7 +1631,11 @@ impl Journal {
         }
         let leaves = matches!(
             version,
-            LEAVE_ARCHIVE_VERSION | LEAVE_INSIDE_VERSION | LEAVE_RAR_VERSION | LEAVE_MEMBER_VERSION
+            LEAVE_ARCHIVE_VERSION
+                | LEAVE_INSIDE_VERSION
+                | LEAVE_RAR_VERSION
+                | LEAVE_MEMBER_VERSION
+                | LEAVE_SOLID_BLOCK_VERSION
         );
         let renamed_file = version == RENAMED_VERSION;
         let sevenz_point = journal.sevenz_point();
@@ -1654,7 +1662,14 @@ impl Journal {
         // And for one in a solid RAR, whose point names the set's volumes, and
         // for a finished set that still names them, to delete them.
         let rar = journal.rar_version();
-        if rar != (version == RAR_POINT_VERSION || version == LEAVE_RAR_VERSION)
+        let block = journal.rar_block();
+        if block != matches!(version, SOLID_BLOCK_VERSION | LEAVE_SOLID_BLOCK_VERSION)
+            || (block
+                && (journal.done
+                    || journal.keep
+                    || journal.parts.len() != 1
+                    || journal.inside().is_none()))
+            || rar != (block || version == RAR_POINT_VERSION || version == LEAVE_RAR_VERSION)
             || (rar && !journal.rar_fits())
         {
             bail!("{} is damaged", paths.journal.display());
@@ -1816,6 +1831,12 @@ impl Journal {
             } else {
                 MEMBER_VERSION
             }
+        } else if self.rar_block() {
+            if self.leave_archive {
+                LEAVE_SOLID_BLOCK_VERSION
+            } else {
+                SOLID_BLOCK_VERSION
+            }
         } else if self.leave_archive && self.rar_version() {
             LEAVE_RAR_VERSION
         } else if self.rar_version() {
@@ -1884,8 +1905,11 @@ impl Journal {
         spent.count()
     }
 
-    /// Whether this is written as [`RAR_POINT_VERSION`] or
-    /// [`LEAVE_RAR_VERSION`].
+    /// Mid-file points require a reader that preserves the current header.
+    fn rar_block(&self) -> bool {
+        self.rar_point().is_some() && self.resume.as_ref().is_some_and(|r| r.written > 0)
+    }
+
     fn rar_version(&self) -> bool {
         self.rar_point().is_some() || self.volumes_out.is_some()
     }
@@ -3048,7 +3072,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, LEAVE_MEMBER_VERSION + 1))
+        let err = Journal::load(&write(&dir, LEAVE_SOLID_BLOCK_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");

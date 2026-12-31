@@ -5639,7 +5639,7 @@ impl Run<'_> {
     ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
         let end = self.job.unit_end(i);
-        let reads_back = self.reads_back();
+        let reads_back = self.reads_back() || self.job.format_name == archive::RAR;
         let flush_names = names_need_flush(&self.paths, out);
         // Files finished since the last point, to read back at the next.
         let mut written = Vec::new();
@@ -5786,7 +5786,11 @@ impl Run<'_> {
                                     done > 0
                                         && (reads_back || self.job.shared)
                                         && r.stream.as_ref().is_some_and(|s| {
-                                            s.kind == archive::targz::CodecKind::SevenZ
+                                            matches!(
+                                                s.kind,
+                                                archive::targz::CodecKind::SevenZ
+                                                    | archive::targz::CodecKind::Rar
+                                            )
                                         })
                                 })
                                 .map(|r| r.crc);
@@ -6130,6 +6134,10 @@ impl Run<'_> {
         // that is all that is: each volume's first headers stay.
         let mut point = point;
         let mut pieces = None;
+        let protect = point.stream.as_deref().and_then(|s| match s.at {
+            TarAt::File { data_start, .. } if s.rar.is_some() => Some(s.tar_pos..data_start),
+            _ => None,
+        });
         if let Some(volumes) = point.stream.as_mut().and_then(|s| s.rar.as_mut())
             && let Some(punch) = punching
         {
@@ -6142,7 +6150,20 @@ impl Run<'_> {
                     free = volumes.not_freed(storage)?;
                 }
             }
-            free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
+            // A mid-file restart rereads its header. Isolate the allocation
+            // units covering it, including on retries of an interrupted punch.
+            if let Some(header) = protect {
+                let aligned = header
+                    .end
+                    .checked_next_multiple_of(punch.overlap.max(1))
+                    .context("RAR header alignment")?;
+                free.extend(volumes.add_freed(storage, header.start, punch.overlap)?);
+                free.extend(volumes.add_freed(storage, aligned.min(byte), punch.overlap)?);
+                free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
+                free.retain(|p| p.range.end <= header.start || p.range.start >= header.end);
+            } else {
+                free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
+            }
             volumes.record_consumed(storage, byte, self.journal.rar_checkpoint())?;
             pieces = Some(free);
         }

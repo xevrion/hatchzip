@@ -1,5 +1,5 @@
 //! A solid RAR 5 archive extracted in place: decoded front to back, and
-//! freed behind the decoder between two of its files.
+//! freed behind the decoder at file boundaries and eligible RAR 5 blocks.
 //!
 //! Every file is compressed together with the files before it, so going on
 //! after a crash takes the decoder's state, which the patched UnRAR saves
@@ -9,11 +9,14 @@
 //! - The whole set is decoded once, writing nothing, before a byte of it is
 //!   freed. That pass keeps the SHA-256 of the first [`NEXT`] bytes of every
 //!   compressed file.
-//! - A point lies between two files. The decoder's state is written to a
+//! - At a file boundary the decoder's state is written to a
 //!   snapshot file, read back into a second decoder, saved from there to the
 //!   same bytes again, and that decoder has to give the next compressed
 //!   file's first bytes before the journal names the point.
-//! - A resumed run reads nothing before its point, compares the volumes with
+//! - Inside a file the verification walk restarts each segment on a fresh
+//!   decoder. The writing walk compares output, cursor and snapshot hashes.
+//!   The packed offset excludes read-ahead. Keep the header for reopening.
+//! - A resumed run skips the consumed payload, compares the volumes with
 //!   what the journal recorded of them ([`Volumes`]), and decodes everything
 //!   from the restored state once, before anything is touched.
 
@@ -52,9 +55,12 @@ const STATE_MARGIN: u64 = 4096;
 #[derive(Clone, Debug)]
 pub(super) struct Start {
     pub volume: usize,
-    /// Where the header is in that volume, and in the joined archive.
+    /// Header offset in this volume. For an interrupted file, `at` is
+    /// the next packed byte while `offset` still points to its header.
     pub offset: u64,
     pub at: u64,
+    /// Header offset, durable output length and running CRC-32.
+    piece: Option<(u64, u64, u32)>,
     /// The unit the point is in, by the offset it began at.
     pub unit: u64,
 }
@@ -64,7 +70,7 @@ impl Start {
         let stream = point.stream.as_deref().filter(|s| {
             s.kind == CodecKind::Rar && s.rar.as_ref().is_some_and(|v| v.0.len() == parts.len())
         });
-        if stream.is_none() || point.written != 0 || !point.bit.is_multiple_of(8) {
+        if stream.is_none() || !point.bit.is_multiple_of(8) {
             bail!(
                 "the journal's resume point does not belong to a solid RAR. The archive will not \
                  be modified"
@@ -77,6 +83,15 @@ impl Start {
             ));
         }
         let at = point.bit / 8;
+        let piece = if point.written > 0 {
+            let s = stream.unwrap();
+            if parts.len() != 1 || s.tar_pos < point.unit || s.tar_pos >= at || s.inside.is_none() {
+                bail!("invalid solid RAR block checkpoint");
+            }
+            Some((s.tar_pos, point.written, point.crc))
+        } else {
+            None
+        };
         let found = parts
             .iter()
             .enumerate()
@@ -86,7 +101,8 @@ impl Start {
         };
         Ok(Self {
             volume,
-            offset: at - part.start,
+            piece,
+            offset: piece.map_or(at, |p| p.0) - part.start,
             at,
             unit: point.unit,
         })
@@ -212,6 +228,20 @@ fn refusal(storage: &Storage, files: &[File], parsed: &Parsed) -> Option<String>
 fn needs_state(files: &[File], i: usize) -> Option<usize> {
     let next = i + files[i..].iter().position(File::decodes)?;
     files[next].solid.then_some(next)
+}
+
+/// Only members that inherit a dictionary and have a whole packed extent.
+fn can_split(f: &File) -> bool {
+    f.solid
+        && f.decodes()
+        && f.rar5
+        && !f.rar7
+        && !f.encrypted
+        && f.crc_each
+        && f.crc.is_some()
+        && f.known
+        && f.dict <= 64 << 20
+        && f.pieces.len() == 1
 }
 
 /// The space plan, worked out from the headers. `from` is the archive byte
@@ -430,6 +460,29 @@ pub(super) fn open(
     if needs_state(files, 0).is_some() != state.is_some() {
         bail!("the journal's resume point does not match the archive, which will not be modified");
     }
+    if let Some((header, done, _)) = start.piece {
+        let f = files.first().context("missing interrupted RAR file")?;
+        let Some(crate::archive::targz::TarAt::File {
+            path,
+            size,
+            data_start,
+            ..
+        }) = stream.map(|s| &s.at)
+        else {
+            bail!("missing solid RAR file cursor")
+        };
+        if !can_split(f)
+            || f.start != header
+            || f.size != *size
+            || done >= f.size
+            || *path != unit.items[0].path
+            || *data_start != f.pieces[0].0
+            || start.at <= *data_start
+            || start.at - *data_start >= f.pieces[0].1
+        {
+            bail!("invalid solid RAR file cursor");
+        }
+    }
     let largest = window(files).max(state.as_ref().map_or(0, |s| u64::from(s.dict)));
     if largest > platform::RAR_DICT_MAX {
         return Err(super::unsupported(format!(
@@ -501,6 +554,10 @@ mod real {
         /// How each compressed file's output begins, by its index, from the
         /// first walk that decoded it.
         firsts: Mutex<HashMap<usize, First>>,
+        /// The verification walk records each segment by file and output offset.
+        /// The writing walk must reproduce both the bytes and the decoder state.
+        cuts: Mutex<HashMap<(usize, u64), Cut>>,
+        split: bool,
         /// A walk went to the end, so every checksum passed.
         checked: AtomicBool,
     }
@@ -511,6 +568,13 @@ mod real {
     struct First {
         len: u64,
         sha256: Vec<u8>,
+    }
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct Cut {
+        end: [u64; 3],
+        hash: Vec<u8>,
+        state: Vec<u8>,
     }
 
     impl Solid {
@@ -524,7 +588,17 @@ mod real {
             state: Option<Inside>,
         ) -> Result<Self> {
             let from = record.start.as_ref().map_or(unit.start, |s| s.at);
+            let split = points
+                && storage.parts().len() == 1
+                && password.is_none()
+                && window(files) <= 64 << 20
+                && !files.iter().any(|f| f.encrypted);
+            if record.start.as_ref().is_some_and(|s| s.piece.is_some()) && !split {
+                bail!("cannot restore this solid RAR block");
+            }
             let core = Core {
+                split,
+                cuts: Mutex::default(),
                 storage: storage.clone(),
                 files: files.clone(),
                 items: unit.items.clone(),
@@ -536,8 +610,32 @@ mod real {
                 checked: AtomicBool::new(false),
                 record,
             };
+            let mut plan = profile(files, &core.items, from, points);
+            if core.split && files.iter().enumerate().any(|(i, _)| core.pieces(i)) {
+                let mut items = core.items.clone();
+                let mut gap = 0;
+                let step = core.step();
+                let mut lead = 0i128;
+                for (i, item) in items.iter_mut().enumerate() {
+                    if core.pieces(i) {
+                        item.size -= core.cursor(i)[1];
+                        gap = gap.max(step + (4 << 20));
+                        lead += i128::from(
+                            item.size
+                                .saturating_sub(files[i].pieces[0].1 - core.cursor(i)[0]),
+                        );
+                    } else {
+                        gap = gap.max(item.size);
+                    }
+                }
+                plan = profile(files, &items, from, points);
+                plan.gap = gap;
+                plan.lead = plan.lead.max(lead);
+                plan.side = 3 * (window(files) + STATE_MARGIN);
+                plan.estimated = true;
+            }
             Ok(Self {
-                profile: profile(files, &core.items, from, points),
+                profile: plan,
                 heads: core.record.volumes.0.iter().map(|v| v.kept).collect(),
                 core: Arc::new(core),
             })
@@ -623,6 +721,28 @@ mod real {
     }
 
     impl Core {
+        fn step(&self) -> u64 {
+            (crate::engine::stream_threshold() / 2)
+                .max(window(&self.files))
+                .max(NEXT)
+        }
+        /// Packed offset relative to the file data, output length and CRC-32.
+        fn cursor(&self, i: usize) -> [u64; 3] {
+            if i == 0
+                && let Some(s) = &self.record.start
+                && let Some((_, done, crc)) = s.piece
+            {
+                return [s.at - self.files[i].pieces[0].0, done, u64::from(crc)];
+            }
+            [0; 3]
+        }
+        fn pieces(&self, i: usize) -> bool {
+            self.split
+                && can_split(&self.files[i])
+                && (self.cursor(i)[1] > 0
+                    || self.files[i].size >= crate::engine::stream_threshold().max(8 << 20))
+        }
+
         fn firsts(&self) -> std::sync::MutexGuard<'_, HashMap<usize, First>> {
             self.firsts.lock().unwrap_or_else(PoisonError::into_inner)
         }
@@ -705,6 +825,7 @@ mod real {
         /// it with what an earlier walk or the journal's point had there.
         fn note_first(&self, i: usize, first: First) -> Result<()> {
             if let Some(state) = &self.state
+                && self.cursor(0)[1] == 0
                 && needs_state(&self.files, 0) == Some(i)
                 && (first.len != state.next_len || first.sha256 != state.next_sha256)
             {
@@ -799,6 +920,7 @@ mod real {
         session: Session,
         /// The header of `files[session.next]` is the one read last.
         read: bool,
+        cursor: Option<[u64; 3]>,
     }
 
     impl Reader {
@@ -830,17 +952,27 @@ mod real {
             };
             data(Some(tx.clone()));
             // SAFETY: the handle is open, and nothing else uses it.
-            let status = unsafe {
-                native::RARProcessFileW(
-                    self.session.handle,
-                    native::RAR_TEST,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                )
+            let status = if let Some(cursor) = &mut self.cursor {
+                let target = core.files[i].size.min(cursor[1] + core.step());
+                // SAFETY: the worker exclusively owns the session and the three cursor words.
+                unsafe {
+                    native::RARDecodePiece(self.session.handle, target as i64, cursor.as_mut_ptr())
+                }
+            } else {
+                unsafe {
+                    native::RARProcessFileW(
+                        self.session.handle,
+                        native::RAR_TEST,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    )
+                }
             };
             data(None);
-            self.session.next += 1;
-            self.read = false;
+            if self.cursor.is_none() {
+                self.session.next += 1;
+                self.read = false;
+            }
             let f = &core.files[i];
             match status {
                 native::ERAR_SUCCESS => Ok(()),
@@ -865,6 +997,7 @@ mod real {
         rx: Option<Receiver<Msg>>,
         thread: Option<JoinHandle<(Reader, Result<()>)>>,
         got: u64,
+        hash: Sha256,
         /// How the output begins, until there is enough of it.
         first: Option<(u64, Sha256)>,
     }
@@ -885,6 +1018,7 @@ mod real {
                 rx: Some(rx),
                 thread: Some(thread),
                 got: 0,
+                hash: Sha256::new(),
                 first,
             })
         }
@@ -917,6 +1051,7 @@ mod real {
         Boundary,
         /// The same, once the boundary was handed out.
         Entry,
+        Continue,
         Data,
     }
 
@@ -932,6 +1067,8 @@ mod real {
         /// The point [`SolidWalker::keep_state`] prepared: in front of which
         /// file, and the decoder's snapshot where one is needed.
         kept: Option<(usize, Option<Inside>)>,
+        cursor: [u64; 3],
+        snapshot: Vec<u8>,
     }
 
     impl Walk {
@@ -949,11 +1086,14 @@ mod real {
                 reader: Some(Reader {
                     session,
                     read: false,
+                    cursor: None,
                 }),
                 decoding: None,
                 buf: Vec::new(),
                 at: 0,
                 kept: None,
+                cursor: [0; 3],
+                snapshot: Vec::new(),
             })
         }
 
@@ -966,6 +1106,7 @@ mod real {
             let i = self.next;
             let item = self.core.items[i].clone();
             let f = &self.core.files[i];
+            self.cursor = self.core.cursor(i);
             let mut link = None;
             self.phase = Phase::Boundary;
             match item.kind {
@@ -974,7 +1115,8 @@ mod real {
                     // Nothing to decode, and no checksum of nothing to
                     // compare: UnRAR steps over it later, as over a folder.
                     if f.decodes() || f.size > 0 {
-                        let reader = self.reader.take().ok_or_else(Self::gone)?;
+                        let mut reader = self.reader.take().ok_or_else(Self::gone)?;
+                        reader.cursor = self.core.pieces(i).then_some(self.cursor);
                         self.decoding = Some(Decoding::start(reader, self.core.clone(), i)?);
                     }
                 }
@@ -991,7 +1133,7 @@ mod real {
             Ok(Event::Entry {
                 item,
                 link,
-                done: 0,
+                done: self.cursor[1],
             })
         }
 
@@ -1004,8 +1146,11 @@ mod real {
                 return Ok(false);
             };
             if let Some(Ok(Msg::Data(data))) = d.rx.as_ref().map(Receiver::recv) {
+                if self.core.pieces(i) {
+                    d.hash.update(&data);
+                }
                 d.got += data.len() as u64;
-                if d.got > f.size {
+                if d.got > f.size - self.cursor[1] {
                     bail!(
                         "UnRAR handed out more of the file than the {} bytes its header records, \
                          so the archive did not read as it did when it was checked",
@@ -1023,8 +1168,86 @@ mod real {
             }
             // UnRAR compared the checksum. That the length is right is only
             // compared here.
-            self.reader = Some(d.finish()?);
-            if d.got != f.size {
+            let mut reader = d.finish()?;
+            let before = self.cursor;
+            if let Some(end) = reader.cursor.take() {
+                let finished = end[1] == f.size;
+                if end[0] <= before[0]
+                    || end[0] > f.pieces[0].1
+                    || finished != (end[0] == f.pieces[0].1)
+                    || end[1] != before[1] + d.got
+                    || end[1] < f.size.min(before[1] + self.core.step())
+                    || (finished && Some(end[2] as u32) != f.crc)
+                {
+                    bail!("inconsistent solid RAR block boundary");
+                }
+                self.snapshot.clear();
+                if finished {
+                    // RAR_SKIP would decode the whole solid member again.
+                    if let Some(next) = self.core.files.get(i + 1) {
+                        reader.session.seek_header(next.start)?;
+                        reader.session.next = i + 1;
+                        reader.read = false;
+                    }
+                } else {
+                    reader.session.save_state(&mut self.snapshot)?;
+                    // Rehearse every continuation on a fresh handle. This also
+                    // tests the dictionary inherited by the following file.
+                    let mut next = Reader {
+                        session: Session::beside(&mut reader.session, &self.core, i)?,
+                        read: false,
+                        cursor: None,
+                    };
+                    next.seek(i, &self.core.files)?;
+                    next.session.load_state(
+                        self.snapshot.len() as u64,
+                        window(&self.core.files),
+                        &mut self.snapshot.as_slice(),
+                    )?;
+                    let mut roundtrip = Sums::over(io::sink());
+                    next.session.save_state(&mut roundtrip)?;
+                    if roundtrip.finish()
+                        != (
+                            self.snapshot.len() as u64,
+                            Sha256::digest(&self.snapshot).to_vec(),
+                        )
+                    {
+                        bail!("solid RAR block state did not round trip");
+                    }
+                    reader = next;
+                    self.phase = Phase::Continue;
+                }
+                let cut = Cut {
+                    end,
+                    hash: d.hash.clone().finalize().to_vec(),
+                    state: Sha256::digest(&self.snapshot).to_vec(),
+                };
+                if i == 0
+                    && before[1] > 0
+                    && before == self.core.cursor(i)
+                    && let Some(state) = &self.core.state
+                    && (state.next_len != d.got || state.next_sha256 != cut.hash)
+                {
+                    bail!("solid RAR continuation differs from the checkpoint");
+                }
+                let mut cuts = self
+                    .core
+                    .cuts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let key = (i, before[1]);
+                if let Some(expected) = cuts.get(&key) {
+                    if expected != &cut {
+                        return Err(ReadChanged.into());
+                    }
+                } else {
+                    if cuts.len() >= 100_000 || self.core.checked.load(Ordering::Relaxed) {
+                        bail!("unverified solid RAR cut");
+                    }
+                    cuts.insert(key, cut);
+                }
+                self.cursor = end;
+            } else if d.got != f.size {
                 bail!(
                     "UnRAR ended the file after {} of the {} bytes its header records, without \
                      an error, so part of it could not be read",
@@ -1032,7 +1255,10 @@ mod real {
                     f.size
                 );
             }
-            if let Some((_, sha)) = d.first.take() {
+            self.reader = Some(reader);
+            if before[1] == 0
+                && let Some((_, sha)) = d.first.take()
+            {
                 let first = First {
                     len: f.size.min(NEXT),
                     sha256: sha.finalize().to_vec(),
@@ -1058,6 +1284,7 @@ mod real {
             let mut second = Reader {
                 session: Session::beside(&mut reader.session, &self.core, i)?,
                 read: false,
+                cursor: None,
             };
             second.seek(i, &self.core.files)?;
             let mut from = SumsRead {
@@ -1110,6 +1337,13 @@ mod real {
                         }
                     }
                     Phase::Entry => return self.entry(),
+                    Phase::Continue => {
+                        let mut reader = self.reader.take().ok_or_else(Self::gone)?;
+                        reader.cursor = Some(self.cursor);
+                        self.decoding =
+                            Some(Decoding::start(reader, self.core.clone(), self.next)?);
+                        self.phase = Phase::Data;
+                    }
                     Phase::Data if self.at < self.buf.len() => {
                         let from = self.at;
                         self.at = self.buf.len().min(from.saturating_add(max.max(1)));
@@ -1119,6 +1353,9 @@ mod real {
                         let i = self.next;
                         let what = |c: &Core| format!("extracting '{}'", c.items[i].path.display());
                         if !self.more().with_context(|| what(&self.core))? {
+                            if matches!(self.phase, Phase::Continue) {
+                                return Ok(Event::Point);
+                            }
                             self.next += 1;
                             self.phase = Phase::Boundary;
                             return Ok(Event::FileEnd);
@@ -1135,15 +1372,28 @@ mod real {
                 .ok_or_else(|| anyhow!("a point in a solid RAR was taken without its state"))?;
             let f = &self.core.files[i];
             let offset = f.start - self.core.storage.parts()[f.first].start;
+            let mid = matches!(self.phase, Phase::Continue);
+            let [packed, written, crc] = if mid { self.cursor } else { [0; 3] };
+            let at = if mid {
+                TarAt::File {
+                    path: self.core.items[i].path.clone(),
+                    size: f.size,
+                    mode: f.mode,
+                    mtime: None,
+                    mtime_nanos: 0,
+                    data_start: f.pieces[0].0,
+                }
+            } else {
+                TarAt::Boundary
+            };
             Ok(Resume {
                 member: None,
                 unit: self.core.unit,
-                written: 0,
-                bit: f
-                    .start
+                written,
+                bit: (if mid { f.pieces[0].0 + packed } else { f.start })
                     .checked_mul(8)
                     .context("an offset in a RAR archive")?,
-                crc: 0,
+                crc: crc as u32,
                 stream: Some(Box::new(StreamPoint {
                     kind: CodecKind::Rar,
                     member_start: false,
@@ -1153,8 +1403,8 @@ mod real {
                     block: 0,
                     level: None,
                     combined_crc: None,
-                    tar_pos: 0,
-                    at: TarAt::Boundary,
+                    tar_pos: if mid { f.start } else { 0 },
+                    at,
                     inside,
                     rar: Some(self.core.record.at(f.first, offset)),
                 })),
@@ -1175,6 +1425,34 @@ mod real {
                 return Ok(false);
             };
             let i = self.next;
+            if matches!(self.phase, Phase::Continue) {
+                let cuts = self
+                    .core
+                    .cuts
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let next = cuts
+                    .get(&(i, self.cursor[1]))
+                    .context("missing verified solid RAR continuation")?;
+                let (slot, path) = keep.keep_from(&mut |to| Ok(to.write_all(&self.snapshot)?))?;
+                let state = Inside {
+                    out: 0,
+                    check: 0,
+                    dict: window(&self.core.files) as u32,
+                    xxh64: Vec::new(),
+                    slot,
+                    len: self.snapshot.len() as u64,
+                    sha256: Sha256::digest(&self.snapshot).to_vec(),
+                    next_len: next.end[1] - self.cursor[1],
+                    next_sha256: next.hash.clone(),
+                    state_file: None,
+                };
+                if !crate::journal::Journal::matches_state(&path, &state) {
+                    bail!("solid RAR block snapshot readback failed");
+                }
+                self.kept = Some((i, Some(state)));
+                return Ok(true);
+            }
             let needed = needs_state(&self.core.files, i);
             if needed.is_some() && !self.core.points {
                 return Ok(false);

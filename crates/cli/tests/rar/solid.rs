@@ -1156,3 +1156,102 @@ fn a_live_run_refuses_a_rewritten_consumed_prefix() {
         );
     }
 }
+
+/// Two consecutive large members inherit the previous dictionary, then
+/// a small whole member relies on the last large member's output.
+#[test]
+fn shared_dictionary_survives_mid_file_crashes() {
+    let rar = std::env::var_os("ProgramFiles")
+        .map(|dir| PathBuf::from(dir).join("WinRAR/rar.exe"))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("rar"));
+    let src = TempDir::new().unwrap();
+    let first = noise(512 * 1024, 77);
+    let mut middle = first.clone();
+    for i in 1..=12 {
+        middle.extend(noise(768 * 1024, i));
+        middle.extend([0; 256 * 1024]);
+    }
+    let mut following = middle[middle.len() - (1 << 20)..].to_vec();
+    following.extend(noise(8 << 20, 44));
+    let last = &following[following.len() - (1 << 20)..];
+    let names = [
+        ("a.bin", first.as_slice()),
+        ("b.bin", middle.as_slice()),
+        ("c.bin", following.as_slice()),
+        ("d.bin", last),
+    ];
+    for (name, bytes) in names {
+        fs::write(src.path().join(name), bytes).unwrap();
+    }
+    let made = std::process::Command::new(rar)
+        .current_dir(src.path())
+        .args([
+            "a",
+            "-cfg-",
+            "-ma5",
+            "-m3",
+            "-md2m",
+            "-s",
+            "-ds",
+            "-qo+",
+            "-idq",
+            "history.rar",
+            "a.bin",
+            "b.bin",
+            "c.bin",
+            "d.bin",
+        ])
+        .output();
+    let made = match made {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping solid fixture generation without rar");
+            return;
+        }
+        other => other.unwrap(),
+    };
+    assert_ok(&made);
+    let packed = fs::read(src.path().join("history.rar")).unwrap();
+    let step = ("HATCHZIP_STREAM_STEP", "2097152");
+    for phase in [
+        "stream-after-state",
+        "stream-after-sync",
+        "stream-after-journal",
+        "rar-after-mirror",
+        "stream-after-punch",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("history.rar");
+        let out = tmp.path().join("out");
+        fs::write(&archive, &packed).unwrap();
+        let kill = |at| extract(&archive, &out, &[step, ("HATCHZIP_CRASH_AT", at)]);
+        let killed = kill("stream-after-punch");
+        assert!(aborted(&killed), "{}", stderr(&killed));
+        let j = journal(&archive);
+        assert_eq!(j["version"], 25);
+        let done = j["resume"]["written"].as_u64().unwrap() as usize;
+        assert!((1..middle.len()).contains(&done));
+        let bit = j["resume"]["bit"].as_u64().unwrap() as usize;
+        let bytes = fs::read(&archive).unwrap();
+        assert_eq!(&bytes[bit / 8..], &packed[bit / 8..]);
+        assert!(bytes[1 << 20..(1 << 20) + 65536].iter().all(|&b| b == 0));
+        if phase == "stream-after-punch" {
+            let part = out.join("b.bin.hatchzip-part");
+            let mut modified = fs::read(&part).unwrap();
+            modified[0] ^= 1;
+            fs::write(&part, modified).unwrap();
+            assert!(!extract(&archive, &out, &[step]).status.success());
+            assert_eq!(fs::read(&archive).unwrap(), bytes);
+            fs::write(part, &middle[..done]).unwrap();
+            let slot = j["resume"]["stream"]["inside"]["slot"].as_u64().unwrap() as usize;
+            fs::remove_file(&state_files(&archive)[slot]).unwrap();
+        }
+        let killed = kill(phase);
+        assert!(aborted(&killed), "{phase} {}", stderr(&killed));
+        assert_ok(&extract(&archive, &out, &[step]));
+        for (name, data) in names {
+            assert!(fs::read(out.join(name)).unwrap() == data, "{phase} {name}");
+        }
+        assert_consumed(&archive);
+    }
+}

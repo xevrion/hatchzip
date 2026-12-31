@@ -79,7 +79,7 @@ pub struct Volume {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Piece {
     volume: usize,
-    range: Range<u64>,
+    pub(crate) range: Range<u64>,
 }
 
 /// What a freed piece holds now.
