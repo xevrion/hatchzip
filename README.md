@@ -341,16 +341,21 @@ These ports are unofficial. This project has not reviewed or tested them, so que
 ### See whether it fits
 
 ```sh
-hatchzip check game.zip
+hatchzip check sample.zip --keep-free 1MB
 ```
 
 ```
-game.zip  180.2 MB zip, 200.0 MB uncompressed in 22 entries
-  available                    50.5 MB
-  standard extraction needs    200.0 MB
-  required                     29.9 MB (+5.0 MB reserved)
-  available after              30.6 MB
+sample.zip  2.2 MB zip, 3.5 MB uncompressed in 23 entries
+  available                    348.4 GB
+  freed on destination         2.2 MB
+  standard extraction needs    3.7 MB
+  required                     1.9 MB peak (+1.0 MB reserved)
+  Does this fit?               Fits in place
+  available after              348.4 GB
+  note: there is also enough space to keep the archive (--keep-archive)
 ```
+
+The desktop app, `check` and `extract` show the output size, available space, space the run expects to free on the destination drive, peak extra space required and the reserve. The verdict says whether the selected mode fits or how much more space it needs. If in-place extraction is unavailable, the preview explains why and shows the cost of keeping the archive. Extraction still requires choosing that option explicitly.
 
 `check` reads the archive's index and the disk's free space and changes nothing. "Standard extraction needs" is what extracting while keeping the archive requires; when that fits too, `check` says so. `hatchzip check game.zip --keep-archive` shows the plan for keeping it. For a 7z archive with a solid block of 512 MiB of output or more, `check` adds a note on whether the block holds restart points, places where decoding could begin with nothing saved. An LZMA2 block that has them is extracted as a stream when it does not fit whole, and frees its space as it goes; one without them is released only after it is fully extracted. Finding them means reading the block, so the note spends at most one second per archive on it and, when that is not enough for the whole block, says how far it searched and reports what it found as "at least". With `--keep-archive` the blocks are not searched and there is no note. The space plan itself, in `check` and `extract`, follows the chunk headers of each such LZMA2 block to its end, with no time limit, when the archive is extracted in place on a disk that can punch holes: it can only count the space a block frees while it is extracted once it knows where the block can restart. That reads the block's packed data once.
 
@@ -818,6 +823,20 @@ What opens a ZIP pack, as tested: `hatchzip extract`, 7-Zip 26.06 (`7zz x -p`, a
 
 With `--remove-sources`, every entry of a batch is decrypted with the password, its authentication code checked and its bytes compared with the file before the file is removed. The password is never written anywhere but into the archive's entries, as the format puts it there: the journal only says the pack encrypts. So a resume, and `--restore`, ask for the password again, check it by decrypting the smallest file already packed, and refuse a password that does not decrypt it with status 5, before anything is cut, packed or removed. A pack stopped before it finished its first batch has no file to check a password against. Its resume asks for the password twice, as a new pack does. A password given another way (`--password-file`, `HATCHZIP_PASSWORD`) is used even if it is not the first one, and the output says that every file gets the password given now. `--restore` needs no password then. A pack that began without a password is not resumed with one. `--finish` needs no password, as it reads no file's data. In the desktop app, **Protect with a password** on the pack screen asks for the password and its confirmation, with **Show password**; continuing an encrypted pack or putting its files back asks for it again. If the pack stopped before its first batch was finished, the app does not continue it: put the files back, which needs no password then, and pack the folder again.
 
+### Edit a ZIP
+
+```sh
+hatchzip edit game.zip --remove 'cache/**' --rename old.txt=notes.txt --dry-run
+hatchzip edit game.zip --remove 'cache/**' --rename old.txt=notes.txt --add patch.bin=data/patch.bin
+hatchzip edit game.zip --add readme.txt license.txt --yes
+```
+
+Leave room beside the original for the edited ZIP and the free space reserve (2 GB by default, adjustable with `--keep-free`). HatchZip checks the input, shows the changes and asks before writing. It verifies the new ZIP before replacing the original. Use `--dry-run` to preview or `--yes` to confirm in a script.
+
+Use `/` between folders. A rename matches one exact entry. A removal matches a name or a folder and its contents, with `*` and `?` within a name and `**` across folders. Quote patterns to keep the shell from expanding them. Add regular files by path, optionally followed by `=` and a name in the ZIP. The default is the file's last path component.
+
+For an encrypted ZIP, supply the password with `--password-file`, `--password-stdin`, `--password` or `HATCHZIP_PASSWORD`. New files in that ZIP use AES-256. Additions to an unencrypted ZIP stay unencrypted. After an interruption, run `hatchzip edit game.zip --cleanup` to remove the unfinished copy. Run `hatchzip list game.zip` before deciding which changes remain. See [ZIP editing](docs/zip-edit.md) for limits and verification.
+
 ### Convert an archive into a ZIP
 
 `convert` re-packs any archive `extract` reads in place (7z, RAR, tar, compressed tar, ZIP, split sets) into a ZIP, on a disk without room for both. It extracts the archive in place into a work folder next to the ZIP, removing the archive as it goes, then packs that folder as `pack --remove-sources` does, removing each file once it is in the ZIP, flushed, read back and compared byte for byte. The disk needs the larger of what each half needs, never the archive, the files and the ZIP at once.
@@ -918,7 +937,8 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 
 | Field | Meaning |
 |---|---|
-| `needed_bytes` | Space required by the selected extraction mode |
+| `fit` | The same preview object as the `planned` event in [extraction progress](docs/embedding.md#planned) |
+| `needed_bytes` | Space required by the selected extraction mode, or by keeping the archive if in-place extraction is refused |
 | `in_place_needed_bytes` | Space required to extract while removing the archive, or `null` when that mode cannot be selected |
 | `archive_kept_needed_bytes` | Space required to extract while keeping the archive, or `null` when that mode cannot be selected |
 | `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. `in_place_needed_bytes` counts them, except where only a macOS snapshot holds them, which macOS normally deletes by itself when space runs short. `0` when nothing shares them, when the system does not tell, or when the destination is on another drive |
@@ -927,6 +947,8 @@ Paths containing invalid UTF-8 are represented using U+FFFD, the Unicode replace
 | `fits_in_place` | Whether extraction fits while removing the archive |
 | `fits_with_archive_kept` | Whether extraction fits while keeping the archive |
 | `in_place_refusal_reason` | Why in-place extraction is unavailable, or `null` |
+
+The `fit` object reports `output_bytes` (including any output already committed), `available_bytes`, `available_after_bytes` (free space after extraction, or `null` if it does not fit), `freed_bytes` on the destination drive, `reserved_bytes`, `peak_bytes` excluding the reserve, `shortfall_bytes` including the reserve, and `in_place_refusal_reason` or `null`. Its `verdict` is `fits_in_place`, `fits_with_copy` (the archive is kept) or `does_not_fit`. The shortfall is zero when the run fits.
 
 The needed amounts are the peak of free space a run uses, without `reserved_bytes`: a mode fits when `available_bytes` is at least its needed amount plus `reserved_bytes`. A fit field is `null` when that extraction mode cannot be selected. For example, a resumed extraction must continue in the mode recorded in its journal, so the alternative mode is `null`. An orphaned archive has no remaining space plan and reports `space_plan: null`.
 

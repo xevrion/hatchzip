@@ -173,7 +173,7 @@ pub fn gb_text(bytes: u64) -> String {
 }
 
 pub fn plan_view(plan: &SpacePlan) -> PlanView {
-    let used = plan.needed + plan.keep_free;
+    let used = plan.needed.saturating_add(plan.keep_free);
     // Nothing of a kept archive is counted on, so nothing is said about it.
     let held = |bytes: u64| {
         if bytes > 0 && !plan.keep_archive {
@@ -185,6 +185,9 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
     PlanView {
         ready: true,
         free: human(plan.free).into(),
+        freed: human(plan.freed).into(),
+        output: Default::default(),
+        limit: Default::default(),
         // A half-extracted run continues the way it started.
         normal: if !plan.keep_archive && !plan.either {
             "-".into()
@@ -209,7 +212,7 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
         short: if plan.fits {
             String::new()
         } else {
-            human(plan.needed + plan.keep_free - plan.free)
+            human(plan.shortfall())
         }
         .into(),
         refusal: "".into(),
@@ -735,6 +738,7 @@ mod tests {
             needed,
             keep_free: keep,
             fits: free >= needed + keep,
+            freed: 0,
             free_after: free.saturating_sub(needed),
             keep_archive: false,
             normal_needs: needed * 2,

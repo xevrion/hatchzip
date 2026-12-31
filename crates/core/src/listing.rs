@@ -236,6 +236,8 @@ impl Listing {
             keep_free,
             fits,
             free_after: (free as i128 - end).max(0) as u64,
+            // Compare final usage, before free_after is clamped on a tight disk.
+            freed: (normal_end - end).max(0) as u64,
             keep_archive,
             normal_needs,
             in_place_needs,

@@ -57,7 +57,7 @@ use crate::engine::{self, Job};
 use crate::fsutil;
 use crate::journal::{DamagedEntry, Journal, Link, Paths};
 use crate::renames::Renames;
-use crate::{replace, session};
+use crate::{platform, replace, session};
 
 pub struct Restored {
     /// The first volume of the restored archive.
@@ -741,10 +741,7 @@ fn with_password(
 /// `rel` as [`put_back`] compares it with the entries left, which a volume
 /// that ignores case would find by a name spelt otherwise.
 fn fold(rel: &Path) -> String {
-    let s = rel.to_string_lossy();
-    #[cfg(windows)]
-    let s = s.replace('\\', "/");
-    fsutil::fold_name(&s)
+    fsutil::fold_name(&platform::forward_slashes(rel))
 }
 
 /// Removes the folders the run made (see [`Journal::made`]) that the

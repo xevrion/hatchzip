@@ -294,11 +294,8 @@ msgstr "Introduce la contraseña de {}."
 msgid "Available"
 msgstr "Disponible"
 
-msgid "Required, archive removed"
-msgstr "Necesario (archivo eliminado)"
-
-msgid "Required, archive kept"
-msgstr "Necesario (archivo conservado)"
+msgid "Peak space needed"
+msgstr "Espacio máximo necesario"
 
 msgid "Reserved"
 msgstr "Reservado"
@@ -1351,6 +1348,48 @@ msgid "And {} more item."
 msgid_plural "And {} more items."
 msgstr[0] "Y {} elemento más."
 msgstr[1] "Y {} elementos más."
+
+msgid "Does this fit?"
+msgstr "¿Hay espacio suficiente?"
+
+msgid "Fits in place"
+msgstr "Cabe al extraer en el sitio"
+
+msgid "Fits with a copy"
+msgstr "Cabe conservando el archivo"
+
+msgid "Output size"
+msgstr "Tamaño de salida"
+
+msgid "Freed on destination"
+msgstr "Liberado en el destino"
+
+msgid "The parts cannot be identified reliably"
+msgstr "No se pueden identificar las partes con certeza"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "Eliminar los datos del archivo también vaciaría otro enlace físico"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "Este RAR sólido debe descomprimirse de una sola vez"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "Eliminar este tar borraría otro archivo tras su marca de fin"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "Este RPM guarda todos los archivos en un solo flujo comprimido"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "La estructura de la imagen de disco impide eliminar archivos individuales de forma segura"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "Eliminar este ZIP haría que se perdieran entradas no enumeradas"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "Este flujo comprimido no se puede verificar y liberar por partes"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "Este ZIP tiene varios índices legibles y no se sabe cuál es el correcto"
 
 msgid "{} is missing."
 msgstr "Falta {}."

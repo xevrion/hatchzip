@@ -86,6 +86,7 @@ struct Line<T> {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Event<'a> {
     Planned {
+        fit: crate::json::Fit,
         archive: String,
         state: &'a str,
         format: &'a str,
@@ -167,7 +168,7 @@ pub struct Plan<'a> {
     pub remaining: u64,
     pub plan: &'a hatchzip_core::session::SpacePlan,
     /// In-place extraction is refused for this archive.
-    pub refused: bool,
+    pub refusal: Option<String>,
 }
 
 pub fn planned(p: Plan) {
@@ -183,11 +184,12 @@ pub fn planned(p: Plan) {
         }
     } else {
         (
-            (!p.refused).then_some(plan.in_place_needs),
+            p.refusal.is_none().then_some(plan.in_place_needs),
             Some(plan.normal_needs),
         )
     };
     emit(Event::Planned {
+        fit: crate::json::Fit::new(plan, p.total, p.refusal),
         archive: current(),
         state: if p.resuming { "resuming" } else { "fresh" },
         format: p.format,

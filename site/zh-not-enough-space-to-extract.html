@@ -126,6 +126,7 @@
 
 <section aria-labelledby="check">
 <h2 id="check">开始之前，怎样确认空间够不够？</h2>
+<p>桌面应用和命令行会在解压前显示解压后大小、可用空间、目标盘可释放的空间、峰值所需空间、预留空间和还差多少空间。如果无法就地解压，还会说明原因，并显示保留压缩包时所需的空间。</p>
 <p>对压缩包运行 <code>hatchzip check</code>。它会读取压缩包的索引和磁盘的可用空间，不做任何修改，并同时列出普通解压所需的空间和就地解压所需的空间。下面是对后文测试所用压缩包的检查结果，磁盘可用空间为 50.6 MB：</p>
 <pre><code>$ hatchzip check game.zip --keep-free 5M
 game.zip  180.1 MB zip, 200.0 MB uncompressed in 22 entries

@@ -67,6 +67,7 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+pub use zip::edit;
 #[cfg(all(test, zstd_snapshot))]
 mod zstd_snapshot_tests;
 
@@ -822,6 +823,11 @@ pub trait Format: Send + Sync {
     /// still be extracted while it is kept.
     fn refuses_in_place(&self) -> Option<String> {
         None
+    }
+
+    /// Most formats have a single reason to require keeping the archive.
+    fn in_place_cause(&self, name: &'static str) -> crate::engine::InPlaceLimit {
+        crate::engine::InPlaceLimit::Format(name)
     }
 
     /// Why the archive can't be extracted at all, kept or not, though it

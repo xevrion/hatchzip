@@ -1078,6 +1078,14 @@ pub struct Punch {
     pub overlap: u64,
 }
 
+pub enum InPlaceLimit {
+    Volumes,
+    HardLink,
+    AmbiguousZipIndex,
+    Format(&'static str),
+    Held,
+}
+
 impl Job {
     /// `password` is only needed for encrypted archives. A missing one shows
     /// up as [`archive::PasswordNeeded`], from here or from
@@ -2243,24 +2251,32 @@ impl Job {
     /// Why the archive can't be extracted in place, if it can't. It can
     /// still be extracted while it is kept.
     pub fn in_place_refusal(&self) -> Option<String> {
-        if self.selected_volumes_require_keep() {
-            return Some(
+        self.in_place_limit().map(|(_, detail)| detail)
+    }
+
+    /// The cause for translated interfaces, alongside the detailed diagnostic.
+    pub fn in_place_limit(&self) -> Option<(InPlaceLimit, String)> {
+        if self.storage.identification_failed() {
+            return Some((
+                InPlaceLimit::Volumes,
                 "Volumes selected in separate locations that cannot be identified are kept \
                  during extraction"
                     .into(),
-            );
+            ));
         }
         self.format
             .refuses_in_place()
+            .map(|why| (self.format.in_place_cause(self.format_name), why))
             .or_else(|| {
                 self.storage.hard_linked().map(|path| {
-                    format!(
+                    let detail = format!(
                         "{} has another hard link, which extracting in place would empty as well",
                         path.display()
-                    )
+                    );
+                    (InPlaceLimit::HardLink, detail)
                 })
             })
-            .or_else(|| self.held_refusal())
+            .or_else(|| self.held_refusal().map(|why| (InPlaceLimit::Held, why)))
     }
 
     /// Why an archive handed over open is not extracted in place: a run
@@ -3767,7 +3783,7 @@ fn open_part(dest: &Path, part: &Path, at: &Taken) -> Result<File> {
         let mut compared = None;
         // The mode to put back if the file is not taken back after all.
         let mut had = None;
-        if at.shared {
+        if at.shared && at.owned.is_none() {
             compared = Some(finished_here(dest, &meta, at)?);
             checked = true;
         } else if let Some(head) = at.head {
@@ -11144,6 +11160,31 @@ mod tests {
             assert_eq!(fs::read(&part).unwrap(), b"hello!");
             fs::remove_file(&part).unwrap();
         }
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn owned_shared_finished_file_is_taken_back_without_crc() {
+        let out = scratch("open-part-shared-owned");
+        let (dest, part) = (out.join("a"), part_path(&out.join("a")));
+        fs::write(&dest, b"hello, archive").unwrap();
+        let owned = crate::ownership::Created::new(platform::path_identity(&dest).unwrap(), 14);
+        let stop = AtomicBool::new(false);
+        let taken = Taken {
+            owned: Some(owned),
+            written: 5,
+            resumed: true,
+            head: None,
+            size: 14,
+            crc: None,
+            shared: true,
+            stop: &stop,
+        };
+        let mut file = open_part(&dest, &part, &taken).unwrap();
+        file.write_all(b"!").unwrap();
+        drop(file);
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&part).unwrap(), b"hello!");
         fs::remove_dir_all(&out).unwrap();
     }
 
