@@ -7521,7 +7521,10 @@ fn make_links_and_settle(
 ) -> Result<(Vec<replace::Beside>, Option<String>)> {
     activity.set(Activity::Finishing);
     if journal.folders_left {
-        return Ok((Vec::new(), None));
+        return Ok((
+            Vec::new(),
+            LinkReport::default().settled_warning(journal, out, false),
+        ));
     }
     if !journal.links.is_empty() {
         activity.set(Activity::MakingLinks);
@@ -7577,18 +7580,28 @@ fn make_links_and_settle(
     if let Some(r) = &journal.replace
         && !(r.merge && r.both.is_empty())
     {
-        beside = replace::settle(out, r, journal.shared, &journal.owned, &journal.settling)?;
-        if journal.shared || r.merge {
-            replace::remove_emptied(out)?;
-        } else {
-            replace::remove(out)?;
+        let choices = r.without_skipped(&journal.skipped_references);
+        let kept = replace::return_skipped(out, &journal.skipped_references)?;
+        beside = replace::settle(
+            out,
+            &choices,
+            journal.shared,
+            &journal.owned,
+            &journal.settling,
+        )?;
+        if !kept {
+            if journal.shared || r.merge {
+                replace::remove_emptied(out)?;
+            } else {
+                replace::remove(out)?;
+            }
         }
     }
     if journal.folders.is_some() {
         journal.folders_left = true;
         journal.save(paths)?;
     }
-    Ok((beside, report.warning(skipped)))
+    Ok((beside, report.settled_warning(journal, out, skipped)))
 }
 
 pub(crate) fn skip_damaged_targets(links: &mut Vec<Link>, damaged: &[DamagedEntry]) -> bool {
@@ -7605,6 +7618,25 @@ pub(crate) struct LinkReport {
 }
 
 impl LinkReport {
+    fn settled_warning(mut self, journal: &Journal, out: &Path, skipped: bool) -> Option<String> {
+        self.changed
+            .extend(journal.skipped_references.iter().cloned());
+        let kept = journal.replace.is_some()
+            && self
+                .changed
+                .iter()
+                .any(|p| replace::set_aside_holds(out, p));
+        download_mark::join(
+            self.warning(skipped),
+            kept.then(|| {
+                format!(
+                    "Some names are already in use. The original files are in {}",
+                    replace::FOLDER
+                )
+            }),
+        )
+    }
+
     pub(crate) fn warning(self, skipped: bool) -> Option<String> {
         let warning = self.copied.then(|| {
             "The destination could not create hard links, so HatchZip made independent copies \
@@ -7753,6 +7785,9 @@ pub(crate) fn make_recorded_links(
         // Only a pending reference needs its source. An edit after a crash
         // must not prevent the remaining archive entries from coming out.
         if let Some(expected) = link.target_hash {
+            if journal.skipped_references.contains(&link.path) {
+                return Ok(None);
+            }
             if let Some(fallback) = published_reference(link, journal, out)? {
                 return Ok(Some(fallback));
             }
@@ -7773,19 +7808,67 @@ pub(crate) fn make_recorded_links(
                 && !platform::same_file(&out.join(&link.path), &out.join(&link.target)),
         ))
     })?;
-    for link in links
-        .iter()
-        .filter(|l| restricted_copy(l) && !report.changed.contains(&l.path))
-    {
+    for path in &report.changed {
+        remove_reference_parts(journal, out, path)?;
+    }
+    for link in links.iter().filter(|l| {
+        restricted_copy(l)
+            && journal.link_stages.contains_key(&l.path)
+            && !report.changed.contains(&l.path)
+    }) {
         let file = checked_copy(link, out, journal)?;
         platform::apply_mode(&file, link.copy_mode)
             .and_then(|()| platform::flush_link_copy(&file))
             .with_context(|| format!("setting permissions on {}", link.path.display()))?;
     }
+    // Until publication is durable a part can have been moved by hand.
+    // Keep its reservation until the final name and permissions are flushed.
+    let mut changed = false;
+    for link in links {
+        if link.target_hash.is_some() {
+            changed |= journal.link_stages.remove(&link.path).is_some();
+        }
+    }
+    for path in &report.changed {
+        changed |= journal.skipped_references.insert(path.clone());
+    }
+    if changed {
+        journal.save(paths)?;
+    }
     if !links.is_empty() {
         crash_point("after-final-links");
     }
     Ok(report)
+}
+
+fn remove_reference_parts(journal: &Journal, out: &Path, rel: &Path) -> Result<()> {
+    let (Some(record), Some(&nonce)) = (journal.owned.get(rel), journal.link_stages.get(rel))
+    else {
+        return Ok(());
+    };
+    if link_on_the_way(out, rel).is_some() {
+        bail!("cannot clean up {} through a link", rel.display());
+    }
+    let path = out.join(rel);
+    for temp in [part_path(&path), crate::ownership::stage_path(&path, nonce)] {
+        match fs::symlink_metadata(&temp) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", temp.display())),
+            Ok(meta) if !meta.is_file() => continue,
+            Ok(_) => {}
+        }
+        let id = record.at(&temp)?;
+        if !crate::session::removed_if_same(out, temp.strip_prefix(out)?, &id)
+            .with_context(|| format!("removing {}", temp.display()))?
+        {
+            bail!(
+                "{} changed during cleanup. Check it and resume extraction",
+                temp.display()
+            );
+        }
+        fsutil::sync_dir(temp.parent().unwrap())?;
+    }
+    Ok(())
 }
 
 fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
@@ -8107,7 +8190,11 @@ fn published_reference(link: &Link, journal: &Journal, out: &Path) -> Result<Opt
         return Ok(Some(false));
     }
     if journal.owned.contains_key(&link.path) {
-        check_copy_identity(journal, link, &path)?;
+        if journal.link_stages.contains_key(&link.path) {
+            checked_copy(link, out, journal)?;
+        } else {
+            check_copy_identity(journal, link, &path)?;
+        }
         return Ok(Some(link.kind == LinkKind::Hard));
     }
     Ok(None)

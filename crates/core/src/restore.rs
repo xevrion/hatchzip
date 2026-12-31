@@ -681,8 +681,12 @@ fn put_back(
         return Ok((0, Vec::new()));
     }
     r.moved = false;
-    let r = r.clone();
     journal.save(paths)?;
+    let r = journal
+        .replace
+        .as_ref()
+        .unwrap()
+        .without_skipped(&journal.skipped_references);
     let beside = match over {
         Some(_) => Vec::new(),
         None => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,

@@ -390,6 +390,9 @@ pub struct Journal {
     /// Reserved names for links and for the final comparison pass.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) link_stages: crate::ownership::Staging,
+    /// A retry must not mistake a restored original for a published reference.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub(crate) skipped_references: std::collections::BTreeSet<PathBuf>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) settling: crate::ownership::Staging,
     /// The folders, inside the output, where entries' names differ only in
@@ -511,6 +514,19 @@ pub struct Replace {
 }
 
 impl Replace {
+    pub(crate) fn without_skipped(
+        &self,
+        skipped: &std::collections::BTreeSet<PathBuf>,
+    ) -> std::borrow::Cow<'_, Self> {
+        if skipped.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut choices = self.clone();
+        choices.keep.retain(|p| !skipped.contains(p));
+        choices.both.retain(|p| !skipped.contains(p));
+        std::borrow::Cow::Owned(choices)
+    }
+
     fn chose(&self) -> bool {
         !self.keep.is_empty() || !self.both.is_empty()
     }
@@ -1648,6 +1664,7 @@ impl Journal {
             owned: Default::default(),
             staging: Default::default(),
             link_stages: Default::default(),
+            skipped_references: Default::default(),
             settling: Default::default(),
             case_folders: plan.case_folders,
             case_beyond_ascii: plan.case_beyond_ascii,
@@ -2136,6 +2153,12 @@ impl Journal {
             p.components().next().is_some()
                 && p.components().all(|c| matches!(c, Component::Normal(_)))
         };
+        if self.skipped_references.iter().any(|p| !inside(p)) {
+            bail!(
+                "{} records a skipped link outside the output folder",
+                paths.journal.display()
+            );
+        }
         for link in &self.links {
             if !inside(&link.path) || (link.kind != LinkKind::Symbolic && !inside(&link.target)) {
                 bail!(

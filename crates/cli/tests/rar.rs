@@ -4150,6 +4150,176 @@ fn restore_reference(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output
     )
 }
 
+fn skipped_existing(option: &str, occupied: bool) {
+    for kind in [4, 5] {
+        let tmp = TempDir::new().unwrap();
+        let archive = reference_set(tmp.path(), kind, 0o644);
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let name = out.join("reference");
+        fs::write(&name, b"original").unwrap();
+        let crash = hatchzip(
+            &[
+                "extract",
+                archive.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "-y",
+                "--keep-free",
+                "0",
+                option,
+            ],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(aborted(&crash), "{}", text(&crash));
+        assert!(!name.exists());
+        fs::write(out.join("source"), b"edit").unwrap();
+        if occupied {
+            fs::write(&name, b"mine").unwrap();
+        }
+        let run = extract(&archive, &out, &[]);
+        assert_ok(&run);
+        if occupied {
+            assert_eq!(fs::read(name).unwrap(), b"mine");
+            assert_eq!(
+                fs::read(out.join(".hatchzip-replaced/reference")).unwrap(),
+                b"original"
+            );
+            assert!(
+                stderr(&run).contains(".hatchzip-replaced"),
+                "{}",
+                text(&run)
+            );
+        } else {
+            assert_eq!(fs::read(name).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
+fn rar5_skipped_replace_returns_original() {
+    for option in ["--replace", "--skip-existing", "--keep-both"] {
+        skipped_existing(option, false);
+    }
+}
+
+#[test]
+fn rar5_skipped_existing_preserves_new_file_and_backup() {
+    for option in ["--skip-existing", "--replace", "--keep-both"] {
+        skipped_existing(option, true);
+    }
+}
+
+#[test]
+fn rar5_skipped_unpublished_copy_requires_verified_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_set(tmp.path(), 5, 0o644);
+    let out = tmp.path().join("out");
+    let crash = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "merge-link-copy")]);
+    assert!(aborted(&crash), "{}", text(&crash));
+    let path = out.join("reference");
+    fs::rename(out.join("reference.hatchzip-part"), &path).unwrap();
+    fs::write(&path, vec![8; 4096]).unwrap();
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert!(archive.exists());
+    assert_eq!(fs::read(path).unwrap(), vec![8; 4096]);
+}
+
+#[test]
+fn rar5_published_copy_keeps_edits() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_set(tmp.path(), 5, 0o644);
+    let out = tmp.path().join("out");
+    let crash = extract(
+        &archive,
+        &out,
+        &[("HATCHZIP_CRASH_AT", "after-final-links")],
+    );
+    assert!(aborted(&crash), "{}", text(&crash));
+    let path = out.join("reference");
+    fs::write(&path, vec![8; 4096]).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+    assert_eq!(fs::read(path).unwrap(), vec![8; 4096]);
+}
+
+#[test]
+fn rar5_skipped_copy_never_removes_a_replaced_part() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_set(tmp.path(), 5, 0o644);
+    let out = tmp.path().join("out");
+    let crash = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "merge-link-copy")]);
+    assert!(aborted(&crash), "{}", text(&crash));
+    let part = out.join("reference.hatchzip-part");
+    fs::rename(&part, tmp.path().join("saved")).unwrap();
+    fs::write(&part, vec![8; 4096]).unwrap();
+    fs::write(out.join("source"), b"edit").unwrap();
+    let run = extract(&archive, &out, &[]);
+    assert!(!run.status.success(), "{}", text(&run));
+    assert_eq!(fs::read(&part).unwrap(), vec![8; 4096]);
+    fs::remove_file(part).unwrap();
+    assert_ok(&extract(&archive, &out, &[]));
+}
+
+#[test]
+fn rar5_skipped_warning_survives_folder_retry() {
+    let tmp = TempDir::new().unwrap();
+    let mut folder = entry("folder", vec![]);
+    folder.dir = true;
+    folder.unix = Some((0o755, 1_500_000_000));
+    let archive = write_rar(
+        tmp.path(),
+        Version::Five,
+        &[
+            folder,
+            entry("left", vec![1]),
+            entry("source", noise(4096, 3)),
+            link_entry(Version::Five, "reference", 5, b"source"),
+        ],
+        None,
+        Naming::Old,
+    );
+    let out = tmp.path().join("out");
+    stop_after_source(&archive, &out, false);
+    fs::write(out.join("source"), b"edit").unwrap();
+    let crash = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", "before-folders")]);
+    assert!(aborted(&crash), "{}", text(&crash));
+    let run = extract(&archive, &out, &[]);
+    assert_ok(&run);
+    assert!(
+        stderr(&run).contains("reference") && stderr(&run).contains("changed"),
+        "{}",
+        text(&run)
+    );
+}
+
+#[test]
+fn rar5_skipped_restricted_copy_removes_owned_temporary_files() {
+    for point in ["merge-link-copy", "merge-link-created"] {
+        let tmp = TempDir::new().unwrap();
+        let mut reference = link_entry(Version::Five, "reference", 5, b"source");
+        reference.unix = Some((0o200, 1_500_000_000));
+        let archive = write_rar(
+            tmp.path(),
+            Version::Five,
+            &[entry("source", noise(4096, 3)), reference],
+            None,
+            Naming::Old,
+        );
+        let out = tmp.path().join("out");
+        let crash = extract(&archive, &out, &[("HATCHZIP_CRASH_AT", point)]);
+        assert!(aborted(&crash), "{}", text(&crash));
+        fs::write(out.join("source"), b"edit").unwrap();
+        assert_ok(&extract(&archive, &out, &[]));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "{point}");
+        assert_eq!(fs::read(out.join("source")).unwrap(), b"edit");
+    }
+}
+
 fn changed_reference_set(dir: &Path) -> PathBuf {
     write_rar(
         dir,
