@@ -1487,11 +1487,6 @@ impl Job {
         job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| b.len() as u64);
-        if writable && !journal.done {
-            for link in &journal.links {
-                verify_reference(link, &journal.output)?;
-            }
-        }
         job.pending_links = journal.links.iter().map(|l| l.path.clone()).collect();
         job.case_clashes.recorded.clone_from(&journal.case_folders);
         job.case_clashes.recorded_beyond_ascii = journal.case_beyond_ascii;
@@ -7534,7 +7529,7 @@ fn make_links_and_settle(
     // A skipped target has no verified output. Never use a file someone
     // else may have put at its name, even on a later resume.
     let mut skipped = false;
-    let copied = if journal.shared {
+    let report = if journal.shared {
         let links = make_way_for_links(journal, paths, out)?;
         make_final_links(&links, out, None)?
     } else {
@@ -7544,7 +7539,7 @@ fn make_links_and_settle(
             // A missing backup can mean the user moved it. Only the saved
             // transition to settlement proves all links were published.
             if journal.settling.is_empty() {
-                let copied = make_recorded_links(&links, journal, paths, out)
+                let report = make_recorded_links(&links, journal, paths, out)
                     .context("finishing links. Check the destination and resume extraction")?;
                 // Every link is durable now. Once settlement starts its target
                 // may be back under the original name, so never redo links.
@@ -7556,9 +7551,9 @@ fn make_links_and_settle(
                         .insert(rel.clone(), crate::ownership::reserve(&from)?);
                 }
                 journal.save(paths)?;
-                copied
+                report
             } else {
-                false
+                LinkReport::default()
             }
         } else {
             // A file the person chose to keep goes back after the links are made,
@@ -7593,7 +7588,7 @@ fn make_links_and_settle(
         journal.folders_left = true;
         journal.save(paths)?;
     }
-    Ok((beside, link_warning(copied, skipped)))
+    Ok((beside, report.warning(skipped)))
 }
 
 pub(crate) fn skip_damaged_targets(links: &mut Vec<Link>, damaged: &[DamagedEntry]) -> bool {
@@ -7603,12 +7598,31 @@ pub(crate) fn skip_damaged_targets(links: &mut Vec<Link>, damaged: &[DamagedEntr
     links.len() != before
 }
 
-pub(crate) fn link_warning(copied: bool, skipped: bool) -> Option<String> {
-    let warning = copied.then(|| {
-        "The destination could not create hard links, so HatchZip made independent copies instead".to_owned()
-    });
-    let skipped = skipped.then(|| "Links and copies of damaged files were skipped".to_owned());
-    download_mark::join(warning, skipped)
+#[derive(Default, Debug)]
+pub(crate) struct LinkReport {
+    copied: bool,
+    changed: BTreeSet<PathBuf>,
+}
+
+impl LinkReport {
+    pub(crate) fn warning(self, skipped: bool) -> Option<String> {
+        let warning = self.copied.then(|| {
+            "The destination could not create hard links, so HatchZip made independent copies \
+             instead"
+                .to_owned()
+        });
+        let skipped = skipped.then(|| "Links and copies of damaged files were skipped".to_owned());
+        let changed = (!self.changed.is_empty()).then(|| {
+            let names = self
+                .changed
+                .iter()
+                .map(|p| format!("'{}'", one_line(p)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Skipped {names} because the extracted target changed")
+        });
+        download_mark::join(download_mark::join(warning, skipped), changed)
+    }
 }
 
 /// Sets the saved folders' permissions and times. The journal stays until
@@ -7646,11 +7660,13 @@ fn make_final_links(
     links: &[Link],
     out: &Path,
     progress: Option<(&mut Journal, &Paths)>,
-) -> Result<bool> {
+) -> Result<LinkReport> {
     let made = if let Some((journal, paths)) = progress {
         make_recorded_links(links, journal, paths, out)
     } else {
-        make_each(links, out, |link| make_new_link(link, out).map(|()| false))
+        make_each(links, out, |link| {
+            make_new_link(link, out).map(|()| Some(false))
+        })
     };
     made.map_err(|e| {
         anyhow!(
@@ -7665,7 +7681,7 @@ fn make_final_links(
 /// that was made is made again on retry. A hard link already in place is
 /// flushed again without replacing it.
 pub(crate) fn make_links(links: &[Link], out: &Path) -> Result<bool> {
-    make_each(links, out, |link| make_link(link, out, None))
+    make_each(links, out, |link| make_link(link, out, None).map(Some)).map(|report| report.copied)
 }
 
 /// In a shared folder, what is at a link's path belongs to the folder's
@@ -7731,21 +7747,36 @@ pub(crate) fn make_recorded_links(
     journal: &mut Journal,
     paths: &Paths,
     out: &Path,
-) -> Result<bool> {
+) -> Result<LinkReport> {
     let merging = journal.replace.as_ref().is_some_and(|r| r.merge);
-    let copied = make_each(links, out, |link| {
+    let report = make_each(links, out, |link| {
+        // Only a pending reference needs its source. An edit after a crash
+        // must not prevent the remaining archive entries from coming out.
+        if let Some(expected) = link.target_hash {
+            if let Some(fallback) = published_reference(link, journal, out)? {
+                return Ok(Some(fallback));
+            }
+            if reference_hash(out, &link.target)? != expected {
+                return Ok(None);
+            }
+        }
         // Ordinary copies need the same reservation as merge copies.
         // Their final mode may require unlocking them on retry.
         if !merging && link.kind != LinkKind::Copy {
             let fallback = (journal.format == archive::RAR && link.kind == LinkKind::Hard)
                 .then_some((&mut *journal, paths));
-            return make_link(link, out, fallback);
+            return make_link(link, out, fallback).map(Some);
         }
         make_recorded_link(link, journal, paths, out)?;
-        Ok(link.kind == LinkKind::Hard
-            && !platform::same_file(&out.join(&link.path), &out.join(&link.target)))
+        Ok(Some(
+            link.kind == LinkKind::Hard
+                && !platform::same_file(&out.join(&link.path), &out.join(&link.target)),
+        ))
     })?;
-    for link in links.iter().filter(|l| restricted_copy(l)) {
+    for link in links
+        .iter()
+        .filter(|l| restricted_copy(l) && !report.changed.contains(&l.path))
+    {
         let file = checked_copy(link, out, journal)?;
         platform::apply_mode(&file, link.copy_mode)
             .and_then(|()| platform::flush_link_copy(&file))
@@ -7754,7 +7785,7 @@ pub(crate) fn make_recorded_links(
     if !links.is_empty() {
         crash_point("after-final-links");
     }
-    Ok(copied)
+    Ok(report)
 }
 
 fn make_recorded_link(link: &Link, journal: &mut Journal, paths: &Paths, out: &Path) -> Result<()> {
@@ -8058,16 +8089,28 @@ fn hash_reference_file(file: &mut File, path: &Path) -> Result<[u8; 32]> {
     Ok(hash.finalize().into())
 }
 
-fn verify_reference(link: &Link, out: &Path) -> Result<()> {
-    if let Some(expected) = link.target_hash
-        && reference_hash(out, &link.target)? != expected
+// A native hard link still shares the target's file number after an edit.
+// Independent copies have a creation record of their own.
+fn published_reference(link: &Link, journal: &Journal, out: &Path) -> Result<Option<bool>> {
+    let path = out.join(&link.path);
+    if link_on_the_way(out, &link.path).is_some()
+        || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+        || fs::symlink_metadata(part_path(&path)).is_ok()
     {
-        bail!(
-            "the extracted target '{}' changed. Put back the original file and resume extraction",
-            link.target.display()
-        );
+        return Ok(None);
     }
-    Ok(())
+    if link.kind == LinkKind::Hard
+        && link_on_the_way(out, &link.target).is_none()
+        && fs::symlink_metadata(out.join(&link.target)).is_ok_and(|m| m.is_file())
+        && platform::same_file(&path, &out.join(&link.target))
+    {
+        return Ok(Some(false));
+    }
+    if journal.owned.contains_key(&link.path) {
+        check_copy_identity(journal, link, &path)?;
+        return Ok(Some(link.kind == LinkKind::Hard));
+    }
+    Ok(None)
 }
 
 fn copy_metadata(link: &Link, file: &File) -> io::Result<()> {
@@ -8135,28 +8178,36 @@ fn checked_copy(link: &Link, out: &Path, journal: &Journal) -> Result<File> {
     Ok(file)
 }
 
+/// A skipped reference returns None. Only published names and their
+/// folders need flushing. Some(true) reports a hard link copied instead.
 fn make_each(
     links: &[Link],
     out: &Path,
-    mut make: impl FnMut(&Link) -> Result<bool>,
-) -> Result<bool> {
-    let mut copied = false;
+    mut make: impl FnMut(&Link) -> Result<Option<bool>>,
+) -> Result<LinkReport> {
+    let mut report = LinkReport::default();
+    let mut made = Vec::new();
     let failed: Vec<(&Link, anyhow::Error)> = links
         .iter()
         .filter_map(|link| {
-            verify_reference(link, out)
-                .and_then(|()| make(link))
-                .and_then(|fallback| {
-                    copied |= fallback;
-                    flush_link(&out.join(&link.path))
+            make(link)
+                .and_then(|outcome| {
+                    if let Some(fallback) = outcome {
+                        report.copied |= fallback;
+                        made.push(link);
+                        flush_link(&out.join(&link.path))?;
+                    } else {
+                        report.changed.insert(link.path.clone());
+                    }
+                    Ok(())
                 })
                 .err()
                 .map(|e| (link, e))
         })
         .collect();
     if failed.is_empty() {
-        flush_link_folders(links, out)?;
-        return Ok(copied);
+        flush_link_folders(&made, out)?;
+        return Ok(report);
     }
     let mut msg = match failed.len() {
         1 => "1 link could not be created or flushed:".to_string(),
@@ -8194,7 +8245,7 @@ fn flush_link(path: &Path) -> Result<()> {
 /// and so is a folder made for it. The journal may be on another volume,
 /// so its removal orders neither. One `syncfs` on Linux, each folder on
 /// macOS; Windows flushed each name in [`flush_link`].
-fn flush_link_folders(links: &[Link], out: &Path) -> Result<()> {
+fn flush_link_folders(links: &[&Link], out: &Path) -> Result<()> {
     if links.is_empty() {
         return Ok(());
     }

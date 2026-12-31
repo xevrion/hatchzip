@@ -4150,24 +4150,103 @@ fn restore_reference(archive: &Path, out: &Path, env: &[(&str, &str)]) -> Output
     )
 }
 
+fn changed_reference_set(dir: &Path) -> PathBuf {
+    write_rar(
+        dir,
+        Version::Five,
+        &[
+            entry("left", noise(25_000, 4)),
+            entry("source", noise(4096, 3)),
+            entry("empty", vec![]),
+            link_entry(Version::Five, "hard_empty", 4, b"empty"),
+            link_entry(Version::Five, "copies/copy_empty", 5, b"empty"),
+            link_entry(Version::Five, "hard_source", 4, b"source"),
+            link_entry(Version::Five, "copy_source", 5, b"source"),
+        ],
+        None,
+        Naming::Old,
+    )
+}
+
 #[test]
-fn rar5_references_refuse_a_changed_committed_source() {
-    for kind in [4, 5] {
+fn rar5_changed_target_skips_only_pending_references() {
+    for restore in [false, true] {
         let tmp = TempDir::new().unwrap();
-        let archive = reference_set(tmp.path(), kind, 0o644);
+        let archive = changed_reference_set(tmp.path());
         let out = tmp.path().join("out");
-        stop_after_source(&archive, &out, false);
-        fs::write(out.join("source"), vec![7; 4096]).unwrap();
-        let before = snapshot_dir(tmp.path());
-        let run = extract(&archive, &out, &[]);
-        assert!(!run.status.success(), "{}", text(&run));
-        assert!(text(&run).contains("changed"), "{}", text(&run));
-        assert_unchanged(&before);
-        assert!(!out.join("reference").exists());
-        fs::write(out.join("source"), noise(4096, 3)).unwrap();
-        assert_ok(&extract(&archive, &out, &[]));
-        assert_eq!(fs::read(out.join("reference")).unwrap(), noise(4096, 3));
+        let crash = extract(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "5"),
+            ],
+        );
+        assert!(aborted(&crash), "{}", text(&crash));
+        assert!(!out.join("left").exists());
+        assert!(out.join("source").exists());
+        fs::write(out.join("empty"), b"my settings").unwrap();
+        let run = if restore {
+            restore_reference(&archive, &out, &[])
+        } else {
+            extract(&archive, &out, &[])
+        };
+        assert_ok(&run);
+        for word in ["changed", "hard_empty", "copy_empty"] {
+            assert!(stderr(&run).contains(word), "{}", text(&run));
+        }
+        assert!(!out.join("hard_empty").exists());
+        assert!(!out.join("copies/copy_empty").exists());
+        assert_eq!(fs::read(out.join("empty")).unwrap(), b"my settings");
+        for name in ["hard_source", "copy_source"] {
+            assert_eq!(fs::read(out.join(name)).unwrap(), noise(4096, 3));
+        }
+        if restore {
+            assert_ok(&extract(&archive, &out, &[]));
+        }
+        assert_eq!(fs::read(out.join("left")).unwrap(), noise(25_000, 4));
+        assert_consumed(&archive);
     }
+}
+
+#[test]
+fn rar5_final_links_survive_an_edited_target() {
+    for fallback in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let archive = changed_reference_set(tmp.path());
+        let out = tmp.path().join("out");
+        let mut env = vec![("HATCHZIP_CRASH_AT", "after-final-links")];
+        if fallback {
+            env.push(("HATCHZIP_NO_HARD_LINKS", "1"));
+        }
+        let crash = extract(&archive, &out, &env);
+        assert!(aborted(&crash), "{}", text(&crash));
+        fs::write(out.join("source"), b"edited").unwrap();
+        let hard = fs::read(out.join("hard_source")).unwrap();
+        let run = extract(&archive, &out, &env[1..]);
+        assert_ok(&run);
+        assert!(!stderr(&run).contains("changed"), "{}", text(&run));
+        assert_eq!(fs::read(out.join("source")).unwrap(), b"edited");
+        assert_eq!(fs::read(out.join("hard_source")).unwrap(), hard);
+        assert_eq!(fs::read(out.join("copy_source")).unwrap(), noise(4096, 3));
+        assert_consumed(&archive);
+    }
+}
+
+#[test]
+fn rar5_same_length_edit_skips_a_pending_copy() {
+    let tmp = TempDir::new().unwrap();
+    let archive = reference_set(tmp.path(), 5, 0o644);
+    let out = tmp.path().join("out");
+    stop_after_source(&archive, &out, false);
+    fs::write(out.join("source"), vec![7; 4096]).unwrap();
+    let run = extract(&archive, &out, &[]);
+    assert_ok(&run);
+    assert!(stderr(&run).contains("reference"), "{}", text(&run));
+    assert!(!out.join("reference").exists());
+    assert_eq!(fs::read(out.join("left")).unwrap(), [1]);
+    assert_consumed(&archive);
 }
 
 #[test]

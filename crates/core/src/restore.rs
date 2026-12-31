@@ -408,7 +408,7 @@ fn restore_loaded(
     drop(decrypting);
     let make: Vec<Link> = make.into_iter().cloned().collect();
     let made = engine::make_recorded_links(&make, &mut journal, paths, &out);
-    let copied = made.map_err(|e| {
+    let report = made.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \
              each link, then run restore again"
@@ -522,7 +522,7 @@ fn restore_loaded(
         crate::chosen::forget(&paths.archive);
     }
     Ok(Restored {
-        link_warning: engine::link_warning(copied, skipped),
+        link_warning: report.warning(skipped),
         archive: primary,
         format,
         entries: expected.len(),
