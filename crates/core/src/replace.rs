@@ -987,9 +987,48 @@ fn peel(name: &OsStr) -> Option<(&OsStr, &OsStr)> {
     Some((p.file_stem()?, p.extension()?))
 }
 
+/// Nothing was extracted at these names. Even under --replace the
+/// originals belong back in the output, unless someone got there first.
+pub(crate) fn return_skipped(
+    out: &Path,
+    skipped: &std::collections::BTreeSet<PathBuf>,
+) -> Result<bool> {
+    let aside = folder(out);
+    let mut names = Names::default();
+    let mut done = Vec::new();
+    let mut kept = false;
+    for rel in skipped {
+        let from = aside.join(rel);
+        if engine::link_on_the_way(out, &Path::new(FOLDER).join(rel)).is_some() {
+            bail!("cannot return {} through a link", from.display());
+        }
+        match fs::symlink_metadata(&from) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", from.display())),
+            Ok(_) => {}
+        }
+        if engine::link_on_the_way(out, rel).is_some() {
+            kept = true;
+            continue;
+        }
+        let to = out.join(rel).with_file_name(names.on_disk(&from));
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => done.push(rel.as_path()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => kept = true,
+            Err(e) => return Err(e).with_context(|| format!("returning {}", to.display())),
+        }
+    }
+    if !done.is_empty() {
+        flush(out, &done)?;
+    }
+    Ok(kept)
+}
+
 /// Whether the file at `rel` is still in the folder, waiting to go back.
-#[cfg(test)]
-fn set_aside_holds(out: &Path, rel: &Path) -> bool {
+pub(crate) fn set_aside_holds(out: &Path, rel: &Path) -> bool {
     fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
@@ -1003,7 +1042,7 @@ pub(crate) fn remove_legacy_backups(out: &Path, links: &[crate::journal::Link]) 
     }
     let endpoints = links
         .iter()
-        .filter(|l| l.hard)
+        .filter(|l| l.kind != crate::journal::LinkKind::Symbolic)
         .flat_map(|l| [&l.path, &l.target]);
     let mut protected = HashSet::new();
     for rel in endpoints {

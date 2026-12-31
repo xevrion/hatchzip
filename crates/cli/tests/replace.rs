@@ -2051,7 +2051,7 @@ fn merge_restore_preserves_both_versions_in_place_and_the_original_when_kept() {
         assert_eq!(fs::read(out.join("photo.jpg")).unwrap(), b"later");
         let journal: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join("a.zip.hatchzip")).unwrap()).unwrap();
-        assert_eq!(journal["version"], 21);
+        assert_eq!(journal["version"], 24);
         assert_ok(&restore(&a, &out));
         assert_eq!(fs::read(out.join("photo.jpg")).unwrap(), b"first");
         if keep {

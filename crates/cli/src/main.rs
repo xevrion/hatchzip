@@ -1857,7 +1857,7 @@ fn list(
         let path = one_line(&item.path);
         match &item.kind {
             Kind::Dir => println!("{:>10}  {path}/", ""),
-            Kind::File => println!("{:>10}  {path}", human(item.size)),
+            Kind::File | Kind::FileCopy(_) => println!("{:>10}  {path}", human(item.size)),
             Kind::Symlink => println!("{:>10}  {path} {DIM}(symlink){DIM:#}", ""),
             Kind::HardLink(t) => {
                 println!("{:>10}  {path} {DIM}(link to {}){DIM:#}", "", one_line(t))
@@ -3018,6 +3018,9 @@ fn restore(archive: &Path, output: Option<&Path>, mut secret: Secret) -> Result<
              file names are encrypted, or to check files it would remove that an encrypted entry \
              of {name} was extracted to, and there were none."
         );
+    }
+    if let Some(warning) = &r.link_warning {
+        eprintln!("warning: {warning}");
     }
     if r.nothing_extracted {
         say!(

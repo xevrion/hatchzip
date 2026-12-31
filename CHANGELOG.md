@@ -10,6 +10,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **RAR 5 hard links and file copies** can refer to an earlier regular file in the archive. If the drive cannot create a hard link, HatchZip makes a copy and reports it.
 - `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
 - **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.
 - **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
