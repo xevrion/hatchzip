@@ -118,6 +118,15 @@
                 <data android:pathPattern=".*\\.tzst" />
                 <data android:pathPattern=".*\\..*\\.tzst" />
                 <data android:pathPattern=".*\\..*\\..*\\.tzst" />
+                <data android:pathPattern=".*\\.7z\\.001" />
+                <data android:pathPattern=".*\\..*\\.7z\\.001" />
+                <data android:pathPattern=".*\\..*\\..*\\.7z\\.001" />
+                <data android:pathPattern=".*\\.zip\\.001" />
+                <data android:pathPattern=".*\\..*\\.zip\\.001" />
+                <data android:pathPattern=".*\\..*\\..*\\.zip\\.001" />
+                <data android:pathPattern=".*\\.z01" />
+                <data android:pathPattern=".*\\..*\\.z01" />
+                <data android:pathPattern=".*\\..*\\..*\\.z01" />
                 <!-- PatternMatcher is case-sensitive: the same names in upper case, as
                      files from Windows often are. Mixed case (.Zip) would need its own lines. -->
                 <data android:pathPattern=".*\\.ZIP" />
@@ -162,6 +171,15 @@
                 <data android:pathPattern=".*\\.TZST" />
                 <data android:pathPattern=".*\\..*\\.TZST" />
                 <data android:pathPattern=".*\\..*\\..*\\.TZST" />
+                <data android:pathPattern=".*\\.7Z\\.001" />
+                <data android:pathPattern=".*\\..*\\.7Z\\.001" />
+                <data android:pathPattern=".*\\..*\\..*\\.7Z\\.001" />
+                <data android:pathPattern=".*\\.ZIP\\.001" />
+                <data android:pathPattern=".*\\..*\\.ZIP\\.001" />
+                <data android:pathPattern=".*\\..*\\..*\\.ZIP\\.001" />
+                <data android:pathPattern=".*\\.Z01" />
+                <data android:pathPattern=".*\\..*\\.Z01" />
+                <data android:pathPattern=".*\\..*\\..*\\.Z01" />
             </intent-filter>
         </activity>
 

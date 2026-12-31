@@ -486,6 +486,13 @@ class HomeViewModel(
         // and nothing to open: opening it "rw" would fail for a document
         // another app shared read only, and leave the run stuck.
         if (!run.inPlace) return RestoreAttempt.Done(engine.restoreWith(run.run, password))
+        // A split archive extracted in place can't be rebuilt here: parts
+        // emptied during the run are already gone, and opening its first
+        // volume directly fails under a tree grant, which would wrongly
+        // offer to forget the run.
+        if (run.treeUri != null && run.partNames.size > 1) {
+            return RestoreAttempt.Failed(Message.Text(R.string.error_split_cannot_restore))
+        }
         val picked = try {
             documents.open(run.documentUri, takeGrant = false, continuing = true)
         } catch (e: Exception) {
@@ -511,6 +518,9 @@ class HomeViewModel(
             // either, since Continue finishes it.
             if (result is EngineResult.Err && result.error.detail == ErrorDetail.AllExtracted) {
                 return RestoreAttempt.Failed(Message.Text(R.string.error_all_extracted))
+            }
+            if (result is EngineResult.Err && result.error.detail == ErrorDetail.SplitCannotRestore) {
+                return RestoreAttempt.Failed(Message.Text(R.string.error_split_cannot_restore))
             }
             val refused = result is EngineResult.Err &&
                 result.error.kind in setOf(ErrorKind.Refused, ErrorKind.Mismatch, ErrorKind.NotInPlace)

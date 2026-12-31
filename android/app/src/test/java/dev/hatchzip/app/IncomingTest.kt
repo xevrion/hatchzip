@@ -100,11 +100,17 @@ class IncomingTest {
     fun namesAndTypes() {
         listOf("a.zip", "A.ZIP", "a.7z", "a.tar", "a.tar.gz", "a.tgz", "a.tar.bz2", "a.tbz2", "a.tar.xz", "a.txz", "a.tar.zst", "a.tzst")
             .forEach { assertTrue(it, Incoming.supported(it, null)) }
-        // RAR, and the volumes of a set in either naming.
-        listOf("a.rar", "A.RAR", "a.part1.rar", "a.part02.rar", "a.r00", "a.r07", "A.R12")
-            .forEach { assertTrue(it, Incoming.supported(it, null)) }
+        // RAR, numbered split sets and native split ZIP volumes in either case.
+        listOf(
+            "a.rar", "A.RAR", "a.part1.rar", "a.part02.rar", "a.r00", "a.r07", "A.R12",
+            "a.7z.001", "a.7z.002", "A.7Z.001", "a.zip.001", "a.zip.002",
+            "a.z01", "a.z02", "A.Z01", "a.z100", "dir/a.7z.001", "dir/a.z01",
+        ).forEach { assertTrue(it, Incoming.supported(it, null)) }
         assertTrue(Incoming.supported("download", "application/vnd.rar"))
-        listOf("a.gz", "a.apk", "a.zst", "a.r0", "a.r000", "setup.x64", "driver.x86", "a.s12").forEach { assertFalse(it, Incoming.supported(it, "application/octet-stream")) }
+        listOf(
+            "a.gz", "a.apk", "a.zst", "a.r0", "a.r000", "setup.x64", "driver.x86", "a.s12",
+            ".zip", ".7z.001", ".zip.001", ".z01", "report.001", "a.z00", "a.z001",
+        ).forEach { assertFalse(it, Incoming.supported(it, "application/octet-stream")) }
         // No name to go by: the type decides, but only a type that names an archive by itself.
         assertTrue(Incoming.supported("download", "application/zip"))
         assertFalse(Incoming.supported("download", "application/gzip"))

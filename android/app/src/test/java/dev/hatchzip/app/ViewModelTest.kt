@@ -809,7 +809,7 @@ class ViewModelTest {
         assertNotNull(home.takeOpened())
 
         // "Open with" on a volume asks for its folder the same way.
-        for (name in listOf("game.r00", "game.part2.rar")) {
+        for (name in listOf("game.r00", "game.part2.rar", "game.7z.001", "game.7z.002", "game.zip.001", "game.z01", "GAME.Z02")) {
             home.openShared("content://docs/$name", null)
             runCurrent()
             assertEquals(FolderAsk(name, "content://docs/$name"), home.state.value.askFolder)

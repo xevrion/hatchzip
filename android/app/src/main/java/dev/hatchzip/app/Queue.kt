@@ -225,6 +225,7 @@ open class QueueStore(private val file: File) {
             ErrorDetail.CaseClash -> JSONObject().put("code", "caseClash")
             ErrorDetail.Unsupported -> JSONObject().put("code", "unsupported")
             ErrorDetail.AllExtracted -> JSONObject().put("code", "allExtracted")
+            ErrorDetail.SplitCannotRestore -> JSONObject().put("code", "splitCannotRestore")
             ErrorDetail.UnknownKind -> JSONObject().put("code", "unknownKind")
         }
 
@@ -239,6 +240,7 @@ open class QueueStore(private val file: File) {
             "caseClash" -> ErrorDetail.CaseClash
             "unsupported" -> ErrorDetail.Unsupported
             "allExtracted" -> ErrorDetail.AllExtracted
+            "splitCannotRestore" -> ErrorDetail.SplitCannotRestore
             "unknownKind" -> ErrorDetail.UnknownKind
             else -> null
         }
