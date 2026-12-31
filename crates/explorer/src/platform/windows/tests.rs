@@ -129,17 +129,26 @@ fn load_explorer_dll() {
 
                     clear_records(temp.path());
                     child.Invoke(&split_7z, None).unwrap();
-                    assert_eq!(wait_for_records(temp.path(), 3), split_7z_paths);
+                    assert_eq!(
+                        canonicalize_paths(&wait_for_records(temp.path(), 3)),
+                        canonicalize_paths(&split_7z_paths)
+                    );
 
                     clear_records(temp.path());
                     child.Invoke(&split_zip, None).unwrap();
-                    assert_eq!(wait_for_records(temp.path(), 3), split_zip_paths);
+                    assert_eq!(
+                        canonicalize_paths(&wait_for_records(temp.path(), 3)),
+                        canonicalize_paths(&split_zip_paths)
+                    );
 
                     #[cfg(feature = "rar")]
                     {
                         clear_records(temp.path());
                         child.Invoke(&split_rar, None).unwrap();
-                        assert_eq!(wait_for_records(temp.path(), 3), split_rar_paths);
+                        assert_eq!(
+                            canonicalize_paths(&wait_for_records(temp.path(), 3)),
+                            canonicalize_paths(&split_rar_paths)
+                        );
                     }
 
                     clear_records(temp.path());
@@ -194,6 +203,13 @@ fn clear_records(dir: &std::path::Path) {
     for path in record_files(dir) {
         std::fs::remove_file(path).unwrap();
     }
+}
+
+fn canonicalize_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .map(|p| std::fs::canonicalize(p).unwrap())
+        .collect()
 }
 
 fn wait_for_records(dir: &std::path::Path, expected: usize) -> Vec<PathBuf> {
