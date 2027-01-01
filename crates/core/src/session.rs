@@ -229,8 +229,9 @@ pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
             archive.display()
         );
     }
-    let primary = std::path::absolute(storage::first_volume(archive))
-        .with_context(|| format!("resolving {}", archive.display()))?;
+    let absolute =
+        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let primary = storage::resolve_first_volume(&absolute)?;
     let paths = Paths::for_archive(&primary);
     Ok((primary, paths))
 }
@@ -326,7 +327,9 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
             .zip(primary.parent())
             .is_some_and(|(a, b)| a == b || fsutil::same_path(a, b))
             && !volume_keys.contains(&crate::platform::path_key(w))
-            && crate::platform::path_key(&storage::first_volume(w)) == primary_key
+            && storage::resolve_first_volume(w).map_or(true, |first| {
+                crate::platform::path_key(&first) == primary_key
+            })
     });
     if beyond_a_gap {
         return false;
