@@ -1501,9 +1501,22 @@ impl Job {
         let mut job =
             Self::build_named(storage, opened, top, journal.rename_trailing, Some(renamed))?;
         if let Some(initial) = &journal.rar_initial {
-            let current = job.solid_rar_volumes();
+            let mut current = job.solid_rar_volumes().cloned();
+            // Older initial journals have no content digests and still
+            // require the original file numbers.
+            if let Some(now) = &mut current
+                && initial.0.iter().all(|v| !v.remaining_sha256.is_empty())
+            {
+                now.bind_initial(&job.storage)?;
+                for (found, was) in now.0.iter_mut().zip(&initial.0).skip(1) {
+                    // Compare everything except the copy's new identity.
+                    // The job itself keeps the new numbers for the next save.
+                    found.id = was.id;
+                    found.device = was.device;
+                }
+            }
             for (v, was) in initial.0.iter().enumerate() {
-                if current.and_then(|c| c.0.get(v)) != Some(was) {
+                if current.as_ref().and_then(|c| c.0.get(v)) != Some(was) {
                     return Err(archive::Damaged(anyhow!(
                         "{} is not the volume this extraction began with. Nothing was modified. Put the original volume back and run the same command again",
                         job.storage.parts()[v].path.display()
@@ -2495,6 +2508,19 @@ impl Job {
         self.resume
             .as_ref()
             .filter(|r| r.unit == self.units[i].start)
+    }
+
+    /// Resume has checked the contents before accepting a new file number.
+    /// Carry it into any journal saved before the first stream point.
+    pub(crate) fn refresh_rar_ids(&self, journal: &mut Journal) {
+        if let Some(initial) = &mut journal.rar_initial
+            && let Some(current) = self.solid_rar_volumes()
+        {
+            for (was, now) in initial.0.iter_mut().zip(&current.0) {
+                was.id = now.id;
+                was.device = now.device;
+            }
+        }
     }
 
     pub(crate) fn solid_rar_volumes(&self) -> Option<&archive::rar_volumes::Volumes> {
@@ -4620,6 +4646,7 @@ impl Run<'_> {
         {
             bail!("The selected volumes do not match this extraction. Nothing was modified");
         }
+        self.job.refresh_rar_ids(&mut self.journal);
         if let Some(before) = self.journal.rar_point()
             && let Some(solid) = self.job.solid_of(0)
         {

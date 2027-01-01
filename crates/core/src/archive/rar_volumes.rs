@@ -27,7 +27,10 @@ use super::targz::hex;
 use crate::platform;
 
 /// The most of a volume one recorded SHA-256 covers.
-const PIECE: u64 = 16 << 20;
+pub(crate) const PIECE: u64 = 16 << 20;
+
+/// The smallest punch alignment used by the supported filesystems.
+pub(crate) const CHUNK: usize = 4096;
 
 /// How much is read at a time.
 const BUF: usize = 1 << 20;
@@ -47,7 +50,8 @@ pub struct Volume {
     pub id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<u64>,
-    /// At a point, covers every byte before it outside the recorded pieces.
+    /// Initially covers the whole volume. At a point, covers every byte
+    /// before it outside the recorded pieces.
     /// The final commit extends coverage to the end of the volume.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
     pub remaining_sha256: Vec<u8>,
@@ -70,11 +74,18 @@ pub struct Volume {
     /// The SHA-256 of what each piece held, one behind the other.
     #[serde(default, skip_serializing_if = "Vec::is_empty", with = "hex")]
     pub sums: Vec<u8>,
+    /// One list per piece. Older journals can prove only whole pieces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chunks: Vec<ChunkSums>,
     /// The file at this volume's name is not the run's. Nothing in the
     /// volume is needed any more, so the run goes on and leaves it alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct ChunkSums(#[serde(with = "hex")] Vec<u8>);
 
 /// A piece of a volume to free: which volume, and where in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,7 +99,6 @@ pub(crate) struct Piece {
 enum Holds {
     Zeros,
     Original,
-    Partial([u8; SUM]),
     Other,
 }
 
@@ -140,8 +150,7 @@ impl Volume {
         Ok(true)
     }
 
-    /// A copy may have a new file number. Check the actual consumed bytes
-    /// before accepting its identity, even if no complete block was freed.
+    /// Check the consumed bytes even if no complete block was freed.
     pub(crate) fn consumed_matches(&self, file: &File, end: u64) -> io::Result<bool> {
         Ok(self.gaps_match(file, end)? && self.pieces_match(file)?)
     }
@@ -153,7 +162,7 @@ impl Volume {
     }
 
     /// A hole can span more than one filesystem transaction. Only the
-    /// original file may finish such a punch. A copy needs the strict check.
+    /// original file may finish such a punch.
     #[cfg(feature = "rar")]
     pub(crate) fn resume_pieces(
         &self,
@@ -163,21 +172,25 @@ impl Volume {
         v: usize,
         partial: &mut Vec<PartialPunch>,
     ) -> io::Result<bool> {
-        if !self.gaps_match(file, end)? {
+        if (!self.ends.is_empty() && !self.same_file(file, len)?) || !self.gaps_match(file, end)? {
             return Ok(false);
         }
         let mut buf = vec![0; BUF];
-        for (range, sum) in self.pieces() {
+        for (i, (range, sum)) in self.pieces().enumerate() {
             match holds(file, range.clone(), sum, &mut buf)? {
                 Holds::Original | Holds::Zeros => {}
-                Holds::Partial(hash)
-                    if self.id.is_some()
-                        && self.device.is_some()
-                        && self.same_file(file, len)? =>
-                {
+                Holds::Other => {
+                    let Some(chunks) = self.chunks.get(i) else {
+                        return Ok(false);
+                    };
+                    if self.id.is_none() || self.device.is_none() {
+                        return Ok(false);
+                    }
+                    let Some(hash) = chunks.verify(file, range.clone(), &mut buf)? else {
+                        return Ok(false);
+                    };
                     partial.push(PartialPunch { v, range, hash });
                 }
-                _ => return Ok(false),
             }
         }
         Ok(true)
@@ -262,20 +275,45 @@ impl PartialPunch {
     }
 }
 
+#[cfg(feature = "rar")]
+impl ChunkSums {
+    // Bind the recheck on the writable handle to exactly the bytes verified here.
+    fn verify(
+        &self,
+        file: &File,
+        range: Range<u64>,
+        buf: &mut [u8],
+    ) -> io::Result<Option<[u8; SUM]>> {
+        let mut sums = self.0.chunks_exact(SUM);
+        let mut sha = Sha256::new();
+        let mut at = range.start;
+        while at < range.end {
+            let n = (range.end - at).min(buf.len() as u64) as usize;
+            platform::read_exact_at(file, &mut buf[..n], at)?;
+            for chunk in buf[..n].chunks(CHUNK) {
+                let Some(sum) = sums.next() else {
+                    return Ok(None);
+                };
+                if chunk.iter().any(|&b| b != 0) && Sha256::digest(chunk)[..] != *sum {
+                    return Ok(None);
+                }
+            }
+            sha.update(&buf[..n]);
+            at += n as u64;
+        }
+        Ok(Some(sha.finalize().into()))
+    }
+}
+
 /// What `range` of `file` holds, where the SHA-256 of its original bytes is
 /// `sum`. A hole is all zeros and needs no hashing.
 fn holds(file: &File, range: Range<u64>, sum: &[u8], buf: &mut [u8]) -> io::Result<Holds> {
     let mut sha = Sha256::new();
     let mut zeros = 0;
-    let mut has_zero_sector = false;
     let mut at = range.start;
     while at < range.end {
         let n = (range.end - at).min(buf.len() as u64) as usize;
         platform::read_exact_at(file, &mut buf[..n], at)?;
-        // A fully rewritten piece is not evidence of a torn punch.
-        if !has_zero_sector {
-            has_zero_sector = buf[..n].chunks_exact(512).any(|b| b == [0; 512]);
-        }
         if zeros == at - range.start && buf[..n].iter().all(|&b| b == 0) {
             zeros += n as u64;
         } else {
@@ -299,8 +337,6 @@ fn holds(file: &File, range: Range<u64>, sum: &[u8], buf: &mut [u8]) -> io::Resu
         let hash: [u8; SUM] = sha.finalize().into();
         if hash == sum {
             Holds::Original
-        } else if has_zero_sector {
-            Holds::Partial(hash)
         } else {
             Holds::Other
         }
@@ -342,8 +378,37 @@ impl Volumes {
                     && (v.ends.is_empty() || v.from >= v.kept)
                     && ends.clone().zip(ends.skip(1)).all(|(a, b)| a < b)
                     && v.ends.last().is_none_or(|end| end <= len)
+                    && (v.chunks.is_empty()
+                        || (v.chunks.len() == v.ends.len()
+                            && v.pieces().zip(&v.chunks).all(|((range, _), chunks)| {
+                                chunks.0.is_empty()
+                                    || (range.end - range.start)
+                                        .div_ceil(CHUNK as u64)
+                                        .checked_mul(SUM as u64)
+                                        == Some(chunks.0.len() as u64)
+                            })))
                     && Some(v.sums.len()) == v.ends.len().checked_mul(SUM)
             })
+    }
+
+    /// Before the first point even restore needs to distinguish an exact
+    /// copy from a volume with the same headers and different packed data.
+    pub(crate) fn bind_initial(&mut self, storage: &Storage) -> Result<()> {
+        for (v, (entry, part)) in self.0.iter_mut().zip(storage.parts()).enumerate() {
+            let file = storage
+                .volume_for_reading(v)
+                .with_context(|| format!("opening {}", part.path.display()))?;
+            if !entry
+                .same_file(&file, part.len)
+                .with_context(|| format!("checking {}", part.path.display()))?
+            {
+                return Err(changed(&part.path));
+            }
+            entry.remaining_sha256 = entry
+                .remaining(&file, part.len)
+                .with_context(|| format!("checking {}", part.path.display()))?;
+        }
+        Ok(())
     }
 
     /// Takes over the pieces the point in force recorded.
@@ -352,6 +417,7 @@ impl Volumes {
             now.from = was.from;
             now.ends.clone_from(&was.ends);
             now.sums.clone_from(&was.sums);
+            now.chunks.clone_from(&was.chunks);
         }
     }
 
@@ -382,18 +448,26 @@ impl Volumes {
             if entry.ends.is_empty() {
                 entry.from = at;
             }
+            entry
+                .chunks
+                .resize_with(entry.ends.len(), ChunkSums::default);
             while at < end {
+                let mut chunks = ChunkSums::default();
                 let piece = at..end.min(at.saturating_add(PIECE));
                 let mut sha = Sha256::new();
                 while at < piece.end {
                     let n = (piece.end - at).min(buf.len() as u64) as usize;
                     platform::read_exact_at(&file, &mut buf[..n], at)
                         .with_context(|| format!("reading {}", part.path.display()))?;
+                    for chunk in buf[..n].chunks(CHUNK) {
+                        chunks.0.extend(Sha256::digest(chunk));
+                    }
                     sha.update(&buf[..n]);
                     at += n as u64;
                 }
                 entry.ends.push(piece.end);
                 entry.sums.extend(sha.finalize());
+                entry.chunks.push(chunks);
                 added.push(Piece {
                     volume: v,
                     range: piece,
@@ -669,6 +743,7 @@ mod tests {
             from: 0,
             ends: Vec::new(),
             sums: Vec::new(),
+            chunks: Vec::new(),
             left: false,
         });
         let volumes = Volumes(volumes.collect());
@@ -808,7 +883,7 @@ mod tests {
         volumes.add_freed(&storage, 8 * UNIT, UNIT).unwrap();
         let parts = storage.record();
         assert!(volumes.fits(&parts));
-        let broken: [fn(&mut Volumes); 9] = [
+        let broken: [fn(&mut Volumes); 11] = [
             |v| v.0.truncate(1),
             |v| v.0[0].kept = 0,
             |v| v.0[0].kept = u64::MAX,
@@ -818,6 +893,8 @@ mod tests {
             |v| v.0[0].ends = vec![5 * UNIT, 5 * UNIT],
             |v| v.0[1].ends = vec![6 * UNIT],
             |v| v.0[1].sums.truncate(31),
+            |v| v.0[1].chunks[0].0.truncate(31),
+            |v| v.0[0].chunks.push(ChunkSums::default()),
         ];
         for (i, spoil) in broken.iter().enumerate() {
             let mut bad = volumes.clone();

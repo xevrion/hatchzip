@@ -111,7 +111,7 @@ A point skips steps 1 and 2, whatever the dictionary, only when the next file th
 
 The first and last blocks of a volume, which the kept archive's check uses, are not enough here: the first is partly freed, and two sets can share both ends.
 
-Before the first point, both resume and restore compare the complete header records and the file IDs where stable. A different volume stops the run before any output is removed. At the first point the checkpoint replaces these initial records.
+The initial journal also records the SHA-256 of each complete volume. Before the first point, both resume and restore compare the length, header records and complete digest. A later volume copied back byte for byte can have a new file ID. The run uses that ID on its next save. The first volume keeps its identity, as do all volumes in older initial journals without complete digests. A mismatch stops the run before any output is removed. At the first point the checkpoint replaces these initial records.
 
 | Volume | What resume checks after a point |
 |---|---|
@@ -121,11 +121,13 @@ Before the first point, both resume and restore compare the complete header reco
 
 **Interrupted punches.** A set overwritten in place can keep its file IDs, lengths and first headers. Each point therefore records a SHA-256 digest for each piece to be freed, up to 16 MiB per piece. A separate digest covers the consumed bytes outside those pieces, including alignment gaps. It covers the whole consumed prefix if the volume is too small to punch. A missing or mismatched digest for these bytes stops the run.
 
-A power loss can leave some blocks of a piece punched and others still allocated. A piece that reads as zeros or matches its original digest passes as before. For a mixed piece, HatchZip requires a matching stable device and file ID, length, kept headers and alignment gaps, and at least one aligned 512-byte sector of zeros in the piece. It records the mixed bytes' digest in memory. The output for the entire piece was flushed, checked and journaled before punching began.
+A power loss can leave some blocks of a piece punched and others still allocated. Before punching, the journal also records a SHA-256 for each 4 KiB chunk of the piece. This is the smallest punch alignment HatchZip uses and divides the larger alignments. The space plan counts 64 hexadecimal bytes per chunk and allows for a short final chunk per piece.
+
+A piece that reads as zeros or matches its original digest passes. For a mixed piece, every chunk must read as zeros or match its own digest. A changed byte in any other chunk stops the run, as does a mixed piece from an older journal without chunk digests. HatchZip requires a matching stable device and file ID, length, kept headers and alignment gaps. It records the verified mixed bytes' digest in memory. The output for the entire piece was flushed, checked and journaled before punching began.
 
 The decoder checks the remaining data before extraction continues. Only a writable extraction finishes the interrupted punch. It rechecks the file identity, kept headers and mixed digest through the handle used to free the piece. A second interruption can retry from the same journal. The final deletion check still requires zeros or the original digest for every piece.
 
-A volume needed from the point on may have been copied back under a new file ID. Such a copy must pass the strict piece checks. A copy with a mixed piece cannot establish that the punch was interrupted on that file. An earlier volume with a different ID is left in place.
+After a checkpoint, a volume with recorded pieces must still have the same device and file ID where stable, even if every piece reads as zeros. An unpunched volume needed for decoding can still be copied back if its headers and recorded consumed bytes match and the remaining data passes the decoder check.
 
 **A hostile snapshot.** The journal's SHA-256 catches damage, but someone who can write the snapshot can write the journal, so the loader trusts nothing. The caller gives the length and the largest window allowed. The position, the saved length, the four distances, the match length and every code length are checked before the window is allocated or filled. The match length matters most, since UnRAR copies that many bytes without a check of its own. UnRAR checks on use that a distance stays inside the window, but it accepts 0, which would copy to the output what the window's memory held before. No archive can give that distance, and the loader refuses it.
 

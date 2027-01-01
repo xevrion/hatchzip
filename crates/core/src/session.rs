@@ -2789,7 +2789,11 @@ fn begin_with(
         rar_initial: if keep_archive {
             None
         } else {
-            job.solid_rar_volumes().cloned()
+            let mut initial = job.solid_rar_volumes().cloned();
+            if let Some(volumes) = &mut initial {
+                volumes.bind_initial(&job.storage)?;
+            }
+            initial
         },
         discard_backups,
         format: job.format_name,

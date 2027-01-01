@@ -309,6 +309,7 @@ fn restore_loaded(
     recover(&mut journal, paths)?;
     let given = password_for(&journal, password);
     let job = open_left(&journal, tail.clone(), password, &primary, "restored")?;
+    job.refresh_rar_ids(&mut journal);
     // Asked for, and proven, before anything is written.
     let named = session::named_uncommitted(&job, &journal.output, false);
     let decrypting = with_password(&journal, tail.clone(), password, &job, &named)?;

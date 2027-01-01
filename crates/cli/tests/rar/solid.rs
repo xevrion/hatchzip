@@ -374,6 +374,64 @@ fn killed_in_volume(archive: &Path, out: &Path, v: usize) -> Vec<(PathBuf, Vec<u
 }
 
 #[test]
+fn a_zero_sector_does_not_excuse_changed_consumed_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let (_, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    let before = killed_in_volume(&archive, &out, 2);
+    let saved = journal(&archive);
+    let piece = &saved["resume"]["stream"]["rar"][1];
+    let from = piece["from"].as_u64().unwrap() as usize;
+    let end = piece["ends"][0].as_u64().unwrap() as usize;
+    let (path, old) = &before[1];
+    let mut bytes = fs::read(path).unwrap();
+    assert!(bytes[from..end].iter().all(|&b| b == 0));
+    bytes[from + 512..end].copy_from_slice(&old[from + 512..end]);
+    bytes[end - 1] ^= 1;
+    fs::write(path, bytes).unwrap();
+    let held = manifest(tmp.path());
+    let refused = run(&archive, &out, &[]);
+    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("Put the original volume back"));
+    assert_eq!(manifest(tmp.path()), held);
+}
+
+#[test]
+fn an_identical_later_copy_before_the_first_point_is_accepted() {
+    for restore in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+        let out = tmp.path().join("out");
+        assert!(aborted(&crash(&archive, &out, "stream-verified", 0, &[])));
+        let path = tmp.path().join("set.part3.rar");
+        let copy = tmp.path().join("copy");
+        let original = fs::read(&path).unwrap();
+        let mut changed = original.clone();
+        changed[1024] ^= 1;
+        fs::write(&copy, changed).unwrap();
+        fs::rename(&copy, &path).unwrap();
+        let held = manifest(tmp.path());
+        let refused = if restore {
+            hatchzip(&["restore", archive.to_str().unwrap()], &[])
+        } else {
+            run(&archive, &out, &[])
+        };
+        assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+        assert_eq!(manifest(tmp.path()), held);
+        fs::write(&copy, original).unwrap();
+        fs::rename(copy, &path).unwrap();
+        if restore {
+            let held = snapshot_dir(tmp.path());
+            assert_ok(&hatchzip(&["restore", archive.to_str().unwrap()], &[]));
+            assert_unchanged(&held);
+            assert_no_side_files(&archive);
+        } else {
+            finished(&archive, &out, &files, "copied", &run(&archive, &out, &[]));
+        }
+    }
+}
+
+#[test]
 fn a_partial_punch_resumes_after_power_loss() {
     for cut in [Cut::One, Cut::Across, Cut::Between] {
         for after in [1, 4, 9] {
@@ -400,16 +458,25 @@ fn a_partial_punch_resumes_after_power_loss() {
                 let (path, old) = &before[v];
                 let from = piece["from"].as_u64().unwrap() as usize;
                 let end = piece["ends"][0].as_u64().unwrap() as usize;
-                let mid = from + (end - from) / 2;
+                let mid = from + ((end - from) / 2 / 4096).max(1) * 4096;
                 let mut bytes = fs::read(path).unwrap();
                 assert!(bytes[from..end].iter().all(|&b| b == 0));
                 if junk {
-                    bytes[mid..mid + 4].copy_from_slice(b"junk");
+                    bytes[from..from + 4].copy_from_slice(b"junk");
                 } else {
                     bytes[mid..end].copy_from_slice(&old[mid..end]);
                 }
                 fs::write(path, &bytes).unwrap();
-                if after == 4 && junk {
+                if junk {
+                    let held = manifest(tmp.path());
+                    let refused = run(&archive, &out, &[]);
+                    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+                    assert_eq!(manifest(tmp.path()), held);
+                    bytes[from..mid].fill(0);
+                    bytes[mid..end].copy_from_slice(&old[mid..end]);
+                    fs::write(path, &bytes).unwrap();
+                }
+                if after == 4 && !junk {
                     // Even an identical copy cannot prove a torn punch by file ID.
                     let aside = tmp.path().join("original");
                     fs::rename(path, &aside).unwrap();
@@ -451,7 +518,10 @@ fn a_later_volume_swap_before_the_first_point_is_refused() {
     let refused = run(&archive, &out, &[]);
     assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
     assert_eq!(manifest(tmp.path()), held);
-    fs::write(path, own).unwrap();
+    // The original bytes under a new file number are enough.
+    let copy = tmp.path().join("copy");
+    fs::write(&copy, own).unwrap();
+    fs::rename(copy, path).unwrap();
     finished(
         &archive,
         &out,
@@ -623,6 +693,31 @@ fn a_volume_written_over_before_the_cleanup_is_left_in_place() {
     assert!(fs::read(path).unwrap().iter().all(|&b| b == 7));
 }
 
+#[test]
+fn a_punched_volume_keeps_its_identity_even_when_copied_exactly() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Across);
+    let out = tmp.path().join("out");
+    let before = killed_in_volume(&archive, &out, 2);
+    assert!(journal(&archive)["resume"]["stream"]["rar"][1]["ends"][0].is_number());
+    let path = &before[1].0;
+    let aside = tmp.path().join("aside");
+    fs::rename(path, &aside).unwrap();
+    fs::copy(&aside, path).unwrap();
+    let held = manifest(tmp.path());
+    let refused = run(&archive, &out, &[]);
+    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+    assert_eq!(manifest(tmp.path()), held);
+    fs::rename(aside, path).unwrap();
+    finished(
+        &archive,
+        &out,
+        &files,
+        "original",
+        &run(&archive, &out, &[]),
+    );
+}
+
 /// A volume the run still needs that was copied back has another number and
 /// the same headers. It is the right one, and goes with the rest.
 #[test]
@@ -631,7 +726,11 @@ fn a_needed_volume_that_was_copied_back_is_taken() {
     let (files, archive) = padded(tmp.path(), 1, Cut::Across);
     let out = tmp.path().join("out");
     let before = killed_in_volume(&archive, &out, 1);
-    for (path, _) in &before[1..] {
+    let saved = journal(&archive);
+    for (v, (path, _)) in before.iter().enumerate().skip(1) {
+        if saved["resume"]["stream"]["rar"][v]["ends"][0].is_number() {
+            continue;
+        }
         let copy = tmp.path().join("copy");
         fs::copy(path, &copy).unwrap();
         fs::rename(copy, path).unwrap();

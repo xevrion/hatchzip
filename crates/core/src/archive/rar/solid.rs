@@ -305,6 +305,7 @@ impl Record {
                     from: 0,
                     ends: Vec::new(),
                     sums: Vec::new(),
+                    chunks: Vec::new(),
                     left: false,
                 },
                 // Before the point: nothing was read of it, and what the
@@ -631,10 +632,11 @@ mod real {
 
         fn point_bound(&self) -> u64 {
             let volumes = self.heads.len() as u64;
-            let pieces = self.core.storage.original_len() / (16 << 20)
-                + volumes
-                + 2 * (self.profile.files / (1 << 20));
-            volumes * 512 + pieces * 96
+            use crate::archive::rar_volumes::{CHUNK, PIECE};
+            let len = self.core.storage.original_len();
+            let pieces = len / PIECE + volumes + 2 * (self.profile.files / (1 << 20));
+            // Each full chunk adds one hex SHA-256. Allow a short last chunk per piece.
+            volumes * 512 + pieces * 96 + (len / CHUNK as u64 + pieces) * 64
         }
     }
 
