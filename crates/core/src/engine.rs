@@ -1482,6 +1482,17 @@ impl Job {
                 rule,
             )?
         };
+        // Before the first checkpoint a different archive can still fit the
+        // journal. Both resume and restore must refuse it before cutting
+        // anything or removing files from the interrupted batch.
+        if !journal.keep
+            && let Some(why) = opened.format.refuses_in_place()
+        {
+            return Err(archive::Damaged(anyhow!(
+                "{why}. Put the original archive back and run the same command again"
+            ))
+            .into());
+        }
         let top = if whole {
             u64::MAX
         } else {

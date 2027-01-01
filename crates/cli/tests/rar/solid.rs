@@ -638,6 +638,75 @@ fn a_missing_or_changed_snapshot_refuses_the_resume_untouched() {
     );
 }
 
+fn solid_reference(dir: &Path, kind: u64, size: usize) -> PathBuf {
+    let v = Version::Five;
+    let entries = [
+        entry("source", noise(size, 7)),
+        link_entry(v, "reference", kind, b"source"),
+    ];
+    let archive = write_rar(dir, v, &entries, None, Naming::Old);
+    let mut bytes = fs::read(&archive).unwrap();
+    // Set the solid flag on the main header after the RAR signature.
+    let main = block5(&[1, 0, 4]);
+    bytes[8..8 + main.len()].copy_from_slice(&main);
+    fs::write(&archive, bytes).unwrap();
+    archive
+}
+
+// Before the first point the journal has no volume record. A replacement
+// must not reach the ordinary worker and commit cleanup by name alone.
+fn replaced_before_first_point(restore: bool) {
+    for kind in [4, 5] {
+        let tmp = TempDir::new().unwrap();
+        let archive = copy_set("rar5-solid-one", tmp.path());
+        let original = fs::read(&archive).unwrap();
+        let out = tmp.path().join("out");
+        assert!(aborted(&crash(&archive, &out, "stream-verified", 0, &[])));
+        assert!(journal(&archive)["resume"].is_null());
+
+        // Both sizes use the same number of bytes in the RAR size fields.
+        let other = TempDir::new().unwrap();
+        let sample = solid_reference(other.path(), kind, original.len());
+        let overhead = fs::read(sample).unwrap().len() - original.len();
+        let replacement = solid_reference(other.path(), kind, original.len() - overhead);
+        assert_eq!(fs::read(&replacement).unwrap().len(), original.len());
+        fs::remove_file(&archive).unwrap();
+        fs::rename(replacement, &archive).unwrap();
+        let before = manifest(tmp.path());
+        let result = if restore {
+            hatchzip(&["restore", archive.to_str().unwrap()], &[])
+        } else {
+            crash(&archive, &out, "after-journal", 0, &[])
+        };
+        assert_eq!(result.status.code(), Some(4), "{}", stderr(&result));
+        assert!(
+            stderr(&result).contains("hard links or file copies"),
+            "{}",
+            stderr(&result)
+        );
+        assert_eq!(manifest(tmp.path()), before);
+
+        fs::write(&archive, original).unwrap();
+        finished(
+            &archive,
+            &out,
+            &solid(),
+            "original restored",
+            &run(&archive, &out, &[]),
+        );
+    }
+}
+
+#[test]
+fn resume_rechecks_a_solid_rar_before_the_first_point() {
+    replaced_before_first_point(false);
+}
+
+#[test]
+fn restore_rechecks_a_solid_rar_before_the_first_point() {
+    replaced_before_first_point(true);
+}
+
 /// Before the first point nothing was freed, and `restore` gives the set
 /// back as it was.
 #[test]
@@ -875,17 +944,7 @@ fn solid_rars_that_cannot_be_resumed_are_refused_in_place() {
     sets.push(("RAR 4", tmp, archive));
     for kind in [4, 5] {
         let tmp = TempDir::new().unwrap();
-        let v = Version::Five;
-        let entries = [
-            entry("source", b"hello".to_vec()),
-            link_entry(v, "reference", kind, b"source"),
-        ];
-        let archive = write_rar(tmp.path(), v, &entries, None, Naming::Old);
-        let mut bytes = fs::read(&archive).unwrap();
-        // Set the solid flag on the main header after the RAR signature.
-        let main = block5(&[1, 0, 4]);
-        bytes[8..8 + main.len()].copy_from_slice(&main);
-        fs::write(&archive, bytes).unwrap();
+        let archive = solid_reference(tmp.path(), kind, 5);
         sets.push(("hard links or file copies", tmp, archive));
     }
     for (why, tmp, archive) in sets {
