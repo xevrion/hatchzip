@@ -392,6 +392,56 @@ jobs:
             dist/HatchZip-x64.msi*
           if-no-files-found: error
 
+  # The portable zip for ARM64, built and smoke tested on ARM64 hardware. It
+  # is not code-signed, and there is no setup or MSI for ARM64 yet. If this
+  # job fails, the release goes out without the zip; running the workflow by
+  # hand on the tag adds it later. The time limits are on the steps: a step
+  # over its limit fails, which continue-on-error covers, but a job over its
+  # limit is cancelled, and that skips pypi.
+  windows-arm64:
+    name: windows aarch64
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+      - name: build
+        timeout-minutes: 45
+        run: |
+          cargo build --release --locked -p hatchzip -p hatchzip-gui --features rar
+          cargo build --release --locked --manifest-path updater/Cargo.toml
+          cp updater/target/release/hatchzip-updater.exe target/release/
+      - name: smoke test
+        timeout-minutes: 5
+        run: python .github/scripts/smoke.py target/release/hatchzip.exe
+      - name: no networking
+        timeout-minutes: 5
+        run: python .github/scripts/no-network.py target/release/hatchzip.exe target/release/hatchzip-gui.exe
+      # The same files as in HatchZip-x64-portable.zip.
+      - name: portable zip
+        timeout-minutes: 5
+        run: |
+          mkdir -p dist/payload
+          cp target/release/hatchzip.exe target/release/hatchzip-gui.exe target/release/hatchzip-updater.exe README.md dist/payload/
+          for license in MIT APACHE UNRAR; do
+            cp "LICENSE-$license" "dist/payload/LICENSE-$license.txt"
+          done
+          target/release/hatchzip.exe completions powershell > dist/payload/hatchzip-completion.ps1
+          (cd dist/payload && 7z a -tzip ../HatchZip-arm64-portable.zip . > /dev/null)
+          (cd dist && sha256sum HatchZip-arm64-portable.zip > HatchZip-arm64-portable.zip.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
+        with:
+          name: windows-aarch64
+          path: dist/*.zip*
+          if-no-files-found: error
+
   # Both Mac architectures from one Apple Silicon runner. Only the native one
   # can be smoke tested; the Intel build is checked to be the right kind of file.
   #
@@ -949,10 +999,22 @@ jobs:
 
   # Signs, in the `update-signing` environment, the only place the secret
   # HATCHZIP_UPDATE_KEY exists; the environment admits only version tags.
-  # Nothing is built here: it runs the program the job above built.
+  # Nothing is built here: it runs the program the job above built. It needs
+  # every job but windows-arm64 to succeed, so a release without the ARM64 zip
+  # is still signed.
   update-signing:
-    needs: [linux, linux-arm, windows, macos, linux-packages, sbom, update-signer]
-    if: startsWith(github.ref, 'refs/tags/') && vars.UPDATE_SIGNING == 'true'
+    needs: [linux, linux-arm, windows, windows-arm64, macos, linux-packages, sbom, update-signer]
+    if: >-
+      ${{ !cancelled()
+      && needs.linux.result == 'success'
+      && needs.linux-arm.result == 'success'
+      && needs.windows.result == 'success'
+      && needs.macos.result == 'success'
+      && needs.linux-packages.result == 'success'
+      && needs.sbom.result == 'success'
+      && needs.update-signer.result == 'success'
+      && startsWith(github.ref, 'refs/tags/')
+      && vars.UPDATE_SIGNING == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: update-signing
@@ -1005,7 +1067,7 @@ jobs:
   # Runs when update-signing was skipped (no release key yet), not when any
   # job before it failed.
   publish:
-    needs: [linux, linux-arm, windows, macos, linux-packages, sbom, update-signer, update-signing]
+    needs: [linux, linux-arm, windows, windows-arm64, macos, linux-packages, sbom, update-signer, update-signing]
     if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
