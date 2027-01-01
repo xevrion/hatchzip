@@ -85,6 +85,9 @@ pub struct Storage {
     reads: Arc<Reads>,
     sfv_checked: AtomicBool,
     selected_volumes: bool,
+    // A kept set skips identification. Missing bindings alone do not tell
+    // us whether a separate attempt to extract in place would fail.
+    identification_attempted: bool,
     volume_bindings: Option<Vec<VolumeBinding>>,
     /// The file as it was when this opened it, for an archive of one file.
     /// A scan made from it can be reused only by an open that finds the
@@ -284,10 +287,17 @@ pub struct Budget {
 }
 
 impl Budget {
-    pub(super) fn exceeded(&self, entries: usize, decoded: u64) -> bool {
-        entries > self.entries
-            || decoded > self.decoded
-            || self.until.is_some_and(|t| std::time::Instant::now() >= t)
+    pub(crate) fn check(&self, entries: usize, decoded: u64) -> Result<()> {
+        let reason = if entries > self.entries {
+            "archive entry limit reached"
+        } else if decoded > self.decoded {
+            "archive byte limit reached"
+        } else if self.until.is_some_and(|t| std::time::Instant::now() >= t) {
+            "archive time limit reached"
+        } else {
+            return Ok(());
+        };
+        Err(super::OverBudget).context(reason)
     }
 }
 
@@ -877,7 +887,12 @@ impl Storage {
         self
     }
 
+    pub(crate) fn identification_failed(&self) -> bool {
+        self.identification_attempted && self.volume_bindings.is_none()
+    }
+
     pub(crate) fn identify_volumes(&mut self) -> Result<()> {
+        self.identification_attempted = true;
         let ids = self
             .parts
             .iter()
@@ -1049,6 +1064,7 @@ impl Storage {
             reads: Arc::default(),
             sfv_checked: AtomicBool::new(false),
             selected_volumes: false,
+            identification_attempted: false,
             volume_bindings: None,
             identity,
             held,
@@ -2341,13 +2357,21 @@ impl Reader {
             read_at(&first, &mut buf[..room], at)?
         } else {
             if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
-                let file = match self.later.get(i - 1) {
-                    Some(held) => held.as_ref().and_then(|f| f.try_clone().ok()),
-                    None => File::open(&part.path).ok(),
+                let file = if let Some(watch) = &self.reads.watch {
+                    let f = match self.later.get(i - 1) {
+                        Some(Some(held)) => held.try_clone()?,
+                        Some(None) => return Err(io::Error::other(DownloadChanged)),
+                        None => platform::open_read_no_follow(&part.path)
+                            .map_err(|_| io::Error::other(DownloadChanged))?,
+                    };
+                    watch.check_file(&part.path, &f)?;
+                    Some(f)
+                } else {
+                    match self.later.get(i - 1) {
+                        Some(held) => held.as_ref().and_then(|f| f.try_clone().ok()),
+                        None => File::open(&part.path).ok(),
+                    }
                 };
-                if let (Some(watch), Some(f)) = (&self.reads.watch, &file) {
-                    watch.check_file(&part.path, f)?;
-                }
                 self.open = file.map(|f| (i, f));
             }
             match &self.open {
@@ -2356,6 +2380,9 @@ impl Reader {
             }
         };
         let n = if n == 0 {
+            if self.reads.watch.is_some() {
+                return Err(io::Error::other(DownloadChanged));
+            }
             self.reads.gaps.fetch_add(1, Ordering::Relaxed);
             buf[..room].fill(0);
             room
@@ -3146,6 +3173,38 @@ mod tests {
             err.downcast_ref::<crate::archive::MissingVolume>()
                 .map(|m| m.expected.as_path()),
             Some(Path::new("game.z02"))
+        );
+    }
+
+    #[test]
+    fn watched_reader_rejects_vanished_later_volume_instead_of_zero_filling() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("set.zip.001");
+        let p2 = dir.path().join("set.zip.002");
+        fs::write(&p1, b"first").unwrap();
+        fs::write(&p2, b"second").unwrap();
+
+        let mut parts = std::collections::BTreeMap::new();
+        parts.insert(p1.clone(), platform::path_identity(&p1).unwrap());
+        parts.insert(p2.clone(), platform::path_identity(&p2).unwrap());
+        let watch = Arc::new(Watch {
+            id: "test".into(),
+            resume: false,
+            parts,
+        });
+
+        let mut storage = Storage::open(&p1, false).unwrap();
+        storage.reads = Arc::new(Reads::watching(watch));
+        storage.check_download().unwrap();
+        fs::remove_file(&p2).unwrap();
+
+        let mut reader = storage.reader(None);
+        reader.seek(SeekFrom::Start(5)).unwrap();
+        let mut buf = [0u8; 6];
+        let err = reader.read(&mut buf).unwrap_err();
+        assert!(
+            err.get_ref().is_some_and(|e| e.is::<DownloadChanged>()),
+            "expected DownloadChanged, got {err:?}"
         );
     }
 }

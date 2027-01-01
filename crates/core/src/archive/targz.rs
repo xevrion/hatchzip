@@ -541,11 +541,8 @@ impl<F: Feed> TarStream<F> {
                 if n == 0 {
                     return end_state(&self.state);
                 }
-                if self
-                    .budget
-                    .is_some_and(|b| b.exceeded(0, self.tar_pos.saturating_add(n as u64)))
-                {
-                    return Err(super::OverBudget.into());
+                if let Some(budget) = self.budget {
+                    budget.check(0, self.tar_pos.saturating_add(n as u64))?;
                 }
                 self.pos = 0;
                 self.len = n;

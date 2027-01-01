@@ -1,8 +1,8 @@
 //! Explorer's classic context menu, through per-user registry keys under
 //! `HKCU\Software\Classes\SystemFileAssociations`. They add a HatchZip
 //! submenu to each archive type without taking over its file association.
-//! Windows 11 shows the classic menu under "Show more options"; a top-level
-//! entry there needs a packaged shell extension. Folders get one entry,
+//! Windows 11 shows the classic menu under "Show more options"; the packaged DLL
+//! uses the same actions in the main menu. Folders get one entry,
 //! under `Directory` for a selected folder and `Directory\Background` for
 //! the folder the window shows.
 
@@ -13,7 +13,13 @@ use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 use winreg::types::ToRegValue;
 
-use crate::{ACTIONS, ALL_EXTENSIONS, Dirs, EXTENSIONS, PACK};
+use crate::{ACTIONS, ALL_EXTENSIONS, Action, Dirs, EXTENSIONS, PACK};
+
+impl Action {
+    pub fn explorer_label(&self) -> &'static str {
+        self.localized_label(&sys_locale::get_locale().unwrap_or_default())
+    }
+}
 
 const BASE: &str = r"Software\Classes\SystemFileAssociations";
 
@@ -58,7 +64,7 @@ pub fn register(_dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
             // Explorer orders submenu items by key name.
             let item_path = format!(r"{path}\shell\{:02}{}", i + 1, a.id);
             let item = create(&hkcu, &item_path)?;
-            set(&item, &item_path, "MUIVerb", &a.label)?;
+            set(&item, &item_path, "MUIVerb", &a.explorer_label())?;
             let command_path = format!(r"{item_path}\command");
             let command = create(&hkcu, &command_path)?;
             set(
@@ -72,7 +78,7 @@ pub fn register(_dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
     }
     for (path, arg) in FOLDER_KEYS {
         let verb = create(&hkcu, path)?;
-        set(&verb, path, "MUIVerb", &PACK.label)?;
+        set(&verb, path, "MUIVerb", &PACK.explorer_label())?;
         set(&verb, path, "Icon", &format!("\"{exe}\",0"))?;
         let command_path = format!(r"{path}\command");
         let command = create(&hkcu, &command_path)?;
@@ -84,6 +90,9 @@ pub fn register(_dirs: &Dirs, gui: &Path) -> Result<Vec<String>> {
         )?;
     }
     written.push("Explorer: folders".to_owned());
+    if let Err(e) = package(gui, true) {
+        written.push(format!("Windows 11 menu: skipped, {e:#}"));
+    }
     Ok(written)
 }
 
@@ -118,6 +127,8 @@ pub fn unregister(_dirs: &Dirs) -> Result<Vec<String>> {
             _ => {}
         }
     }
+    let gui = std::env::current_exe().context("finding the installed HatchZip app")?;
+    package(&gui, false)?;
     Ok(Vec::new())
 }
 
@@ -130,4 +141,40 @@ pub fn has_archive_entries(_dirs: &Dirs) -> bool {
     RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(menu_key(EXTENSIONS[0]))
         .is_ok()
+}
+
+// Both installers (including MSI rollback) and Settings use this same pair
+// of operations. Portable and unsigned builds have no identity package.
+// Keep paths out of the PowerShell source, even for a custom install folder.
+fn package(gui: &Path, install: bool) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let msix = gui.with_file_name("HatchZip.Menu.msix");
+    // Uninstall must also repair a registration whose source file was lost.
+    if install && !msix.is_file() {
+        return Ok(());
+    }
+    let system = std::env::var_os("SystemRoot").context("finding Windows")?;
+    let powershell = PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let script = if install {
+        r"$ErrorActionPreference='Stop'
+          if ([Environment]::OSVersion.Version.Build -ge 22000) {
+              Add-AppxPackage -Path $env:HZ_MENU -ExternalLocation (Split-Path -LiteralPath $env:HZ_MENU)
+          }"
+    } else {
+        r"$ErrorActionPreference='Stop'
+          Get-AppxPackage -Name Xevrion.HatchZip.Menu | Remove-AppxPackage"
+    };
+    let output = std::process::Command::new(powershell)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("HZ_MENU", &msix)
+        .output()
+        .context("running Windows PowerShell for the Explorer menu")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "Windows could not update the Explorer menu. Check the package signature and try again. {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
 }

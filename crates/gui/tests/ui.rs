@@ -106,6 +106,139 @@ fn shot(window: &slint::Window, name: &str) {
         .unwrap();
 }
 
+fn recovery_flow(scheme: ColorScheme, tag: &str) {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("photos.zip");
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("album/good.txt", stored).unwrap();
+    writer.write_all(b"complete file").unwrap();
+    writer.start_file("last.txt", stored).unwrap();
+    writer.write_all(b"last payload").unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    let at = bytes
+        .windows(12)
+        .position(|w| w == b"last payload")
+        .unwrap();
+    let first = dir.path().join("photos (recovered)");
+    fs::create_dir(&first).unwrap();
+    fs::write(first.join("mine"), b"keep").unwrap();
+
+    let drops = Drops::default();
+    let ui = main_window::build(None, &drops, seen_safety_note(), None).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(640.0, 440.0));
+    bytes[at + 8] ^= 1;
+    for (cut, number, reason) in [
+        (true, 2, "last.txt ends before the file is complete."),
+        (false, 3, "last.txt failed its checksum."),
+    ] {
+        let original = if cut { &bytes[..at + 5] } else { &bytes[..] };
+        fs::write(&archive, original).unwrap();
+        (drops.on_drop.borrow().as_ref().unwrap())(archive.clone());
+        let w = ui.as_weak();
+        wait_until("the damaged ZIP to open or fail", move || {
+            let ui = w.unwrap();
+            ui.get_screen() == Screen::Error
+                || (ui.get_screen() == Screen::Opened && ui.get_plan().ready)
+        });
+        if cut {
+            assert_eq!(ui.get_screen(), Screen::Error);
+            assert!(ui.get_can_recover(), "{}", ui.get_error_text());
+            shot(ui.window(), &format!("{tag}-recovery-offer"));
+        } else {
+            assert_eq!(ui.get_screen(), Screen::Opened);
+            ui.invoke_test();
+            let w = ui.as_weak();
+            wait_until("the checksum failure", move || {
+                w.unwrap().get_task().phase == Phase::Failed
+            });
+            assert!(ui.get_task().recoverable, "{}", ui.get_task().message);
+        }
+        click_control(&ui, "Recover what can be read");
+        let w = ui.as_weak();
+        wait_until("ZIP recovery", move || {
+            matches!(w.unwrap().get_task().phase, Phase::Done | Phase::Failed)
+        });
+        assert_eq!(ui.get_screen(), Screen::Recovery);
+        let task = ui.get_task();
+        assert_eq!(task.phase, Phase::Done, "{}", task.reason);
+        assert_eq!(
+            task.message,
+            "1 file recovered whole. The archive was not changed."
+        );
+        assert_eq!(task.damaged_summary, "1 entry skipped");
+        assert_eq!(task.recovery_lines.row_count(), 1);
+        assert_eq!(task.recovery_lines.row_data(0).unwrap().name, "last.txt");
+        inside_window(&ui, reason);
+        assert!(task.damaged_where.contains("hatchzip-damaged-entries.txt"));
+        assert_eq!(task.damaged_where.contains("index"), cut);
+        inside_window(&ui, "Open folder");
+        let out = dir.path().join(format!("photos (recovered) ({number})"));
+        assert!(task.detail.contains(out.to_str().unwrap()));
+        assert_eq!(
+            fs::read(out.join("album/good.txt")).unwrap(),
+            b"complete file"
+        );
+        assert!(!out.join("last.txt").exists());
+        assert!(!out.join("last.txt.hatchzip-part").exists());
+        assert_eq!(fs::read(first.join("mine")).unwrap(), b"keep");
+        assert_eq!(fs::read(&archive).unwrap(), original);
+        assert!(!session::locate(&archive).unwrap().1.exists());
+        if cut {
+            shot(ui.window(), &format!("{tag}-recovery-result"));
+        }
+    }
+    ui.hide().unwrap();
+
+    // The right-click window checks first. A recovery must leave the
+    // archive in place even though this extraction would have removed it.
+    let settings = Settings {
+        verify_first: true,
+        ..stay_open()
+    };
+    let (ui, start) = task_window::build(one(TaskKind::ExtractTo, &archive), settings).unwrap();
+    ui.global::<Palette>().set_color_scheme(scheme);
+    ui.window().set_size(LogicalSize::new(420.0, 300.0));
+    start();
+    let w = ui.as_weak();
+    wait_until("verification to stop", move || {
+        w.unwrap().get_task().phase == Phase::Failed
+    });
+    inside_window(&ui, "Recover what can be read");
+    inside_window(&ui, "Open another archive…");
+    assert!(!ui.get_task().can_retry);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Retry")
+            .next()
+            .is_none()
+    );
+    let mut fixed = bytes.clone();
+    fixed[at + 8] ^= 1;
+    fs::write(&archive, &fixed).unwrap();
+    ui.invoke_resume();
+    assert_eq!(ui.get_task().phase, Phase::Failed);
+    assert_eq!(fs::read(&archive).unwrap(), fixed);
+    fs::write(&archive, &bytes).unwrap();
+    shot(ui.window(), &format!("{tag}-recovery-check"));
+    ui.invoke_recover();
+    inside_window(&ui, "Cancel");
+    let w = ui.as_weak();
+    wait_until("recovery in the task window", move || {
+        w.unwrap().get_task().phase == Phase::Done
+    });
+    inside_window(&ui, "Open folder");
+    shot(ui.window(), &format!("{tag}-recovery-task"));
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    assert_eq!(
+        fs::read(dir.path().join("photos (recovered) (4)/album/good.txt")).unwrap(),
+        b"complete file"
+    );
+    ui.hide().unwrap();
+}
+
 fn main_window_flow(scheme: ColorScheme, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let archive = make_zip(dir.path());
@@ -146,6 +279,14 @@ fn main_window_flow(scheme: ColorScheme, tag: &str) {
         ui.get_output(),
         dir.path().join("northwind").display().to_string()
     );
+    let plan = ui.get_plan();
+    assert!(ui.get_summary().contains(plan.output.as_str()));
+    assert_eq!(
+        plan.freed.as_str(),
+        hatchzip_core::human(std::fs::metadata(&archive).unwrap().len())
+    );
+    assert_eq!(plan.keep, "2.0 GB");
+    inside_window(&ui, "Fits in place");
     shot(ui.window(), &format!("{tag}-2-opened"));
 
     // The tree accepts arrows immediately after load, without a mouse click.
@@ -792,6 +933,8 @@ fn keep_flow(scheme: ColorScheme, tag: &str) {
     let plan = ui.get_plan();
     assert!(plan.fits, "{}", plan.refusal);
     assert_eq!(plan.needed, plan.normal, "keeping needs every file");
+    assert_eq!(plan.freed, "0 B");
+    inside_window(&ui, "Fits with a copy");
     assert!(plan.short.is_empty());
     shot(ui.window(), &format!("{tag}-17-keep-opened"));
     wait_until("the choice to be saved", move || {
@@ -1305,6 +1448,66 @@ fn keep_task_flow(scheme: ColorScheme, tag: &str) {
     ui.hide().unwrap();
 }
 
+fn export_flow(scheme: ColorScheme, tag: &str) {
+    for names in [
+        ["takeout-001.zip", "takeout-002.zip"],
+        ["photos.zip", "videos.zip"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = names.map(|name| dir.path().join(name));
+        for (i, path) in archives.iter().enumerate() {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            for (name, data) in [("same.txt", "same"), ("photo.jpg", names[i])] {
+                zip.start_file(
+                    format!("Takeout/Album/{name}"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let args = TaskArgs {
+            kind: TaskKind::ExtractTo,
+            archives: archives.to_vec(),
+            keep_archive: false,
+        };
+        let mut settings = stay_open();
+        settings.existing_files = hatchzip_gui::settings::Existing::Replace;
+        let (ui, start) = task_window::build(args, settings).unwrap();
+        ui.global::<Palette>().set_color_scheme(scheme);
+        start();
+        let w = ui.as_weak();
+        wait_until("export choice", move || w.unwrap().get_choosing_set());
+        assert!(ui.get_merge_set());
+        assert!(archives.iter().all(|p| p.exists()));
+        let folder = if names[0] == "photos.zip" {
+            "photos"
+        } else {
+            "takeout"
+        };
+        let destination = dir.path().join(folder);
+        assert_eq!(ui.get_set_folder().as_str(), destination.to_str().unwrap());
+        let out = destination.join("Takeout/Album");
+        shot(ui.window(), &format!("{tag}-export-set"));
+        ui.invoke_begin_set(true);
+        let w = ui.as_weak();
+        wait_until("merged export", move || {
+            w.unwrap().get_task().step == "All 2 archives completed."
+        });
+        assert!(archives.iter().all(|p| !p.exists()));
+        for (file, data) in [
+            ("photo.jpg", names[0]),
+            ("photo (2).jpg", names[1]),
+            ("same.txt", "same"),
+        ] {
+            assert_eq!(std::fs::read(out.join(file)).unwrap(), data.as_bytes());
+        }
+        assert_eq!(std::fs::read_dir(out).unwrap().count(), 3);
+        ui.hide().unwrap();
+    }
+}
+
 /// Several archives from one right-click run in turn; one that fails makes
 /// way for the next, and the end names it.
 fn queue_flow(scheme: ColorScheme, tag: &str) {
@@ -1331,6 +1534,12 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(480.0, 270.0));
     start();
+    let w = ui.as_weak();
+    wait_until("offer one folder", move || w.unwrap().get_choosing_set());
+    assert!(ui.get_merge_set());
+    assert_eq!(ui.get_set_count(), 3);
+    ui.set_merge_set(false);
+    ui.invoke_begin_set(false);
     let w = ui.as_weak();
     wait_until("every archive", move || {
         w.unwrap().get_task().step == "All 3 archives completed."
@@ -1374,6 +1583,12 @@ fn queue_flow(scheme: ColorScheme, tag: &str) {
     ui.global::<Palette>().set_color_scheme(scheme);
     ui.window().set_size(LogicalSize::new(480.0, 270.0));
     start();
+    let w = ui.as_weak();
+    wait_until("offer one folder", move || w.unwrap().get_choosing_set());
+    assert!(ui.get_merge_set());
+    assert_eq!(ui.get_set_count(), 3);
+    ui.set_merge_set(false);
+    ui.invoke_begin_set(false);
     let w = ui.as_weak();
     wait_until("the second to ask", move || w.unwrap().get_replace_shown());
     ui.invoke_replace_cancel();
@@ -3106,6 +3321,7 @@ fn windows_end_to_end() {
 
     for (scheme, tag) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
         minimum_layout_flow(scheme, tag);
+        recovery_flow(scheme, tag);
         main_window_flow(scheme, tag);
         names_flow(scheme, tag);
         names_guards_flow();
@@ -3121,6 +3337,7 @@ fn windows_end_to_end() {
         damaged_offer_flow(scheme, tag);
         replace_flow(scheme, tag);
         keep_task_flow(scheme, tag);
+        export_flow(scheme, tag);
         queue_flow(scheme, tag);
         task_window_states(scheme, tag);
         password_flow(scheme, tag);

@@ -293,11 +293,8 @@ msgstr "{}의 암호를 입력하세요."
 msgid "Available"
 msgstr "사용 가능"
 
-msgid "Required, archive removed"
-msgstr "필요(압축 파일 삭제 시)"
-
-msgid "Required, archive kept"
-msgstr "필요(압축 파일 유지 시)"
+msgid "Peak space needed"
+msgstr "최대 필요 공간"
 
 msgid "Reserved"
 msgstr "남겨 둘 공간"
@@ -1195,6 +1192,19 @@ msgstr "옵션"
 msgid "You have {}."
 msgstr "현재 버전은 {}입니다."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "한 폴더에 압축 풀기"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "이름이 같고 내용이 다른 파일은 모두 보관합니다."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "압축 파일 {}개, 폴더 한 개"
+
 msgid "Preparing output"
 msgstr "출력 준비 중"
 
@@ -1230,3 +1240,126 @@ msgstr "압축 풀기 마무리 중"
 
 msgid "Checking archive data"
 msgstr "압축 파일 데이터 확인 중"
+
+msgid "Recovery from {}"
+msgstr "{}에서 복구"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP이 손상되었거나 불완전합니다."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "온전한 파일을 새 폴더에 복구하는 중…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "복구가 중지되었습니다. 압축 파일은 변경되지 않았습니다."
+
+msgid "(recovered)"
+msgstr "(복구됨)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP 색인이 없습니다. 다른 항목도 누락되었을 수 있습니다."
+
+msgid "{} ends before the file is complete."
+msgstr "{} 파일이 끝나기 전에 ZIP이 잘렸습니다."
+
+msgid "{} failed its checksum."
+msgstr "{}의 체크섬이 일치하지 않습니다."
+
+msgid "{} could not be decoded."
+msgstr "{}을(를) 디코딩할 수 없습니다."
+
+msgid "{} is encrypted."
+msgstr "{}은(는) 암호화되어 있습니다."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{}은(는) 지원되지 않는 압축 방식 {}을(를) 사용합니다."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{}의 경로가 안전하지 않거나 잘못되었습니다."
+
+msgid "A file already exists at the destination for {}."
+msgstr "{}의 대상 위치에 이미 파일이 있습니다."
+
+msgid "The link {} could not be created."
+msgstr "{} 링크를 만들 수 없습니다."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "{}바이트 위치에서 읽을 수 없는 데이터({}바이트)가 있습니다."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "파일 {}개를 온전히 복구했습니다. 압축 파일은 변경되지 않았습니다."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "항목 {}개를 건너뛰었습니다"
+
+msgid "Recover what can be read"
+msgstr "읽을 수 있는 내용 복구"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "ZIP 옆의 새 폴더에 온전한 파일을 저장하며 압축 파일은 변경하지 않습니다."
+
+msgid "Recovery cancelled."
+msgstr "복구가 취소되었습니다."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "일부 복구된 파일에 압축 파일의 다운로드 표시가 없습니다."
+
+msgid "Unnamed entry"
+msgstr "이름 없는 항목"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "그 외 {}개 항목."
+
+msgid "Does this fit?"
+msgstr "공간이 충분한가요?"
+
+msgid "Fits in place"
+msgstr "제자리 압축 풀기 가능"
+
+msgid "Fits with a copy"
+msgstr "압축 파일을 유지해도 충분함"
+
+msgid "Output size"
+msgstr "출력 크기"
+
+msgid "Freed on destination"
+msgstr "대상에서 확보할 공간"
+
+msgid "The parts cannot be identified reliably"
+msgstr "분할 파일을 확실하게 식별할 수 없습니다"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "압축 데이터를 삭제하면 다른 하드 링크도 비게 됩니다"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "이 솔리드 RAR은 한 번에 디코딩해야 합니다"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "이 tar를 삭제하면 끝 표시 뒤의 다른 압축 파일도 삭제됩니다"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "이 RPM은 모든 파일을 하나의 압축 스트림에 저장합니다"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "디스크 이미지 구조상 파일을 하나씩 안전하게 삭제할 수 없습니다"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "이 ZIP을 삭제하면 목록에 없는 항목이 손실됩니다"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "이 압축 스트림은 부분별로 검증하고 공간을 확보할 수 없습니다"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "이 ZIP에는 읽을 수 있는 인덱스가 여러 개 있어 올바른 인덱스를 확인할 수 없습니다"
+
+msgid "{} is missing."
+msgstr "{} 파일이 없습니다."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} 파일이 {}의 병합 기록과 일치하지 않습니다. 원본 압축 파일을 제자리에 놓거나 기록을 다른 곳으로 옮긴 후 같은 명령을 다시 실행하세요."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} 파일의 병합 기록({})이 손상되었습니다. 백업에서 기록을 복원하거나 기록을 다른 곳으로 옮긴 후 같은 명령을 다시 실행하세요."

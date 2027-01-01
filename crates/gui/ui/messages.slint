@@ -3,6 +3,19 @@
 import { Phase } from "parts.slint";
 
 export global Messages {
+    public function recover-title(name: string) -> string { return @tr("Recovery from {}", name); }
+    public pure function zip-damage() -> string { return @tr("The ZIP is damaged or incomplete."); }
+    public function recover-busy() -> string { return @tr("Recovering complete files into a new folder…"); }
+    public function recover-failed() -> string { return @tr("Recovery stopped. The archive was not changed."); }
+    public function recovered-suffix() -> string { return @tr("(recovered)"); }
+    public function missing-index() -> string { return @tr("The ZIP index is missing. More entries may be missing."); }
+    public function cancelled-recovery() -> string { return @tr("Recovery cancelled."); }
+    public function mark-failed() -> string { return @tr("Some recovered files lack the archive's download mark."); }
+    public function more-lost(n: int, number: string) -> string { return @tr("And {} more item." | "And {} more items." % n, number); }
+    public function recovered(n: int, number: string) -> string { return @tr("{} file recovered whole. The archive was not changed." | "{} files recovered whole. The archive was not changed." % n, number); }
+    public function skipped(n: int, number: string) -> string { return @tr("{} entry skipped" | "{} entries skipped" % n, number); }
+    public pure function recover-note() -> string { return @tr("Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."); }
+
     public function recent-missing() -> string { return @tr("This run is no longer available."); }
     // n is the build's age in whole months, at least two.
     public function old-version(n: int) -> string { return @tr("This version is {} month old. Newer versions may have fixes." | "This version is {} months old. Newer versions may have fixes." % n, n); }
@@ -32,6 +45,15 @@ export global Messages {
     public function menu-removed() -> string { return @tr("Context menu entries removed."); }
     public function menu-move-app() -> string { return @tr("Move HatchZip to the Applications folder and open it from there, then turn this on again."); }
     public function no-entries() -> string { return @tr("No entries remaining"); }
+    public function limit-volumes() -> string { return @tr("The parts cannot be identified reliably"); }
+    public function limit-link() -> string { return @tr("Removing archive data would also empty another hard link"); }
+    public function limit-rar() -> string { return @tr("This solid RAR must be decoded in one pass"); }
+    public function limit-tar() -> string { return @tr("Removing this tar would delete another archive after its end marker"); }
+    public function limit-rpm() -> string { return @tr("This RPM stores all files in one compressed stream"); }
+    public function limit-iso() -> string { return @tr("The disk image layout prevents safe removal of individual files"); }
+    public function limit-zip-index() -> string { return @tr("This ZIP has multiple readable indexes and the correct one is unclear"); }
+    public function limit-zip() -> string { return @tr("Removing this ZIP would lose unlisted entries"); }
+    public function limit-stream() -> string { return @tr("This compressed stream cannot be verified and freed in sections"); }
     public function keep-archive-hint(reason: string) -> string { return @tr("{}. Turn off \"Remove the archive during extraction\" to extract it and keep the archive.", reason); }
     public function checking-space() -> string { return @tr("Checking disk space…"); }
     public function restore-detail() -> string { return @tr("Converting it back to a standard archive. Extracted files are kept."); }
@@ -144,6 +166,9 @@ export global Messages {
     public function replace-remaining(left: int, count: string) -> string { return left == 0 ? "" : @tr("Do the same for the next file" | "Do the same for the next {} files" % left, count); }
 
     public function task-space(required: string, available: string) -> string { return @tr("Required: {}. Available: {}.", required, available); }
+    public function merge-missing(archive: string) -> string { return @tr("{} is missing.", archive); }
+    public function merge-changed(archive: string, record: string) -> string { return @tr("{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again.", archive, record); }
+    public function merge-damaged(archive: string, record: string) -> string { return @tr("The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again.", archive, record); }
     public function files-appeared() -> string { return @tr("Files appeared in the destination after HatchZip checked it. Nothing was modified. Try again."); }
     public function test-cancelled() -> string { return @tr("Test cancelled. The archive was not modified."); }
     public function extraction-cancelled() -> string { return @tr("Extraction cancelled. The archive was not modified."); }

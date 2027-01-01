@@ -129,7 +129,7 @@ A volume from the point on whose file ID alone differs was copied or moved, and 
 
 **Restore.** Before the first point `restore` works as it does for any archive that has not been cut. With a point in force it is refused, as for a compressed tar: the files before the point cannot be put back.
 
-**Journal version.** 21 while a point is in force, and 22 when the front end deletes the archive itself, as 17 and 18 are for compressed tars. Older builds refuse both as newer. They need new numbers because builds that read 17 know no such point in a RAR. Before the first point nothing is freed, so the journal keeps the version its other fields need.
+**Journal version.** 25 while a point is in force, and 26 when the front end deletes the archive itself, as 17 and 18 are for compressed tars. Older builds refuse both as newer. They need new numbers because builds that read 17 know no such point in a RAR. Before the first point nothing is freed, so the journal keeps the version its other fields need.
 
 **Builds without the patch.** `cargo install` ignores `[patch.crates-io]`. The vendored crate announces itself through `links` metadata, as the xz and zstd ones do, and `crates/core/build.rs` sets `cfg(rar_snapshot)`. Without it a solid RAR is refused in place as today.
 
@@ -191,7 +191,7 @@ All of these can still be extracted with `--keep-archive`, where they can today.
 - A dictionary over the limit, or two windows over half of the memory.
 - A file with no checksum.
 - A file that declares a larger window than the first one of its solid group. RAR does not write these; a straight decode may accept one that a restored decoder refuses.
-- What is refused or kept today: `--only`, `--skip-damaged`, volumes picked by hand, hard links and file copies, a hard-linked archive.
+- What is refused or kept today: `--only`, `--skip-damaged`, volumes picked by hand, a hard-linked archive. Solid RAR 5 archives with hard links or file copies require `--keep-archive` because a resume point can free the target header.
 
 ## 9. Evidence
 
@@ -217,7 +217,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 ## 10. Steps
 
 1. **Decoder.** The vendored patch with its `links` metadata, a safe Rust wrapper, small fixtures, the boundary tests in `crates/core`, and a fuzz target for the loader. No change in behavior.
-2. **Engine.** The solid RAR walker, the check pass, points, journal versions 21 and 22, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
+2. **Engine.** The solid RAR walker, the check pass, points, journal versions 25 and 26, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
 3. **Front ends and documentation.** Messages, the app's refusal text, Android's shared descriptors, how it works, formats, README and site.
 
 ## 11. Where the engine differs
@@ -227,7 +227,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 - **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
 - **Pieces are whole units of what the file system frees at once** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
 - **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
-- **The last commit records every volume at version 21**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. Before extending a checkpoint digest, the run checks the bytes it already covers outside the freed pieces. A live run stops on a checksum mismatch and leaves the file in place. Cleanup after a restart leaves a replacement or a volume without that final digest in place and names it in the warning.
+- **The last commit records every volume at version 25**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. Before extending a checkpoint digest, the run checks the bytes it already covers outside the freed pieces. A live run stops on a checksum mismatch and leaves the file in place. Cleanup after a restart leaves a replacement or a volume without that final digest in place and names it in the warning.
 - **Archives an app hands over open are refused**, until step 3 does the shared descriptors.
 
 ## Decided

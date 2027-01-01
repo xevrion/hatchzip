@@ -5,7 +5,7 @@ import { Messages } from "messages.slint";
 import { Phase, PlanView, TaskView, SpacePanel, Transfer, Progress, Outcome, SupportLine, Busy, TaskButtons, PasswordPrompt, ReplacePrompt, SafetyPrompt } from "parts.slint";
 import { PackView, PackPhase, PackScreen, PackConfirm } from "pack.slint";
 
-export enum Screen { empty, loading, opened, error, pack }
+export enum Screen { empty, loading, opened, error, recovery, pack }
 
 // Fresh: nothing extracted yet. Resume: a run stopped halfway. Orphan: every
 // file is out and only the side files are left to clean up.
@@ -371,6 +371,7 @@ export component MainWindow inherits Window {
     // for a while: "Reading archive… 37%".
     in property <string> loading-detail;
     in property <string> summary;
+    in property <bool> can-recover;
     in property <string> error-text;
     // The engine's own words under a translated error-text, which stay
     // English; empty when error-text is the engine's already.
@@ -498,6 +499,7 @@ export component MainWindow inherits Window {
     callback replace-answer(int, bool);
     callback replace-cancel();
     callback give-back();
+    callback recover();
     callback skip-damaged();
     callback verify-first-toggled();
     callback remove-archive-toggled();
@@ -734,6 +736,51 @@ export component MainWindow inherits Window {
         }
     }
 
+    if root.screen == Screen.recovery: VerticalLayout {
+        alignment: center;
+        padding: 40px;
+        padding-left: max(40px, (self.width - 600px) / 2);
+        padding-right: self.padding-left;
+        spacing: 14px;
+        Text {
+            text: root.task.heading;
+            overflow: elide;
+            font-size: Theme.heading-size;
+            font-weight: 600;
+            horizontal-alignment: Theme.text-lead;
+        }
+        if root.task.phase == Phase.checking: Busy { text: root.task.busy; }
+        if root.task.phase == Phase.checking: HorizontalLayout {
+            alignment: end;
+            Button {
+                text: @tr("Cancel");
+                enabled: !root.task.cancelling;
+                clicked => { root.pause(); }
+            }
+        }
+        if root.task.phase != Phase.checking: Outcome { task: root.task; }
+        if root.task.detail != "": Text {
+            text: root.task.detail;
+            color: Theme.muted;
+            wrap: word-wrap;
+            horizontal-alignment: Theme.text-lead;
+        }
+        if root.task.phase != Phase.checking: FlexboxLayout {
+            flex-direction: Theme.flow;
+            alignment: end;
+            spacing: 8px;
+            Button {
+                text: @tr("Back");
+                clicked => { root.back(); }
+            }
+            if root.task.can-open-folder: Button {
+                text: @tr("Open folder");
+                primary: true;
+                clicked => { root.open-folder(); }
+            }
+        }
+    }
+
     if root.screen == Screen.error: VerticalLayout {
         alignment: center;
         spacing: 12px;
@@ -760,7 +807,7 @@ export component MainWindow inherits Window {
             horizontal-alignment: center;
         }
         Text {
-            text: root.error-text;
+            text: root.can-recover && root.error-detail == "" ? Messages.zip-damage() : root.error-text;
             color: Theme.muted;
             wrap: word-wrap;
             horizontal-alignment: center;
@@ -772,14 +819,19 @@ export component MainWindow inherits Window {
             wrap: word-wrap;
             horizontal-alignment: center;
         }
+        if root.can-recover: Text {
+            text: Messages.recover-note();
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
         // A ZIP's names refused as they were read: another encoding may
         // read them as names that can be files here.
-        if root.names-index >= 0: Text {
+        if !root.can-recover && root.names-index >= 0: Text {
             text: @tr("The file names may read differently in another encoding. Pick one to open the archive with it.");
             wrap: word-wrap;
             horizontal-alignment: center;
         }
-        if root.names-index >= 0: FlexboxLayout {
+        if !root.can-recover && root.names-index >= 0: FlexboxLayout {
             flex-direction: Theme.flow;
             flex-wrap: no-wrap;
             alignment: center;
@@ -810,6 +862,12 @@ export component MainWindow inherits Window {
         HorizontalLayout {
             alignment: center;
             padding-top: 6px;
+            spacing: 8px;
+            if root.can-recover: Button {
+                text: @tr("Recover what can be read");
+                primary: true;
+                clicked => { root.recover(); }
+            }
             Button {
                 text: @tr("Open another archive…");
                 clicked => {
@@ -1376,6 +1434,8 @@ export component MainWindow inherits Window {
                             give-back => {
                                 root.give-back();
                             }
+                            open-another => { root.open-archive(); }
+                            recover => { root.recover(); }
                             skip-damaged => {
                                 root.skip-damaged();
                             }

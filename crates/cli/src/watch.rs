@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::{self, Kind, PasswordNeeded, WrongPassword, storage};
+use hatchzip_core::extracted::DOWNLOAD_SUFFIXES;
 use hatchzip_core::session::{self, State};
 use serde::{Deserialize, Serialize};
 
@@ -88,13 +89,29 @@ fn load(dir: &Path) -> Result<Records> {
 }
 
 fn temporary(name: &str) -> Option<&str> {
-    name.match_indices('.').find_map(|(at, _)| {
-        let suffix = name[at + 1..].split('.').next()?;
-        ["part", "crdownload", "!qb", "tmp"]
-            .iter()
-            .any(|x| suffix.eq_ignore_ascii_case(x))
-            .then_some(&name[..at])
-    })
+    name.match_indices('.')
+        .find_map(|(at, _)| {
+            let suffix = name[at + 1..].split('.').next()?;
+            ["part", "crdownload", "!qb", "tmp"]
+                .iter()
+                .any(|x| suffix.eq_ignore_ascii_case(x))
+                .then_some(&name[..at])
+        })
+        .or_else(|| {
+            // A downloader's record beside a file that already has its name,
+            // and even its full length, as "game.zip.aria2" is. Only beside
+            // an archive: "main.st" says nothing about "main.zip".
+            DOWNLOAD_SUFFIXES.iter().find_map(|suffix| {
+                let at = name.len().checked_sub(suffix.len())?;
+                if !name.get(at..)?.eq_ignore_ascii_case(suffix) {
+                    return None;
+                }
+                let stem = &name[..at];
+                let path = Path::new(stem);
+                (archive::named_format(path).is_some() || storage::names_a_volume(path))
+                    .then_some(stem)
+            })
+        })
 }
 
 #[derive(Default)]
@@ -111,7 +128,12 @@ impl Scan {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if let Some(stem) = temporary(&name) {
+            let path = entry.path();
+            // A name that ends as an archive is a download's own, even with
+            // "Part" or "tmp" in its title, as in "Movie.Part.1.zip".
+            if archive::named_format(&path).is_none()
+                && let Some(stem) = temporary(&name)
+            {
                 scan.blocked.insert(stem.to_ascii_lowercase());
                 scan.blocked.insert(
                     session::default_output(Path::new(stem))
@@ -120,7 +142,6 @@ impl Scan {
                 );
                 continue;
             }
-            let path = entry.path();
             if name.starts_with("._")
                 || (archive::named_format(&path).is_none() && !storage::names_a_volume(&path))
             {
@@ -139,8 +160,10 @@ impl Scan {
                 scan.blocked.insert(key.to_ascii_lowercase());
                 continue;
             }
-            let mut id = hatchzip_core::meta_identity(&path, &meta)
-                .with_context(|| format!("identifying {}", path.display()))?;
+            let Ok(mut id) = hatchzip_core::meta_identity(&path, &meta) else {
+                scan.blocked.insert(key.to_ascii_lowercase());
+                continue;
+            };
             // Attribute-only changes do not make a failed download new.
             id.ctime = (0, 0);
             scan.sets.entry(key).or_default().insert(name, id);
@@ -400,11 +423,7 @@ impl Watcher {
         self.flush()?;
         let result =
             totals.and_then(|_| extract(&self.args, &archive, output, &self.secret, watch));
-        if resume.is_none()
-            && result
-                .as_ref()
-                .is_err_and(|e| e.is::<storage::DownloadChanged>())
-        {
+        if resume.is_none() && result.as_ref().is_err_and(download_changed) {
             self.records.remove(&name);
             self.dirty = true;
             return Ok(false);
@@ -467,7 +486,7 @@ fn inspect(
         archive,
         Some(output.to_owned()),
         None,
-        false,
+        crate::Access::Read,
         secret.clone(),
         false,
         session::Volumes {
@@ -494,7 +513,7 @@ fn inspect(
             Ok(Some((files, job.remaining_size())))
         }
         Ok(_) => Ok(None),
-        Err(e) if e.is::<storage::DownloadChanged>() => Err(e),
+        Err(e) if download_changed(&e) => Err(e),
         Err(e) if e.is::<archive::MissingVolume>() => Ok(None),
         Err(e)
             if storage::names_a_volume(archive)
@@ -550,4 +569,38 @@ fn receipt(
     writeln!(log, "{line}")?;
     log.sync_all()?;
     Ok(())
+}
+
+fn download_changed(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.is::<storage::DownloadChanged>()
+            || c.downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .is_some_and(|inner| inner.is::<storage::DownloadChanged>())
+            || c.downcast_ref::<archive::Damaged>()
+                .is_some_and(|d| download_changed(&d.0))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_changed_matches_io_and_damaged_wrappers() {
+        let direct = anyhow::Error::from(storage::DownloadChanged);
+        assert!(download_changed(&direct));
+
+        let io_err = anyhow::Error::from(std::io::Error::other(storage::DownloadChanged));
+        assert!(download_changed(&io_err));
+
+        let wrapped = io_err.context("reading volume");
+        assert!(download_changed(&wrapped));
+
+        let damaged = anyhow::Error::from(archive::Damaged(wrapped));
+        assert!(download_changed(&damaged));
+
+        let other = anyhow::anyhow!("unrelated");
+        assert!(!download_changed(&other));
+    }
 }

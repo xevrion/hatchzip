@@ -150,6 +150,10 @@ fn refusal(storage: &Storage, files: &[File], parsed: &Parsed) -> Option<String>
              could not resume",
         );
     }
+    // A point can free the earlier header needed to validate a reference.
+    if files.iter().any(|f| f.reference().is_some()) {
+        return solid("HatchZip cannot resume a solid RAR with hard links or file copies");
+    }
     if storage.is_held() {
         return solid("HatchZip cannot free it yet when an app hands it over open");
     }
@@ -475,7 +479,7 @@ mod real {
     };
     use super::*;
     use crate::archive::targz::{Event, StreamPoint, TarAt};
-    use crate::archive::{Keep, OverBudget, ReadChanged, SolidStream, SolidWalker, WrongPassword};
+    use crate::archive::{Keep, ReadChanged, SolidStream, SolidWalker, WrongPassword};
 
     pub struct Solid {
         core: Arc<Core>,
@@ -575,8 +579,8 @@ mod real {
                     }
                     _ => {}
                 }
-                if budget.is_some_and(|b| b.exceeded(walk.next, decoded)) {
-                    return Err(OverBudget.into());
+                if let Some(budget) = budget {
+                    budget.check(walk.next, decoded)?;
                 }
             }
         }
@@ -985,7 +989,7 @@ mod real {
                     self.next += 1;
                 }
                 Kind::Dir => self.next += 1,
-                Kind::HardLink(_) => bail!("'{}' is a hard link", f.name),
+                Kind::HardLink(_) | Kind::FileCopy(_) => bail!("'{}' is a hard link", f.name),
             }
             Ok(Event::Entry {
                 item,

@@ -147,7 +147,12 @@ fn case_pair(paths: &[PathBuf]) -> Option<(&Path, &Path)> {
 /// Moves every file at the path of an entry of `job` into the folder, then
 /// flushes the moves. A resume runs it again until the journal says it is
 /// done; a file already moved is no longer at its path, so it moves once.
-pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> {
+pub(crate) fn set_aside(
+    job: &Job,
+    out: &Path,
+    flush_names: bool,
+    merging: Option<&[PathBuf]>,
+) -> Result<()> {
     let aside = folder(out);
     if let Err(e) = fs::create_dir(&aside)
         && e.kind() != io::ErrorKind::AlreadyExists
@@ -167,7 +172,14 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
     // apart would not find it, so there it waits under the entry's name.
     let own_names = platform::ignores_case(&aside);
     let mut names = Names::default();
+    let allowed = merging.map(|paths| paths.iter().collect::<HashSet<_>>());
     for rel in found(job, out) {
+        if allowed.as_ref().is_some_and(|paths| !paths.contains(&rel)) {
+            bail!(
+                "{} appeared after the space check. Move it away and resume extraction",
+                platform::shown_path(&out.join(rel))
+            );
+        }
         let from = out.join(&rel);
         let to = match own_names {
             true => aside.join(&rel).with_file_name(names.on_disk(&from)),
@@ -193,8 +205,14 @@ pub(crate) fn set_aside(job: &Job, out: &Path, flush_names: bool) -> Result<()> 
                 platform::shown_path(&to)
             );
         }
-        // A rename moves a link itself, never what it points to.
-        platform::rename_flushed(&from, &to, flush_names).with_context(|| {
+        // A saved name can be taken after the check above.
+        let moved = if merging.is_some() {
+            engine::appear(&to);
+            platform::rename_no_replace(&from, &to)
+        } else {
+            platform::rename_flushed(&from, &to, flush_names)
+        };
+        moved.with_context(|| {
             format!(
                 "moving {} to {}",
                 platform::shown_path(&from),
@@ -276,17 +294,37 @@ pub(crate) fn move_aside(out: &Path, rels: &[PathBuf]) -> Result<()> {
 
 /// Whether two files hold the same bytes.
 fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    compare_files(a, b, || {})
+}
+
+fn compare_files(a: &Path, b: &Path, compared: impl FnOnce()) -> io::Result<bool> {
     use io::Read;
     let (ma, mb) = (fs::symlink_metadata(a)?, fs::symlink_metadata(b)?);
     if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
         return Ok(false);
     }
-    let (mut fa, mut fb) = (fs::File::open(a)?, fs::File::open(b)?);
+    let (mut fa, mut fb) = (
+        platform::open_read_no_follow(a)?,
+        platform::open_read_no_follow(b)?,
+    );
+    let first = platform::file_identity(&fa)?;
+    let second = platform::file_identity(&fb)?;
+    if first.size != second.size {
+        return Ok(false);
+    }
     let (mut ba, mut bb) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
     loop {
         let n = fa.read(&mut ba)?;
         if n == 0 {
-            return Ok(fb.read(&mut bb[..1])? == 0);
+            if fb.read(&mut bb[..1])? != 0 {
+                return Ok(false);
+            }
+            // A path may now name a different file even though the open
+            // handles still read the same bytes. Keep both if either changed.
+            compared();
+            return Ok(
+                platform::path_identity(a)? == first && platform::path_identity(b)? == second
+            );
         }
         fb.read_exact(&mut bb[..n])?;
         if ba[..n] != bb[..n] {
@@ -414,8 +452,8 @@ fn beside_of(out: &Path, rel: &Path, beside: &Path) -> Beside {
     }
 }
 
-/// Removes the folder once nothing is left in it, for a run in a shared
-/// folder, which deletes no file it finds there.
+/// A run may find files it never put aside.
+/// Remove only folders that end empty and report anything left.
 pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     fn prune(dir: &Path) -> io::Result<bool> {
         let mut empty = true;
@@ -439,8 +477,8 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     }
     if !prune(&aside).with_context(|| format!("removing {}", platform::shown_path(&aside)))? {
         bail!(
-            "{} still holds files that were in the folder and could not be put back. Move them \
-             where they belong, then run the same command again",
+            "{} still holds files. Move them somewhere safe outside the output folder \
+             without overwriting any extracted files, then run the same command again",
             platform::shown_path(&aside)
         );
     }
@@ -506,7 +544,7 @@ pub(crate) fn put_back(out: &Path, over: Option<&dyn Fn(&Path) -> bool>) -> Resu
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     flush(out, &rels)?;
     if stay == 0 {
-        remove(out)?;
+        remove_emptied(out)?;
     }
     Ok(stay)
 }
@@ -578,18 +616,101 @@ pub(crate) fn put_back_chosen(
     Ok(moved)
 }
 
+/// Claim the extracted file under a fresh name before comparing it. Never
+/// unlink or replace the public name, even for an exact match. If interrupted,
+/// the journal identifies the copy before and after the original goes back.
+fn merge_entry(
+    from: &Path,
+    entry: &Path,
+    to: &Path,
+    record: Option<crate::ownership::Created>,
+    copy: &Path,
+    before_publish: impl FnOnce(&Path),
+) -> Result<Option<PathBuf>> {
+    let dir = from.parent().context("missing folder for the saved file")?;
+    let name = copy
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("missing temporary name")?;
+    let staged = fs::symlink_metadata(copy).is_ok();
+    if staged {
+        record
+            .context("missing extraction record for the staged file")?
+            .at(copy)?;
+    }
+    if !staged && fs::symlink_metadata(from).is_ok() {
+        if let Some(record) = record
+            && fs::symlink_metadata(entry).is_ok()
+        {
+            record.at(entry)?;
+        }
+        let claimed = match platform::rename_no_replace(entry, copy) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("moving {} aside", platform::shown_path(entry)));
+            }
+        };
+        if !claimed {
+            platform::rename_no_replace(from, to)?;
+            return Ok(None);
+        }
+    }
+    engine::crash_point("merge-claimed");
+    if fs::symlink_metadata(from).is_ok() {
+        before_publish(to);
+        if let Err(e) = platform::rename_no_replace(from, to) {
+            move_beside(copy, entry)?;
+            return Err(e).with_context(|| {
+                format!(
+                    "putting {} back at {}. Check the destination and resume extraction",
+                    platform::shown_path(from),
+                    platform::shown_path(to)
+                )
+            });
+        }
+    }
+    engine::crash_point("merge-published");
+    // Compare after publication so a change to either file while stopped
+    // or during the moves always gets a separate copy.
+    if let Some(record) = record
+        && let Ok(id) = record.at(copy)
+        && same_bytes(to, copy).unwrap_or(false)
+        && platform::remove_same(dir, name, &id).unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    move_beside(copy, entry).map(Some)
+}
+
 /// Once every entry is extracted, puts back the existing files the person
 /// chose to keep: over what was extracted at their paths, or beside it with
 /// the extracted copy renamed. Each step is a rename a rerun finds done or
-/// not, so after a crash this runs again until it completes. The only file
-/// deleted here is an extracted copy that "Skip" drops, when the kept file's
-/// name differs from the entry's only in case; no file of the person's is,
-/// and whatever can't go back stays in the folder with an error, before
-/// [`remove`] could take it.
+/// not, so after a crash this runs again until it completes. A merge drops
+/// only a verified duplicate through [`merge_entry`]. Otherwise "Skip" drops
+/// the extracted copy. Whatever cannot go back stays aside with an error.
 ///
 /// Returns the archive's copies it renamed. One renamed by an earlier run
 /// that stopped before finishing is not among them.
-pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside>> {
+pub(crate) fn settle(
+    out: &Path,
+    r: &Replace,
+    shared: bool,
+    owned: &crate::ownership::Files,
+    settling: &crate::ownership::Staging,
+) -> Result<Vec<Beside>> {
+    settle_with(out, r, shared, owned, settling, |_| {})
+}
+
+fn settle_with(
+    out: &Path,
+    r: &Replace,
+    shared: bool,
+    owned: &crate::ownership::Files,
+    settling: &crate::ownership::Staging,
+    before_publish: impl Fn(&Path),
+) -> Result<Vec<Beside>> {
     if shared {
         return settle_shared(out, r);
     }
@@ -600,7 +721,14 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
     let mut moved = Vec::new();
     for (rel, both) in chosen.chain(r.both.iter().map(|p| (p, true))) {
         let from = aside.join(rel);
-        if fs::symlink_metadata(&from).is_err() {
+        let copy = settling
+            .get(rel)
+            .map(|&nonce| crate::ownership::stage_path(&from, nonce));
+        if fs::symlink_metadata(&from).is_err()
+            && copy
+                .as_ref()
+                .is_none_or(|p| fs::symlink_metadata(p).is_err())
+        {
             // Put back by an earlier run that stopped before finishing.
             continue;
         }
@@ -622,6 +750,21 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", platform::shown_path(parent)))?;
         }
+        if r.merge {
+            if let Some(beside) = merge_entry(
+                &from,
+                &entry,
+                &to,
+                owned.get(rel).copied(),
+                copy.as_deref().context("missing merge reservation")?,
+                &before_publish,
+            )? {
+                moved.push(beside_of(out, rel, &beside));
+            }
+            engine::crash_point("settle");
+            done.push(rel);
+            continue;
+        }
         if both && fs::symlink_metadata(&entry).is_ok() {
             let beside = free_name(&entry)?;
             platform::rename_flushed(&entry, &beside, true).with_context(|| {
@@ -640,7 +783,6 @@ pub(crate) fn settle(out: &Path, r: &Replace, shared: bool) -> Result<Vec<Beside
             fs::remove_file(&entry)
                 .with_context(|| format!("removing {}", platform::shown_path(&entry)))?;
         }
-        // A rename over the extracted file replaces it in one step.
         platform::rename_flushed(&from, &to, true).with_context(|| {
             format!(
                 "moving {} back to {}",
@@ -845,21 +987,114 @@ fn peel(name: &OsStr) -> Option<(&OsStr, &OsStr)> {
     Some((p.file_stem()?, p.extension()?))
 }
 
+/// Nothing was extracted at these names. Even under --replace the
+/// originals belong back in the output, unless someone got there first.
+pub(crate) fn return_skipped(
+    out: &Path,
+    skipped: &std::collections::BTreeSet<PathBuf>,
+) -> Result<bool> {
+    let aside = folder(out);
+    let mut names = Names::default();
+    let mut done = Vec::new();
+    let mut kept = false;
+    for rel in skipped {
+        let from = aside.join(rel);
+        if engine::link_on_the_way(out, &Path::new(FOLDER).join(rel)).is_some() {
+            bail!("cannot return {} through a link", from.display());
+        }
+        match fs::symlink_metadata(&from) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", from.display())),
+            Ok(_) => {}
+        }
+        if engine::link_on_the_way(out, rel).is_some() {
+            kept = true;
+            continue;
+        }
+        let to = out.join(rel).with_file_name(names.on_disk(&from));
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => done.push(rel.as_path()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => kept = true,
+            Err(e) => return Err(e).with_context(|| format!("returning {}", to.display())),
+        }
+    }
+    if !done.is_empty() {
+        flush(out, &done)?;
+    }
+    Ok(kept)
+}
+
 /// Whether the file at `rel` is still in the folder, waiting to go back.
 pub(crate) fn set_aside_holds(out: &Path, rel: &Path) -> bool {
     fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
-/// Deletes the files set aside, once the extraction is complete.
-pub(crate) fn remove(out: &Path) -> Result<()> {
+/// Plain legacy Replace had no backup identities. Leave hard link endpoints
+/// for inspection. Compare file IDs so a difference in
+/// spelling on a case-insensitive volume cannot hide a protected backup.
+pub(crate) fn remove_legacy_backups(out: &Path, links: &[crate::journal::Link]) -> Result<()> {
     let aside = folder(out);
-    // Never follows a link: one in the folder is removed, not its target.
-    match fs::remove_dir_all(&aside) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", platform::shown_path(&aside)))
-        }
-        _ => Ok(()),
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
     }
+    let endpoints = links
+        .iter()
+        .filter(|l| l.kind != crate::journal::LinkKind::Symbolic)
+        .flat_map(|l| [&l.path, &l.target]);
+    let mut protected = HashSet::new();
+    for rel in endpoints {
+        let path = aside.join(rel);
+        match platform::path_identity(&path) {
+            Ok(id) => {
+                protected.insert((id.volume, id.file));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("checking {}", platform::shown_path(&path)));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&aside, &aside, &mut files)?;
+    for rel in files {
+        let path = aside.join(&rel);
+        if engine::link_on_the_way(out, &rel).is_none()
+            && fs::symlink_metadata(out.join(&rel)).is_ok_and(|m| !m.is_dir())
+            && let Ok(id) = platform::path_identity(&path)
+            && !protected.contains(&(id.volume, id.file))
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", platform::shown_path(&path)))?;
+        }
+    }
+    Ok(())
+}
+
+/// A renamed backup or a file added between runs must survive cleanup.
+pub(crate) fn remove_recorded(
+    out: &Path,
+    records: &std::collections::BTreeMap<PathBuf, platform::Identity>,
+) -> Result<()> {
+    let aside = folder(out);
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    for (rel, record) in records {
+        let path = aside.join(rel);
+        // A rename changes ctime, but leaves the file number, size and mtime.
+        if engine::link_on_the_way(&aside, rel).is_none()
+            && let Ok(id) = platform::path_identity(&path)
+            && (id.volume, id.file, id.size, id.mtime)
+                == (record.volume, record.file, record.size, record.mtime)
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", platform::shown_path(&path)))?;
+        }
+    }
+    Ok(())
 }
 
 /// The files and links under `dir`, relative to `root`.
@@ -1051,11 +1286,12 @@ mod tests {
         fs::write(folder(out).join("d/b.txt"), b"mine").unwrap();
         fs::write(out.join("d/b.txt"), b"extracted").unwrap();
         let r = Replace {
+            merge: false,
             moved: true,
             keep: vec![],
             both: vec![PathBuf::from("d/b.txt")],
         };
-        settle(out, &r, false).unwrap();
+        settle(out, &r, false, &Default::default(), &Default::default()).unwrap();
         assert_eq!(fs::read(out.join("d/b.txt")).unwrap(), b"mine");
         assert_eq!(fs::read(out.join("d/b (2).txt")).unwrap(), b"extracted");
     }
@@ -1071,11 +1307,12 @@ mod tests {
         fs::write(out.join("b.txt"), b"extracted").unwrap();
         fs::write(out.join("b (2).txt"), b"older").unwrap();
         let r = Replace {
+            merge: false,
             moved: true,
             keep: vec![],
             both: vec![PathBuf::from("b.txt")],
         };
-        let moved = settle(out, &r, false).unwrap();
+        let moved = settle(out, &r, false, &Default::default(), &Default::default()).unwrap();
         assert_eq!(
             moved,
             vec![Beside {
@@ -1085,7 +1322,64 @@ mod tests {
         );
         assert_eq!(fs::read(out.join("b (3).txt")).unwrap(), b"extracted");
         // Run again after it finished, nothing is left to rename.
-        assert_eq!(settle(out, &r, false).unwrap(), Vec::new());
+        assert_eq!(
+            settle(out, &r, false, &Default::default(), &Default::default()).unwrap(),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn a_swap_at_either_name_invalidates_a_byte_match() {
+        for saved in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let a = dir.path().join("saved");
+            let b = dir.path().join("extracted");
+            fs::write(&a, b"same").unwrap();
+            fs::write(&b, b"same").unwrap();
+            let path = if saved { &a } else { &b };
+            assert!(
+                !compare_files(&a, &b, || {
+                    fs::rename(path, dir.path().join("original")).unwrap();
+                    fs::write(path, b"edit").unwrap();
+                })
+                .unwrap()
+            );
+            assert_eq!(fs::read(path).unwrap(), b"edit");
+        }
+    }
+
+    #[test]
+    fn merge_never_overwrites_a_late_arrival() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path();
+        fs::create_dir(folder(out)).unwrap();
+        let saved = folder(out).join("photo.jpg");
+        let entry = out.join("photo.jpg");
+        fs::write(&saved, b"first").unwrap();
+        fs::write(&entry, b"first").unwrap();
+        let r = Replace {
+            merge: true,
+            moved: true,
+            keep: vec![],
+            both: vec![PathBuf::from("photo.jpg")],
+        };
+        let stages = [(PathBuf::from("photo.jpg"), [1; 16])]
+            .into_iter()
+            .collect();
+        let result = settle_with(out, &r, false, &Default::default(), &stages, |to| {
+            if to.exists() {
+                fs::rename(to, out.join("previous.jpg")).unwrap();
+            }
+            fs::write(to, b"later").unwrap();
+        });
+        assert_eq!(fs::read(&entry).unwrap(), b"later");
+        assert!(result.is_err());
+        assert_eq!(fs::read(&saved).unwrap(), b"first");
+        assert_eq!(fs::read(out.join("photo (2).jpg")).unwrap(), b"first");
+        let moved = settle(out, &r, false, &Default::default(), &stages).unwrap();
+        assert_eq!(fs::read(&entry).unwrap(), b"first");
+        assert_eq!(fs::read(out.join(&moved[0].beside)).unwrap(), b"later");
+        remove_emptied(out).unwrap();
     }
 
     #[test]
@@ -1175,6 +1469,21 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_never_moves_a_file_missing_from_its_journal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = sample_zip(tmp.path());
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
+        fs::write(out.join("top.txt"), b"new arrival").unwrap();
+        let allowed = paths(&["sub/deep.bin"]);
+        let error = set_aside(&job, &out, true, Some(&allowed)).unwrap_err();
+        assert!(error.to_string().contains("top.txt"));
+        assert_eq!(fs::read(out.join("top.txt")).unwrap(), b"new arrival");
+        assert!(!folder(&out).join("top.txt").exists());
+    }
+
+    #[test]
     fn set_aside_then_put_back_restores_contents_and_times() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = sample_zip(tmp.path());
@@ -1195,7 +1504,7 @@ mod tests {
         assert_eq!(found, paths(&["sub/deep.bin", "top.txt"]));
         check(&job, &out, &found).unwrap();
 
-        set_aside(&job, &out, true).unwrap();
+        set_aside(&job, &out, true, None).unwrap();
         let aside = folder(&out);
         assert!(fs::symlink_metadata(out.join("top.txt")).is_err());
         assert!(fs::symlink_metadata(out.join("sub/deep.bin")).is_err());
@@ -1208,7 +1517,7 @@ mod tests {
             b"not in the archive"
         );
         // A second run, as a resume does, finds nothing left to move.
-        set_aside(&job, &out, true).unwrap();
+        set_aside(&job, &out, true, None).unwrap();
         assert_eq!(fs::read(aside.join("top.txt")).unwrap(), b"mine, top");
 
         assert_eq!(put_back(&out, None).unwrap(), 0);
@@ -1230,7 +1539,7 @@ mod tests {
         let when = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
         existing(&out, "top.txt", b"mine", when);
         let job = engine::Job::open(&archive, false, None, Default::default()).unwrap();
-        set_aside(&job, &out, true).unwrap();
+        set_aside(&job, &out, true, None).unwrap();
         fs::write(out.join("top.txt"), b"extracted").unwrap();
 
         assert_eq!(put_back(&out, None).unwrap(), 1);
@@ -1262,11 +1571,14 @@ mod tests {
         let moved = settle(
             &out,
             &Replace {
+                merge: false,
                 moved: true,
                 keep: vec![],
                 both: vec![PathBuf::from(&name)],
             },
             false,
+            &Default::default(),
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(moved.len(), 1);

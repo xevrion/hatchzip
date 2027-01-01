@@ -173,7 +173,7 @@ pub fn gb_text(bytes: u64) -> String {
 }
 
 pub fn plan_view(plan: &SpacePlan) -> PlanView {
-    let used = plan.needed + plan.keep_free;
+    let used = plan.needed.saturating_add(plan.keep_free);
     // Nothing of a kept archive is counted on, so nothing is said about it.
     let held = |bytes: u64| {
         if bytes > 0 && !plan.keep_archive {
@@ -185,6 +185,9 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
     PlanView {
         ready: true,
         free: human(plan.free).into(),
+        freed: human(plan.freed).into(),
+        output: Default::default(),
+        limit: Default::default(),
         // A half-extracted run continues the way it started.
         normal: if !plan.keep_archive && !plan.either {
             "-".into()
@@ -209,7 +212,7 @@ pub fn plan_view(plan: &SpacePlan) -> PlanView {
         short: if plan.fits {
             String::new()
         } else {
-            human(plan.needed + plan.keep_free - plan.free)
+            human(plan.shortfall())
         }
         .into(),
         refusal: "".into(),
@@ -377,6 +380,10 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
     } else {
         Default::default()
     };
+    if view.recovering {
+        crate::recovery::localize(&mut view, task, messages);
+        return view;
+    }
     if task.waiting_for_disk() && !view.rate.is_empty() {
         view.rate = messages.invoke_waiting_disk();
     }
@@ -449,8 +456,29 @@ pub(crate) fn localize(task: &Task, messages: &Messages) -> TaskView {
         view.message = messages.invoke_task_resumable_error();
         view.reason = reason.as_str().into();
     }
+    if let Some(problem) = &task.merge_problem {
+        use hatchzip_core::session::MergeProblem;
+        let path = |p: &Path| p.display().to_string().into();
+        let reason = match problem {
+            MergeProblem::Missing(p) => messages.invoke_merge_missing(path(p)),
+            MergeProblem::Changed { archive, record } => {
+                messages.invoke_merge_changed(path(archive), path(record))
+            }
+            MergeProblem::Damaged { archive, record } => {
+                messages.invoke_merge_damaged(path(archive), path(record))
+            }
+        };
+        if task.resumable_failure.is_some() {
+            view.reason = reason;
+        } else {
+            view.message = reason;
+        }
+    }
     if task.appeared {
         view.message = messages.invoke_files_appeared();
+    }
+    if view.recoverable {
+        view.damaged_note = messages.invoke_recover_note();
     }
     if view.damaged_offer {
         view.damaged_confirm = !task.keeps_archive();
@@ -710,6 +738,7 @@ mod tests {
             needed,
             keep_free: keep,
             fits: free >= needed + keep,
+            freed: 0,
             free_after: free.saturating_sub(needed),
             keep_archive: false,
             normal_needs: needed * 2,
@@ -869,6 +898,29 @@ mod tests {
         let view = localize(&task, &messages);
         assert!(view.damaged_list.is_empty() && view.damaged_summary.is_empty());
 
+        for resumable in [false, true] {
+            let mut task = Task::extract("b.zip", Some(Path::new("/out")), false);
+            task.apply(Update::Failed(Failure {
+                message: String::new(),
+                resumable,
+                cancelled: false,
+                appeared: false,
+                damaged: false,
+                recoverable: false,
+                merge_problem: Some(hatchzip_core::session::MergeProblem::Changed {
+                    archive: "c.zip".into(),
+                    record: "record.json".into(),
+                }),
+                damaged_part: None,
+            }));
+            let view = localize(&task, &messages);
+            let reason = if resumable { view.reason } else { view.message };
+            assert_eq!(
+                reason,
+                messages.invoke_merge_changed("c.zip".into(), "record.json".into())
+            );
+        }
+
         // Going past damage asks first when the archive's data is removed.
         for keep in [true, false] {
             let mut task = Task::extract("game.zip", Some(Path::new("/out")), keep);
@@ -878,6 +930,8 @@ mod tests {
                 cancelled: false,
                 appeared: false,
                 damaged: true,
+                recoverable: false,
+                merge_problem: None,
                 damaged_part: None,
             }));
             let view = localize(&task, &messages);
@@ -894,6 +948,8 @@ mod tests {
             cancelled: false,
             appeared: false,
             damaged: true,
+            recoverable: false,
+            merge_problem: None,
             damaged_part: Some("game.7z.007".into()),
         }));
         let view = localize(&task, &messages);

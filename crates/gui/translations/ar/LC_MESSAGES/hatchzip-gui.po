@@ -298,11 +298,8 @@ msgstr "أدخل كلمة المرور لـ {}."
 msgid "Available"
 msgstr "المتاح"
 
-msgid "Required, archive removed"
-msgstr "المطلوب، مع حذف الأرشيف"
-
-msgid "Required, archive kept"
-msgstr "المطلوب، مع الاحتفاظ بالأرشيف"
+msgid "Peak space needed"
+msgstr "أقصى مساحة مطلوبة"
 
 msgid "Reserved"
 msgstr "المحجوز"
@@ -1335,6 +1332,24 @@ msgstr "الخيارات"
 msgid "You have {}."
 msgstr "لديك الإصدار {}."
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "استخراج في مجلد واحد"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "تُحفظ الملفات المختلفة التي تحمل الاسم نفسه جنبًا إلى جنب."
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} أرشيف، مجلد واحد"
+msgstr[1] "أرشيف واحد، مجلد واحد"
+msgstr[2] "أرشيفان، مجلد واحد"
+msgstr[3] "{} أرشيفات، مجلد واحد"
+msgstr[4] "{} أرشيفًا، مجلد واحد"
+msgstr[5] "{} أرشيف، مجلد واحد"
+
 msgid "Preparing output"
 msgstr "جارٍ تحضير المخرجات"
 
@@ -1370,3 +1385,141 @@ msgstr "جارٍ إنهاء الاستخراج"
 
 msgid "Checking archive data"
 msgstr "جارٍ التحقق من بيانات الأرشيف"
+
+msgid "Recovery from {}"
+msgstr "الاسترداد من {}"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ملف ZIP تالف أو غير مكتمل."
+
+msgid "Recovering complete files into a new folder…"
+msgstr "جارٍ استرداد الملفات الكاملة في مجلد جديد…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "توقف الاسترداد. لم يتغير الأرشيف."
+
+msgid "(recovered)"
+msgstr "(مسترد)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "فهرس ZIP مفقود. قد تكون هناك إدخالات أخرى مفقودة."
+
+msgid "{} ends before the file is complete."
+msgstr "ينتهي ZIP قبل اكتمال الملف {}."
+
+msgid "{} failed its checksum."
+msgstr "لم يتطابق المجموع الاختباري للملف {}."
+
+msgid "{} could not be decoded."
+msgstr "تعذر فك ترميز {}."
+
+msgid "{} is encrypted."
+msgstr "الملف {} مشفّر."
+
+msgid "{} uses unsupported compression method {}."
+msgstr "يستخدم {} طريقة الضغط غير المدعومة {}."
+
+msgid "{} has an unsafe or invalid path."
+msgstr "مسار {} غير آمن أو غير صالح."
+
+msgid "A file already exists at the destination for {}."
+msgstr "يوجد ملف بالفعل في وجهة {}."
+
+msgid "The link {} could not be created."
+msgstr "تعذر إنشاء الرابط {}."
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "بيانات غير مقروءة عند البايت {} ({} بايت)."
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "لم يُسترد أي ملف كامل. لم يتغير الأرشيف."
+msgstr[1] "استُرد ملف واحد كامل. لم يتغير الأرشيف."
+msgstr[2] "استُرد ملفان كاملان. لم يتغير الأرشيف."
+msgstr[3] "استُردت {} ملفات كاملة. لم يتغير الأرشيف."
+msgstr[4] "استُرد {} ملفًا كاملًا. لم يتغير الأرشيف."
+msgstr[5] "استُرد {} ملف كامل. لم يتغير الأرشيف."
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "لم يُتخطَّ أي إدخال"
+msgstr[1] "تم تخطي إدخال واحد"
+msgstr[2] "تم تخطي إدخالين"
+msgstr[3] "تم تخطي {} إدخالات"
+msgstr[4] "تم تخطي {} إدخالًا"
+msgstr[5] "تم تخطي {} إدخال"
+
+msgid "Recover what can be read"
+msgstr "استرداد ما يمكن قراءته"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "يحفظ الاسترداد الملفات الكاملة في مجلد جديد بجوار ملف ZIP دون تغيير الأرشيف."
+
+msgid "Recovery cancelled."
+msgstr "أُلغي الاسترداد."
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "تفتقر بعض الملفات المستردة إلى علامة تنزيل الأرشيف."
+
+msgid "Unnamed entry"
+msgstr "إدخال بلا اسم"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "لا عناصر أخرى."
+msgstr[1] "وعنصر آخر."
+msgstr[2] "وعنصران آخران."
+msgstr[3] "و{} عناصر أخرى."
+msgstr[4] "و{} عنصرًا آخر."
+msgstr[5] "و{} عنصر آخر."
+
+msgid "Does this fit?"
+msgstr "هل المساحة كافية؟"
+
+msgid "Fits in place"
+msgstr "المساحة كافية للاستخراج في المكان نفسه"
+
+msgid "Fits with a copy"
+msgstr "المساحة كافية مع الاحتفاظ بالأرشيف"
+
+msgid "Output size"
+msgstr "حجم الناتج"
+
+msgid "Freed on destination"
+msgstr "المساحة المحررة في الوجهة"
+
+msgid "The parts cannot be identified reliably"
+msgstr "لا يمكن تحديد الأجزاء بشكل موثوق"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "سيؤدي حذف بيانات الأرشيف إلى إفراغ رابط صلب آخر أيضًا"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "يجب فك ترميز أرشيف RAR المتضام هذا دفعة واحدة"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "سيؤدي حذف أرشيف tar هذا إلى حذف أرشيف آخر بعد علامة النهاية"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "تحفظ حزمة RPM هذه كل الملفات في تدفق مضغوط واحد"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "يمنع تخطيط صورة القرص حذف الملفات منفردة بأمان"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "سيؤدي حذف أرشيف ZIP هذا إلى فقدان عناصر غير مدرجة"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "لا يمكن التحقق من هذا التدفق المضغوط وتحريره على أجزاء"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "يحتوي ملف ZIP على عدة فهارس قابلة للقراءة ولا يمكن تحديد الفهرس الصحيح"
+
+msgid "{} is missing."
+msgstr "الملف {} مفقود."
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "لا يتطابق {} مع سجل الدمج في {}. أعد الأرشيف الأصلي إلى مكانه، أو انقل السجل إلى مكان آخر وشغّل الأمر نفسه مرة أخرى."
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "سجل دمج {} في {} تالف. استعد السجل من نسخة احتياطية، أو انقله إلى مكان آخر وشغّل الأمر نفسه مرة أخرى."

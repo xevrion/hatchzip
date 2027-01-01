@@ -186,10 +186,10 @@ fn check_killed(archive: &Path, before: &[(PathBuf, Vec<u8>)], punched: bool, wh
     let j = journal(archive);
     let Some((_, byte)) = point(archive, before) else {
         assert_unchanged(before);
-        assert_ne!(j["version"], 21, "{what}");
+        assert_ne!(j["version"], 25, "{what}");
         return;
     };
-    assert_eq!(j["version"], 21, "{what}");
+    assert_eq!(j["version"], 25, "{what}");
     let stream = &j["resume"]["stream"];
     assert_eq!(stream["kind"], "rar", "{what}");
     let mut start = 0;
@@ -259,7 +259,7 @@ fn killed_at_every_step(
             let j = journal(&archive);
             let own = j["volumes_out"].as_array().map(Vec::len);
             assert_eq!(own, Some(before.len()), "{j}");
-            assert_eq!(j["version"] == 21, own.is_some(), "{j}");
+            assert_eq!(j["version"] == 25, own.is_some(), "{j}");
         } else {
             check_killed(&archive, &before, step == "stream-after-punch", &what);
         }
@@ -873,6 +873,21 @@ fn solid_rars_that_cannot_be_resumed_are_refused_in_place() {
     let tmp = TempDir::new().unwrap();
     let archive = copy_set("rar4-solid", tmp.path());
     sets.push(("RAR 4", tmp, archive));
+    for kind in [4, 5] {
+        let tmp = TempDir::new().unwrap();
+        let v = Version::Five;
+        let entries = [
+            entry("source", b"hello".to_vec()),
+            link_entry(v, "reference", kind, b"source"),
+        ];
+        let archive = write_rar(tmp.path(), v, &entries, None, Naming::Old);
+        let mut bytes = fs::read(&archive).unwrap();
+        // Set the solid flag on the main header after the RAR signature.
+        let main = block5(&[1, 0, 4]);
+        bytes[8..8 + main.len()].copy_from_slice(&main);
+        fs::write(&archive, bytes).unwrap();
+        sets.push(("hard links or file copies", tmp, archive));
+    }
     for (why, tmp, archive) in sets {
         let before = snapshot_dir(tmp.path());
         for env in [&[STEP][..], &[]] {

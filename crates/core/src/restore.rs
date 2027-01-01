@@ -57,9 +57,10 @@ use crate::engine::{self, Job};
 use crate::fsutil;
 use crate::journal::{DamagedEntry, Journal, Link, Paths};
 use crate::renames::Renames;
-use crate::{replace, session};
+use crate::{platform, replace, session};
 
 pub struct Restored {
+    pub link_warning: Option<String>,
     /// The first volume of the restored archive.
     pub archive: PathBuf,
     pub format: &'static str,
@@ -260,6 +261,7 @@ fn restore_loaded(
     // archive only waits to be removed. Truncating it back would leave a
     // file that is no longer the original and no longer an archive.
     if journal.done {
+        engine::check_pending_replacements(&journal, paths)?;
         if !journal.links.is_empty() {
             return Err(AllExtracted(
                 "every entry is already extracted, so there is nothing to restore; only the \
@@ -335,10 +337,16 @@ fn restore_loaded(
     // Links are made at the very end of an extraction, so the journal holds
     // every link whose entry is already cut off. A tar hard link whose
     // target is still in the archive can't be made yet; it goes back in.
-    let links = engine::as_made(&journal.links);
-    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links
-        .iter()
-        .partition(|l| l.hard && remaining.contains_key(l.target.as_path()));
+    let mut links = engine::as_made(&journal.links);
+    let skipped = engine::skip_damaged_targets(&mut links, &journal.damaged);
+    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links.iter().partition(|l| {
+        l.kind != crate::journal::LinkKind::Symbolic && remaining.contains_key(l.target.as_path())
+    });
+    if job.format_name == archive::RAR && !back_in.is_empty() {
+        bail!(
+            "a RAR file reference still needs a file in the archive. Resume extraction before restoring the archive"
+        );
+    }
     let mut expected: Vec<(PathBuf, Kind, u64)> = job
         .units
         .iter()
@@ -405,7 +413,8 @@ fn restore_loaded(
         session::clear_for_restore(&job, decrypting.as_ref().unwrap_or(&job), &out, false)?;
     drop(decrypting);
     let make: Vec<Link> = make.into_iter().cloned().collect();
-    engine::make_links(&make, &out).map_err(|e| {
+    let made = engine::make_recorded_links(&make, &mut journal, paths, &out);
+    let report = made.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \
              each link, then run restore again"
@@ -429,6 +438,9 @@ fn restore_loaded(
         if let Some(held) = journal.held.as_mut() {
             held.identity.note_append(keep, &index.append);
             held.identity.save(paths)?;
+        }
+        if let Some(id) = &mut journal.merge_input {
+            id.note_append(keep, &index.append);
         }
         job.storage.note_overwritten(&undo);
         journal.restoring = Some(undo);
@@ -516,6 +528,7 @@ fn restore_loaded(
         crate::chosen::forget(&paths.archive);
     }
     Ok(Restored {
+        link_warning: report.warning(skipped),
         archive: primary,
         format,
         entries: expected.len(),
@@ -545,6 +558,7 @@ fn discard(
 ) -> Result<Restored> {
     let primary = journal.active_parts()[0].0.clone();
     let mut restored = Restored {
+        link_warning: None,
         archive: primary.clone(),
         format: "",
         entries: 0,
@@ -593,7 +607,15 @@ fn discard(
         restored.entries = job.item_count();
         // Committed files are flushed, so a power cut left nothing short of
         // them: only the entry's very bytes may be written over.
-        let (same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        let (mut same, unchecked) = session::same_as_entries(compare, &out, &replaced, false);
+        if job.merging {
+            same.retain(|rel, id| {
+                journal
+                    .owned
+                    .get(rel)
+                    .is_some_and(|record| record.check(&out.join(rel), id).is_ok())
+            });
+        }
         restored.changed = left.changed;
         restored.unchecked = left.unchecked;
         restored.unchecked.extend(occupied);
@@ -660,9 +682,17 @@ fn put_back(
     let Some(r) = journal.replace.as_mut() else {
         return Ok((0, Vec::new()));
     };
+    if r.merge && r.both.is_empty() {
+        // The journal records the merge policy, but no folder was created.
+        return Ok((0, Vec::new()));
+    }
     r.moved = false;
-    let r = r.clone();
     journal.save(paths)?;
+    let r = journal
+        .replace
+        .as_ref()
+        .unwrap()
+        .without_skipped(&journal.skipped_references);
     let beside = match over {
         Some(_) => Vec::new(),
         None => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
@@ -725,10 +755,7 @@ fn with_password(
 /// `rel` as [`put_back`] compares it with the entries left, which a volume
 /// that ignores case would find by a name spelt otherwise.
 fn fold(rel: &Path) -> String {
-    let s = rel.to_string_lossy();
-    #[cfg(windows)]
-    let s = s.replace('\\', "/");
-    fsutil::fold_name(&s)
+    fsutil::fold_name(&platform::forward_slashes(rel))
 }
 
 /// Removes the folders the run made (see [`Journal::made`]) that the

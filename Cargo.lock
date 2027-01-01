@@ -2073,10 +2073,21 @@ dependencies = [
  "unrar-ng-sys",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",
+ "xattr",
  "zbus-secret-service-keyring-store",
  "zeroize",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "hatchzip-explorer"
+version = "0.2.1"
+dependencies = [
+ "hatchzip-shell",
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -2146,6 +2157,7 @@ name = "hatchzip-shell"
 version = "0.2.1"
 dependencies = [
  "anyhow",
+ "sys-locale",
  "tempfile",
  "winreg",
 ]

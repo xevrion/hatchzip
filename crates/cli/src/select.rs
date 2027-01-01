@@ -32,7 +32,7 @@ impl Pattern {
     }
 
     /// Whether `path` is what this names, or lies inside a folder it names.
-    fn picks(&self, path: &[String]) -> bool {
+    pub(crate) fn picks(&self, path: &[String]) -> bool {
         (1..=path.len()).any(|n| matches(&self.parts, &path[..n]))
     }
 }

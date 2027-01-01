@@ -91,7 +91,7 @@ The last line is `exit`. It is missing only when the process was killed, or afte
 
 #### `planned`
 
-The space plan, once the archive is opened and before anything is changed.
+The space plan, once the archive is opened and before anything is changed. If in-place extraction is refused, the plan describes keeping the archive. A request to remove it still ends with an error even if that alternative fits. If the alternative also runs short, the progress stream reports `no_space` and exits with status 3. The preview includes `available_after_bytes` when the plan fits and `null` otherwise. Check `fit.in_place_refusal_reason` for the reason.
 
 | Field | Meaning |
 |---|---|
@@ -106,7 +106,8 @@ The space plan, once the archive is opened and before anything is changed.
 | `in_place_needed_bytes` | Same, for extracting in place; `null` when that mode cannot be used |
 | `archive_kept_needed_bytes` | Same, for keeping the archive; `null` when that mode cannot be used |
 | `archive_shared_bytes` | Bytes of the archive that a copy or a snapshot shares, which removing the archive does not free. Counted in `in_place_needed_bytes`, except where only a macOS snapshot holds them, which macOS normally deletes by itself when space runs short. `0` when the system does not tell |
-| `archive_kept` | Whether this run keeps the archive |
+| `fit` | The same [fit preview](../README.md#machine-readable-output-json) as `check --json` reports in `space_plan.fit` |
+| `archive_kept` | Whether the preview keeps the archive |
 | `fits` | Whether `available_bytes` is at least `needed_bytes` plus `reserved_bytes`. When `false`, an `error` with `no_space` follows and this run changed nothing; a resumed run that waits for space sends `waiting_for_space` instead |
 
 #### `checking`

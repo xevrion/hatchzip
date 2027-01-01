@@ -76,7 +76,17 @@ fn download_markers_and_locked_files_block_extraction() {
     let dir = tmp.path();
     let files = sample_files();
     let archive = zip_of(dir, "bundle.zip", &files);
-    for suffix in ["zip.part", "zip.part.1", "crdownload", "zip.!qB", "tmp"] {
+    for suffix in [
+        "zip.part",
+        "zip.part.1",
+        "crdownload",
+        "zip.!qB",
+        "tmp",
+        "zip.aria2",
+        "zip.st",
+        "zip.partial",
+        "zip.download",
+    ] {
         let marker = archive.with_extension(suffix);
         fs::write(&marker, []).unwrap();
         once(dir, "0", &[]);
@@ -88,6 +98,8 @@ fn download_markers_and_locked_files_block_extraction() {
     once(dir, "0", &[]);
     assert!(receipts(dir).is_empty());
     drop(lock);
+    // Not a downloader's record: it sits beside no archive of that name.
+    fs::write(archive.with_extension("st"), []).unwrap();
     let output = dir.join("out");
     once(dir, "0", &["-o", output.to_str().unwrap()]);
     assert!(archive.exists());
@@ -481,4 +493,18 @@ fn replacement_after_crash_is_not_claimed_by_the_old_job() {
     assert_ok(&hatchzip(&args, &[]));
     assert_tree(&dir.join("game"), &files);
     assert_eq!(receipts(dir)[1]["result"], "done");
+}
+
+#[test]
+fn a_title_with_part_in_it_is_not_a_download_marker() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    for name in ["Movie.Part.1.zip", "Story.Part.Two.zip", "old.tmp.zip"] {
+        zip_of(dir, name, &files);
+    }
+    once(dir, "0", &[]);
+    for folder in ["Movie.Part.1", "Story.Part.Two", "old.tmp"] {
+        assert_tree(&dir.join(folder), &files);
+    }
 }

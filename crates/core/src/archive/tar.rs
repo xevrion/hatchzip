@@ -382,7 +382,7 @@ pub(crate) fn describe<R: Read>(
     let size = match &kind {
         Kind::File => e.size(),
         Kind::Symlink => target.as_ref().map_or(0, |t| t.len() as u64),
-        Kind::HardLink(_) | Kind::Dir => 0,
+        Kind::HardLink(_) | Kind::FileCopy(_) | Kind::Dir => 0,
     };
     // GNU tar writes times before 1970 as negative base-256 numbers, which
     // the tar crate hands back in two's complement.

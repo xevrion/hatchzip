@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{self, Reads};
-use hatchzip_core::engine::Job;
+use hatchzip_core::engine::{InPlaceLimit, Job};
 use hatchzip_core::human;
 use hatchzip_core::pack::Format;
 use hatchzip_core::session::{self, Output, State, display_name};
@@ -59,6 +59,17 @@ fn picker_extensions() -> Vec<String> {
         .iter()
         .flat_map(|e| [e.to_string(), e.to_uppercase()])
         .collect()
+}
+
+pub(crate) fn archive_dialog(window: &slint::Window, messages: &Messages) -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new()
+        .set_title(messages.invoke_open_archive_title().as_str())
+        .add_filter(
+            messages.invoke_archives_filter().as_str(),
+            &picker_extensions(),
+        )
+        .add_filter(messages.invoke_all_files_filter().as_str(), &["*"])
+        .set_parent(&window.window_handle())
 }
 
 /// An archive opened read-only for looking at. It takes no lock, so another
@@ -899,7 +910,7 @@ pub fn settings_window() -> Option<SettingsWindow> {
 /// What the helper starts again after installing, and replaces when the
 /// install is one file: the AppImage the app runs from, not the program
 /// inside its temporary mount; elsewhere the app's own program.
-fn relaunch_target() -> std::io::Result<PathBuf> {
+pub(crate) fn relaunch_target() -> std::io::Result<PathBuf> {
     platform::appimage().map_or_else(std::env::current_exe, Ok)
 }
 
@@ -1039,6 +1050,28 @@ fn wire(ui: &MainWindow, app: &Rc<App>) {
         }
     });
     let a = app.clone();
+    ui.on_recover(move || {
+        if a.update_blocks_jobs() {
+            return;
+        }
+        let ui = a.ui();
+        let path = match ui.get_screen() {
+            Screen::Error if ui.get_can_recover() => a.archive.borrow().clone(),
+            Screen::Opened if ui.get_task().recoverable => a.runner.archive(),
+            _ => None,
+        };
+        if let Some(archive) = path {
+            ui.set_screen(Screen::Recovery);
+            a.runner.recover(
+                archive,
+                a.keep_free.get(),
+                ui.global::<Messages>()
+                    .invoke_recovered_suffix()
+                    .to_string(),
+            );
+        }
+    });
+    let a = app.clone();
     ui.on_skip_damaged(move || {
         if !a.update_blocks_jobs() {
             a.runner.skip_damaged();
@@ -1174,6 +1207,7 @@ impl App {
                 .as_ref()
                 .into(),
         );
+        ui.set_can_recover(false);
         ui.set_screen(Screen::Loading);
         ui.set_loading_detail("".into());
         // Opening a compressed tar reads all of it, which takes minutes for
@@ -1228,11 +1262,21 @@ impl App {
                 names,
             };
             let result = selection.open(&reads);
-            post(move |app| app.parts_loaded(generation, selection, result));
+            let recoverable = selection.selected.is_empty()
+                && result
+                    .as_ref()
+                    .is_err_and(|e| crate::recovery::offered(&selection.archive, e));
+            post(move |app| app.parts_loaded(generation, selection, result, recoverable));
         });
     }
 
-    fn parts_loaded(&self, generation: u64, selection: PartSelection, result: Result<Loaded>) {
+    fn parts_loaded(
+        &self,
+        generation: u64,
+        selection: PartSelection,
+        result: Result<Loaded>,
+        recoverable: bool,
+    ) {
         if generation != self.generation.get() {
             return;
         }
@@ -1262,6 +1306,9 @@ impl App {
                             .filter(|_| !rar)
                             .map(|early| (early.next.clone(), true))
                     });
+                self.ui().set_can_recover(
+                    recoverable && wanted.as_ref().is_none_or(|(_, guessed)| *guessed),
+                );
                 if let Some((expected, guessed)) = wanted {
                     self.loading_timer.stop();
                     self.pick_part(generation, selection, expected, guessed.then_some(error));
@@ -1343,6 +1390,9 @@ impl App {
             .filter(|path| path.is_file() && same_name(path))
         else {
             let ui = self.ui();
+            if answer.is_some() {
+                ui.set_can_recover(false);
+            }
             ui.set_loading_detail("".into());
             let name = expected.file_name().unwrap_or_default().to_string_lossy();
             let messages = ui.global::<Messages>();
@@ -1382,7 +1432,7 @@ impl App {
         self.ui().set_loading_detail("".into());
         std::thread::spawn(move || {
             let result = selection.open(&Default::default());
-            post(move |app| app.parts_loaded(generation, selection, result));
+            post(move |app| app.parts_loaded(generation, selection, result, false));
         });
     }
 
@@ -1678,6 +1728,7 @@ impl App {
             ui.set_plan(PlanView::default());
             return;
         }
+        let total = self.summary.borrow().as_ref().map(|s| s.total);
         let generation = self.next_plan_generation();
         let job = self.job.borrow().clone();
         let out = self.output.borrow().clone();
@@ -1687,18 +1738,19 @@ impl App {
         std::thread::spawn(move || {
             let job = job.lock().expect("plan thread panicked");
             let Some(job) = job.as_ref() else { return };
-            let refusal = job.in_place_refusal().filter(|_| !keep);
-            let plan = session::plan(job, &out, resuming, keep_free, keep);
-            let keep_hint = if plan.is_ok() { refusal.clone() } else { None };
+            let limit = job.in_place_limit();
+            // Show the cost of the usable option even before the box is cleared.
+            let plan = session::plan(
+                job,
+                &out,
+                resuming,
+                keep_free,
+                keep || (!resuming && limit.is_some()),
+            );
             let view = match plan {
-                Ok(plan) => match refusal {
-                    // Such as a solid RAR: it can only be extracted kept.
-                    Some(why) => PlanView {
-                        fits: false,
-                        refusal: why.into(),
-                        ..plan_view(&plan)
-                    },
-                    None => plan_view(&plan),
+                Ok(plan) => PlanView {
+                    output: human(total.unwrap_or_else(|| job.remaining_size())).into(),
+                    ..plan_view(&plan)
                 },
                 Err(e) => PlanView {
                     ready: true,
@@ -1710,10 +1762,31 @@ impl App {
                 if generation == app.plan_generation.get() {
                     let ui = app.ui();
                     let mut view = view;
-                    if let Some(why) = keep_hint {
-                        view.refusal = ui
-                            .global::<Messages>()
-                            .invoke_keep_archive_hint(text::capitalise(&why).into());
+                    if let Some((cause, detail)) = limit
+                        && view.refusal.is_empty()
+                    {
+                        let messages = ui.global::<Messages>();
+                        let reason = match cause {
+                            InPlaceLimit::Volumes => messages.invoke_limit_volumes(),
+                            InPlaceLimit::HardLink => messages.invoke_limit_link(),
+                            InPlaceLimit::Format("rar") => messages.invoke_limit_rar(),
+                            InPlaceLimit::Format("tar") => messages.invoke_limit_tar(),
+                            InPlaceLimit::Format("rpm") => messages.invoke_limit_rpm(),
+                            InPlaceLimit::Format("iso") => messages.invoke_limit_iso(),
+                            InPlaceLimit::AmbiguousZipIndex => messages.invoke_limit_zip_index(),
+                            InPlaceLimit::Format("zip") => messages.invoke_limit_zip(),
+                            InPlaceLimit::Format("tar.xz" | "xz" | "tar.zst" | "zst") => {
+                                messages.invoke_limit_stream()
+                            }
+                            _ => text::capitalise(&detail).into(),
+                        };
+                        view.note_in_place = Default::default();
+                        if keep {
+                            view.limit = reason;
+                        } else {
+                            view.fits = false;
+                            view.refusal = messages.invoke_keep_archive_hint(reason);
+                        }
                     }
                     ui.set_plan(view);
                 }
@@ -2673,17 +2746,7 @@ impl App {
             return;
         }
         let ui = self.ui();
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title(ui.global::<Messages>().invoke_open_archive_title().as_str())
-            .add_filter(
-                ui.global::<Messages>().invoke_archives_filter().as_str(),
-                &picker_extensions(),
-            )
-            .add_filter(
-                ui.global::<Messages>().invoke_all_files_filter().as_str(),
-                &["*"],
-            )
-            .set_parent(&ui.window().window_handle());
+        let mut dialog = archive_dialog(ui.window(), &ui.global::<Messages>());
         if let Some(dir) = self.archive.borrow().as_ref().and_then(|a| a.parent()) {
             dialog = dialog.set_directory(dir);
         }
@@ -2782,6 +2845,7 @@ impl App {
             verify_first: ui.get_verify_first(),
             keep_archive: keep,
             password: self.password.borrow().clone(),
+            merge: false,
             here: false,
             existing: self.settings.borrow().existing_files,
             only: None,
@@ -2911,6 +2975,7 @@ impl App {
             verify_first: self.ui().get_verify_first(),
             keep_archive: true,
             password: self.password.borrow().clone(),
+            merge: false,
             here: false,
             existing: self.settings.borrow().existing_files,
             only: Some(only.paths),

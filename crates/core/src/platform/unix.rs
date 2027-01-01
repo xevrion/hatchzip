@@ -25,6 +25,18 @@ pub(crate) fn rar_descriptor(file: File) -> std::ffi::c_int {
     file.into_raw_fd()
 }
 
+/// A different group can give the wrong people access even with the same mode.
+pub(super) fn edit_owner(original: &File, copy: &File) -> io::Result<fs::Permissions> {
+    let before = original.metadata()?;
+    let after = copy.metadata()?;
+    let uid = (before.uid() != after.uid()).then_some(before.uid());
+    let gid = (before.gid() != after.gid()).then_some(before.gid());
+    if uid.is_some() || gid.is_some() {
+        std::os::unix::fs::fchown(copy, uid, gid)?;
+    }
+    Ok(before.permissions())
+}
+
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     match (fs::metadata(a), fs::metadata(b)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev(),
@@ -853,6 +865,9 @@ pub fn remove_same(root: &Path, name: &str, compared: &super::Identity) -> io::R
     if now != *compared {
         return Ok(false);
     }
+    // Unix has no unlink by open file handle. The directory descriptor
+    // pins the parent, but a concurrent swap of the last name between
+    // fstatat and unlinkat is still possible, including during merge cleanup.
     // SAFETY: as above. Without `AT_REMOVEDIR` a folder is never removed.
     if unsafe { libc::unlinkat(dir.as_raw_fd(), last.as_ptr(), 0) } != 0 {
         return Err(io::Error::last_os_error());

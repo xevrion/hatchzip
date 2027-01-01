@@ -32,6 +32,54 @@ pub use super::unix::{
     zip_mode,
 };
 
+const ACCESS_ACL: &str = "system.posix_acl_access";
+
+pub(crate) fn edit_metadata_size(_path: &Path, original: &File) -> io::Result<u64> {
+    edit_attributes(original, None)
+}
+
+pub(super) fn clear_edit_acl(copy: &File) -> io::Result<()> {
+    use xattr::FileExt;
+    // Chmod can unmask named entries inherited from the parent. Remove
+    // them before applying permissions, then install only the ZIP's ACL.
+    match copy.remove_xattr(ACCESS_ACL) {
+        Err(e) if !matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => {
+            return Err(e);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
+    let permissions = super::unix::edit_owner(original, copy)?;
+    // With an extended ACL the group bits are a mask, not the owning
+    // group's permissions. Never expose them as a plain group mode.
+    edit_attributes(original, Some(copy))?;
+    copy.set_permissions(permissions)
+}
+
+fn edit_attributes(original: &File, copy: Option<&File>) -> io::Result<u64> {
+    use xattr::FileExt;
+    let mut bytes = 0u64;
+    let names = match original.list_xattr() {
+        Ok(names) => names,
+        Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    for name in names {
+        if (name.as_encoded_bytes().starts_with(b"user.") || name == ACCESS_ACL)
+            && let Some(value) = original.get_xattr(&name)?
+        {
+            bytes = bytes.saturating_add(value.len() as u64);
+            if let Some(copy) = copy {
+                copy.set_xattr(&name, &value)?;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` instead of
 /// replacing a file already at `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -2112,6 +2160,42 @@ mod tests {
             ]
         );
         assert!(super::memory().is_some_and(|m| m > 64 << 20));
+    }
+
+    #[test]
+    fn edit_removes_a_named_acl_missing_from_the_original() {
+        use xattr::FileExt;
+        let original = tempfile::tempfile().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::File::open(dir.path()).unwrap();
+        // Linux POSIX ACL v2, with a named user in addition to the mode bits.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, permissions, id) in [
+            (1u16, 6u16, u32::MAX),
+            (2, 4, 12345),
+            (4, 4, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(permissions.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        if let Err(e) = parent.set_xattr("system.posix_acl_default", &acl) {
+            if e.raw_os_error() == Some(libc::ENOTSUP) {
+                return;
+            }
+            panic!("setting test ACL: {e}");
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let copy = super::super::create_edit_file(&dir.path().join("stage")).unwrap();
+        assert_eq!(copy.metadata().unwrap().permissions().mode() & 0o077, 0);
+        assert!(copy.get_xattr(super::ACCESS_ACL).unwrap().is_none());
+        super::edit_metadata(std::path::Path::new("."), &original, &copy).unwrap();
+        assert_eq!(
+            copy.get_xattr(super::ACCESS_ACL).unwrap(),
+            original.get_xattr(super::ACCESS_ACL).unwrap()
+        );
     }
 
     /// Runs on whatever holds the temporary folder: `TMPDIR` on btrfs or XFS

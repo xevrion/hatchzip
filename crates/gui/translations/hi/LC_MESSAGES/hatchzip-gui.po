@@ -294,11 +294,8 @@ msgstr "{} के लिए पासवर्ड दर्ज करें।"
 msgid "Available"
 msgstr "उपलब्ध"
 
-msgid "Required, archive removed"
-msgstr "ज़रूरी, आर्काइव हटाने पर"
-
-msgid "Required, archive kept"
-msgstr "ज़रूरी, आर्काइव रखने पर"
+msgid "Peak space needed"
+msgstr "अधिकतम ज़रूरी जगह"
 
 msgid "Reserved"
 msgstr "आरक्षित"
@@ -1227,6 +1224,20 @@ msgstr "विकल्प"
 msgid "You have {}."
 msgstr "आपके पास संस्करण {} है।"
 
+# Draft: needs a native speaker's check.
+msgid "Extract into one folder"
+msgstr "एक फ़ोल्डर में निकालें"
+
+# Draft: needs a native speaker's check.
+msgid "Different files with the same name are kept side by side."
+msgstr "एक ही नाम वाली अलग-अलग फ़ाइलें साथ रखी जाती हैं।"
+
+# Draft: needs a native speaker's check.
+msgid "{} archive, one folder"
+msgid_plural "{} archives, one folder"
+msgstr[0] "{} आर्काइव, एक फ़ोल्डर"
+msgstr[1] "{} आर्काइव, एक फ़ोल्डर"
+
 msgid "Preparing output"
 msgstr "आउटपुट तैयार किया जा रहा है"
 
@@ -1262,3 +1273,129 @@ msgstr "निष्कर्षण पूरा किया जा रहा �
 
 msgid "Checking archive data"
 msgstr "आर्काइव डेटा की जाँच की जा रही है"
+
+msgid "Recovery from {}"
+msgstr "{} से पुनर्प्राप्ति"
+
+msgid "The ZIP is damaged or incomplete."
+msgstr "ZIP क्षतिग्रस्त या अधूरा है।"
+
+msgid "Recovering complete files into a new folder…"
+msgstr "पूरी फ़ाइलें नए फ़ोल्डर में सहेजी जा रही हैं…"
+
+msgid "Recovery stopped. The archive was not changed."
+msgstr "पुनर्प्राप्ति रुक गई। आर्काइव में कोई बदलाव नहीं हुआ।"
+
+msgid "(recovered)"
+msgstr "(पुनर्प्राप्त)"
+
+msgid "The ZIP index is missing. More entries may be missing."
+msgstr "ZIP की अनुक्रमणिका नहीं मिली। कुछ और प्रविष्टियाँ भी गायब हो सकती हैं।"
+
+msgid "{} ends before the file is complete."
+msgstr "{} पूरा होने से पहले ही ZIP समाप्त हो गया।"
+
+msgid "{} failed its checksum."
+msgstr "{} का चेकसम मेल नहीं खाता।"
+
+msgid "{} could not be decoded."
+msgstr "{} को डिकोड नहीं किया जा सका।"
+
+msgid "{} is encrypted."
+msgstr "{} एन्क्रिप्टेड है।"
+
+msgid "{} uses unsupported compression method {}."
+msgstr "{} में इस्तेमाल की गई संपीड़न विधि {} समर्थित नहीं है।"
+
+msgid "{} has an unsafe or invalid path."
+msgstr "{} का पथ असुरक्षित या अमान्य है।"
+
+msgid "A file already exists at the destination for {}."
+msgstr "{} के गंतव्य पर पहले से एक फ़ाइल है।"
+
+msgid "The link {} could not be created."
+msgstr "लिंक {} नहीं बनाया जा सका।"
+
+msgid "Unreadable data at byte {} ({} bytes)."
+msgstr "बाइट {} पर डेटा पढ़ा नहीं जा सका ({} बाइट)।"
+
+msgid "{} file recovered whole. The archive was not changed."
+msgid_plural "{} files recovered whole. The archive was not changed."
+msgstr[0] "{} फ़ाइल पूरी तरह वापस मिली। आर्काइव में कोई बदलाव नहीं हुआ।"
+msgstr[1] "{} फ़ाइलें पूरी तरह वापस मिलीं। आर्काइव में कोई बदलाव नहीं हुआ।"
+
+msgid "{} entry skipped"
+msgid_plural "{} entries skipped"
+msgstr[0] "{} प्रविष्टि छोड़ी गई"
+msgstr[1] "{} प्रविष्टियाँ छोड़ी गईं"
+
+msgid "Recover what can be read"
+msgstr "जो पढ़ा जा सके उसे वापस पाएँ"
+
+msgid "Recovery saves complete files in a new folder next to the ZIP and leaves the archive unchanged."
+msgstr "पूरी फ़ाइलें ZIP के पास एक नए फ़ोल्डर में सहेजी जाती हैं। आर्काइव में कोई बदलाव नहीं होता।"
+
+msgid "Recovery cancelled."
+msgstr "पुनर्प्राप्ति रद्द कर दी गई।"
+
+msgid "Some recovered files lack the archive's download mark."
+msgstr "कुछ पुनर्प्राप्त फ़ाइलों में आर्काइव का डाउनलोड चिह्न नहीं है।"
+
+msgid "Unnamed entry"
+msgstr "बिना नाम की प्रविष्टि"
+
+msgid "And {} more item."
+msgid_plural "And {} more items."
+msgstr[0] "और {} आइटम।"
+msgstr[1] "और {} आइटम।"
+
+msgid "Does this fit?"
+msgstr "क्या पर्याप्त जगह है?"
+
+msgid "Fits in place"
+msgstr "यहीं एक्सट्रैक्ट करने के लिए जगह है"
+
+msgid "Fits with a copy"
+msgstr "आर्काइव रखकर भी जगह है"
+
+msgid "Output size"
+msgstr "आउटपुट का आकार"
+
+msgid "Freed on destination"
+msgstr "गंतव्य पर खाली होगी"
+
+msgid "The parts cannot be identified reliably"
+msgstr "भागों की भरोसेमंद पहचान नहीं हो सकती"
+
+msgid "Removing archive data would also empty another hard link"
+msgstr "आर्काइव का डेटा हटाने से दूसरा हार्ड लिंक भी खाली हो जाएगा"
+
+msgid "This solid RAR must be decoded in one pass"
+msgstr "इस सॉलिड RAR को एक बार में डिकोड करना होगा"
+
+msgid "Removing this tar would delete another archive after its end marker"
+msgstr "यह tar हटाने से इसके अंत चिह्न के बाद का आर्काइव भी मिट जाएगा"
+
+msgid "This RPM stores all files in one compressed stream"
+msgstr "इस RPM की सभी फ़ाइलें एक संपीड़ित स्ट्रीम में हैं"
+
+msgid "The disk image layout prevents safe removal of individual files"
+msgstr "डिस्क इमेज की संरचना के कारण अलग-अलग फ़ाइलें सुरक्षित रूप से नहीं हट सकतीं"
+
+msgid "Removing this ZIP would lose unlisted entries"
+msgstr "यह ZIP हटाने से सूची में न दिखने वाली प्रविष्टियाँ खो जाएँगी"
+
+msgid "This compressed stream cannot be verified and freed in sections"
+msgstr "इस संपीड़ित स्ट्रीम को हिस्सों में जाँचकर जगह खाली नहीं की जा सकती"
+
+msgid "This ZIP has multiple readable indexes and the correct one is unclear"
+msgstr "इस ZIP में कई पठनीय इंडेक्स हैं और सही इंडेक्स पहचानना संभव नहीं है"
+
+msgid "{} is missing."
+msgstr "{} नहीं मिला।"
+
+msgid "{} does not match the merge record at {}. Put the original archive back, or move the record aside and run the same command again."
+msgstr "{} का मिलान {} में मौजूद मर्ज रिकॉर्ड से नहीं होता। मूल आर्काइव वापस रखें या रिकॉर्ड को दूसरी जगह ले जाकर वही कमांड फिर से चलाएँ।"
+
+msgid "The merge record for {} at {} is damaged. Restore the record from a backup, or move the record aside and run the same command again."
+msgstr "{} का मर्ज रिकॉर्ड {} में खराब है। बैकअप से रिकॉर्ड बहाल करें या रिकॉर्ड को दूसरी जगह ले जाकर वही कमांड फिर से चलाएँ।"
