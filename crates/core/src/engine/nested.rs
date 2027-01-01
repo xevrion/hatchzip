@@ -308,7 +308,7 @@ impl Walk<'_> {
         let mut reader = Meter {
             budget: self.budget,
             input: &mut decoded,
-            left: size.saturating_mul(RATIO),
+            left: size.saturating_mul(RATIO).saturating_add(1),
         };
         self.tar_entries(prefix, depth, &mut reader)
     }
@@ -343,18 +343,19 @@ impl Walk<'_> {
         let password = Password::empty();
         let archive = Archive::read_with_memory_limit(&mut source, &password, 65536)?;
         let start = self.entries.len();
-        let mut blocks = std::collections::BTreeSet::new();
+        let mut blocks: std::collections::BTreeMap<usize, Vec<usize>> =
+            std::collections::BTreeMap::new();
         for (i, file) in archive.files.iter().enumerate() {
             let item = crate::archive::sevenz::item(file)?;
             if depth < self.options.depth
                 && self.options.format(&item).is_some()
                 && let Some(block) = archive.stream_map.file_block_index[i]
             {
-                blocks.insert(block);
+                blocks.entry(block).or_default().push(start + i);
             }
             self.push(prefix, item, archive.is_file_encrypted(i), depth)?;
         }
-        for block in blocks {
+        for (block, candidates) in blocks {
             let mut index = start + archive.stream_map.block_first_file_index[block];
             let decoder = BlockDecoder::new(1, block, &archive, &password, &mut source);
             let first = archive.stream_map.block_first_pack_stream_index()[block];
@@ -365,7 +366,7 @@ impl Walk<'_> {
                 .take(archive.blocks[block].packed_streams().len())
                 .fold(0u64, |sum, n| sum.saturating_add(*n));
             let mut left = packed.saturating_mul(RATIO).saturating_add(1);
-            decoder.for_each_entries(&mut |file, input| {
+            if let Err(error) = decoder.for_each_entries(&mut |file, input| {
                 let mut reader = Meter {
                     budget: self.budget,
                     input,
@@ -376,7 +377,9 @@ impl Walk<'_> {
                 left = reader.left;
                 index += 1;
                 Ok(true)
-            })?;
+            }) {
+                mark_unvisited(&mut self.entries, &candidates, index, error.to_string());
+            }
         }
         Ok(())
     }
@@ -429,13 +432,13 @@ impl Job {
             for item in &unit.items {
                 walk.push(&prefix, item.clone(), unit.encrypted, 0)?;
             }
-            let mut candidates = unit
+            let candidates: Vec<_> = unit
                 .items
                 .iter()
                 .enumerate()
                 .filter_map(|(index, item)| options.format(item).map(|format| (index, format)))
-                .peekable();
-            let Some(&(candidate, format)) = candidates.peek() else {
+                .collect();
+            let Some(&(candidate, format)) = candidates.first() else {
                 continue;
             };
             if unit.items.len() == 1
@@ -455,7 +458,7 @@ impl Job {
                 .fold(0u64, |n, item| n.saturating_add(item.size));
             if size > limit {
                 // A solid stream has one expansion limit for all its members.
-                for (index, _) in candidates {
+                for &(index, _) in &candidates {
                     walk.entries[start + index].skipped = Some(EXPANSION.into());
                 }
                 continue;
@@ -471,10 +474,28 @@ impl Job {
                 left: limit.saturating_add(1),
             };
             if let Err(error) = decoder.extract(unit, &mut sink) {
-                walk.entries[start + candidate].skipped = Some(format!("{error:#}"));
+                let next = sink.indices.start;
+                let indices: Vec<usize> = candidates.iter().map(|&(idx, _)| start + idx).collect();
+                mark_unvisited(&mut walk.entries, &indices, next, format!("{error:#}"));
             }
         }
         Ok(walk.entries)
+    }
+}
+
+fn mark_unvisited(entries: &mut [Entry], candidates: &[usize], next: usize, reason: String) {
+    let mut marked = false;
+    for &entry in candidates {
+        if entry >= next {
+            entries[entry].skipped = Some(reason.clone());
+            marked = true;
+        }
+    }
+    if !marked
+        && let Some(&last) = candidates.last()
+        && entries[last].skipped.is_none()
+    {
+        entries[last].skipped = Some(reason);
     }
 }
 
@@ -574,5 +595,96 @@ mod tests {
                 .contains("time limit")
         );
         assert_eq!(input.position(), 5);
+    }
+
+    #[test]
+    fn compressed_tar_at_exact_expansion_limit_succeeds() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            // Total tar size: 512 header + 512*197 data + 1024 EOF = 102400 = 512 * RATIO.
+            let payload = vec![b'x'; 512 * 197];
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "hello.txt", payload.as_slice())
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        assert_eq!(tar_bytes.len() as u64, 512 * RATIO);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&tar_bytes).unwrap();
+        let compressed = gz.finish().unwrap();
+
+        let budget = Budget {
+            bytes: Cell::new(BYTES),
+            deadline: Instant::now() + TIME,
+        };
+        let mut walk = Walk {
+            options: Options {
+                depth: 3,
+                all: false,
+            },
+            budget: &budget,
+            entries: Vec::new(),
+            names: 0,
+            buffered: 0,
+        };
+        walk.tar(
+            "outer.tar.gz",
+            1,
+            &mut Cursor::new(compressed),
+            Format::Gzip,
+            512,
+        )
+        .unwrap();
+        assert_eq!(walk.entries.len(), 1);
+        assert_eq!(
+            walk.entries[0].item.path,
+            Path::new("outer.tar.gz!/hello.txt")
+        );
+        assert!(walk.entries[0].skipped.is_none());
+    }
+
+    #[test]
+    fn mark_unvisited_marks_only_remaining_candidates() {
+        let budget = Budget {
+            bytes: Cell::new(BYTES),
+            deadline: Instant::now() + TIME,
+        };
+        let mut walk = Walk {
+            options: Options {
+                depth: 3,
+                all: false,
+            },
+            budget: &budget,
+            entries: Vec::new(),
+            names: 0,
+            buffered: 0,
+        };
+        for name in ["a.zip", "b.zip", "c.zip"] {
+            walk.push(
+                "outer.tar.gz",
+                Item {
+                    path: name.into(),
+                    size: 10,
+                    kind: Kind::File,
+                    mode: None,
+                    mtime: None,
+                },
+                false,
+                0,
+            )
+            .unwrap();
+        }
+        // First candidate (0) already succeeded; stream failed before candidate 1.
+        mark_unvisited(&mut walk.entries, &[0, 1, 2], 1, "truncated".into());
+        assert!(walk.entries[0].skipped.is_none());
+        assert_eq!(walk.entries[1].skipped.as_deref(), Some("truncated"));
+        assert_eq!(walk.entries[2].skipped.as_deref(), Some("truncated"));
     }
 }
