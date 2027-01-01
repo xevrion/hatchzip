@@ -148,11 +148,12 @@ impl Verb {
 
     fn selection(&self, items: Ref<IShellItemArray>, limit: u32) -> Result<Vec<PathBuf>> {
         let pack = self.action.is_some_and(|a| a.id == PACK.id);
+        let mut checker = super::selection::Checker::default();
         let mut paths = Vec::new();
         if let Some(items) = items.as_ref() {
             for i in 0..unsafe { items.GetCount()? }.min(limit) {
                 let p = path(&unsafe { items.GetItemAt(i)? })?;
-                if !pack && !super::selection::is_archive(&p) {
+                if !pack && !checker.is_archive(&p) {
                     return Err(E_INVALIDARG.into());
                 }
                 paths.push(p);

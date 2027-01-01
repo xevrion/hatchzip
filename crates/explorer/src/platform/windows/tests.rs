@@ -88,6 +88,9 @@ fn load_explorer_dll() {
             let (split_zip, split_zip_paths) = make(&["game.z02", "game.z01", "game.zip"]);
             let (mixed, _) = make(&["game.7z.001", "game.7z.002", "readme.txt"]);
             let (non_volume, _) = make(&["foo.002"]);
+            let (outside_wide, _) = make(&["wide.zip.1000", "wide.zip.0001", "wide.zip.0002"]);
+            let (outside_gap, _) = make(&["gap.zip.008", "gap.zip.001", "gap.zip.002"]);
+            let (mixed_outside, _) = make(&["gap.zip.001", "gap.zip.008"]);
             assert_eq!(
                 root.GetState(&split_7z, true).unwrap(),
                 ECS_ENABLED.0 as u32
@@ -99,6 +102,14 @@ fn load_explorer_dll() {
             assert_eq!(root.GetState(&mixed, true).unwrap(), ECS_ENABLED.0 as u32);
             assert_eq!(
                 root.GetState(&non_volume, true).unwrap(),
+                ECS_HIDDEN.0 as u32
+            );
+            assert_eq!(
+                root.GetState(&outside_wide, true).unwrap(),
+                ECS_HIDDEN.0 as u32
+            );
+            assert_eq!(
+                root.GetState(&outside_gap, true).unwrap(),
                 ECS_HIDDEN.0 as u32
             );
             let (split_rar, split_rar_paths) = make(&["game.r01", "game.rar", "game.r00"]);
@@ -155,6 +166,18 @@ fn load_explorer_dll() {
                     assert_eq!(child.Invoke(&mixed, None).unwrap_err().code(), E_INVALIDARG);
                     assert_eq!(
                         child.Invoke(&non_volume, None).unwrap_err().code(),
+                        E_INVALIDARG
+                    );
+                    assert_eq!(
+                        child.Invoke(&outside_wide, None).unwrap_err().code(),
+                        E_INVALIDARG
+                    );
+                    assert_eq!(
+                        child.Invoke(&outside_gap, None).unwrap_err().code(),
+                        E_INVALIDARG
+                    );
+                    assert_eq!(
+                        child.Invoke(&mixed_outside, None).unwrap_err().code(),
                         E_INVALIDARG
                     );
                     #[cfg(not(feature = "rar"))]
