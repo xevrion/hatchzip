@@ -105,6 +105,41 @@ fn assert_refused(archive: &Path, why: &str) {
     assert!(!out.exists(), "output was written");
 }
 
+/// `-o` reads the archive before the extraction, to compare export sets. A
+/// folder or a link must still get the extraction's own message.
+#[test]
+fn a_folder_or_a_link_given_with_an_output_says_what_to_do() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let out = dir.join("out");
+    let refused = |given: &Path| {
+        let o = hatchzip(
+            &[
+                "extract",
+                given.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+                "--keep-archive",
+            ],
+            &[],
+        );
+        assert!(!o.status.success());
+        assert!(!out.exists(), "output was written");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let folder = dir.join("photos");
+    fs::create_dir(&folder).unwrap();
+    let why = refused(&folder);
+    assert!(why.contains("is a folder, not an archive"), "{why}");
+    #[cfg(unix)]
+    {
+        let link = dir.join("link.zip");
+        std::os::unix::fs::symlink(zip_of(dir, "a.zip", &sample_files()), &link).unwrap();
+        let why = refused(&link);
+        assert!(why.contains("is a link"), "{why}");
+    }
+}
+
 /// The reporter's symlink.zip: a file below `d`, and a link at `d`.
 #[test]
 fn zip_link_where_a_file_needs_a_folder_is_refused() {

@@ -28,6 +28,13 @@ fn confirm(yes: bool, action: &str, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Every way of reading `value` as `LEFT=RIGHT`.
+fn splits(value: &str) -> impl Iterator<Item = (&str, &str)> {
+    value
+        .match_indices('=')
+        .map(|(at, _)| (&value[..at], &value[at + 1..]))
+}
+
 pub fn run(args: cli::Edit) -> Result<u8> {
     ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::SeqCst) || PROMPT.load(Ordering::SeqCst) {
@@ -87,7 +94,12 @@ fn run_edit(args: cli::Edit) -> Result<u8> {
             }
             let mut renamed = std::collections::HashSet::new();
             for pair in &args.rename {
-                let (old, new) = pair.split_once('=').context("use --rename OLD=NEW")?;
+                // An entry's name may hold "=" too, as in "year=2024/a.csv":
+                // split where the left side names an entry.
+                let (old, new) = splits(pair)
+                    .find(|(old, _)| entries.contains(old))
+                    .or_else(|| pair.split_once('='))
+                    .context("use --rename OLD=NEW")?;
                 let i = entries
                     .iter()
                     .position(|&s| s == old)
@@ -101,7 +113,12 @@ fn run_edit(args: cli::Edit) -> Result<u8> {
             }
             let mut add = Vec::new();
             for spec in &args.add {
-                let (path, name) = if let Some(pair) = spec.split_once('=') {
+                // A path may hold "=": split where the left side is a file,
+                // and take the whole value when only that is one.
+                let pair = splits(spec)
+                    .find(|(path, _)| Path::new(path).is_file())
+                    .or_else(|| spec.split_once('=').filter(|_| !Path::new(spec).is_file()));
+                let (path, name) = if let Some(pair) = pair {
                     pair
                 } else {
                     (

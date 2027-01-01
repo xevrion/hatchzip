@@ -10,9 +10,12 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **Extract solid RAR 5 archives in place**, including multi-volume sets. Interrupted runs resume from the last saved point. Solid archives with hard links or file copies require `--keep-archive`. (#857)
+- **RAR 5 hard links and file copies** can refer to an earlier regular file in the archive. If the drive cannot create a hard link, HatchZip makes a copy and reports it.
 - `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
 - **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.
 - **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
+- **List and extract Mac disk images (`.dmg`)** containing HFS+ or APFS volumes without mounting them. Extraction requires `--keep-archive`. (#940)
 - **Extract Google Takeout and other ZIP sets into one folder.** The desktop app detects numbered ZIPs or a shared top folder. With several archives and `-o`, the command line accepts byte-identical files at the same path and stops on differences unless a conflict option is given.
 - **HatchZip on the first Windows 11 right-click menu** for archives and folders when installed from the Microsoft Store or an installer with the signed Explorer extension. The classic menu remains available under **Show more options**.
 - **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.
@@ -22,6 +25,11 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Changed
 
 - The same HatchZip icon on Windows, Linux, Android and the website as on macOS.
+
+### Fixed
+
+- Naming a file outside a split archive now stops extraction before any files change. Previously, HatchZip could extract and remove a different set with the same base name.
+- An extraction with `--keep-both` or `--skip-existing` can now resume after putting an existing file back at the target of a hard link.
 
 ## [0.2.1] - 2026-12-30
 

@@ -3,9 +3,10 @@
 This is [unrar-ng-sys](https://crates.io/crates/unrar-ng-sys) 0.7.7 as
 published on crates.io (UnRAR 7.21 beta 1), with two changes: UnRAR can read
 an archive volume from a descriptor the caller already holds, and its RAR 5
-decoder can be saved between two files of a solid archive and restored. Only
-tests and a fuzz target use the second so far. The workspace uses it through `[patch.crates-io]` in the root `Cargo.toml`, so every build
-of HatchZip with the `rar` feature compiles this copy.
+decoder can be saved between two files of a solid archive and restored, so
+that such an archive can be freed as it is extracted. The workspace uses it
+through `[patch.crates-io]` in the root `Cargo.toml`, so every build of
+HatchZip with the `rar` feature compiles this copy.
 
 Android's document storage gives the app a descriptor for a picked file and
 no path it may open, and UnRAR opens volumes only by name.

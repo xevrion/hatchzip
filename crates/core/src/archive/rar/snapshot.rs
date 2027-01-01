@@ -1,8 +1,7 @@
 //! UnRAR's decoder saved between two files of a solid RAR 5 archive and
 //! restored into a fresh one, with the patched UnRAR
-//! (`vendor/unrar-ng-sys/HATCHZIP.md`). Nothing extracts with it yet: a
-//! solid RAR is still refused in place. `docs/design/solid-rar.md` has the
-//! design it is for.
+//! (`vendor/unrar-ng-sys/HATCHZIP.md`). `solid` extracts with it, and
+//! `docs/design/solid-rar.md` has the design.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -78,7 +77,7 @@ extern "C" fn read_piece(user: native::LPARAM, at: *mut u8, len: usize) -> i32 {
 impl Session {
     /// Writes the decoder's state to `to`, in pieces of 1 MiB at most. Only
     /// between two files, after the last one decoded without an error.
-    fn save_state(&mut self, to: &mut dyn Write) -> Result<()> {
+    pub(super) fn save_state(&mut self, to: &mut dyn Write) -> Result<()> {
         let mut t = Transfer {
             with: to,
             error: None,
@@ -93,7 +92,12 @@ impl Session {
     /// of a saved one. They are not trusted: what does not describe a decoder
     /// UnRAR could have saved, or one with a window over `max_window`, is
     /// refused. After an error the session must not decode.
-    fn load_state(&mut self, len: u64, max_window: u64, from: &mut dyn Read) -> Result<()> {
+    pub(super) fn load_state(
+        &mut self,
+        len: u64,
+        max_window: u64,
+        from: &mut dyn Read,
+    ) -> Result<()> {
         let mut t = Transfer {
             with: from,
             error: None,
@@ -107,7 +111,7 @@ impl Session {
 
     /// Makes the header at `offset` of the open volume the next one read.
     /// What lies before it may be a hole.
-    fn seek_header(&mut self, offset: u64) -> Result<()> {
+    pub(super) fn seek_header(&mut self, offset: u64) -> Result<()> {
         let offset = i64::try_from(offset).context("an offset in a RAR volume")?;
         // SAFETY: the handle is open.
         match unsafe { native::RARSeekHeader(self.handle, offset) } {

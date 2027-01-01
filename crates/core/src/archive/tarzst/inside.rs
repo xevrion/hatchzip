@@ -415,7 +415,7 @@ mod real {
                 .snapshot()
                 .ok_or_else(|| anyhow!("no decoder state can be saved here"))?;
             let (len, sha256) = (state.len() as u64, Sha256::digest(&state).to_vec());
-            let kept = keep(&state)?;
+            let kept = keep.keep(&state)?;
             let same = kept.read_back == state;
             drop(state);
             let restored = self.restored(at, kept.read_back);
