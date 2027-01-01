@@ -184,6 +184,8 @@ const POINT_BOUND: u64 = 2 * 32 * 1024 + 1024;
 /// (three u64s, two timestamp pairs, field names and punctuation). A
 /// finished hard link target with its checkpoint and mtime takes less.
 const IDENTITY_BOUND: u64 = 176;
+// Finished identity, a SHA-256 digest as a JSON array, and punctuation.
+const SKIP_OUTPUT_BOUND: u64 = 352;
 
 /// What the journal of a run over `units` holds at most, besides what
 /// depends on the output folder ([`journal_bound_in`]) and on the archive's
@@ -248,11 +250,10 @@ pub(crate) fn journal_bound_in(units: &[Unit], out: &Path, case_folders: u64) ->
     let mut folders: BTreeSet<&Path> = BTreeSet::new();
     for i in units.iter().flat_map(|u| &u.items) {
         if fs::symlink_metadata(out.join(&i.path)).is_ok() && i.kind != Kind::Dir {
-            // The choice may be Replace, which records the original's
-            // identity under this path instead of just listing its name.
+            // Skip lists the path in both the choices and the output records.
             bytes = bytes
-                .saturating_add(json_len(&i.path))
-                .saturating_add(IDENTITY_BOUND);
+                .saturating_add(json_len(&i.path).saturating_mul(2))
+                .saturating_add(SKIP_OUTPUT_BOUND);
         }
         let own = (i.kind == Kind::Dir).then_some(i.path.as_path());
         folders.extend(own.into_iter().chain(i.path.ancestors().skip(1)));
@@ -1498,11 +1499,20 @@ impl Job {
         job.staging.clone_from(&journal.staging);
         job.skipped = journal.skip_damaged;
         job.journal_len = serde_json::to_vec(journal).ok().map(|b| {
+            let len = journal
+                .replace
+                .iter()
+                .flat_map(|r| &r.keep)
+                .filter(|p| !journal.skip_outputs.contains_key(*p))
+                .fold(b.len() as u64, |len, path| {
+                    len.saturating_add(json_len(path))
+                        .saturating_add(SKIP_OUTPUT_BOUND)
+                });
             journal
                 .links
                 .iter()
                 .filter(|l| l.kind != LinkKind::Symbolic)
-                .fold(b.len() as u64, |len, link| {
+                .fold(len, |len, link| {
                     len.saturating_add(json_len(&link.target))
                         .saturating_add(IDENTITY_BOUND)
                 })
@@ -5085,6 +5095,19 @@ impl Run<'_> {
                 self.job.check_created(item, &out.join(&item.path))?;
             }
         }
+        // A resume can happen between any two batches. Never learn the
+        // identity of an earlier batch from what is at its names now.
+        if puts_files_back(&self.journal) {
+            let keep: HashSet<_> = self.journal.replace.as_ref().unwrap().keep.iter().collect();
+            for item in files().filter(|item| {
+                keep.contains(&item.path) && !damaged.iter().any(|d| d.path == item.path)
+            }) {
+                let path = out.join(&item.path);
+                let record = replace::SkipOutput::record(&path, None)
+                    .with_context(|| format!("recording the extracted file {}", path.display()))?;
+                self.journal.skip_outputs.insert(item.path.clone(), record);
+            }
+        }
         // The reverse walk has already seen every reference to this
         // batch. Bind each one to the verified file before freeing it.
         let mut hashes = HashMap::new();
@@ -5182,6 +5205,9 @@ impl Run<'_> {
             let more = serde_json::to_vec(&self.journal).map_or(4096, |b| b.len() as u64);
             self.journal.committed_len = before.committed_len;
             self.journal.links.truncate(before.links);
+            for item in batch.iter().flat_map(|unit| &unit.items) {
+                self.journal.skip_outputs.remove(&item.path);
+            }
             for link in &mut self.journal.links {
                 if hashes.contains_key(link.target.as_path()) {
                     link.target_hash = None;
@@ -7699,6 +7725,8 @@ fn make_links_and_settle(
                 journal.links.clear();
                 journal.owned.clear();
                 journal.save(paths)?;
+            }
+            if puts_files_back(journal) {
                 crash_point("before-settle");
             }
             report
@@ -7719,6 +7747,7 @@ fn make_links_and_settle(
             journal.shared,
             &journal.owned,
             &journal.settling,
+            &journal.skip_outputs,
         )?;
         if !kept {
             replace::remove_recorded(out, &journal.discard_backups)?;
@@ -7910,6 +7939,11 @@ pub(crate) fn make_recorded_links(
 ) -> Result<LinkReport> {
     let merging = journal.replace.as_ref().is_some_and(|r| r.merge);
     let report = make_each(links, out, |link| {
+        // A Skip record is saved only after publication and flush. Recreating
+        // a symbolic link here would invalidate its recorded file number.
+        if journal.skip_outputs.contains_key(&link.path) {
+            return Ok(Some(false));
+        }
         // Only a pending reference needs its source. An edit after a crash
         // must not prevent the remaining archive entries from coming out.
         if let Some(expected) = link.target_hash {
@@ -7959,6 +7993,21 @@ pub(crate) fn make_recorded_links(
     }
     for path in &report.changed {
         changed |= journal.skipped_references.insert(path.clone());
+    }
+    if puts_files_back(journal) {
+        let keep: HashSet<_> = journal.replace.as_ref().unwrap().keep.iter().collect();
+        for link in links {
+            if keep.contains(&link.path)
+                && !journal.skipped_references.contains(&link.path)
+                && !journal.skip_outputs.contains_key(&link.path)
+            {
+                let path = out.join(&link.path);
+                let record = replace::SkipOutput::record(&path, link.target_hash)
+                    .with_context(|| format!("recording the extracted link {}", path.display()))?;
+                journal.skip_outputs.insert(link.path.clone(), record);
+                changed = true;
+            }
+        }
     }
     if changed {
         journal.save(paths)?;
@@ -8281,10 +8330,10 @@ fn reference_hash(out: &Path, target: &Path) -> Result<[u8; 32]> {
             anyhow!(e).context(format!("opening the extracted target {}", path.display()))
         }
     })?;
-    hash_reference_file(&mut file, &path)
+    hash_file(&mut file, &path)
 }
 
-fn hash_reference_file(file: &mut File, path: &Path) -> Result<[u8; 32]> {
+pub(crate) fn hash_file(file: &mut File, path: &Path) -> Result<[u8; 32]> {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     let mut buf = vec![0; BUF_SIZE];
@@ -8386,7 +8435,7 @@ fn checked_copy(link: &Link, out: &Path, journal: &Journal) -> Result<File> {
     let mut file = open_compared(&path, false)?.0.ok_or_else(conflict)?;
     if !record.complete(&platform::file_identity(&file)?)
         || platform::names(&path, &file.metadata()?)? != 1
-        || Some(hash_reference_file(&mut file, &path)?) != link.target_hash
+        || Some(hash_file(&mut file, &path)?) != link.target_hash
     {
         return Err(conflict());
     }
@@ -9577,7 +9626,7 @@ struct StreamFile {
     ended: bool,
 }
 
-fn open_compared(path: &Path, partial: bool) -> Result<(Option<File>, bool)> {
+pub(crate) fn open_compared(path: &Path, partial: bool) -> Result<(Option<File>, bool)> {
     Ok(match platform::open_source(path) {
         Ok(file) => (Some(file), false),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, false),
@@ -11858,7 +11907,8 @@ mod tests {
         fs::write(out.join("g.txt"), b"there").unwrap();
         let there = journal_bound_in(&units, &out, 0);
         // `g.txt` is listed to be set aside, and `a/b` is made inside `a`.
-        let listed = json_len(Path::new("g.txt")) + IDENTITY_BOUND + json_len(Path::new("a/b")) + 8;
+        let listed =
+            2 * json_len(Path::new("g.txt")) + SKIP_OUTPUT_BOUND + json_len(Path::new("a/b")) + 8;
         assert_eq!(there, fresh - 16 + listed);
     }
 }
