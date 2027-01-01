@@ -7,7 +7,8 @@
 //! a file written over in place keeps its file number. So a volume whose
 //! files are all out is known by what its freed range holds: every piece of
 //! it reads as zeros, or as the bytes whose SHA-256 was recorded before it
-//! was punched. Anything else means the volume is left alone.
+//! was punched. A partial punch can be completed on resume, with additional
+//! identity checks, before the strict deletion check runs.
 //!
 //! None of this needs UnRAR, so a build without it still reads the journal.
 
@@ -87,6 +88,7 @@ pub(crate) struct Piece {
 enum Holds {
     Zeros,
     Original,
+    Partial([u8; SUM]),
     Other,
 }
 
@@ -128,7 +130,10 @@ impl Volume {
     fn pieces_match(&self, file: &File) -> io::Result<bool> {
         let mut buf = vec![0; BUF];
         for (range, sum) in self.pieces() {
-            if holds(file, range, sum, &mut buf)? == Holds::Other {
+            if !matches!(
+                holds(file, range, sum, &mut buf)?,
+                Holds::Zeros | Holds::Original
+            ) {
                 return Ok(false);
             }
         }
@@ -138,10 +143,44 @@ impl Volume {
     /// A copy may have a new file number. Check the actual consumed bytes
     /// before accepting its identity, even if no complete block was freed.
     pub(crate) fn consumed_matches(&self, file: &File, end: u64) -> io::Result<bool> {
+        Ok(self.gaps_match(file, end)? && self.pieces_match(file)?)
+    }
+
+    fn gaps_match(&self, file: &File, end: u64) -> io::Result<bool> {
         Ok(self.ends.last().is_none_or(|&last| last <= end)
             && self.remaining_sha256.len() == SUM
-            && self.remaining(file, end)? == self.remaining_sha256
-            && self.pieces_match(file)?)
+            && self.remaining(file, end)? == self.remaining_sha256)
+    }
+
+    /// A hole can span more than one filesystem transaction. Only the
+    /// original file may finish such a punch. A copy needs the strict check.
+    #[cfg(feature = "rar")]
+    pub(crate) fn resume_pieces(
+        &self,
+        file: &File,
+        len: u64,
+        end: u64,
+        v: usize,
+        partial: &mut Vec<PartialPunch>,
+    ) -> io::Result<bool> {
+        if !self.gaps_match(file, end)? {
+            return Ok(false);
+        }
+        let mut buf = vec![0; BUF];
+        for (range, sum) in self.pieces() {
+            match holds(file, range.clone(), sum, &mut buf)? {
+                Holds::Original | Holds::Zeros => {}
+                Holds::Partial(hash)
+                    if self.id.is_some()
+                        && self.device.is_some()
+                        && self.same_file(file, len)? =>
+                {
+                    partial.push(PartialPunch { v, range, hash });
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     // Never extend a checkpoint by trusting whatever is at its offset now.
@@ -185,15 +224,57 @@ impl Volume {
     }
 }
 
+#[cfg(feature = "rar")]
+pub(crate) struct PartialPunch {
+    v: usize,
+    range: Range<u64>,
+    hash: [u8; SUM],
+}
+
+#[cfg(all(feature = "rar", rar_snapshot))]
+impl PartialPunch {
+    /// Recheck through the writable handle after the decoder has verified
+    /// the rest of the set. The original journal already covers this range.
+    pub(crate) fn finish(&self, storage: &Storage, volumes: &Volumes) -> Result<()> {
+        let part = &storage.parts()[self.v];
+        let was = &volumes.0[self.v];
+        let file = volume(storage, self.v, was.id)?;
+        let range = self.range.clone();
+        if !was
+            .same_file(&file, part.len)
+            .with_context(|| format!("checking {}", part.path.display()))?
+            || holds(&file, range.clone(), &self.hash, &mut vec![0; BUF])
+                .with_context(|| format!("checking {}", part.path.display()))?
+                != Holds::Original
+        {
+            return Err(changed(&part.path));
+        }
+        if !platform::punch_hole(&file, range.start, range.end - range.start)
+            .with_context(|| format!("finishing a punch in {}", part.path.display()))?
+        {
+            bail!(
+                "{} cannot free the interrupted range. Resume on a filesystem that supports holes",
+                part.path.display()
+            );
+        }
+        Ok(())
+    }
+}
+
 /// What `range` of `file` holds, where the SHA-256 of its original bytes is
 /// `sum`. A hole is all zeros and needs no hashing.
 fn holds(file: &File, range: Range<u64>, sum: &[u8], buf: &mut [u8]) -> io::Result<Holds> {
     let mut sha = Sha256::new();
     let mut zeros = 0;
+    let mut has_zero_sector = false;
     let mut at = range.start;
     while at < range.end {
         let n = (range.end - at).min(buf.len() as u64) as usize;
         platform::read_exact_at(file, &mut buf[..n], at)?;
+        // A fully rewritten piece is not evidence of a torn punch.
+        if !has_zero_sector {
+            has_zero_sector = buf[..n].chunks_exact(512).any(|b| b == [0; 512]);
+        }
         if zeros == at - range.start && buf[..n].iter().all(|&b| b == 0) {
             zeros += n as u64;
         } else {
@@ -213,10 +294,15 @@ fn holds(file: &File, range: Range<u64>, sum: &[u8], buf: &mut [u8]) -> io::Resu
     }
     Ok(if zeros == range.end - range.start {
         Holds::Zeros
-    } else if sha.finalize()[..] == *sum {
-        Holds::Original
     } else {
-        Holds::Other
+        let hash: [u8; SUM] = sha.finalize().into();
+        if hash == sum {
+            Holds::Original
+        } else if has_zero_sector {
+            Holds::Partial(hash)
+        } else {
+            Holds::Other
+        }
     })
 }
 
@@ -272,9 +358,8 @@ impl Volumes {
     /// not freed yet, with the SHA-256 of what it holds, and returns it for
     /// [`Self::free`] once the journal names it.
     ///
-    /// A piece is whole units of `unit` bytes, the most a file system frees
-    /// at once, so afterwards it is all zeros or all as it was, on every
-    /// system. What is left over at either end stays until the volume goes.
+    /// Pieces are aligned to the filesystem's freeing unit. A power loss
+    /// can still leave only some of a piece's blocks freed.
     pub(crate) fn add_freed(
         &mut self,
         storage: &Storage,

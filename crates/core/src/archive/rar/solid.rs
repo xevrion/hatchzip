@@ -261,6 +261,7 @@ struct Record {
     start: Option<Start>,
     volumes: Volumes,
     headers: Vec<Seen>,
+    partial: Vec<crate::archive::rar_volumes::PartialPunch>,
 }
 
 impl Record {
@@ -313,11 +314,16 @@ impl Record {
             };
             volumes.push(volume);
         }
-        Ok(Self {
+        let mut record = Self {
             start: parsed.start.clone(),
             volumes: Volumes(volumes),
             headers,
-        })
+            partial: Vec::new(),
+        };
+        if before.is_none() {
+            record.volumes = record.at(0, 0);
+        }
+        Ok(record)
     }
 
     /// The SHA-256 over the headers of volume `v` behind its first ones and
@@ -369,7 +375,7 @@ impl Record {
                 let file = file.with_context(|| format!("opening {}", part.path.display()))?;
                 let end = (start.at - part.start).min(part.len);
                 if !was
-                    .consumed_matches(&file, end)
+                    .resume_pieces(&file, part.len, end, v, &mut self.partial)
                     .with_context(|| format!("checking {}", part.path.display()))?
                 {
                     return Err(Damaged(anyhow!(
@@ -614,6 +620,13 @@ mod real {
 
         fn rar_volumes(&self) -> Option<&Volumes> {
             Some(&self.core.record.volumes)
+        }
+
+        fn finish_punches(&self, before: &Volumes) -> Result<()> {
+            for punch in &self.core.record.partial {
+                punch.finish(&self.core.storage, before)?;
+            }
+            Ok(())
         }
 
         fn point_bound(&self) -> u64 {

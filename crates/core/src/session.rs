@@ -2786,6 +2786,11 @@ fn begin_with(
         }
     }
     let plan = Plan {
+        rar_initial: if keep_archive {
+            None
+        } else {
+            job.solid_rar_volumes().cloned()
+        },
         discard_backups,
         format: job.format_name,
         tail_start: job.tail_start,

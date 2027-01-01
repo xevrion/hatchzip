@@ -1500,6 +1500,17 @@ impl Job {
         };
         let mut job =
             Self::build_named(storage, opened, top, journal.rename_trailing, Some(renamed))?;
+        if let Some(initial) = &journal.rar_initial {
+            let current = job.solid_rar_volumes();
+            for (v, was) in initial.0.iter().enumerate() {
+                if current.and_then(|c| c.0.get(v)) != Some(was) {
+                    return Err(archive::Damaged(anyhow!(
+                        "{} is not the volume this extraction began with. Nothing was modified. Put the original volume back and run the same command again",
+                        job.storage.parts()[v].path.display()
+                    )).into());
+                }
+            }
+        }
         if let Some(only) = &journal.only {
             // The selection never streams, so it never leaves a point.
             if journal.resume.is_some() {
@@ -2484,6 +2495,13 @@ impl Job {
         self.resume
             .as_ref()
             .filter(|r| r.unit == self.units[i].start)
+    }
+
+    pub(crate) fn solid_rar_volumes(&self) -> Option<&archive::rar_volumes::Volumes> {
+        if self.format_name != archive::RAR {
+            return None;
+        }
+        self.format.solid_unit(self.units.first()?)?.rar_volumes()
     }
 
     /// The stream `units[i]` is, if the format decodes it as one.
@@ -4602,6 +4620,11 @@ impl Run<'_> {
         {
             bail!("The selected volumes do not match this extraction. Nothing was modified");
         }
+        if let Some(before) = self.journal.rar_point()
+            && let Some(solid) = self.job.solid_of(0)
+        {
+            solid.finish_punches(before)?;
+        }
         let out = self.journal.output.clone();
         let created: Vec<PathBuf> = out
             .ancestors()
@@ -5174,6 +5197,7 @@ impl Run<'_> {
             committed_len: self.journal.committed_len,
             links: self.journal.links.len(),
             damaged: self.journal.damaged.len(),
+            rar_initial: self.journal.rar_initial.take(),
             volumes_out: self.journal.volumes_out.clone(),
             resume: self.journal.resume.clone(),
             done: self.journal.done,
@@ -5253,6 +5277,7 @@ impl Run<'_> {
             }
             self.journal.damaged.truncate(before.damaged);
             self.journal.resume = before.resume;
+            self.journal.rar_initial = before.rar_initial;
             self.journal.volumes_out = before.volumes_out;
             self.journal.done = before.done;
             if pending {
@@ -6317,6 +6342,7 @@ impl Run<'_> {
             pieces = Some(free);
         }
         self.journal.links.append(links);
+        self.journal.rar_initial = None;
         self.journal.resume = Some(point.clone());
         self.journal.note_input(&self.paths, &self.job.storage)?;
         self.journal.save(&self.paths)?;
@@ -10044,6 +10070,7 @@ struct Before {
     committed_len: u64,
     links: usize,
     damaged: usize,
+    rar_initial: Option<archive::rar_volumes::Volumes>,
     volumes_out: Option<archive::rar_volumes::Volumes>,
     resume: Option<Resume>,
     done: bool,

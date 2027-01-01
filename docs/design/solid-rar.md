@@ -111,25 +111,27 @@ A point skips steps 1 and 2, whatever the dictionary, only when the next file th
 
 The first and last blocks of a volume, which the kept archive's check uses, are not enough here: the first is partly freed, and two sets can share both ends.
 
-A resume compares all of it before anything is punched, deleted or written:
+Before the first point, both resume and restore compare the complete header records and the file IDs where stable. A different volume stops the run before any output is removed. At the first point the checkpoint replaces these initial records.
 
-| Volume | Must match | If it does not |
-|---|---|---|
-| After the point | Length, kept headers, other headers | Refused with nothing changed. The message names the volume and says to put the right one back |
-| The point's | Length, kept headers, all consumed bytes and the headers from the point on | The same |
-| Before the point | Every consumed byte of a volume still at its original length | A mismatch stops the run without changes. An earlier volume that is missing, shortened or no longer identifiable is left alone |
+| Volume | What resume checks after a point |
+|---|---|
+| After the point | Length, kept headers and all remaining headers |
+| At the point | Length, kept headers, the consumed prefix as described below and the headers from the point on |
+| Before the point | The consumed prefix of each volume still at its original length. A missing or shortened volume is left alone |
 
-**The freed range of a volume before the point.** The ID, the length and the kept headers can all match a file that is not the run's. On Unix the ID is only the inode, which stays when a file is overwritten in place, the volumes of a set share one length, and a set made again has the same main headers. So the volume's freed range is read as well. It is punched in pieces of 16 MiB, or less at the ends, and the point records the SHA-256 of each piece's original bytes before it is punched: 32 bytes for every 16 MiB, 2 MiB of journal for 1 TiB of archive. A run killed while punching leaves some pieces as zeros and the rest as they were, and a power cut may bring pieces back. Anything else, including a piece that is partly zeros, stops the resume. Each point also records the SHA-256 of the consumed bytes outside those pieces, including the gaps at both ends. A volume too small to punch has its entire consumed prefix checked. Earlier draft points without this digest cannot prove ownership and are refused.
+**Interrupted punches.** A set overwritten in place can keep its file IDs, lengths and first headers. Each point therefore records a SHA-256 digest for each piece to be freed, up to 16 MiB per piece. A separate digest covers the consumed bytes outside those pieces, including alignment gaps. It covers the whole consumed prefix if the volume is too small to punch. A missing or mismatched digest for these bytes stops the run.
 
-This check runs on resume before anything is punched, and again right before each of these volumes is deleted, since the file may have been overwritten in between. Holes read quickly, and the recorded hashes are needed only for pieces that are not zeros.
+A power loss can leave some blocks of a piece punched and others still allocated. A piece that reads as zeros or matches its original digest passes as before. For a mixed piece, HatchZip requires a matching stable device and file ID, length, kept headers and alignment gaps, and at least one aligned 512-byte sector of zeros in the piece. It records the mixed bytes' digest in memory. The output for the entire piece was flushed, checked and journaled before punching began.
 
-A volume from the point on whose file ID alone differs was copied or moved, and its new ID is recorded. What the hashes leave open, data changed under unchanged headers, is caught by the check pass, which runs before anything is freed. During the run each volume is punched through the handle that was checked, and one is deleted only if its name still leads to that file ID.
+The decoder checks the remaining data before extraction continues. Only a writable extraction finishes the interrupted punch. It rechecks the file identity, kept headers and mixed digest through the handle used to free the piece. A second interruption can retry from the same journal. The final deletion check still requires zeros or the original digest for every piece.
+
+A volume needed from the point on may have been copied back under a new file ID. Such a copy must pass the strict piece checks. A copy with a mixed piece cannot establish that the punch was interrupted on that file. An earlier volume with a different ID is left in place.
 
 **A hostile snapshot.** The journal's SHA-256 catches damage, but someone who can write the snapshot can write the journal, so the loader trusts nothing. The caller gives the length and the largest window allowed. The position, the saved length, the four distances, the match length and every code length are checked before the window is allocated or filled. The match length matters most, since UnRAR copies that many bytes without a check of its own. UnRAR checks on use that a distance stays inside the window, but it accepts 0, which would copy to the output what the window's memory held before. No archive can give that distance, and the loader refuses it.
 
 **Restore.** Before the first point `restore` works as it does for any archive that has not been cut. With a point in force it is refused, as for a compressed tar: the files before the point cannot be put back.
 
-**Journal version.** 25 while a point is in force, and 26 when the front end deletes the archive itself, as 17 and 18 are for compressed tars. Older builds refuse both as newer. They need new numbers because builds that read 17 know no such point in a RAR. Before the first point nothing is freed, so the journal keeps the version its other fields need.
+**Journal version.** In-place solid RAR runs use version 25 from the initial save through cleanup, or 26 when the front end deletes the archive itself. Older builds refuse both as newer. Initial journals written before volume records were added can still be read, but cannot establish the original set before the first point.
 
 **Builds without the patch.** `cargo install` ignores `[patch.crates-io]`. The vendored crate announces itself through `links` metadata, as the xz and zstd ones do, and `crates/core/build.rs` sets `cfg(rar_snapshot)`. Without it a solid RAR is refused in place as today.
 
@@ -225,7 +227,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 - **A set that fits whole next to its archive is not freed as it goes.** It is extracted in one pass and deleted at the end, as a 7z solid block that fits is. A crash before that starts over from the archive, which is all there. The check pass, the points and the snapshots are for sets that do not fit, from 512 MiB of output on.
 - **The check pass of a resumed run is part of opening the archive**, as it is for a compressed tar, so nothing the last run wrote is removed before it passed.
 - **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
-- **Pieces are whole units of what the file system frees at once** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
+- **Pieces are aligned to the file system's freeing unit** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
 - **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
 - **The last commit records every volume at version 25**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. Before extending a checkpoint digest, the run checks the bytes it already covers outside the freed pieces. A live run stops on a checksum mismatch and leaves the file in place. Cleanup after a restart leaves a replacement or a volume without that final digest in place and names it in the warning.
 - **Archives an app hands over open are refused**, until step 3 does the shared descriptors.

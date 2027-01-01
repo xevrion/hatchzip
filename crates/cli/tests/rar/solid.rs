@@ -186,7 +186,8 @@ fn check_killed(archive: &Path, before: &[(PathBuf, Vec<u8>)], punched: bool, wh
     let j = journal(archive);
     let Some((_, byte)) = point(archive, before) else {
         assert_unchanged(before);
-        assert_ne!(j["version"], 25, "{what}");
+        assert_eq!(j["version"], 25, "{what}");
+        assert_eq!(j["rar_initial"].as_array().unwrap().len(), before.len());
         return;
     };
     assert_eq!(j["version"], 25, "{what}");
@@ -370,6 +371,94 @@ fn killed_in_volume(archive: &Path, out: &Path, v: usize) -> Vec<(PathBuf, Vec<u
         }
     }
     panic!("no point in volume {v}");
+}
+
+#[test]
+fn a_partial_punch_resumes_after_power_loss() {
+    for cut in [Cut::One, Cut::Across, Cut::Between] {
+        for after in [1, 4, 9] {
+            for junk in [false, true] {
+                let tmp = TempDir::new().unwrap();
+                let (files, archive) = padded(tmp.path(), 1, cut);
+                let out = tmp.path().join("out");
+                let before = snapshot_dir(tmp.path());
+                assert!(aborted(&crash(
+                    &archive,
+                    &out,
+                    "stream-after-punch",
+                    after,
+                    &[]
+                )));
+                let saved = journal(&archive);
+                let (v, piece) = saved["resume"]["stream"]["rar"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .find(|(_, p)| p["ends"][0].is_number())
+                    .unwrap();
+                let (path, old) = &before[v];
+                let from = piece["from"].as_u64().unwrap() as usize;
+                let end = piece["ends"][0].as_u64().unwrap() as usize;
+                let mid = from + (end - from) / 2;
+                let mut bytes = fs::read(path).unwrap();
+                assert!(bytes[from..end].iter().all(|&b| b == 0));
+                if junk {
+                    bytes[mid..mid + 4].copy_from_slice(b"junk");
+                } else {
+                    bytes[mid..end].copy_from_slice(&old[mid..end]);
+                }
+                fs::write(path, &bytes).unwrap();
+                if after == 4 && junk {
+                    // Even an identical copy cannot prove a torn punch by file ID.
+                    let aside = tmp.path().join("original");
+                    fs::rename(path, &aside).unwrap();
+                    fs::write(path, &bytes).unwrap();
+                    let held = manifest(tmp.path());
+                    let refused = run(&archive, &out, &[]);
+                    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+                    assert_eq!(manifest(tmp.path()), held);
+                    fs::remove_file(path).unwrap();
+                    fs::rename(aside, path).unwrap();
+                }
+                finished(
+                    &archive,
+                    &out,
+                    &files,
+                    &format!("{cut:?}, after {after}, junk {junk}"),
+                    &run(&archive, &out, &[]),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_volume_swap_before_the_first_point_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let (files, archive) = padded(tmp.path(), 1, Cut::Between);
+    let out = tmp.path().join("out");
+    assert!(aborted(&crash(&archive, &out, "stream-verified", 0, &[])));
+    let other = TempDir::new().unwrap();
+    padded(other.path(), 1000, Cut::Between);
+    let path = tmp.path().join("set.part3.rar");
+    let own = fs::read(&path).unwrap();
+    let theirs = fs::read(other.path().join("set.part3.rar")).unwrap();
+    assert_eq!(own.len(), theirs.len());
+    assert_eq!(own[..17], theirs[..17]);
+    fs::write(&path, theirs).unwrap();
+    let held = manifest(tmp.path());
+    let refused = run(&archive, &out, &[]);
+    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+    assert_eq!(manifest(tmp.path()), held);
+    fs::write(path, own).unwrap();
+    finished(
+        &archive,
+        &out,
+        &files,
+        "put back",
+        &run(&archive, &out, &[]),
+    );
 }
 
 /// Another set's volume under the name of one the run still needs: the names,
@@ -670,7 +759,8 @@ fn replaced_before_first_point(restore: bool) {
         let overhead = fs::read(sample).unwrap().len() - original.len();
         let replacement = solid_reference(other.path(), kind, original.len() - overhead);
         assert_eq!(fs::read(&replacement).unwrap().len(), original.len());
-        fs::remove_file(&archive).unwrap();
+        let aside = other.path().join("original");
+        fs::rename(&archive, &aside).unwrap();
         fs::rename(replacement, &archive).unwrap();
         let before = manifest(tmp.path());
         let result = if restore {
@@ -686,7 +776,8 @@ fn replaced_before_first_point(restore: bool) {
         );
         assert_eq!(manifest(tmp.path()), before);
 
-        fs::write(&archive, original).unwrap();
+        fs::remove_file(&archive).unwrap();
+        fs::rename(aside, &archive).unwrap();
         finished(
             &archive,
             &out,

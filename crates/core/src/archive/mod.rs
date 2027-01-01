@@ -145,6 +145,10 @@ pub trait SolidStream: Send + Sync {
     fn rar_volumes(&self) -> Option<&rar_volumes::Volumes> {
         None
     }
+    /// Finish partially freed ranges only after a writable extraction starts.
+    fn finish_punches(&self, _before: &rar_volumes::Volumes) -> Result<()> {
+        Ok(())
+    }
     /// What a point adds to the journal at most, besides what a gzip point
     /// takes: see `engine::Job::journal_bound`.
     fn point_bound(&self) -> u64 {

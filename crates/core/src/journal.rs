@@ -128,9 +128,8 @@ const PENDING_TARGETS_VERSION: u32 = 22;
 // Older readers can link to a changed target and discard a skipped
 // reference's original file when settling replacements.
 const RAR_REFERENCE_VERSION: u32 = 23;
-/// A resume point between two files of a solid RAR is written as version 25
-/// for as long as it is in force, and after it, in a set of volumes, until
-/// the volumes are deleted ([`Journal::volumes_out`]). Builds before it know
+/// A solid RAR records its volumes at version 25 from the first save
+/// until the volumes are deleted ([`Journal::volumes_out`]). Builds before it know
 /// the format `rar` and would read the archive from its start, which is
 /// already freed, and delete volumes that are not the run's.
 pub(crate) const RAR_POINT_VERSION: u32 = 25;
@@ -490,6 +489,9 @@ pub struct Journal {
     /// ([`crate::engine::finish_emptied`]) are left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
+    /// Full header identities until the first point or final commit replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rar_initial: Option<crate::archive::rar_volumes::Volumes>,
     /// Every file of a solid RAR set that was freed as it was extracted is
     /// out, and its volumes are left to delete: what tells the run's own
     /// from others under their names. Written with the last commit, in
@@ -1282,6 +1284,7 @@ fn remove_one(p: &Path) -> Result<()> {
 }
 
 pub struct Plan {
+    pub(crate) rar_initial: Option<crate::archive::rar_volumes::Volumes>,
     pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
     pub format: &'static str,
     pub tail_start: u64,
@@ -1713,6 +1716,7 @@ impl Journal {
             held_run: paths.identity.is_some(),
             leave_archive: plan.leave_archive,
             emptied: false,
+            rar_initial: plan.rar_initial,
             volumes_out: None,
             renamed: plan.renamed,
             rename_trailing: plan.rename_trailing,
@@ -1778,11 +1782,14 @@ impl Journal {
         // Preview builds wrote solid RAR records before these numbers were
         // assigned to renamed files, merges and pending targets.
         let rar = journal.rar_version();
+        let preview = rar && journal.rar_initial.is_none();
         let version = match version {
-            20 if rar && !journal.leave_archive => RAR_POINT_VERSION,
-            21 if rar && journal.leave_archive => LEAVE_RAR_VERSION,
-            21 if rar && !journal.replace.as_ref().is_some_and(|r| r.merge) => RAR_POINT_VERSION,
-            22 if rar && journal.leave_archive && header.pending_base_version.is_none() => {
+            20 if preview && !journal.leave_archive => RAR_POINT_VERSION,
+            21 if preview && journal.leave_archive => LEAVE_RAR_VERSION,
+            21 if preview && !journal.replace.as_ref().is_some_and(|r| r.merge) => {
+                RAR_POINT_VERSION
+            }
+            22 if preview && journal.leave_archive && header.pending_base_version.is_none() => {
                 LEAVE_RAR_VERSION
             }
             v => v,
@@ -2145,16 +2152,24 @@ impl Journal {
     /// Whether this is written as [`RAR_POINT_VERSION`] or
     /// [`LEAVE_RAR_VERSION`].
     fn rar_version(&self) -> bool {
-        self.rar_point().is_some() || self.volumes_out.is_some()
+        self.rar_initial.is_some() || self.rar_point().is_some() || self.volumes_out.is_some()
     }
 
-    /// Whether what such a journal says of the volumes can be true: one
-    /// record or the other, and none that is not a RAR's.
+    /// Exactly one set of volume records belongs to each stage of a solid RAR run.
     fn rar_fits(&self) -> bool {
         let point = self.resume.as_ref().and_then(|r| r.stream.as_deref());
-        let volumes = match (self.rar_point(), &self.volumes_out) {
-            (Some(v), None) if !self.done => v,
-            (None, Some(v)) if self.done && point.is_none() => v,
+        let volumes = match (&self.rar_initial, self.rar_point(), &self.volumes_out) {
+            (Some(v), None, None)
+                if !self.done
+                    && self.resume.is_none()
+                    && v.0
+                        .iter()
+                        .all(|p| p.ends.is_empty() && p.headers_sha256.len() == 32) =>
+            {
+                v
+            }
+            (None, Some(v), None) if !self.done => v,
+            (None, None, Some(v)) if self.done && point.is_none() => v,
             _ => return false,
         };
         self.format == crate::archive::RAR
