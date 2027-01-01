@@ -225,6 +225,7 @@ impl Volume {
 }
 
 #[cfg(feature = "rar")]
+#[cfg_attr(not(rar_snapshot), allow(dead_code))]
 pub(crate) struct PartialPunch {
     v: usize,
     range: Range<u64>,
