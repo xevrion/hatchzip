@@ -48,6 +48,10 @@ fn the_workspace_builds_the_patched_unrar() {
 pub(crate) fn tarzst_xxh64_len() -> usize {
     tarzst::xxh64_saved_len()
 }
+#[cfg(feature = "dmg")]
+mod disk_image;
+#[cfg(feature = "dmg")]
+mod dmg;
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
@@ -1091,6 +1095,8 @@ pub(crate) fn open_with_names(
         "tar" => tar::open(storage, tail),
         ar::NAME => ar::open(storage, tail),
         iso::NAME => iso::open(storage, tail),
+        #[cfg(feature = "dmg")]
+        disk_image::NAME => disk_image::open(storage),
         rpm::NAME => rpm::open(storage, tail),
         #[cfg(feature = "rar")]
         RAR => rar::open(storage, tail.is_some(), password),
@@ -1285,6 +1291,8 @@ pub fn rebuild_index(
         ar::NAME => (Vec::new(), Vec::new()),
         iso::NAME => iso::rebuild(storage, keep)?,
         rpm::NAME => (Vec::new(), Vec::new()),
+        #[cfg(feature = "dmg")]
+        disk_image::NAME => (Vec::new(), Vec::new()),
         "7z" => {
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;
             (header, vec![(0, start)])
@@ -1334,6 +1342,10 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     let mut r = storage.reader(None);
     let n = read_up_to(&mut r, &mut head)?;
     let head = &head[..n];
+    #[cfg(feature = "dmg")]
+    if disk_image::matches(storage, head)? {
+        return Ok(disk_image::NAME);
+    }
     let starts = |magic: &[u8]| head.starts_with(magic);
     if starts(b"7z\xBC\xAF\x27\x1C") {
         return Ok("7z");
@@ -1507,21 +1519,11 @@ fn tar_header_adds_up(head: &[u8]) -> bool {
 /// unknown file falls through to refuses it with "Could not find EOCD",
 /// which reads like a damaged download.
 ///
-/// Only small reads: the head already read, the last 512 bytes and three
-/// 5-byte fields. A file that also ends as a ZIP, such as an ISO with a ZIP
+/// A file that also ends as a ZIP, such as an ISO with a ZIP
 /// appended, is left to the ZIP parse as before. Short magics also check a
 /// byte of structure after them, so a stray `1F 9D` or `60 EA` at the start
 /// of some other file still gets the ZIP message.
 fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Option<anyhow::Error>> {
-    let len = storage.original_len();
-    let mut r = storage.reader(None);
-    let mut at = |offset: u64, buf: &mut [u8]| -> Result<bool> {
-        if len < offset + buf.len() as u64 {
-            return Ok(false);
-        }
-        r.seek(SeekFrom::Start(offset))?;
-        Ok(read_up_to(&mut r, buf)? == buf.len())
-    };
     let what = if head.starts_with(b"\x04\x22\x4D\x18") {
         Some((
             "is LZ4-compressed (.lz4)",
@@ -1529,15 +1531,8 @@ fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Optio
         ))
     } else if head.starts_with(b"MSCF\0\0\0\0") {
         Some(("is a cabinet file (.cab)", "7-Zip can extract it"))
-    } else if let Some(what) = by_head(head) {
-        Some(what)
-    } else if is_udif(len, &mut at)? {
-        Some((
-            "is a disk image (.dmg)",
-            "7-Zip can extract it, and on macOS hdiutil attach opens it",
-        ))
     } else {
-        None
+        by_head(head)
     };
     let Some((is, tool)) = what else {
         return Ok(None);
@@ -1642,17 +1637,6 @@ fn is_binary_cpio(head: &[u8]) -> bool {
     mode & 0o170000 != 0 && name >= 1 && head.get(26 + name - 1) == Some(&0)
 }
 
-/// Whether a file of `len` bytes ends with a UDIF koly block: its magic,
-/// version 4 and its own size of 512.
-fn is_udif(len: u64, at: &mut impl FnMut(u64, &mut [u8]) -> Result<bool>) -> Result<bool> {
-    let mut koly = [0u8; 12];
-    Ok(len >= 512
-        && at(len - 512, &mut koly)?
-        && koly[..4] == *b"koly"
-        && koly[4..8] == 4u32.to_be_bytes()
-        && koly[8..] == 512u32.to_be_bytes())
-}
-
 /// Reads `buf.len()` bytes at `offset`; false when the file is shorter.
 fn read_at_offset(storage: &Storage, offset: u64, buf: &mut [u8]) -> Result<bool> {
     if storage.original_len() < offset + buf.len() as u64 {
@@ -1732,6 +1716,11 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     let mut head = [0u8; 512];
     let n = read_up_to(&mut fs::File::open(path).ok()?, &mut head).ok()?;
     let head = &head[..n];
+    let storage = Storage::open(path, false).ok()?;
+    #[cfg(feature = "dmg")]
+    if disk_image::matches(&storage, head).ok()? {
+        return Some(disk_image::NAME);
+    }
     let starts = |magic: &[u8]| head.starts_with(magic);
     if starts(b"7z\xBC\xAF\x27\x1C") {
         return Some("7z");
@@ -1745,7 +1734,6 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     if rpm::is_rpm(head) {
         return Some(rpm::NAME);
     }
-    let storage = Storage::open(path, false).ok()?;
     if !ends_as_a_zip(&storage)
         && iso::is_iso(&mut |o, b| read_at_offset(&storage, o, b)).unwrap_or(false)
     {
@@ -1910,6 +1898,8 @@ pub fn named_format(path: &Path) -> Option<&'static str> {
         ar::NAME
     } else if name.ends_with(".iso") {
         iso::NAME
+    } else if cfg!(feature = "dmg") && name.ends_with(".dmg") {
+        "dmg"
     } else if name.ends_with(".rpm") {
         rpm::NAME
     } else {

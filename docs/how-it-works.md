@@ -548,6 +548,10 @@ Older journals list the files to keep without recording backup identities. Only 
 
 ### A stop while putting files back
 
+For Skip, the journal records each extracted file in `skip_outputs` with the batch that commits it. Links get their records once published. Before putting an original back over a file, HatchZip checks its volume, file number, size, modification time and SHA-256 digest. The digest catches edits that preserve the length and timestamp. A symbolic link is checked by its own identity and the text of its target. If the check fails or an older journal has no record, HatchZip leaves both files in place and names them. Move the file at the output path somewhere safe and resume to put the original back.
+
+While these records are present, journal version 24 stores the underlying format in `base_version`, including for pending links and RAR references. Earlier readers would overwrite the edited file, so they must refuse to resume.
+
 For ordinary Skip and Keep both runs, HatchZip flushes all links and their folders, then saves the journal with an empty link list before putting back any original. A resume never recreates those links. Deleting an extracted link between runs has the same effect as deleting an extracted regular file. After a restart the individual symbolic link names are no longer available for the warning about renamed targets.
 
 With `links_retired_before_settle` set, links still listed after the final commit are pending. Pending RAR references use the recorded target digest. For other hard links HatchZip checks the volume, file number, exact size and modification time saved in `owned` at that commit. While these identities are needed, the journal uses version 22 so older builds cannot replay links after a stopped restore. The journal records its usual version in `pending_base_version`, so loading it still checks selected volume locations and bindings. For RAR references, version 23 wraps version 22 by setting `base_version` to 22. Loading unwraps both versions before checking selected volumes. Once the links and identities are cleared, only skipped references still require version 23.

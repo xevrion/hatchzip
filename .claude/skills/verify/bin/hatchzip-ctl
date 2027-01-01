@@ -36,11 +36,13 @@ ARTIFACTS = REPO / ".verify-artifacts"
 MARKER = ".hatchzip-verify-run"
 FEATURES = [
     "zip-extract",
+    "dmg-extract",
     "zip-edit",
     "watch",
     "7z-solid-extract",
     "tar-extract",
     "resume-after-crash",
+    "skip-existing-edit",
     "pack-remove-sources",
     "pack-7z-password",
     "pack-zst",
@@ -516,6 +518,29 @@ def extract_flow(r: Run, kind: str, writer) -> dict:
     return {"archive_bytes_before": size_before, "comparison": cmp, "files_generated": len(tree)}
 
 
+def drive_dmg(r: Run) -> dict:
+    """Use a disposable copy of the synthesized, sealed APFS image."""
+    hz = str(binary())
+    archive = r.work / "sample.dmg"
+    fixture = REPO / "crates/cli/tests/fixtures/dmg/sealed.dmg"
+    shutil.copyfile(fixture, archive)
+    r.src.mkdir(exist_ok=True)
+    (r.src / "f").write_bytes(b"A" * 4096 + bytes(4096) + b"B" * 1808)
+    (r.src / "z").write_bytes(b"Z" * 5000)
+    r.save("source-manifest.txt", manifest(r.src))
+    r.save("list.json", r.run("list", [hz, "list", "--json", archive]).stdout)
+    r.run("test", [hz, "test", archive])
+    refused = r.run("refuse in place", [hz, "extract", archive, "-y", "-o", r.out], expect=(1,))
+    r.check("suggests keeping the image", "--keep-archive" in refused.stderr)
+    r.run("extract", [hz, "extract", archive, "-y", "-o", r.out, "--keep-archive"])
+    r.check("image unchanged", archive.exists() and filecmp.cmp(fixture, archive, shallow=False))
+    r.check("no progress files", not progress_files(archive))
+    cmp = compare_trees(r.src, r.out)
+    r.check("output matches byte for byte", cmp["identical"], cmp)
+    r.save("output-manifest.txt", manifest(r.out))
+    return {"comparison": cmp}
+
+
 def drive_edit(r: Run) -> dict:
     def edit(src, archive):
         how = make_zip(src, archive)
@@ -673,6 +698,40 @@ def drive_7z(r: Run) -> dict:
 
 def drive_tar(r: Run) -> dict:
     return extract_flow(r, "tar", make_tar)
+
+
+def drive_skip_edit(r: Run) -> dict:
+    archive = r.work / "sample.tar"
+    (r.src / "a").write_bytes(b"archive")
+    (r.src / "b").write_bytes(b"another")
+    make_tar(r.src, archive)
+    r.save("source-manifest.txt", manifest(r.src))
+    r.out.mkdir()
+    path = r.out / "a"
+    path.write_bytes(b"original")
+    cmd = [str(binary()), "extract", archive, "-o", r.out, "-y", "--skip-existing", "--keep-free", "0"]
+    r.run("stop before restoring originals", cmd, {"HATCHZIP_CRASH_AT": "before-settle"}, expect="nonzero")
+    journal = archive.with_suffix(".tar.hatchzip")
+    r.save("journal-after-crash.json", journal.read_text())
+    r.check("the archive copy is at the destination", path.read_bytes() == b"archive")
+    times = path.stat()
+    path.write_bytes(b"changed")
+    os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+    refused = r.run("resume after editing", cmd, expect=(1,))
+    saved = r.out / ".hatchzip-replaced" / "a"
+    r.check("the message names both files", all(str(p) in refused.stderr for p in (path, saved)))
+    r.check("both files survive", path.read_bytes() == b"changed" and saved.read_bytes() == b"original")
+    r.save("partial-output-manifest.txt", manifest(r.out))
+    rescued = r.work / "rescued"
+    path.rename(rescued)
+    r.run("resume after moving the edit", cmd)
+    r.check("the edit survives", rescued.read_bytes() == b"changed")
+    r.check("the original is restored", path.read_bytes() == b"original")
+    r.check("the other entry matches", (r.out / "b").read_bytes() == (r.src / "b").read_bytes())
+    r.check("the archive, backups and progress files are gone",
+            not archive.exists() and not saved.parent.exists() and not progress_files(archive))
+    r.save("output-manifest.txt", manifest(r.out))
+    return {}
 
 
 def drive_resume(r: Run) -> dict:
@@ -2367,11 +2426,13 @@ DRIVERS = {
     "gui-pack-resume": drive_gui_pack,
     "gui-name-encoding": drive_gui_names,
     "zip-extract": drive_zip,
+    "dmg-extract": drive_dmg,
     "zip-edit": drive_edit,
     "watch": drive_watch,
     "7z-solid-extract": drive_7z,
     "tar-extract": drive_tar,
     "resume-after-crash": drive_resume,
+    "skip-existing-edit": drive_skip_edit,
     "pack-remove-sources": drive_pack,
     "pack-7z-password": drive_pack_7z_password,
     "pack-zst": drive_pack_zst,

@@ -128,7 +128,9 @@ const PENDING_TARGETS_VERSION: u32 = 22;
 // Older readers can link to a changed target and discard a skipped
 // reference's original file when settling replacements.
 const RAR_REFERENCE_VERSION: u32 = 23;
-const READABLE: [u32; 22] = [
+// Older readers would overwrite edits without checking the extracted copy.
+const SKIP_OUTPUTS_VERSION: u32 = 24;
+const READABLE: [u32; 23] = [
     2,
     3,
     4,
@@ -151,6 +153,7 @@ const READABLE: [u32; 22] = [
     MERGE_VERSION,
     PENDING_TARGETS_VERSION,
     RAR_REFERENCE_VERSION,
+    SKIP_OUTPUTS_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -367,6 +370,9 @@ pub struct Journal {
     /// Only these originals were chosen for deletion after extraction.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
+    /// Committed copies that Skip may discard when putting originals back.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) skip_outputs: crate::replace::SkipOutputs,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -1668,6 +1674,7 @@ impl Journal {
             links: Vec::new(),
             links_retired_before_settle: true,
             discard_backups: plan.discard_backups,
+            skip_outputs: Default::default(),
             resume: None,
             done: false,
             restoring: None,
@@ -1757,16 +1764,36 @@ impl Journal {
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
         journal.held_run = paths.identity.is_some();
-        // Unwrap the reference version before validating any settings.
+        if !journal.skip_outputs.is_empty() {
+            let keep: std::collections::HashSet<_> = journal
+                .replace
+                .iter()
+                .filter(|r| !r.merge && !journal.shared)
+                .flat_map(|r| &r.keep)
+                .collect();
+            if version != SKIP_OUTPUTS_VERSION
+                || !journal.skip_outputs.keys().all(|p| keep.contains(p))
+            {
+                bail!("{} is damaged", paths.journal.display());
+            }
+        }
+        // Unwrap the version before validating any settings.
         // Only the underlying version distinguishes picked volumes from
         // siblings. For early reference journals use the saved volume
         // choices if they match this archive and output.
-        if version == RAR_REFERENCE_VERSION {
+        if version == SKIP_OUTPUTS_VERSION {
+            // This reader also understands pending links and RAR references.
+            journal.version = header
+                .base_version
+                .filter(|v| READABLE.contains(v) && *v < PENDING_TARGETS_VERSION)
+                .filter(|_| !journal.skip_outputs.is_empty())
+                .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        } else if version == RAR_REFERENCE_VERSION {
             if !journal.needs_reference_reader() {
                 bail!("{} is damaged", paths.journal.display());
             }
             journal.version = match header.base_version {
-                Some(v) if READABLE.contains(&v) && v != RAR_REFERENCE_VERSION => v,
+                Some(v) if READABLE.contains(&v) && v < RAR_REFERENCE_VERSION => v,
                 Some(_) => bail!("{} is damaged", paths.journal.display()),
                 None if journal.chosen_volumes(&paths.archive) => {
                     if journal.keep {
@@ -2028,6 +2055,12 @@ impl Journal {
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let mut version = self.disk_version();
+        if !self.skip_outputs.is_empty() {
+            let mut value = serde_json::to_value(self)?;
+            value["base_version"] = version.into();
+            value["version"] = SKIP_OUTPUTS_VERSION.into();
+            return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(&value)?);
+        }
         let pending = self.pending_targets();
         let references = self.needs_reference_reader();
         if !pending && !references && version == self.version {
@@ -3243,7 +3276,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, RAR_REFERENCE_VERSION + 1))
+        let err = Journal::load(&write(&dir, SKIP_OUTPUTS_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
@@ -3257,6 +3290,7 @@ mod tests {
             EXPLICIT_NAMES_VERSION,
             RENAMED_VERSION,
             RAR_REFERENCE_VERSION,
+            SKIP_OUTPUTS_VERSION,
         ] {
             let err = Journal::load(&write(&dir, version)).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");

@@ -1875,6 +1875,21 @@ pub fn first_volume(path: &Path) -> PathBuf {
     }
 }
 
+pub(crate) fn outside_set(path: &Path, parts: &[PathBuf]) -> anyhow::Error {
+    fn name(p: &Path) -> std::borrow::Cow<'_, str> {
+        p.file_name().unwrap_or_default().to_string_lossy()
+    }
+    let mut set = name(&parts[0]).into_owned();
+    if parts.len() > 1 {
+        set.push_str(" through ");
+        set.push_str(&name(parts.last().unwrap()));
+    }
+    anyhow::anyhow!(
+        "{} is not part of {set}. Name the first part to extract that set",
+        name(path)
+    )
+}
+
 /// The path volume `index` of the archive whose first volume is `primary`
 /// has, whether or not it exists. `None` past the only volume of an archive
 /// that is not split.
@@ -1961,8 +1976,18 @@ pub fn names_a_volume(path: &Path) -> bool {
 /// so a set that ends early is found when its headers are read.
 pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<String>>> {
     let has = |n: &Path| names.iter().any(|x| Path::new(x) == n);
-    let named = |p: &Path| p.to_string_lossy().into_owned();
     let picked = Path::new(picked);
+    let resolved = |parts: Vec<PathBuf>| {
+        if !parts.iter().any(|p| p == picked) {
+            return Err(outside_set(picked, &parts));
+        }
+        Ok(Some(
+            parts
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        ))
+    };
     if let Some(zip) = zip_naming(picked) {
         let first = zip.segment(0);
         if zip.disk.is_none() && !has(&first) {
@@ -1993,7 +2018,7 @@ pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<St
             );
         }
         parts.push(last);
-        return Ok(Some(parts.iter().map(|p| named(p)).collect()));
+        return resolved(parts);
     }
     if let Some(rar) = rar_spelling(picked) {
         let single = matches!(rar.style, RarStyle::Old)
@@ -2017,7 +2042,7 @@ pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<St
         if beyond && let Some(expected) = rar.volume(parts.len()) {
             return Err(super::MissingVolume::new(expected).into());
         }
-        return Ok(Some(parts.iter().map(|p| named(p)).collect()));
+        return resolved(parts);
     }
     let Some((base, width, _)) = split_suffix(picked) else {
         return Ok(None);
@@ -2038,7 +2063,7 @@ pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<St
         let expected = numbered(&base, width, parts.len() as u64 + 1);
         return Err(super::MissingVolume::new(expected).into());
     }
-    Ok(Some(parts.iter().map(|p| named(p)).collect()))
+    resolved(parts)
 }
 
 /// Whether `primary` is the first segment of a native split ZIP by its name,
@@ -2078,7 +2103,7 @@ fn split_zip_naming(primary: &Path) -> Option<ZipSet> {
 
 /// The volumes of the set `path` starts. `need_last` refuses a split ZIP
 /// without its `.zip`, which holds the index.
-fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
+pub(crate) fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
     if rar_volume(path).is_none()
         && let Some(zip) = zip_volume(path)
     {
