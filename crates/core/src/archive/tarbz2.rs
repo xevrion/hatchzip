@@ -150,6 +150,7 @@ impl Walker {
                             CodecKind::Bzip2 => "a bzip2 block of",
                             CodecKind::Zstd => "a zstd frame of",
                             CodecKind::SevenZ => "a 7z block of",
+                            CodecKind::Rar => "a solid RAR",
                         }
                     );
                 }
@@ -412,6 +413,7 @@ impl Feed for Bzip2 {
                 tar_pos,
                 at,
                 inside: None,
+                rar: None,
             })),
         })
     }

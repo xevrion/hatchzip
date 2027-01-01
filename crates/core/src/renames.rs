@@ -637,7 +637,7 @@ impl Renames {
         }
         for item in units.iter_mut().flat_map(|u| &mut u.items) {
             item.path = self.path(&item.path).into_owned();
-            if let Kind::HardLink(target) = &mut item.kind {
+            if let Kind::HardLink(target) | Kind::FileCopy(target) = &mut item.kind {
                 *target = self.path(target).into_owned();
             }
         }

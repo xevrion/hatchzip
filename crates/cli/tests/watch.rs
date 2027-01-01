@@ -76,7 +76,17 @@ fn download_markers_and_locked_files_block_extraction() {
     let dir = tmp.path();
     let files = sample_files();
     let archive = zip_of(dir, "bundle.zip", &files);
-    for suffix in ["zip.part", "zip.part.1", "crdownload", "zip.!qB", "tmp"] {
+    for suffix in [
+        "zip.part",
+        "zip.part.1",
+        "crdownload",
+        "zip.!qB",
+        "tmp",
+        "zip.aria2",
+        "zip.st",
+        "zip.partial",
+        "zip.download",
+    ] {
         let marker = archive.with_extension(suffix);
         fs::write(&marker, []).unwrap();
         once(dir, "0", &[]);
@@ -88,6 +98,8 @@ fn download_markers_and_locked_files_block_extraction() {
     once(dir, "0", &[]);
     assert!(receipts(dir).is_empty());
     drop(lock);
+    // Not a downloader's record: it sits beside no archive of that name.
+    fs::write(archive.with_extension("st"), []).unwrap();
     let output = dir.join("out");
     once(dir, "0", &["-o", output.to_str().unwrap()]);
     assert!(archive.exists());

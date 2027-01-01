@@ -1301,6 +1301,145 @@ fn extracts_a_native_split_zip() {
     }
 }
 
+fn refuse_stray_part(dir: &Path, name: &str, first: &str, last: &str) {
+    let given = dir.join(name);
+    fs::write(&given, b"not a member").unwrap();
+    let before: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    let names: Vec<_> = before
+        .iter()
+        .map(|(p, _)| p.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let held = hatchzip_core::archive::storage::held_volume_names(name, &names);
+    let located = hatchzip_core::session::locate(&given);
+    let run = extract(&given, &dir.join("out"), &[]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{name} extracted the other set");
+    assert_unchanged(&before);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), before.len());
+    assert!(located.is_err());
+    assert!(held.is_err());
+    for text in [name, "is not part of", first, last] {
+        assert!(stderr.contains(text), "{stderr}");
+    }
+}
+
+fn stray_numbered_part(name: &str, first: &str, last: &str) {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let archive = zip_of(dir, "game.zip", &sample_files());
+    let part = split_up(&archive, 2);
+    if part != dir.join(first) {
+        fs::rename(part.with_extension("002"), dir.join(last)).unwrap();
+        fs::rename(part, dir.join(first)).unwrap();
+    }
+    refuse_stray_part(dir, name, first, last);
+}
+
+#[test]
+fn split_part_beyond_the_gap_lookahead_is_refused() {
+    stray_numbered_part("game.zip.008", "game.zip.001", "game.zip.002");
+}
+
+#[test]
+fn split_part_zero_is_refused() {
+    stray_numbered_part("game.zip.000", "game.zip.001", "game.zip.002");
+}
+
+#[test]
+fn split_part_outside_a_four_digit_set_is_refused() {
+    stray_numbered_part("game.zip.1000", "game.zip.0001", "game.zip.0002");
+}
+
+#[test]
+fn split_zip_segment_after_a_gap_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("data".into(), noise(300_000, 1))]);
+    split_zip_of(tmp.path(), &files, &Split::default());
+    refuse_stray_part(tmp.path(), "game.z05", "game.z01", "game.zip");
+}
+
+#[test]
+fn split_zip_membership_follows_the_folders_case_rules() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = Files::from([("data".into(), noise(300_000, 1))]);
+    split_zip_of(dir, &files, &Split::default());
+    let mixed = dir.join("game.ZiP");
+    if mixed.exists() {
+        let out = dir.join("out");
+        assert_ok(&extract(&mixed, &out, &[]));
+        assert_tree(&out, &files);
+    } else {
+        fs::write(&mixed, b"not a member").unwrap();
+        let before: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        let names: Vec<_> = before
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        let held = hatchzip_core::archive::storage::held_volume_names("game.ZiP", &names);
+        let located = hatchzip_core::session::locate(&mixed);
+        let run = extract(&mixed, &dir.join("out"), &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "game.ZiP extracted the other set");
+        assert_unchanged(&before);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), before.len());
+        assert!(located.is_err());
+        assert!(held.is_err());
+        for text in [
+            "game.ZiP",
+            "game.zip",
+            "are both named as one volume",
+            "Nothing was modified",
+        ] {
+            assert!(stderr.contains(text), "{stderr}");
+        }
+    }
+}
+
+#[cfg(feature = "rar")]
+#[test]
+fn rar_volume_after_a_gap_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar/rar5");
+    for entry in fs::read_dir(fixtures).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_str().unwrap().replace("part", "part0");
+        fs::copy(entry.path(), tmp.path().join(name)).unwrap();
+    }
+    refuse_stray_part(
+        tmp.path(),
+        "set.part10.rar",
+        "set.part01.rar",
+        "set.part07.rar",
+    );
+}
+
+#[test]
+fn split_archive_named_by_its_second_part_extracts_in_place() {
+    let tmp = TempDir::new().unwrap();
+    let files = sample_files();
+    let first = split_up(&zip_of(tmp.path(), "game.zip", &files), 2);
+    let second = first.with_extension("002");
+    let out = tmp.path().join("out");
+    assert_ok(&extract(&second, &out, &[]));
+    assert_tree(&out, &files);
+    assert!(!first.exists() && !second.exists());
+}
+
 #[test]
 fn every_segment_name_finds_a_native_split_zip() {
     let files = sample_files();
@@ -1343,6 +1482,11 @@ fn a_glob_over_a_half_extracted_split_zip_counts_it_once() {
     );
     assert!(!crashed.status.success());
     let [journal, tail] = side_files(&first);
+    // A resume resolves against the original set, even after some segments are gone.
+    let stray = first.with_extension("z999");
+    fs::write(&stray, b"unrelated").unwrap();
+    assert!(hatchzip_core::session::locate(&stray).is_err());
+    fs::remove_file(stray).unwrap();
     let mut names: Vec<String> = split_zip_parts(&first)
         .iter()
         .chain([&journal, &tail])
@@ -1788,7 +1932,8 @@ fn a_native_split_zip_with_a_part_missing_or_extra_is_refused() {
     );
     fs::remove_file(&missing).unwrap();
     before.retain(|(path, _)| path != &missing);
-    assert_split_refused(&later, &first, &says);
+    assert_split_refused(&later, &first, "game.z03 is not part of");
+    assert_split_refused(&first, &first, &says);
     assert_unchanged(&before);
     assert!(!tmp.path().join("out").exists());
 
@@ -2217,5 +2362,58 @@ fn ambiguous_rar_rollover_width_refuses_in_place_extract_without_deleting() {
     for (p, bytes) in &before {
         assert_eq!(fs::read(p).unwrap(), *bytes, "{} changed", p.display());
     }
+    assert!(!out.exists());
+}
+
+#[test]
+fn reverse_rollover_from_wider_first_volume_refuses_without_deleting() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+
+    // Create a 3-digit set `.001`..`.999` and a 4-digit set `.0001`..`.1000`
+    // sharing the rollover volume `.1000`.
+    for i in 1..=999usize {
+        fs::write(d.join(format!("game.zip.{i:03}")), b"narrow").unwrap();
+    }
+    let mut wide_files = Files::new();
+    wide_files.insert("wide.txt".into(), b"wide set content".repeat(200));
+    let zip_wide = zip_of(d, "wide.zip", &wide_files);
+    let wide_bytes = fs::read(&zip_wide).unwrap();
+    fs::remove_file(&zip_wide).unwrap();
+    let chunk = (wide_bytes.len() / 1000).max(1);
+    for i in 1..=1000usize {
+        let start = ((i - 1) * chunk).min(wide_bytes.len());
+        let end = if i == 1000 {
+            wide_bytes.len()
+        } else {
+            (i * chunk).min(wide_bytes.len())
+        };
+        fs::write(d.join(format!("game.zip.{i:04}")), &wide_bytes[start..end]).unwrap();
+    }
+
+    let p001 = d.join("game.zip.001");
+    let p0001 = d.join("game.zip.0001");
+    let p1000 = d.join("game.zip.1000");
+    let wide_first_bytes = fs::read(&p0001).unwrap();
+    let wide_last_bytes = fs::read(&p1000).unwrap();
+
+    let out = d.join("out");
+    let run = extract(&p0001, &out, &[]);
+    assert!(
+        !run.status.success(),
+        "starting from .0001 when .001..999 share .1000 must refuse"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("game.zip.1000"), "{stderr}");
+    assert!(stderr.contains("game.zip.001"), "{stderr}");
+    assert!(stderr.contains("Move"), "{stderr}");
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+    assert!(!stderr.contains("Name the first volume"), "{stderr}");
+
+    assert_eq!(fs::read(&p001).unwrap(), b"narrow");
+    assert_eq!(fs::read(&p0001).unwrap(), wide_first_bytes);
+    assert_eq!(fs::read(&p1000).unwrap(), wide_last_bytes);
+    assert_no_side_files(&p001);
+    assert_no_side_files(&p0001);
     assert!(!out.exists());
 }

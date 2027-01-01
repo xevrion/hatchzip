@@ -289,6 +289,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// it, and its policy forbids updates from anywhere else. The app itself
 /// never connects to the network.
 pub fn update_url() -> String {
+    // The portable zip is the only ARM64 download.
+    if cfg!(target_arch = "aarch64") {
+        return super::download_url("HatchZip-arm64-portable.zip");
+    }
     let exe = std::env::current_exe().ok();
     let dir = exe.as_deref().and_then(Path::parent);
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -903,6 +907,12 @@ mod tests {
             update_url_for(false, Some(app.as_path()), Some(local.as_path())),
             "https://github.com/xevrion/hatchzip/releases/latest/download/HatchZip-x64-portable.zip"
         );
+    }
+
+    #[test]
+    fn an_arm64_app_opens_the_arm64_download() {
+        let asset = update_url().rsplit('/').next().unwrap().to_owned();
+        assert_eq!(asset.contains("arm64"), cfg!(target_arch = "aarch64"));
     }
 
     #[test]

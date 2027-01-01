@@ -51,6 +51,10 @@ pub(crate) fn convert(mut args: Args) -> Result<u8> {
     let out = core::out_path(&primary, args.output.as_deref())?;
     let places = Places::new(&primary, &out);
     let journal = Journal::load(&places)?;
+    // Only where the ZIP's name is ours to choose: no -o, or -o with a folder.
+    if journal.is_none() && args.output.as_deref().is_none_or(Path::is_dir) {
+        refuse_under_earlier_name(&places)?;
+    }
     if args.restore {
         return restore(&places, journal, &args);
     }
@@ -81,6 +85,25 @@ pub(crate) fn convert(mut args: Args) -> Result<u8> {
         }
         None => start(&places, &args),
     }
+}
+
+/// Refuses to begin again, under today's name for the ZIP, a conversion
+/// that is stopped under the name an earlier HatchZip gave it.
+fn refuse_under_earlier_name(places: &Places) -> Result<()> {
+    let Some(name) = core::earlier_default_name(&places.archive) else {
+        return Ok(());
+    };
+    let earlier = Places::new(&places.archive, &places.out.with_file_name(name));
+    if Journal::load(&earlier)?.is_none() {
+        return Ok(());
+    }
+    bail!(
+        "a conversion of {archive} into {out} is stopped here; an earlier HatchZip named the ZIP \
+         that way. Run `hatchzip convert {archive} -o {out}` to go on, or add --restore to stop \
+         it. Nothing was modified",
+        archive = shown_path(&earlier.archive),
+        out = shown_path(&earlier.out)
+    )
 }
 
 /// Refuses a run that asks for another ZIP than the conversion it would go

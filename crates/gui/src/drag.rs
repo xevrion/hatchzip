@@ -370,7 +370,7 @@ fn not_one_file(entry: &Path, selected: &[&hatchzip_core::archive::Item]) -> Opt
         [item] if item.path == entry => match item.kind {
             Kind::File => None,
             Kind::Dir => Some(format!("{name} is a folder; only a file can be opened")),
-            Kind::Symlink | Kind::HardLink(_) => Some(format!(
+            Kind::Symlink | Kind::HardLink(_) | Kind::FileCopy(_) => Some(format!(
                 "{name} is a link; open the file it points to instead"
             )),
         },

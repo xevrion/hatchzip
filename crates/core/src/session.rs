@@ -60,6 +60,11 @@ pub fn prepare_merge_set(archives: &[PathBuf], output: &Output) -> Result<bool> 
     let mut continuing = false;
     for archive in archives {
         let (primary, paths) = locate(archive)?;
+        // A folder or a link given alone is refused by the extraction
+        // itself, which says what to do; opening it here would not.
+        if !several && primary.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            continue;
+        }
         if paths.exists() {
             if several {
                 let (journal, _) = Journal::load(&paths)?;
@@ -233,6 +238,23 @@ pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
         std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
     let primary = storage::resolve_first_volume(&absolute)?;
     let paths = Paths::for_archive(&primary);
+    if absolute != primary {
+        // Discovery stops at a gap. A later name must not select an earlier
+        // set that leaves it behind. On resume some members are already gone.
+        let parts = if paths.exists() {
+            Journal::load(&paths)?
+                .0
+                .parts
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect()
+        } else {
+            storage::volume_set(&primary, false)?
+        };
+        if !parts.contains(&absolute) && !parts.iter().any(|p| fsutil::same_path(p, &absolute)) {
+            return Err(storage::outside_set(&absolute, &parts));
+        }
+    }
     Ok((primary, paths))
 }
 
@@ -292,52 +314,27 @@ pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
     if !written_keys.contains(&primary_key) {
         return false;
     }
-    let mut volumes = Vec::new();
-    if storage::is_split_zip(primary) {
-        for disk in 0.. {
-            let Some(segment) = storage::split_zip_segment(primary, disk) else {
-                break;
-            };
-            if !segment.exists() {
-                break;
-            }
-            volumes.push(segment);
-        }
-        match storage::split_zip_last(primary) {
-            Some(last) if last.exists() => volumes.push(last),
-            _ => return false,
-        }
-    } else {
-        for index in 0.. {
-            let Some(volume) = storage::volume_path(primary, index) else {
-                break;
-            };
-            if index > 0 && !volume.exists() {
-                break;
-            }
-            volumes.push(volume);
-        }
-    }
+    let Ok(volumes) = storage::volume_set(primary, true) else {
+        return false;
+    };
     let volume_keys: HashSet<Vec<u8>> = volumes
         .iter()
         .map(|v| crate::platform::path_key(v))
         .collect();
+    if !volume_keys.is_subset(&written_keys) {
+        return false;
+    }
     let beyond_a_gap = written.iter().any(|w| {
         w.parent()
             .zip(primary.parent())
             .is_some_and(|(a, b)| a == b || fsutil::same_path(a, b))
             && !volume_keys.contains(&crate::platform::path_key(w))
-            && storage::resolve_first_volume(w).map_or(true, |first| {
-                crate::platform::path_key(&first) == primary_key
-            })
+            && match storage::resolve_first_volume(w) {
+                Ok(first) => crate::platform::path_key(&first) == primary_key,
+                Err(_) => storage::shares_volume_stem(w, primary),
+            }
     });
-    if beyond_a_gap {
-        return false;
-    }
-    volumes
-        .iter()
-        .filter(|v| v.exists())
-        .all(|v| written_keys.contains(&crate::platform::path_key(v)))
+    !beyond_a_gap
 }
 
 /// Where an extraction goes, and who said so. A half-extracted archive's
@@ -2017,7 +2014,7 @@ pub fn default_output(primary: &Path) -> PathBuf {
     } else {
         for ext in [
             ".zip", ".7z", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst",
-            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".iso",
+            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".dmg", ".iso",
         ] {
             if lower.ends_with(ext) && name.len() > ext.len() {
                 name.truncate(name.len() - ext.len());
@@ -2781,7 +2778,32 @@ fn begin_with(
     // Looked at before anything is created, and saved with the first
     // journal, so a restore later knows which folders are the run's.
     let made = crate::folders::made(&job.units, &output);
+    let mut discard_backups = std::collections::BTreeMap::new();
+    if let Some(r) = &replace
+        && !r.merge
+        && !shared
+    {
+        let preserved: HashSet<_> = r.keep.iter().chain(&r.both).collect();
+        for rel in found {
+            if !preserved.contains(&rel) {
+                let path = output.join(&rel);
+                let id = crate::platform::path_identity(&path)
+                    .with_context(|| format!("checking {}", path.display()))?;
+                discard_backups.insert(rel, id);
+            }
+        }
+    }
     let plan = Plan {
+        rar_initial: if keep_archive {
+            None
+        } else {
+            let mut initial = job.solid_rar_volumes().cloned();
+            if let Some(volumes) = &mut initial {
+                volumes.bind_initial(&job.storage)?;
+            }
+            initial
+        },
+        discard_backups,
         format: job.format_name,
         tail_start: job.tail_start,
         output,
@@ -3559,6 +3581,54 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn replacement_journal_and_its_temporary_copy_fit_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("many.tar");
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let mut tar = ::tar::Builder::new(Vec::new());
+        for n in 0..2000 {
+            let name = format!("f{n:04}");
+            let mut header = ::tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(0);
+            tar.append_data(&mut header, &name, &[][..]).unwrap();
+            fs::write(out.join(name), []).unwrap();
+        }
+        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+        let (primary, paths) = locate(&archive).unwrap();
+        let State::Fresh(job, out) = open(
+            &primary,
+            &paths,
+            Output::Named(out),
+            None,
+            false,
+            None,
+            &Arc::default(),
+        )
+        .unwrap() else {
+            panic!("a new archive opens fresh");
+        };
+        let alloc = fsutil::Alloc::of(&out);
+        let bound = job.journal_bound(&out);
+        let fresh = job.side_files(&out, true, alloc);
+        let temporary = job.side_files(&out, false, alloc);
+        let journal = begin(
+            &job,
+            &paths,
+            out,
+            false,
+            Some(&crate::replace::Choices::default()),
+        )
+        .unwrap();
+        assert_eq!(journal.discard_backups.len(), 2000);
+        let measured = fs::metadata(&paths.journal).unwrap().len();
+        assert!(bound >= measured, "{bound} < {measured}");
+        assert!(temporary >= alloc.file(measured));
+        assert!(fresh >= 2 * temporary);
+    }
+
     /// A resumed job takes its journal as it was loaded, whose lists of
     /// files set aside and folders made are fixed: the files a batch wrote
     /// but never claimed, at the paths of entries left to do, do not count
@@ -3648,5 +3718,53 @@ mod tests {
             format_named(&long),
             "'1', '2', '3', '4', '5', '6', '7', '8', '9', '10', and 2 more"
         );
+    }
+
+    #[test]
+    fn volumes_written_rejects_preexisting_mixed_case_rar_volumes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+
+        // Pre-existing uppercase Game.R01 alongside written lowercase Game.rar + Game.r00.
+        let old_dir = dir.join("old");
+        fs::create_dir_all(&old_dir).unwrap();
+        let rar = old_dir.join("Game.rar");
+        let r00 = old_dir.join("Game.r00");
+        let r01 = old_dir.join("Game.R01");
+        fs::write(&rar, b"a").unwrap();
+        fs::write(&r00, b"b").unwrap();
+        fs::write(&r01, b"preexisting").unwrap();
+        let mut written = HashSet::from([rar.clone(), r00.clone()]);
+        assert!(!volumes_written(&rar, &written));
+        written.insert(r01);
+        assert!(volumes_written(&rar, &written));
+
+        // Pre-existing uppercase Game.PART3.RAR alongside written Game.part1.rar + Game.part2.rar.
+        let part_dir = dir.join("part");
+        fs::create_dir_all(&part_dir).unwrap();
+        let p1 = part_dir.join("Game.part1.rar");
+        let p2 = part_dir.join("Game.part2.rar");
+        let p3 = part_dir.join("Game.PART3.RAR");
+        fs::write(&p1, b"1").unwrap();
+        fs::write(&p2, b"2").unwrap();
+        fs::write(&p3, b"preexisting").unwrap();
+        let mut written = HashSet::from([p1.clone(), p2.clone()]);
+        assert!(!volumes_written(&p1, &written));
+        written.insert(p3);
+        assert!(volumes_written(&p1, &written));
+
+        // An unrelated ambiguous rollover set in the same folder does not fail another set.
+        let num_dir = dir.join("num");
+        fs::create_dir_all(&num_dir).unwrap();
+        let g1 = num_dir.join("game.zip.001");
+        let g2 = num_dir.join("game.zip.002");
+        let o1 = num_dir.join("other.zip.001");
+        let o0001 = num_dir.join("other.zip.0001");
+        let o1000 = num_dir.join("other.zip.1000");
+        for p in [&g1, &g2, &o1, &o0001, &o1000] {
+            fs::write(p, b"x").unwrap();
+        }
+        let written = HashSet::from([g1.clone(), g2, o1, o0001, o1000]);
+        assert!(volumes_written(&g1, &written));
     }
 }

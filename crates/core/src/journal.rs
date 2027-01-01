@@ -115,7 +115,7 @@ pub(crate) const LEAVE_INSIDE_VERSION: u32 = 18;
 const EXPLICIT_NAMES_VERSION: u32 = 19;
 /// A run that renames entries (opt-in `--rename-trailing`, or Android's
 /// automatic renaming when `leave_archive` is not set) writes version 20,
-/// whatever else it does, a 7z or inside resume point included. Builds before
+/// except at a solid RAR point or when left to its front end. Builds before
 /// it on Linux or macOS would ignore `renamed` and resume trailing-space/dot
 /// entries under their original names, splitting the output and missing
 /// uncommitted or streamed files.
@@ -123,7 +123,21 @@ const RENAMED_VERSION: u32 = 20;
 // Older readers can move a file that appeared after the journal was
 // written without recording it among the copies to put back.
 const MERGE_VERSION: u32 = 21;
-const READABLE: [u32; 20] = [
+// Older builds could replay pending links onto originals restored between runs.
+const PENDING_TARGETS_VERSION: u32 = 22;
+// Older readers can link to a changed target and discard a skipped
+// reference's original file when settling replacements.
+const RAR_REFERENCE_VERSION: u32 = 23;
+// Older readers would overwrite edits without checking the extracted copy.
+const SKIP_OUTPUTS_VERSION: u32 = 24;
+/// A solid RAR records its volumes at version 25 from the first save
+/// until the volumes are deleted ([`Journal::volumes_out`]). Builds before it know
+/// the format `rar` and would read the archive from its start, which is
+/// already freed, and delete volumes that are not the run's.
+pub(crate) const RAR_POINT_VERSION: u32 = 25;
+/// The same for a run left to its front end ([`LEAVE_ARCHIVE_VERSION`]).
+pub(crate) const LEAVE_RAR_VERSION: u32 = 26;
+const READABLE: [u32; 25] = [
     2,
     3,
     4,
@@ -144,6 +158,11 @@ const READABLE: [u32; 20] = [
     EXPLICIT_NAMES_VERSION,
     RENAMED_VERSION,
     MERGE_VERSION,
+    PENDING_TARGETS_VERSION,
+    RAR_REFERENCE_VERSION,
+    SKIP_OUTPUTS_VERSION,
+    RAR_POINT_VERSION,
+    LEAVE_RAR_VERSION,
 ];
 /// What an extraction of a native split ZIP keeps at `<stem>.zip.hatchzip`
 /// while it runs. Builds before split ZIP support take `<stem>.zip` for a
@@ -157,7 +176,60 @@ const STUB_VERSION: u32 = 1000;
 pub struct Link {
     pub path: PathBuf,
     pub target: PathBuf,
-    pub hard: bool,
+    #[serde(rename = "hard")]
+    pub kind: LinkKind,
+    /// Set in the same commit as the RAR target, which can be a later
+    /// batch than the reference itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_hash: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_mtime: Option<std::time::SystemTime>,
+}
+
+impl Link {
+    pub(crate) fn reference(item: &crate::archive::Item, target: &Path) -> Self {
+        let copy = matches!(item.kind, crate::archive::Kind::FileCopy(_));
+        Self {
+            target_hash: None,
+            copy_mode: if copy { item.mode } else { None },
+            copy_mtime: if copy { item.mtime } else { None },
+            path: item.path.clone(),
+            target: target.to_owned(),
+            kind: if copy { LinkKind::Copy } else { LinkKind::Hard },
+        }
+    }
+}
+
+// Preserve the boolean in existing journals. Older readers refuse null
+// instead of turning an independent copy into a hard link.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Option<bool>", into = "Option<bool>")]
+pub enum LinkKind {
+    Symbolic,
+    Hard,
+    Copy,
+}
+
+impl From<Option<bool>> for LinkKind {
+    fn from(hard: Option<bool>) -> Self {
+        match hard {
+            Some(false) => Self::Symbolic,
+            Some(true) => Self::Hard,
+            None => Self::Copy,
+        }
+    }
+}
+
+impl From<LinkKind> for Option<bool> {
+    fn from(kind: LinkKind) -> Self {
+        match kind {
+            LinkKind::Symbolic => Some(false),
+            LinkKind::Hard => Some(true),
+            LinkKind::Copy => None,
+        }
+    }
 }
 
 /// Where extraction of a large file can pick up again after a crash. Its
@@ -300,6 +372,16 @@ pub struct Journal {
     /// Links are made last, so nothing extracted can be written through one
     /// and every hard link's target already exists.
     pub links: Vec<Link>,
+    /// This writer clears durable links before putting back any originals.
+    /// An older writer could leave those links listed during settlement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub links_retired_before_settle: bool,
+    /// Only these originals were chosen for deletion after extraction.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
+    /// Committed copies that Skip may discard when putting originals back.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) skip_outputs: crate::replace::SkipOutputs,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -337,6 +419,9 @@ pub struct Journal {
     /// Reserved names for links and for the final comparison pass.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) link_stages: crate::ownership::Staging,
+    /// A retry must not mistake a restored original for a published reference.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub(crate) skipped_references: std::collections::BTreeSet<PathBuf>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) settling: crate::ownership::Staging,
     /// The folders, inside the output, where entries' names differ only in
@@ -410,11 +495,20 @@ pub struct Journal {
     /// ([`crate::engine::finish_emptied`]) are left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emptied: bool,
+    /// Full header identities until the first point or final commit replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rar_initial: Option<crate::archive::rar_volumes::Volumes>,
+    /// Every file of a solid RAR set that was freed as it was extracted is
+    /// out, and its volumes are left to delete: what tells the run's own
+    /// from others under their names. Written with the last commit, in
+    /// place of the resume point that held it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes_out: Option<crate::archive::rar_volumes::Volumes>,
     /// Entries extracted under another name than the archive's
     /// ([`crate::renames::Renames`]): the archive's path and the name its last
     /// part gets, from Android's automatic renaming or opt-in
     /// `--rename-trailing`. A resume and a restore use these, never names
-    /// chosen again. Written at [`RENAMED_VERSION`] unless `leave_archive`
+    /// chosen again. Written at [`RENAMED_VERSION`] unless a RAR point or `leave_archive`
     /// keeps its own version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renamed: Vec<(PathBuf, String)>,
@@ -458,6 +552,19 @@ pub struct Replace {
 }
 
 impl Replace {
+    pub(crate) fn without_skipped(
+        &self,
+        skipped: &std::collections::BTreeSet<PathBuf>,
+    ) -> std::borrow::Cow<'_, Self> {
+        if skipped.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut choices = self.clone();
+        choices.keep.retain(|p| !skipped.contains(p));
+        choices.both.retain(|p| !skipped.contains(p));
+        std::borrow::Cow::Owned(choices)
+    }
+
     fn chose(&self) -> bool {
         !self.keep.is_empty() || !self.both.is_empty()
     }
@@ -1183,6 +1290,8 @@ fn remove_one(p: &Path) -> Result<()> {
 }
 
 pub struct Plan {
+    pub(crate) rar_initial: Option<crate::archive::rar_volumes::Volumes>,
+    pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
     pub format: &'static str,
     pub tail_start: u64,
     pub output: PathBuf,
@@ -1582,6 +1691,9 @@ impl Journal {
             total_size: plan.total_size,
             committed_len: storage.original_len(),
             links: Vec::new(),
+            links_retired_before_settle: true,
+            discard_backups: plan.discard_backups,
+            skip_outputs: Default::default(),
             resume: None,
             done: false,
             restoring: None,
@@ -1595,6 +1707,7 @@ impl Journal {
             owned: Default::default(),
             staging: Default::default(),
             link_stages: Default::default(),
+            skipped_references: Default::default(),
             settling: Default::default(),
             case_folders: plan.case_folders,
             case_beyond_ascii: plan.case_beyond_ascii,
@@ -1610,6 +1723,8 @@ impl Journal {
             held_run: paths.identity.is_some(),
             leave_archive: plan.leave_archive,
             emptied: false,
+            rar_initial: plan.rar_initial,
+            volumes_out: None,
             renamed: plan.renamed,
             rename_trailing: plan.rename_trailing,
             made: plan.made,
@@ -1639,10 +1754,13 @@ impl Journal {
         #[derive(Deserialize)]
         struct Versioned {
             version: u32,
+            base_version: Option<u32>,
+            pending_base_version: Option<u32>,
+            rar_base_version: Option<u32>,
         }
-        let version = serde_json::from_slice::<Versioned>(&bytes)
-            .with_context(|| format!("{} is damaged", paths.journal.display()))?
-            .version;
+        let header = serde_json::from_slice::<Versioned>(&bytes)
+            .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        let version = header.version;
         if version == STUB_VERSION {
             bail!(
                 "{} marks {} as the last part of a split ZIP being extracted from its .z01 part. \
@@ -1668,12 +1786,99 @@ impl Journal {
         let mut journal: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is damaged", paths.journal.display()))?;
         journal.held_run = paths.identity.is_some();
+        // Preview builds wrote solid RAR records before these numbers were
+        // assigned to renamed files, merges and pending targets.
+        let rar = journal.rar_version();
+        let preview = rar && journal.rar_initial.is_none();
+        let version = match version {
+            20 if preview && !journal.leave_archive => RAR_POINT_VERSION,
+            21 if preview && journal.leave_archive => LEAVE_RAR_VERSION,
+            21 if preview && !journal.replace.as_ref().is_some_and(|r| r.merge) => {
+                RAR_POINT_VERSION
+            }
+            22 if preview && journal.leave_archive && header.pending_base_version.is_none() => {
+                LEAVE_RAR_VERSION
+            }
+            v => v,
+        };
+        if rar != matches!(version, RAR_POINT_VERSION | LEAVE_RAR_VERSION)
+            || (rar
+                && (!journal.rar_fits() || journal.leave_archive != (version == LEAVE_RAR_VERSION)))
+            || (!rar && header.rar_base_version.is_some())
+        {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        if rar {
+            journal.version = match header.rar_base_version {
+                Some(v) if READABLE.contains(&v) && v < RAR_POINT_VERSION => v,
+                Some(_) => bail!("{} is damaged", paths.journal.display()),
+                None if journal.leave_archive => LEAVE_ARCHIVE_VERSION,
+                None => journal.version_now(),
+            };
+        }
+        if !journal.skip_outputs.is_empty() {
+            let keep: std::collections::HashSet<_> = journal
+                .replace
+                .iter()
+                .filter(|r| !r.merge && !journal.shared)
+                .flat_map(|r| &r.keep)
+                .collect();
+            if journal.version != SKIP_OUTPUTS_VERSION
+                || !journal.skip_outputs.keys().all(|p| keep.contains(p))
+            {
+                bail!("{} is damaged", paths.journal.display());
+            }
+        }
+        // Unwrap the version before validating any settings.
+        // Only the underlying version distinguishes picked volumes from
+        // siblings. For early reference journals use the saved volume
+        // choices if they match this archive and output.
+        if journal.version == SKIP_OUTPUTS_VERSION {
+            // This reader also understands pending links and RAR references.
+            journal.version = header
+                .base_version
+                .filter(|v| READABLE.contains(v) && *v < PENDING_TARGETS_VERSION)
+                .filter(|_| !journal.skip_outputs.is_empty())
+                .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        } else if journal.version == RAR_REFERENCE_VERSION {
+            if !journal.needs_reference_reader() {
+                bail!("{} is damaged", paths.journal.display());
+            }
+            journal.version = match header.base_version {
+                Some(v) if READABLE.contains(&v) && v < RAR_REFERENCE_VERSION => v,
+                Some(_) => bail!("{} is damaged", paths.journal.display()),
+                None if journal.chosen_volumes(&paths.archive) => {
+                    if journal.keep {
+                        SELECTED_KEEP_VERSION
+                    } else {
+                        SELECTED_IN_PLACE_VERSION
+                    }
+                }
+                None => {
+                    journal.version = journal.version_now();
+                    journal.disk_version()
+                }
+            };
+        } else if header.base_version.is_some() {
+            bail!("{} is damaged", paths.journal.display());
+        }
+        // Unwrap the temporary version before checking the normal format,
+        // including selected volumes and archives left to the front end.
+        if journal.version == PENDING_TARGETS_VERSION {
+            let base = header
+                .pending_base_version
+                .filter(|v| READABLE.contains(v) && *v < PENDING_TARGETS_VERSION)
+                .filter(|_| journal.pending_targets())
+                .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+            journal.version = base;
+        }
         // The 7z point version says nothing about the other fields, which
         // are checked against the version they would be written as without
         // the point.
         // Nor does the version of a run left to its front end, or a renamed
         // run (version 20 is newer than both 15 and 17, so builds that read
         // it know both resume points too).
+        let version = journal.version;
         let leaves = version == LEAVE_ARCHIVE_VERSION || version == LEAVE_INSIDE_VERSION;
         let merge = version == MERGE_VERSION;
         if merge != journal.replace.as_ref().is_some_and(|r| r.merge)
@@ -1708,7 +1913,7 @@ impl Journal {
         {
             bail!("{} is damaged", paths.journal.display());
         }
-        if inside_point {
+        if journal.inside().is_some() {
             journal.locate_state(paths)?;
         }
         // Only a run left to its front end is emptied, and only once every
@@ -1812,7 +2017,12 @@ impl Journal {
         // Each is joined to the output folder and renamed, so each must stay
         // inside it.
         if let Some(r) = &journal.replace
-            && !r.keep.iter().chain(&r.both).all(inside)
+            && !r
+                .keep
+                .iter()
+                .chain(&r.both)
+                .chain(journal.discard_backups.keys())
+                .all(inside)
         {
             bail!("{} is damaged", paths.journal.display());
         }
@@ -1854,12 +2064,28 @@ impl Journal {
         Ok((journal, tail))
     }
 
-    pub fn save(&self, paths: &Paths) -> Result<()> {
+    fn pending_targets(&self) -> bool {
+        self.done
+            && self.links_retired_before_settle
+            && !self.owned.is_empty()
+            && !self.shared
+            && self.replace.as_ref().is_some_and(|r| !r.merge && r.chose())
+    }
+
+    fn needs_reference_reader(&self) -> bool {
+        !self.skipped_references.is_empty()
+            || self
+                .links
+                .iter()
+                .any(|link| link.kind == LinkKind::Copy || link.target_hash.is_some())
+    }
+
+    fn disk_version(&self) -> u32 {
         // Selected volumes keep their own version: it records where the
         // volumes are. Such a run never streams, and a load refuses a 7z
         // point in any version but 15, so the two never meet in a journal
         // that loads.
-        let version = if self.replace.as_ref().is_some_and(|r| r.merge) {
+        if self.replace.as_ref().is_some_and(|r| r.merge) {
             MERGE_VERSION
         } else if self.leave_archive && self.inside_point() {
             LEAVE_INSIDE_VERSION
@@ -1875,9 +2101,40 @@ impl Journal {
         } else if self.inside_point() && !self.selected_volumes() {
             INSIDE_POINT_VERSION
         } else {
+            self.version
+        }
+    }
+
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        let mut version = self.disk_version();
+        let skip = !self.skip_outputs.is_empty();
+        let pending = self.pending_targets();
+        let references = self.needs_reference_reader();
+        if !self.rar_version() && !skip && !pending && !references && version == self.version {
             return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
-        };
+        }
         let mut value = serde_json::to_value(self)?;
+        if skip {
+            value["base_version"] = version.into();
+            version = SKIP_OUTPUTS_VERSION;
+        } else {
+            if pending {
+                value["pending_base_version"] = version.into();
+                version = PENDING_TARGETS_VERSION;
+            }
+            if references {
+                value["base_version"] = version.into();
+                version = RAR_REFERENCE_VERSION;
+            }
+        }
+        if self.rar_version() {
+            value["rar_base_version"] = version.into();
+            version = if self.leave_archive {
+                LEAVE_RAR_VERSION
+            } else {
+                RAR_POINT_VERSION
+            };
+        }
         value["version"] = version.into();
         fsutil::write_atomic(&paths.journal, &serde_json::to_vec(&value)?)
     }
@@ -1894,7 +2151,64 @@ impl Journal {
     /// Whether the resume point is inside an xz block or a zstd frame: see
     /// [`INSIDE_POINT_VERSION`].
     pub(crate) fn inside_point(&self) -> bool {
-        self.inside().is_some()
+        self.inside().is_some() && self.rar_point().is_none()
+    }
+
+    /// The volumes of the solid RAR the resume point is in, if it is in one.
+    pub(crate) fn rar_point(&self) -> Option<&crate::archive::rar_volumes::Volumes> {
+        self.resume
+            .as_ref()
+            .and_then(|r| r.stream.as_deref())
+            .and_then(|s| s.rar.as_ref())
+    }
+
+    /// The recorded checksums and the exact prefix they cover.
+    pub(crate) fn rar_checkpoint(&self) -> Option<(&crate::archive::rar_volumes::Volumes, u64)> {
+        Some((self.rar_point()?, self.resume.as_ref()?.bit / 8))
+    }
+
+    /// How many volumes at the front of a solid RAR set lie wholly before
+    /// the resume point, so that nothing in them is needed any more.
+    pub(crate) fn volumes_spent(&self) -> usize {
+        let at = match &self.resume {
+            Some(r) if self.rar_point().is_some() => r.bit / 8,
+            _ => return 0,
+        };
+        let mut end = 0u64;
+        let spent = self.parts.iter().take_while(|(_, len)| {
+            end = end.saturating_add(*len);
+            end <= at
+        });
+        spent.count()
+    }
+
+    /// Whether this is written as [`RAR_POINT_VERSION`] or
+    /// [`LEAVE_RAR_VERSION`].
+    fn rar_version(&self) -> bool {
+        self.rar_initial.is_some() || self.rar_point().is_some() || self.volumes_out.is_some()
+    }
+
+    /// Exactly one set of volume records belongs to each stage of a solid RAR run.
+    fn rar_fits(&self) -> bool {
+        let point = self.resume.as_ref().and_then(|r| r.stream.as_deref());
+        let volumes = match (&self.rar_initial, self.rar_point(), &self.volumes_out) {
+            (Some(v), None, None)
+                if !self.done
+                    && self.resume.is_none()
+                    && v.0
+                        .iter()
+                        .all(|p| p.ends.is_empty() && p.headers_sha256.len() == 32) =>
+            {
+                v
+            }
+            (None, Some(v), None) if !self.done => v,
+            (None, None, Some(v)) if self.done && point.is_none() => v,
+            _ => return false,
+        };
+        self.format == crate::archive::RAR
+            && !self.keep
+            && volumes.fits(&self.parts)
+            && point.is_none_or(|s| s.kind == crate::archive::targz::CodecKind::Rar)
     }
 
     fn inside(&self) -> Option<&crate::archive::targz::Inside> {
@@ -2029,10 +2343,9 @@ impl Journal {
         if self.selected_volumes() {
             // A restore may patch the archive in place, as it does in one
             // folder; the bytes it saved are checked below, and so are the
-            // links of the other formats, like any journal's.
+            // links, like any journal's.
             if self.resume.is_some()
                 || (self.keep && self.restoring.is_some())
-                || (rar && !self.links.is_empty())
                 || !paths.beside_archive()
                 || !self.chosen_volumes(&paths.archive)
             {
@@ -2082,8 +2395,14 @@ impl Journal {
             p.components().next().is_some()
                 && p.components().all(|c| matches!(c, Component::Normal(_)))
         };
+        if self.skipped_references.iter().any(|p| !inside(p)) {
+            bail!(
+                "{} records a skipped link outside the output folder",
+                paths.journal.display()
+            );
+        }
         for link in &self.links {
-            if !inside(&link.path) || (link.hard && !inside(&link.target)) {
+            if !inside(&link.path) || (link.kind != LinkKind::Symbolic && !inside(&link.target)) {
                 bail!(
                     "{} is damaged: it records a link outside the output folder. Nothing was \
                      modified",
@@ -2124,6 +2443,96 @@ mod tests {
         identity.above = Some(sample(u64::MAX, 1));
         let file = fs::File::open(&paths.archive).unwrap();
         identity.check(&file, &journal).unwrap();
+    }
+
+    // Exercise the wrapper independently of which formats produce references.
+    fn check_reference_version(paths: &Paths, base: u32) -> Journal {
+        let (mut journal, _) = Journal::load(paths).unwrap();
+        journal.skipped_references.insert("reference".into());
+        journal.save(paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], RAR_REFERENCE_VERSION);
+        assert_eq!(saved["base_version"], base);
+        let (loaded, _) = Journal::load(paths).unwrap();
+        assert_eq!(
+            serde_json::to_value(&loaded).unwrap(),
+            serde_json::to_value(&journal).unwrap()
+        );
+        loaded
+    }
+
+    #[test]
+    fn reference_version_preserves_the_underlying_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (version, fields) in [
+            (KEEP_VERSION, r#","keep":true"#),
+            (CASE_VERSION, r#","case_folders":["a"]"#),
+            (FOLDERS_VERSION, r#","folders":{"count":1,"crc":0}"#),
+            (SELECT_VERSION, r#","keep":true,"only":["a"]"#),
+            (DAMAGED_VERSION, r#","skip_damaged":true"#),
+            (SHARED_VERSION, r#","shared":true"#),
+            (NAMES_VERSION, r#","names":"cp932""#),
+            (
+                EXPLICIT_NAMES_VERSION,
+                r#","names":"cp437","names_explicit":true"#,
+            ),
+            (RENAMED_VERSION, r#","renamed":[["a ","a_"]]"#),
+        ] {
+            check_reference_version(&write_with(tmp.path(), version, fields), version);
+        }
+    }
+
+    #[test]
+    fn rar_references_require_a_newer_reader_than_0_2_1() {
+        const LAST_0_2_1: u64 = 20;
+        let tmp = tempfile::tempdir().unwrap();
+        for (version, fields) in [
+            (VERSION, ""),
+            (REPLACE_VERSION, r#","replace":{"moved":true}"#),
+            (
+                CHOOSE_VERSION,
+                r#","replace":{"moved":true,"keep":["reference"]}"#,
+            ),
+            (
+                MERGE_VERSION,
+                r#","replace":{"merge":true,"moved":true,"both":["reference"]}"#,
+            ),
+            (LEAVE_ARCHIVE_VERSION, r#","leave_archive":true"#),
+        ] {
+            for (kind, hash, skipped) in [
+                (LinkKind::Hard, Some([7; 32]), false),
+                (LinkKind::Copy, None, false),
+                (LinkKind::Hard, None, true),
+            ] {
+                let paths = write_with(tmp.path(), version, fields);
+                let (mut journal, _) = Journal::load(&paths).unwrap();
+                journal.format = crate::archive::RAR.to_owned();
+                journal.links.push(Link {
+                    path: "reference".into(),
+                    target: "source".into(),
+                    kind,
+                    target_hash: hash,
+                    copy_mode: None,
+                    copy_mtime: None,
+                });
+                if skipped {
+                    journal.skipped_references.insert("reference".into());
+                }
+                journal.save(&paths).unwrap();
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+                assert!(saved["version"].as_u64().unwrap() > LAST_0_2_1);
+                assert_eq!(saved["version"], 23);
+                assert_eq!(saved["base_version"], version);
+                let (loaded, _) = Journal::load(&paths).unwrap();
+                assert_eq!(loaded.replace, journal.replace);
+                assert_eq!(loaded.leave_archive, journal.leave_archive);
+                assert_eq!(loaded.skipped_references, journal.skipped_references);
+                assert!(loaded.links[0].kind == kind);
+                assert_eq!(loaded.links[0].target_hash, hash);
+            }
+        }
     }
 
     #[test]
@@ -2225,6 +2634,83 @@ mod tests {
             assert_eq!(journal.version, version);
             assert_eq!(journal.keep, keep);
             assert_eq!(journal.active_parts(), parts);
+            let loaded = check_reference_version(&paths, version);
+            assert!(loaded.selected_volumes());
+            assert!(loaded.volume_bindings().unwrap() == (!keep).then_some(bindings.clone()));
+            if keep {
+                assert_eq!(loaded.kept_volume_samples().unwrap().len(), parts.len());
+            }
+            let wrapped: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            let mut early = wrapped.clone();
+            early.as_object_mut().unwrap().remove("base_version");
+            fs::write(&paths.journal, serde_json::to_vec(&early).unwrap()).unwrap();
+            assert_eq!(Journal::load(&paths).unwrap().0.version, version);
+
+            // Version 22 wraps the selected-volume version. A split RPM
+            // can reach this state when kept. Exercise the in-place binding
+            // too, independently of which formats support hard links today.
+            let mut pending = journal;
+            pending.format = "rpm".into();
+            pending.done = true;
+            pending.links_retired_before_settle = true;
+            pending.replace = Some(Replace {
+                both: vec!["a".into()],
+                ..replace(true)
+            });
+            pending.links.push(Link {
+                path: "b".into(),
+                target: "a".into(),
+                kind: LinkKind::Hard,
+                target_hash: None,
+                copy_mode: None,
+                copy_mtime: None,
+            });
+            let id = crate::platform::path_identity(&archive).unwrap();
+            pending
+                .owned
+                .insert("a".into(), crate::ownership::Created::finished(id));
+            pending.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], PENDING_TARGETS_VERSION);
+            assert_eq!(saved["pending_base_version"], version);
+            let (mut nested, _) = Journal::load(&paths).unwrap();
+            nested.format = crate::archive::RAR.into();
+            nested.links[0].target_hash = Some([7; 32]);
+            nested.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], RAR_REFERENCE_VERSION);
+            assert_eq!(saved["base_version"], PENDING_TARGETS_VERSION);
+            assert_eq!(saved["pending_base_version"], version);
+            let (mut resumed, _) = Journal::load(&paths).unwrap();
+            assert!(resumed.selected_volumes());
+            assert_eq!(resumed.version, version);
+            assert_eq!(resumed.active_parts(), parts);
+            assert!(
+                resumed.volume_bindings().unwrap().as_deref()
+                    == (!keep).then_some(bindings.as_slice())
+            );
+            // A kept archive never frees volumes. Exercise the full stack
+            // on the in-place record, independently of the format's policy.
+            if !keep {
+                let volume = json!({"id":7, "kept":5, "kept_sha256":"ab".repeat(32)});
+                resumed.volumes_out =
+                    Some(serde_json::from_value(json!([volume, volume])).unwrap());
+                resumed.save(&paths).unwrap();
+                let (loaded, _) = Journal::load(&paths).unwrap();
+                assert_eq!(loaded.version, SELECTED_IN_PLACE_VERSION);
+                assert_eq!(loaded.active_parts(), parts);
+                assert!(loaded.volume_bindings().unwrap().as_deref() == Some(bindings.as_slice()));
+                resumed.volumes_out = None;
+            }
+            resumed.links.clear();
+            resumed.owned.clear();
+            resumed.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], version);
 
             for (field, value) in [
                 ("shared", json!(true)),
@@ -2235,14 +2721,15 @@ mod tests {
                 ),
                 ("keep", json!(!keep)),
             ] {
-                let mut incompatible = record.clone();
-                incompatible[field] = value;
-                fs::write(&paths.journal, serde_json::to_vec(&incompatible).unwrap()).unwrap();
-                let error = Journal::load(&paths).err().expect("the setting is refused");
-                assert!(
-                    error.to_string().contains("is damaged"),
-                    "{version} {field}: {error}"
-                );
+                for mut incompatible in [record.clone(), wrapped.clone()] {
+                    incompatible[field] = value.clone();
+                    fs::write(&paths.journal, serde_json::to_vec(&incompatible).unwrap()).unwrap();
+                    let error = Journal::load(&paths).err().expect("the setting is refused");
+                    assert!(
+                        error.to_string().contains("is damaged"),
+                        "{version} {field}: {error}"
+                    );
+                }
             }
         }
         crate::chosen::forget(&archive);
@@ -2404,7 +2891,8 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
         assert_eq!(saved["version"], LEAVE_ARCHIVE_VERSION);
-        assert!(Journal::load(&write_7z(SEVENZ_POINT_VERSION, point)).is_ok());
+        check_reference_version(&paths, LEAVE_ARCHIVE_VERSION);
+        check_reference_version(&write_7z(SEVENZ_POINT_VERSION, point), SEVENZ_POINT_VERSION);
         for refused in [
             write_7z(SEVENZ_POINT_VERSION, &format!("{leaving}{point}")),
             write_7z(LEAVE_ARCHIVE_VERSION, point),
@@ -2462,6 +2950,7 @@ mod tests {
             let saved: serde_json::Value =
                 serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
             assert_eq!(saved["version"], version);
+            check_reference_version(&paths, version);
         }
         for refused in [
             write_xz(LEAVE_ARCHIVE_VERSION, &format!("{leaving}{point}")),
@@ -2475,6 +2964,125 @@ mod tests {
             let err = Journal::load(&refused).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
         }
+    }
+
+    /// A point in a solid RAR loads at version 25, or 26 in a run left to its
+    /// front end, and so does a finished set whose volumes are left to
+    /// delete. Preview journals upgrade on save. A different format or
+    /// an inconsistent volume record must never load.
+    #[test]
+    fn a_solid_rar_point_loads_only_at_its_own_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let sum = "ab".repeat(32);
+        let volumes = |kept: u32| {
+            format!(r#"[{{"id":7,"kept":{kept},"kept_sha256":"{sum}","headers_sha256":"{sum}"}}]"#)
+        };
+        let resume = |kind: &str, rar: &str| {
+            format!(
+                r#","resume":{{"unit":0,"written":0,"bit":8000,"crc":0,"stream":{{"kind":"{kind}","member_start":false,"member_crc":0,"member_len":0,"window":"","tar_pos":0,"at":"boundary","inside":{{"out":0,"check":0,"dict":262144,"slot":1,"len":3,"sha256":"00","next_len":0,"next_sha256":"00"}}{rar}}}}}"#
+            )
+        };
+        let point = resume("rar", &format!(r#","rar":{}"#, volumes(5)));
+        let out = format!(r#","done":true,"volumes_out":{}"#, volumes(5));
+        let leaving = r#","leave_archive":true"#;
+        let write_rar = |version: u32, extra: &str| {
+            let paths = write_with(dir, version, extra);
+            let text = fs::read_to_string(&paths.journal).unwrap();
+            let text = text.replace(r#""format":"zip""#, r#""format":"rar""#);
+            fs::write(&paths.journal, text).unwrap();
+            paths
+        };
+        for (version, extra) in [
+            (RAR_POINT_VERSION, point.clone()),
+            (
+                RAR_POINT_VERSION,
+                format!(r#"{point},"renamed":[["a ","a_"]],"rename_trailing":true"#),
+            ),
+            (LEAVE_RAR_VERSION, format!("{leaving}{point}")),
+            (RAR_POINT_VERSION, out.clone()),
+        ] {
+            let paths = write_rar(version, &extra);
+            let (journal, _) = Journal::load(&paths).unwrap_or_else(|e| panic!("{version}: {e}"));
+            if let Some(inside) = journal.inside() {
+                assert_eq!(inside.state_file.as_ref(), Some(&paths.state[1]));
+            }
+            assert!(!journal.inside_point());
+            journal.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], version);
+            // 0.2.1 accepts versions through 20.
+            assert!(saved["version"].as_u64().unwrap() > 20);
+            let (loaded, _) = Journal::load(&paths).unwrap();
+            assert_eq!(loaded.version, journal.version);
+        }
+        let paths = write_rar(RAR_POINT_VERSION, &out);
+        let (mut nested, _) = Journal::load(&paths).unwrap();
+        nested.links_retired_before_settle = true;
+        nested.replace = Some(Replace {
+            both: vec!["a".into()],
+            ..replace(true)
+        });
+        nested.version = nested.version_now();
+        let id = crate::platform::path_identity(&paths.journal).unwrap();
+        nested
+            .owned
+            .insert("a".into(), crate::ownership::Created::finished(id));
+        nested.skipped_references.insert("b".into());
+        nested.save(&paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], RAR_POINT_VERSION);
+        assert_eq!(saved["rar_base_version"], RAR_REFERENCE_VERSION);
+        assert_eq!(saved["base_version"], PENDING_TARGETS_VERSION);
+        assert_eq!(saved["pending_base_version"], nested.version);
+        let (loaded, _) = Journal::load(&paths).unwrap();
+        assert_eq!(loaded.version, nested.version);
+        assert!(loaded.volumes_out.is_some());
+        for (old, new, extra) in [
+            (21, RAR_POINT_VERSION, point.clone()),
+            (22, LEAVE_RAR_VERSION, format!("{leaving}{point}")),
+            (20, RAR_POINT_VERSION, point.clone()),
+            (20, RAR_POINT_VERSION, out.clone()),
+            (21, LEAVE_RAR_VERSION, format!("{leaving}{point}")),
+        ] {
+            let paths = write_rar(old, &extra);
+            let (journal, _) = Journal::load(&paths).unwrap();
+            journal.save(&paths).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+            assert_eq!(saved["version"], new);
+        }
+        let wrong = resume("xz", &format!(r#","rar":{}"#, volumes(5)));
+        let huge = resume("rar", &format!(r#","rar":{}"#, volumes(11)));
+        // Each write replaces the same journal. Load it before the next case.
+        let refuses = |refused: Paths| {
+            let text = fs::read_to_string(&refused.journal).unwrap();
+            let err = Journal::load(&refused)
+                .err()
+                .unwrap_or_else(|| panic!("{text}"));
+            assert!(format!("{err:#}").contains("is damaged"), "{err:#}: {text}");
+        };
+        refuses(write_rar(VERSION, &point));
+        refuses(write_rar(INSIDE_POINT_VERSION, &point));
+        refuses(write_rar(
+            LEAVE_ARCHIVE_VERSION,
+            &format!("{leaving}{point}"),
+        ));
+        refuses(write_rar(20, &format!("{leaving}{point}")));
+        refuses(write_rar(LEAVE_RAR_VERSION, &point));
+        refuses(write_rar(VERSION, &out));
+        refuses(write_rar(RAR_POINT_VERSION, ""));
+        refuses(write_rar(RAR_POINT_VERSION, &resume("rar", "")));
+        refuses(write_rar(RAR_POINT_VERSION, &format!("{point}{out}")));
+        refuses(write_rar(
+            RAR_POINT_VERSION,
+            &format!(r#"{point},"done":true"#),
+        ));
+        refuses(write_rar(RAR_POINT_VERSION, &wrong));
+        refuses(write_rar(RAR_POINT_VERSION, &huge));
+        refuses(write_with(dir, RAR_POINT_VERSION, &point));
     }
 
     /// A point inside a zstd frame loads at version 17 for a `.tar.zst` or a
@@ -2915,7 +3523,7 @@ mod tests {
         assert_eq!(journal.resume, None);
         assert_eq!(journal.version, VERSION);
 
-        let err = Journal::load(&write(&dir, MERGE_VERSION + 1))
+        let err = Journal::load(&write(&dir, LEAVE_RAR_VERSION + 1))
             .err()
             .unwrap();
         assert!(format!("{err:#}").contains("newer HatchZip"), "{err:#}");
@@ -2928,6 +3536,10 @@ mod tests {
             LEAVE_INSIDE_VERSION,
             EXPLICIT_NAMES_VERSION,
             RENAMED_VERSION,
+            RAR_REFERENCE_VERSION,
+            SKIP_OUTPUTS_VERSION,
+            RAR_POINT_VERSION,
+            LEAVE_RAR_VERSION,
         ] {
             let err = Journal::load(&write(&dir, version)).err().unwrap();
             assert!(format!("{err:#}").contains("is damaged"), "{err:#}");
