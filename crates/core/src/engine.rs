@@ -4443,6 +4443,8 @@ pub struct RenamedSymlink {
 
 /// How a completed extraction ended.
 pub struct Finished {
+    /// Files left at archive volume paths because they no longer matched.
+    pub volumes_left: Vec<PathBuf>,
     /// For the person, if the folders could not be set.
     pub warning: Option<String>,
     /// The entries that were damaged in the archive, which runs allowed to
@@ -4535,8 +4537,9 @@ fn renamed_symlinks(journal: &Journal) -> Vec<RenamedSymlink> {
 
 impl Finished {
     /// Adds that these volumes were not the run's to delete.
-    fn leave(&mut self, volumes: &[PathBuf]) {
-        let left = archive::rar_volumes::left_in_place(volumes);
+    fn leave(&mut self, volumes: Vec<PathBuf>) {
+        self.volumes_left = volumes;
+        let left = archive::rar_volumes::left_in_place(&self.volumes_left);
         self.warning = download_mark::join(self.warning.take(), left);
     }
 
@@ -4564,6 +4567,7 @@ impl Finished {
             (a, b) => a.or(b),
         };
         Self {
+            volumes_left: Vec::new(),
             warning,
             damaged: journal.damaged.clone(),
             list,
@@ -6807,7 +6811,7 @@ impl Run<'_> {
                 .volume_for_reading(0)
                 .with_context(|| format!("opening {}", storage.primary().display()))?;
             drop(storage);
-            done.leave(&volumes.remove(&parts, archive::rar_volumes::Removal::Finish(first))?);
+            done.leave(volumes.remove(&parts, archive::rar_volumes::Removal::Finish(first))?);
         } else {
             storage.remove()?;
         }
@@ -7736,7 +7740,7 @@ fn finish_orphaned_with(
         if let Some(ids) = volume_bindings {
             crate::archive::storage::remove_bound_volumes(journal.active_parts(), &ids)?;
         } else if let Some(volumes) = &journal.volumes_out {
-            done.leave(&volumes.remove(&journal.parts, archive::rar_volumes::Removal::Resume)?);
+            done.leave(volumes.remove(&journal.parts, archive::rar_volumes::Removal::Resume)?);
         } else {
             for (part, _) in &journal.parts {
                 match fs::remove_file(part) {
@@ -10595,6 +10599,7 @@ mod tests {
             parts: Vec::new(),
         };
         let done = |damaged: Vec<DamagedEntry>, warning: Option<&str>| Finished {
+            volumes_left: Vec::new(),
             warning: warning.map(String::from),
             damaged,
             list: None,

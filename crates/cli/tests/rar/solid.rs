@@ -661,6 +661,12 @@ fn an_extracted_volume_that_is_gone_is_not_missed() {
     )));
     let end = run(&archive, &out, &[]);
     assert_ok(&end);
+    let said = String::from_utf8_lossy(&end.stdout);
+    assert!(!said.contains("The archive was removed"), "{said}");
+    assert!(
+        said.trim_end().ends_with("set.part1.rar in place."),
+        "{said}"
+    );
     assert_tree(&out, &files);
     assert_no_side_files(&archive);
     assert_eq!(volumes(tmp.path()), ["set.part1.rar"]);
@@ -721,6 +727,12 @@ fn a_volume_written_over_before_the_cleanup_is_left_in_place() {
     fs::write(path, vec![7; before[1].1.len()]).unwrap();
     let end = run(&archive, &out, &[]);
     assert_ok(&end);
+    let said = String::from_utf8_lossy(&end.stdout);
+    assert!(!said.contains("The archive was removed"), "{said}");
+    assert!(
+        said.trim_end().ends_with("set.part2.rar in place."),
+        "{said}"
+    );
     assert_tree(&out, &files);
     assert_no_side_files(&archive);
     assert_eq!(volumes(tmp.path()), ["set.part2.rar"]);
@@ -742,6 +754,11 @@ fn a_punched_volume_keeps_its_identity_even_when_copied_exactly() {
     let held = manifest(tmp.path());
     let refused = run(&archive, &out, &[]);
     assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+    let said = stderr(&refused);
+    assert!(
+        said.contains("file ID changed") && said.contains("bytes were freed"),
+        "{said}"
+    );
     assert_eq!(manifest(tmp.path()), held);
     fs::rename(aside, path).unwrap();
     finished(

@@ -10,7 +10,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
-- **Extract solid RAR 5 archives in place**, including multi-volume sets. Interrupted runs resume from the last saved point. (#857)
+- **Extract solid RAR 5 archives in place**, including multi-volume sets. Interrupted runs resume from the last saved point. Solid archives with hard links or file copies require `--keep-archive`. (#857)
 - **RAR 5 hard links and file copies** can refer to an earlier regular file in the archive. If the drive cannot create a hard link, HatchZip makes a copy and reports it.
 - `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
 - **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.

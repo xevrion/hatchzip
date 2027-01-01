@@ -138,8 +138,11 @@ impl Volume {
     }
 
     fn matches_identity(&self, found: &platform::Identity, len: u64) -> bool {
-        found.size == len
-            && self.id.is_none_or(|id| id == found.file)
+        found.size == len && self.same_number(found)
+    }
+
+    pub(crate) fn same_number(&self, found: &platform::Identity) -> bool {
+        self.id.is_none_or(|id| id == found.file)
             && self.device.is_none_or(|device| device == found.volume)
     }
 

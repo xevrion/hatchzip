@@ -406,6 +406,19 @@ impl Record {
                     .resume_pieces(&file, part.len, end, v, &mut self.partial)
                     .with_context(|| format!("checking {}", part.path.display()))?
                 {
+                    if !was.ends.is_empty()
+                        && !was.same_number(
+                            &platform::file_identity(&file)
+                                .with_context(|| format!("identifying {}", part.path.display()))?,
+                        )
+                    {
+                        return Err(Damaged(anyhow!(
+                            "{} is a different file. Its file ID changed after some of the original \
+                             volume's bytes were freed. Nothing was modified. Put the original volume \
+                             back and run the same command again",
+                            part.path.display()
+                        )).into());
+                    }
                     return Err(Damaged(anyhow!(
                         "{} does not match the consumed bytes recorded at the RAR resume point. \
                          Nothing was modified. Put the original volume back and run the same command again",
