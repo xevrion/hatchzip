@@ -516,6 +516,54 @@ fn an_existing_zip_or_work_folder_is_refused() {
     }
 }
 
+/// The ZIP of `game.img.xz` used to be named `game.img.xz-extracted.zip`. A
+/// conversion stopped under that name, in either half, is not begun again as
+/// `game.img.zip`: the run says how to go on, and changes nothing.
+#[test]
+fn a_conversion_stopped_under_the_earlier_name_is_pointed_to() {
+    let data: Vec<u8> = (0..200_000u32).flat_map(u32::to_le_bytes).collect();
+    for point in [
+        "convert-after-journal",
+        "after-journal",
+        "convert-after-packing",
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let archive = tmp.path().join("game.img.xz");
+        let mut xz =
+            lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+        xz.write_all(&data).unwrap();
+        fs::write(&archive, xz.finish().unwrap()).unwrap();
+        let earlier = tmp.path().join("game.img.xz-extracted.zip");
+        let crashed = convert(
+            &archive,
+            &["-o", s(&earlier)],
+            &[("HATCHZIP_CRASH_AT", point)],
+        );
+        assert!(aborted(&crashed), "{point}: {}", text(&crashed));
+        let before = manifest(tmp.path());
+
+        for extra in [
+            &[][..],
+            &["-o", s(tmp.path())],
+            &["--check"],
+            &["--restore"],
+        ] {
+            let run = convert(&archive, extra, &[]);
+            assert!(!run.status.success(), "{point} {extra:?}: {}", text(&run));
+            assert!(
+                text(&run).contains("game.img.xz-extracted.zip"),
+                "{point} {extra:?}: {}",
+                text(&run)
+            );
+            assert_eq!(manifest(tmp.path()), before, "{point} {extra:?}");
+        }
+
+        assert_ok(&convert(&archive, &["-o", s(&earlier)], &[]));
+        assert!(zip_contents(&earlier, None)["game.img"].as_ref() == Some(&data));
+        assert!(!tmp.path().join("game.img.zip").exists(), "{point}");
+    }
+}
+
 /// Kills a conversion of `archive` at the `after`th pass of `point`.
 fn crash_at(archive: &Path, point: &str, after: &str) {
     let crashed = convert(

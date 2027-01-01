@@ -13,7 +13,7 @@ categories = ["command-line-utilities", "compression", "filesystem"]
 
 [dependencies]
 # The saved password list, in the system's password store.
-hatchzip-core = { workspace = true, features = ["keychain"] }
+hatchzip-core = { workspace = true, features = ["keychain", "dmg"] }
 anstream = "1.0.0"
 anstyle = "1.0.14"
 anyhow.workspace = true

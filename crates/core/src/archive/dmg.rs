@@ -1,9 +1,6 @@
-//! A spike of a reader for UDIF disk images (`.dmg`), step 1 of the plan in
+//! A reader for UDIF disk images (`.dmg`), step 1 of the plan in
 //! docs/dmg.md: the koly trailer, the `blkx` tables in the property list,
 //! and a `Read + Seek` view of the disk that decodes one chunk at a time.
-//!
-//! Not wired into format detection yet. It is compiled only by
-//! `crates/core/tests/dmg.rs`, which includes this file by path.
 //!
 //! Every number in the image is checked before anything is allocated from
 //! it: the chunks must tile the disk exactly, each compressed chunk decodes
@@ -48,6 +45,9 @@ pub(crate) enum Kind {
     Zero,
     Raw,
     Zlib,
+    Bzip2,
+    Lzfse,
+    Xz,
 }
 
 /// One chunk, in disk sectors and file bytes.
@@ -79,6 +79,7 @@ struct Koly {
 pub(crate) struct Disk<R> {
     inner: R,
     chunks: Vec<Chunk>,
+    pub(crate) partitions: Vec<(u64, u64)>,
     size: u64,
     pos: u64,
     /// The last chunk decoded, so reads in small pieces decode it once.
@@ -100,8 +101,19 @@ impl<R: Read + Seek> Disk<R> {
             .and_then(|_| inner.read_exact(&mut xml))
             .context("can't read the disk image's property list")?;
         let mut chunks = Vec::new();
+        let mut partitions = Vec::new();
         for table in blkx_tables(&xml)? {
             chunks.extend(parse_mish(&table, &koly)?);
+            let (first, count) = (be64(&table, 8), be64(&table, 16));
+            if count != 0 {
+                ensure!(
+                    first
+                        .checked_add(count)
+                        .is_some_and(|end| end <= koly.sector_count),
+                    "partition runs past the end of the disk"
+                );
+                partitions.push((first, count));
+            }
         }
         chunks.sort_by_key(|c| c.first_sector);
         let mut next = 0;
@@ -127,7 +139,14 @@ impl<R: Read + Seek> Disk<R> {
             .sector_count
             .checked_mul(SECTOR)
             .context("the disk image's sector count is too large; the image is damaged")?;
+        partitions.sort_unstable();
+        let mut end = 0;
+        for &(first, count) in &partitions {
+            ensure!(first >= end, "overlapping disk image partitions");
+            end = first + count;
+        }
         Ok(Self {
+            partitions,
             inner,
             chunks,
             size,
@@ -154,11 +173,24 @@ impl<R: Read + Seek> Disk<R> {
             let expected = c.sector_count * SECTOR;
             let data = match c.kind {
                 Kind::Raw => stored,
-                Kind::Zlib => {
+                kind @ (Kind::Zlib | Kind::Bzip2 | Kind::Lzfse | Kind::Xz) => {
                     let mut out = Vec::with_capacity(expected as usize);
-                    ZlibDecoder::new(&stored[..])
-                        .take(expected + 1)
-                        .read_to_end(&mut out)?;
+                    let decode =
+                        |r: &mut dyn Read, out: &mut Vec<u8>| r.take(expected + 1).read_to_end(out);
+                    let input = stored.as_slice();
+                    match kind {
+                        Kind::Zlib => decode(&mut ZlibDecoder::new(input), &mut out)?,
+                        Kind::Bzip2 => decode(&mut bzip2::read::BzDecoder::new(input), &mut out)?,
+                        Kind::Lzfse => decode(
+                            &mut lzfse_rust::LzfseRingDecoder::default().reader_bytes(input),
+                            &mut out,
+                        )?,
+                        Kind::Xz => decode(
+                            &mut lzma_rust2::XzReader::new_mem_limit(input, false, 128 << 10),
+                            &mut out,
+                        )?,
+                        _ => unreachable!(),
+                    };
                     out
                 }
                 Kind::Zero => unreachable!("zero chunks are never decoded"),
@@ -185,7 +217,7 @@ impl<R: Read + Seek> Read for Disk<R> {
             return Ok(0);
         }
         let sector = self.pos / SECTOR;
-        let index = self.chunks.partition_point(|c| c.end_sector() <= sector);
+        let index = self.chunks().partition_point(|c| c.end_sector() <= sector);
         let c = &self.chunks[index];
         let start = c.first_sector * SECTOR;
         let end = c.end_sector() * SECTOR;
@@ -367,17 +399,12 @@ fn parse_mish(t: &[u8], koly: &Koly) -> Result<Vec<Chunk>> {
             CHUNK_ZERO | CHUNK_IGNORED => Kind::Zero,
             CHUNK_RAW => Kind::Raw,
             CHUNK_ZLIB => Kind::Zlib,
-            CHUNK_ADC | CHUNK_BZIP2 | CHUNK_LZFSE | CHUNK_LZMA => {
-                let name = match kind {
-                    CHUNK_ADC => "ADC",
-                    CHUNK_BZIP2 => "bzip2",
-                    CHUNK_LZFSE => "LZFSE",
-                    _ => "LZMA",
-                };
-                bail!(
-                    "this disk image uses {name} compression, which is not supported yet; convert it with `hdiutil convert -format UDZO` first"
-                )
-            }
+            CHUNK_BZIP2 => Kind::Bzip2,
+            CHUNK_LZFSE => Kind::Lzfse,
+            CHUNK_LZMA => Kind::Xz,
+            CHUNK_ADC => bail!(
+                "this disk image uses ADC compression, which is not supported yet; convert it with `hdiutil convert -format UDZO` first"
+            ),
             other => bail!("unknown chunk type {other:#x} in the disk image; the image is damaged"),
         };
         if count == 0 {
@@ -580,6 +607,7 @@ mod tests {
         let (img, expected) = sample();
         let mut disk = open(img).unwrap();
         assert_eq!(disk.len(), 8 * 512);
+        assert_eq!(disk.partitions, [(0, 6), (6, 2)]);
         let kinds: Vec<Kind> = disk.chunks().iter().map(|c| c.kind).collect();
         assert_eq!(kinds, [Kind::Zero, Kind::Raw, Kind::Zlib, Kind::Raw]);
         let mut all = Vec::new();
@@ -721,19 +749,8 @@ mod tests {
     #[test]
     fn refuses_other_codecs_as_not_supported_yet() {
         let fork = pattern(512, 0);
-        for (kind, name) in [
-            (CHUNK_BZIP2, "bzip2"),
-            (CHUNK_LZFSE, "LZFSE"),
-            (CHUNK_LZMA, "LZMA"),
-            (CHUNK_ADC, "ADC"),
-        ] {
-            let img = image(&fork, &[(0, 1, vec![entry(kind, 0, 1, 0, 512)])], 1);
-            let err = refused(img);
-            assert!(
-                err.contains(&format!("{name} compression, which is not supported yet")),
-                "{err}"
-            );
-        }
+        let img = image(&fork, &[(0, 1, vec![entry(CHUNK_ADC, 0, 1, 0, 512)])], 1);
+        assert!(refused(img).contains("ADC compression"));
         let img = image(&fork, &[(0, 1, vec![entry(0x8000_00ff, 0, 1, 0, 512)])], 1);
         assert!(refused(img).contains("unknown chunk type"));
     }

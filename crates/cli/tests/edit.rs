@@ -599,3 +599,41 @@ fn cleanup_requires_the_verified_bytes_after_truncation() {
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn names_and_paths_with_an_equals_sign_can_be_edited() {
+    let d = tempdir().unwrap();
+    let path = d.path().join("data.zip");
+    let mut w = ZipWriter::new(fs::File::create(&path).unwrap());
+    w.start_file("year=2024/a.csv", SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(b"old").unwrap();
+    w.finish().unwrap();
+    let alone = d.path().join("x=1.csv");
+    let named = d.path().join("y=2.csv");
+    fs::write(&alone, b"alone").unwrap();
+    fs::write(&named, b"named").unwrap();
+    assert_ok(&hatchzip(
+        &[
+            "edit",
+            s(&path),
+            "--rename",
+            "year=2024/a.csv=year=2024/b.csv",
+            "--add",
+            s(&alone),
+            &format!("{}=year=2024/c.csv", s(&named)),
+            "-y",
+        ],
+        &[],
+    ));
+    let mut z = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+    for (name, body) in [
+        ("year=2024/b.csv", "old"),
+        ("x=1.csv", "alone"),
+        ("year=2024/c.csv", "named"),
+    ] {
+        let mut got = String::new();
+        z.by_name(name).unwrap().read_to_string(&mut got).unwrap();
+        assert_eq!(got, body);
+    }
+}

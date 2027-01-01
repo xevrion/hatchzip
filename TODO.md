@@ -44,12 +44,12 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Extract while downloading: read the archive from a URL and never store it (for formats that can be read front to back). Done as `curl URL | hatchzip extract -` for tar and compressed tar; HatchZip itself stays off the network
 - [ ] HatchZip Link: list a remote ZIP and download selected files with HTTP Range requests, keeping network access out of the extractor
 - [x] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish). The read back is in, and Defender refusing a file (error 225) was run for real. A file it removes in the middle of a run was run for real on 2026-12-12 with `.github/workflows/defender-midrun.yml` (https://github.com/xevrion/hatchzip/actions/runs/48948471381): with the run suspended at the EICAR entry, real-time protection left the file in place for 600 s, a Defender scan of the output folder then removed it, and the resumed run stopped with "'eicar\eicar.com' disappeared while it was extracted ... nothing more was cut". The archive still held the entry byte for byte (journal prefix compared, `hatchzip list`, `hatchzip restore`), and all 1023 other files were intact on disk or in the restored archive
+- [x] List and extract [UDIF disk images](docs/dmg.md) with HFS+ or APFS volumes, keeping the image
 - [ ] Package for the AUR, Gentoo GURU and Flatpak. The Homebrew tap, Scoop bucket, PyPI, winget and Chocolatey are live
 - [x] File-manager menus: Thunar, COSMIC Files and the Windows 11 top-level menu
 - [x] [Steam Deck notes](https://hatchzip.dev/steam-deck.html) for the AppImage in desktop mode and games on microSD
 - [x] COSMIC Files context actions (`crates/shell`, files tested, not yet clicked). Older versions use Open with
 - [ ] Antivirus false positives: signed Windows builds (unsigned builds get flagged by VirusTotal engines), and an FAQ until then. The macOS app is signed and notarized
-- [ ] `.dmg` disk images (requested): read-only UDIF images (zlib, bzip2, LZFSE, LZMA chunks) holding HFS+ or APFS; extracting the files means reading the file system inside. Pure Rust readers exist; in place is possible only partly, per 1 MiB chunk by hole punching, so the plan is keep-archive first ([research](docs/dmg.md))
 
 ## GUI, like WinRAR and 7-Zip
 
@@ -105,7 +105,8 @@ Ticked when it is merged and tested, not when it is started.
 - [x] `.tar.zst`: a frame start is a free resume point, so multi-frame files are freed frame by frame and the usual single frame is extracted only while the archive is kept. See `docs/formats.md`
 - [x] RAR: per file, not per volume, with the crash tests at every commit for RAR 5 and RAR 4 sets and single files; RAR 5 passwords proven by the check value, RAR 4 by decoding the smallest encrypted file; `restore`; fixtures from RAR 6.24 including real RAR 4; tests pass on Linux, CI runs them on macOS and Windows; x86_64 musl release build linked and run locally, aarch64 linked locally but only run in CI
 - [x] RAR symbolic links (RAR 5 Unix and Windows links, RAR 4 Unix links), made at the end like tar's
-- [ ] RAR: hard links and file copies, and solid archives in place, which needs a decoder whose state can be saved (UnRAR's can't)
+- [x] RAR 5 hard links and file copies
+- [ ] RAR: solid archives in place, which needs a decoder whose state can be saved (UnRAR's can't)
 - [x] RAR encrypted file names (`-hp`): headers decrypted in Rust, RAR 5 with AES-256 and the check value of the archive encryption header, RAR 4 with AES-128 and RAR 3's SHA-1 key derivation; fixtures from RAR 6.24, single and multi-volume, crash tests at every commit; Windows and macOS only in CI
 - [x] RAR: `restore` for encrypted file names, with `--password`, `--password-file` or `--password-stdin`, writing the new end of archive header encrypted like the rest
 - [ ] RAR: run the aarch64 musl release build on Arm once (the `linux-arm` release job does it on every release)

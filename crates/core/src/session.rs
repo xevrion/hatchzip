@@ -60,6 +60,11 @@ pub fn prepare_merge_set(archives: &[PathBuf], output: &Output) -> Result<bool> 
     let mut continuing = false;
     for archive in archives {
         let (primary, paths) = locate(archive)?;
+        // A folder or a link given alone is refused by the extraction
+        // itself, which says what to do; opening it here would not.
+        if !several && primary.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            continue;
+        }
         if paths.exists() {
             if several {
                 let (journal, _) = Journal::load(&paths)?;
@@ -229,9 +234,27 @@ pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
             archive.display()
         );
     }
-    let primary = std::path::absolute(storage::first_volume(archive))
-        .with_context(|| format!("resolving {}", archive.display()))?;
+    let absolute =
+        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let primary = storage::first_volume(&absolute);
     let paths = Paths::for_archive(&primary);
+    if absolute != primary {
+        // Discovery stops at a gap. A later name must not select an earlier
+        // set that leaves it behind. On resume some members are already gone.
+        let parts = if paths.exists() {
+            Journal::load(&paths)?
+                .0
+                .parts
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect()
+        } else {
+            storage::volume_set(&primary, false)?
+        };
+        if !parts.contains(&absolute) && !parts.iter().any(|p| fsutil::same_path(p, &absolute)) {
+            return Err(storage::outside_set(&absolute, &parts));
+        }
+    }
     Ok((primary, paths))
 }
 
@@ -2001,7 +2024,7 @@ pub fn default_output(primary: &Path) -> PathBuf {
     } else {
         for ext in [
             ".zip", ".7z", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst",
-            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".iso",
+            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".dmg", ".iso",
         ] {
             if lower.ends_with(ext) && name.len() > ext.len() {
                 name.truncate(name.len() - ext.len());
@@ -2765,7 +2788,32 @@ fn begin_with(
     // Looked at before anything is created, and saved with the first
     // journal, so a restore later knows which folders are the run's.
     let made = crate::folders::made(&job.units, &output);
+    let mut discard_backups = std::collections::BTreeMap::new();
+    if let Some(r) = &replace
+        && !r.merge
+        && !shared
+    {
+        let preserved: HashSet<_> = r.keep.iter().chain(&r.both).collect();
+        for rel in found {
+            if !preserved.contains(&rel) {
+                let path = output.join(&rel);
+                let id = crate::platform::path_identity(&path)
+                    .with_context(|| format!("checking {}", path.display()))?;
+                discard_backups.insert(rel, id);
+            }
+        }
+    }
     let plan = Plan {
+        rar_initial: if keep_archive {
+            None
+        } else {
+            let mut initial = job.solid_rar_volumes().cloned();
+            if let Some(volumes) = &mut initial {
+                volumes.bind_initial(&job.storage)?;
+            }
+            initial
+        },
+        discard_backups,
         format: job.format_name,
         tail_start: job.tail_start,
         output,
@@ -3541,6 +3589,54 @@ mod tests {
         );
         drop((plain, skipping));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replacement_journal_and_its_temporary_copy_fit_the_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("many.tar");
+        let out = dir.path().join("out");
+        fs::create_dir(&out).unwrap();
+        let mut tar = ::tar::Builder::new(Vec::new());
+        for n in 0..2000 {
+            let name = format!("f{n:04}");
+            let mut header = ::tar::Header::new_gnu();
+            header.set_mode(0o644);
+            header.set_size(0);
+            tar.append_data(&mut header, &name, &[][..]).unwrap();
+            fs::write(out.join(name), []).unwrap();
+        }
+        fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+        let (primary, paths) = locate(&archive).unwrap();
+        let State::Fresh(job, out) = open(
+            &primary,
+            &paths,
+            Output::Named(out),
+            None,
+            false,
+            None,
+            &Arc::default(),
+        )
+        .unwrap() else {
+            panic!("a new archive opens fresh");
+        };
+        let alloc = fsutil::Alloc::of(&out);
+        let bound = job.journal_bound(&out);
+        let fresh = job.side_files(&out, true, alloc);
+        let temporary = job.side_files(&out, false, alloc);
+        let journal = begin(
+            &job,
+            &paths,
+            out,
+            false,
+            Some(&crate::replace::Choices::default()),
+        )
+        .unwrap();
+        assert_eq!(journal.discard_backups.len(), 2000);
+        let measured = fs::metadata(&paths.journal).unwrap().len();
+        assert!(bound >= measured, "{bound} < {measured}");
+        assert!(temporary >= alloc.file(measured));
+        assert!(fresh >= 2 * temporary);
     }
 
     /// A resumed job takes its journal as it was loaded, whose lists of

@@ -79,7 +79,7 @@ pub enum EntryKind {
 impl ListEntry {
     pub fn from_item(item: &Item, encrypted: bool) -> Self {
         let (kind, hard_link_target) = match &item.kind {
-            Kind::File => (EntryKind::File, None),
+            Kind::File | Kind::FileCopy(_) => (EntryKind::File, None),
             Kind::Dir => (EntryKind::Directory, None),
             Kind::Symlink => (EntryKind::Symlink, None),
             Kind::HardLink(target) => (EntryKind::HardLink, Some(member_path(target))),
