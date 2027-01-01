@@ -48,16 +48,17 @@ fn refused(name: &str, bytes: &[u8], says: &str) {
 }
 
 #[test]
-fn a_dmg_is_refused_naming_7zip() {
+fn a_trailer_without_a_property_list_is_a_damaged_dmg() {
     let mut dmg = noise(4096, 1);
     dmg.extend(koly());
-    refused(
-        "game.dmg",
-        &dmg,
-        "game.dmg is a disk image (.dmg), which HatchZip doesn't extract yet. 7-Zip can \
-         extract it, and on macOS hdiutil attach opens it; see \
-         github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified",
-    );
+    damaged("game.dmg", &dmg, "property list");
+}
+
+#[test]
+fn encrypted_disk_images_are_refused() {
+    for bytes in [b"encrcdsa........", b"........cdsaencr"] {
+        refused("encrypted.dmg", bytes, "encrypted DMG");
+    }
 }
 
 /// Refused as broken: the archive is read, so the words are its own, not

@@ -60,6 +60,7 @@ use crate::renames::Renames;
 use crate::{platform, replace, session};
 
 pub struct Restored {
+    pub link_warning: Option<String>,
     /// The first volume of the restored archive.
     pub archive: PathBuf,
     pub format: &'static str,
@@ -277,6 +278,7 @@ fn restore_loaded(
     // archive only waits to be removed. Truncating it back would leave a
     // file that is no longer the original and no longer an archive.
     if journal.done {
+        engine::check_pending_replacements(&journal, paths)?;
         if !journal.links.is_empty() {
             return Err(AllExtracted(
                 "every entry is already extracted, so there is nothing to restore; only the \
@@ -301,9 +303,14 @@ fn restore_loaded(
     // An entry with holes in it can't go back into an archive.
     if let Some(r) = &journal.resume {
         if r.stream.is_some() {
+            let unit = if journal.rar_point().is_some() {
+                "a solid RAR archive"
+            } else {
+                "a compressed tar or a 7z solid block"
+            };
             bail!(
                 "{} cannot be restored: part of its compressed data may already be released, \
-                 and a compressed tar or a 7z solid block cannot be rebuilt from what remains. \
+                 and {unit} cannot be rebuilt from what remains. \
                  Run extract to complete the extraction instead",
                 primary.display()
             );
@@ -319,6 +326,7 @@ fn restore_loaded(
     recover(&mut journal, paths)?;
     let given = password_for(&journal, password);
     let job = open_left(&journal, tail.clone(), password, &primary, "restored")?;
+    job.refresh_rar_ids(&mut journal);
     // Asked for, and proven, before anything is written.
     let named = session::named_uncommitted(&job, &journal.output, false);
     let decrypting = with_password(&journal, tail.clone(), password, &job, &named)?;
@@ -347,10 +355,16 @@ fn restore_loaded(
     // Links are made at the very end of an extraction, so the journal holds
     // every link whose entry is already cut off. A tar hard link whose
     // target is still in the archive can't be made yet; it goes back in.
-    let links = engine::as_made(&journal.links);
-    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links
-        .iter()
-        .partition(|l| l.hard && remaining.contains_key(l.target.as_path()));
+    let mut links = engine::as_made(&journal.links);
+    let skipped = engine::skip_damaged_targets(&mut links, &journal.damaged);
+    let (back_in, make): (Vec<&Link>, Vec<&Link>) = links.iter().partition(|l| {
+        l.kind != crate::journal::LinkKind::Symbolic && remaining.contains_key(l.target.as_path())
+    });
+    if job.format_name == archive::RAR && !back_in.is_empty() {
+        bail!(
+            "a RAR file reference still needs a file in the archive. Resume extraction before restoring the archive"
+        );
+    }
     let mut expected: Vec<(PathBuf, Kind, u64)> = job
         .units
         .iter()
@@ -417,12 +431,8 @@ fn restore_loaded(
         session::clear_for_restore(&job, decrypting.as_ref().unwrap_or(&job), &out, false)?;
     drop(decrypting);
     let make: Vec<Link> = make.into_iter().cloned().collect();
-    let made = if job.merging {
-        engine::make_merge_links(&make, &mut journal, paths, &out)
-    } else {
-        engine::make_links(&make, &out)
-    };
-    made.map_err(|e| {
+    let made = engine::make_recorded_links(&make, &mut journal, paths, &out);
+    let report = made.map_err(|e| {
         anyhow::anyhow!(
             "{e:#}\nRestore stopped before writing a new index. Resolve the problem shown for \
              each link, then run restore again"
@@ -536,6 +546,7 @@ fn restore_loaded(
         crate::chosen::forget(&paths.archive);
     }
     Ok(Restored {
+        link_warning: report.warning(skipped),
         archive: primary,
         format,
         entries: expected.len(),
@@ -565,6 +576,7 @@ fn discard(
 ) -> Result<Restored> {
     let primary = journal.active_parts()[0].0.clone();
     let mut restored = Restored {
+        link_warning: None,
         archive: primary.clone(),
         format: "",
         entries: 0,
@@ -693,8 +705,12 @@ fn put_back(
         return Ok((0, Vec::new()));
     }
     r.moved = false;
-    let r = r.clone();
     journal.save(paths)?;
+    let r = journal
+        .replace
+        .as_ref()
+        .unwrap()
+        .without_skipped(&journal.skipped_references);
     let beside = match over {
         Some(_) => Vec::new(),
         None => replace::put_back_chosen(&journal.output, &r, &|p| left.contains(&fold(p)))?,
