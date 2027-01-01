@@ -55,6 +55,7 @@ mod dmg;
 pub mod names;
 #[cfg(feature = "rar")]
 mod rar;
+pub(crate) mod rar_volumes;
 mod raw;
 pub mod resumable;
 mod rpm;
@@ -132,6 +133,31 @@ pub trait SolidStream: Send + Sync {
     fn punch_floor(&self) -> Option<u64> {
         None
     }
+    /// The least output between two points, where the engine's own step is
+    /// smaller: a RAR's snapshots hold its whole dictionary, and are not to
+    /// write more than the output itself.
+    fn step(&self) -> u64 {
+        0
+    }
+    /// How many bytes at the front of each volume its points never free. A
+    /// RAR volume opens only with its own first headers in place.
+    fn heads(&self) -> &[u64] {
+        &[]
+    }
+    /// A solid RAR keeps its volume identities through the last deletion,
+    /// including when it fit without ever taking a point.
+    fn rar_volumes(&self) -> Option<&rar_volumes::Volumes> {
+        None
+    }
+    /// Finish partially freed ranges only after a writable extraction starts.
+    fn finish_punches(&self, _before: &rar_volumes::Volumes) -> Result<()> {
+        Ok(())
+    }
+    /// What a point adds to the journal at most, besides what a gzip point
+    /// takes: see `engine::Job::journal_bound`.
+    fn point_bound(&self, _step: u64, _overlap: u64) -> u64 {
+        0
+    }
 }
 
 /// The walk a [`SolidStream`] produces: the tar's events and, at the
@@ -160,6 +186,11 @@ pub trait SolidWalker {
     fn keep_state(&mut self, _keep: Keep<'_>) -> Result<bool> {
         Ok(true)
     }
+    /// A resume with less memory may have room for only one decoder.
+    /// The rest of the output then has to fit without another snapshot.
+    fn frees_no_more(&self) -> bool {
+        false
+    }
     /// What the walk passed over so far that no event told of.
     fn notes(&self) -> accounted::Notes {
         accounted::Notes::UNKNOWN
@@ -173,7 +204,21 @@ pub trait SolidWalker {
 
 /// What writes a decoder state for [`SolidWalker::keep_state`], if a state
 /// may be kept at all.
-pub type Keep<'a> = Option<&'a mut dyn FnMut(&[u8]) -> Result<Kept>>;
+pub type Keep<'a> = Option<&'a mut dyn StateFile>;
+
+/// The snapshot file the journal does not name yet.
+pub trait StateFile {
+    /// Writes and flushes `state` to it, and reads it back.
+    fn keep(&mut self, state: &[u8]) -> Result<Kept>;
+
+    /// [`Self::keep`] for a state too large to hold in memory twice: `write`
+    /// writes it piece by piece. Returns which file it is and where, for the
+    /// walk to read back itself.
+    fn keep_from(&mut self, write: StateWriter<'_>) -> Result<(u8, PathBuf)>;
+}
+
+/// What writes a decoder's state to the file it is given.
+pub type StateWriter<'a> = &'a mut dyn FnMut(&mut dyn io::Write) -> Result<()>;
 
 /// What [`SolidWalker::keep_state`]'s `keep` wrote: the snapshot file (0 or
 /// 1, an index into `journal::Paths::state`) and its bytes as read back
@@ -1099,7 +1144,7 @@ pub(crate) fn open_with_names(
         disk_image::NAME => disk_image::open(storage),
         rpm::NAME => rpm::open(storage, tail),
         #[cfg(feature = "rar")]
-        RAR => rar::open(storage, tail.is_some(), password),
+        RAR => rar::open(storage, tail.is_some(), password, point),
         #[cfg(not(feature = "rar"))]
         RAR => Err(no_rar()),
         targz::NAME => targz::open(storage, point),

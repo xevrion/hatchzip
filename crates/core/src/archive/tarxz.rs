@@ -1371,6 +1371,7 @@ impl Feed for XzFeed {
                 tar_pos,
                 at,
                 inside,
+                rar: None,
             })),
         })
     }
@@ -1426,6 +1427,7 @@ impl Walker {
                             CodecKind::Bzip2 => "a bzip2 block of a",
                             CodecKind::Zstd => "a zstd frame of a",
                             CodecKind::SevenZ => "a 7z block of a",
+                            CodecKind::Rar => "a solid RAR, not a",
                         }
                     );
                 }
