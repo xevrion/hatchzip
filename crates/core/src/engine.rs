@@ -9744,8 +9744,7 @@ impl CompareSink<'_> {
                         Kind::File if done == 0 => {
                             let path = self.out.join(&item.path);
                             let (file, unreadable) = open_compared(&path, self.partial)?;
-                            let before =
-                                file.as_ref().and_then(|f| platform::file_identity(f).ok());
+                            let before = file.as_ref().and_then(identity_to_compare);
                             let after = file.as_ref().and_then(|f| f.try_clone().ok());
                             let equal = file.is_some();
                             current = Some(StreamFile {
@@ -9821,6 +9820,14 @@ struct StreamFile {
     unreadable: bool,
     equal: bool,
     ended: bool,
+}
+
+/// What to hold a file to while it is compared. On Android, reading a file
+/// just written can move its change time with nothing having edited it, and
+/// a resume would then refuse the run's own file as changed.
+fn identity_to_compare(file: &File) -> Option<platform::Identity> {
+    let listed = platform::file_identity(file).ok()?;
+    Some(platform::settled_identity(file, listed))
 }
 
 pub(crate) fn open_compared(path: &Path, partial: bool) -> Result<(Option<File>, bool)> {
@@ -9910,7 +9917,7 @@ impl Sink for CompareSink<'_> {
         match item.kind {
             Kind::File => {
                 let (file, unreadable) = open_compared(&path, self.partial)?;
-                let before = file.as_ref().and_then(|f| platform::file_identity(f).ok());
+                let before = file.as_ref().and_then(identity_to_compare);
                 let after = file.as_ref().and_then(|f| f.try_clone().ok());
                 let equal = self.file(data, file).with_context(what)?;
                 let after = after.and_then(|f| platform::file_identity(&f).ok());
