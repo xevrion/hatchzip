@@ -1219,7 +1219,7 @@ impl<R: Read + Seek> Walker<R> {
                     done: 0,
                 })
             }
-            Kind::Dir | Kind::HardLink(_) => {
+            Kind::Dir | Kind::HardLink(_) | Kind::FileCopy(_) => {
                 if item.size != 0 {
                     bail!("this 7z archive's header is inconsistent");
                 }

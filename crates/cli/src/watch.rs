@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::{self, Kind, PasswordNeeded, WrongPassword, storage};
+use hatchzip_core::extracted::DOWNLOAD_SUFFIXES;
 use hatchzip_core::session::{self, State};
 use serde::{Deserialize, Serialize};
 
@@ -88,13 +89,29 @@ fn load(dir: &Path) -> Result<Records> {
 }
 
 fn temporary(name: &str) -> Option<&str> {
-    name.match_indices('.').find_map(|(at, _)| {
-        let suffix = name[at + 1..].split('.').next()?;
-        ["part", "crdownload", "!qb", "tmp"]
-            .iter()
-            .any(|x| suffix.eq_ignore_ascii_case(x))
-            .then_some(&name[..at])
-    })
+    name.match_indices('.')
+        .find_map(|(at, _)| {
+            let suffix = name[at + 1..].split('.').next()?;
+            ["part", "crdownload", "!qb", "tmp"]
+                .iter()
+                .any(|x| suffix.eq_ignore_ascii_case(x))
+                .then_some(&name[..at])
+        })
+        .or_else(|| {
+            // A downloader's record beside a file that already has its name,
+            // and even its full length, as "game.zip.aria2" is. Only beside
+            // an archive: "main.st" says nothing about "main.zip".
+            DOWNLOAD_SUFFIXES.iter().find_map(|suffix| {
+                let at = name.len().checked_sub(suffix.len())?;
+                if !name.get(at..)?.eq_ignore_ascii_case(suffix) {
+                    return None;
+                }
+                let stem = &name[..at];
+                let path = Path::new(stem);
+                (archive::named_format(path).is_some() || storage::names_a_volume(path))
+                    .then_some(stem)
+            })
+        })
 }
 
 #[derive(Default)]

@@ -71,6 +71,7 @@ pub mod tarzst;
 mod udf;
 mod xz;
 mod zip;
+pub use zip::edit;
 #[cfg(all(test, zstd_snapshot))]
 mod zstd_snapshot_tests;
 
@@ -191,6 +192,8 @@ pub enum Kind {
     /// Hard links point at an earlier entry, which is extracted later than
     /// the link when going from the end, so they are made at the very end.
     HardLink(PathBuf),
+    /// An independent file made from an earlier entry after it is committed.
+    FileCopy(PathBuf),
 }
 
 #[derive(Clone, Debug)]

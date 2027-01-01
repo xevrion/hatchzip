@@ -10,6 +10,8 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Added
 
+- **RAR 5 hard links and file copies** can refer to an earlier regular file in the archive. If the drive cannot create a hard link, HatchZip makes a copy and reports it.
+- `hatchzip edit` adds, removes and renames ZIP entries, keeping the original until the replacement has been verified.
 - **Does this fit?** The desktop app, `check` and `extract` show how much space extraction frees on the destination drive, the peak space needed, the reserve and any shortfall. When only a kept copy is possible, the preview explains why.
 - **`hatchzip list --nested[=DEPTH]`** lists archives inside archives without extracting them. It supports `--json` and shows the full chain of names. Use `--nested-all` to include ZIP-based documents and packages.
 - **List and extract Mac disk images (`.dmg`)** containing HFS+ or APFS volumes without mounting them. Extraction requires `--keep-archive`. (#940)
@@ -22,6 +24,10 @@ When a version is tagged, the release workflow publishes its section below as th
 ### Changed
 
 - The same HatchZip icon on Windows, Linux, Android and the website as on macOS.
+
+### Fixed
+
+- An extraction with `--keep-both` or `--skip-existing` can now resume after putting an existing file back at the target of a hard link.
 
 ## [0.2.1] - 2026-12-30
 

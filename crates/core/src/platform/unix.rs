@@ -25,6 +25,18 @@ pub(crate) fn rar_descriptor(file: File) -> std::ffi::c_int {
     file.into_raw_fd()
 }
 
+/// A different group can give the wrong people access even with the same mode.
+pub(super) fn edit_owner(original: &File, copy: &File) -> io::Result<fs::Permissions> {
+    let before = original.metadata()?;
+    let after = copy.metadata()?;
+    let uid = (before.uid() != after.uid()).then_some(before.uid());
+    let gid = (before.gid() != after.gid()).then_some(before.gid());
+    if uid.is_some() || gid.is_some() {
+        std::os::unix::fs::fchown(copy, uid, gid)?;
+    }
+    Ok(before.permissions())
+}
+
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     match (fs::metadata(a), fs::metadata(b)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev(),

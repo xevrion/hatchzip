@@ -452,7 +452,7 @@ fn beside_of(out: &Path, rel: &Path, beside: &Path) -> Beside {
     }
 }
 
-/// Shared runs and merges may find files the run never put aside.
+/// A run may find files it never put aside.
 /// Remove only folders that end empty and report anything left.
 pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     fn prune(dir: &Path) -> io::Result<bool> {
@@ -477,8 +477,8 @@ pub(crate) fn remove_emptied(out: &Path) -> Result<()> {
     }
     if !prune(&aside).with_context(|| format!("removing {}", platform::shown_path(&aside)))? {
         bail!(
-            "{} still holds files that were in the folder and could not be put back. Move them \
-             where they belong, then run the same command again",
+            "{} still holds files. Move them somewhere safe outside the output folder \
+             without overwriting any extracted files, then run the same command again",
             platform::shown_path(&aside)
         );
     }
@@ -544,7 +544,7 @@ pub(crate) fn put_back(out: &Path, over: Option<&dyn Fn(&Path) -> bool>) -> Resu
     let rels: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     flush(out, &rels)?;
     if stay == 0 {
-        remove(out)?;
+        remove_emptied(out)?;
     }
     Ok(stay)
 }
@@ -987,21 +987,114 @@ fn peel(name: &OsStr) -> Option<(&OsStr, &OsStr)> {
     Some((p.file_stem()?, p.extension()?))
 }
 
+/// Nothing was extracted at these names. Even under --replace the
+/// originals belong back in the output, unless someone got there first.
+pub(crate) fn return_skipped(
+    out: &Path,
+    skipped: &std::collections::BTreeSet<PathBuf>,
+) -> Result<bool> {
+    let aside = folder(out);
+    let mut names = Names::default();
+    let mut done = Vec::new();
+    let mut kept = false;
+    for rel in skipped {
+        let from = aside.join(rel);
+        if engine::link_on_the_way(out, &Path::new(FOLDER).join(rel)).is_some() {
+            bail!("cannot return {} through a link", from.display());
+        }
+        match fs::symlink_metadata(&from) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", from.display())),
+            Ok(_) => {}
+        }
+        if engine::link_on_the_way(out, rel).is_some() {
+            kept = true;
+            continue;
+        }
+        let to = out.join(rel).with_file_name(names.on_disk(&from));
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+        }
+        match platform::rename_no_replace(&from, &to) {
+            Ok(()) => done.push(rel.as_path()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => kept = true,
+            Err(e) => return Err(e).with_context(|| format!("returning {}", to.display())),
+        }
+    }
+    if !done.is_empty() {
+        flush(out, &done)?;
+    }
+    Ok(kept)
+}
+
 /// Whether the file at `rel` is still in the folder, waiting to go back.
 pub(crate) fn set_aside_holds(out: &Path, rel: &Path) -> bool {
     fs::symlink_metadata(folder(out).join(rel)).is_ok()
 }
 
-/// Deletes the files set aside, once the extraction is complete.
-pub(crate) fn remove(out: &Path) -> Result<()> {
+/// Plain legacy Replace had no backup identities. Leave hard link endpoints
+/// for inspection. Compare file IDs so a difference in
+/// spelling on a case-insensitive volume cannot hide a protected backup.
+pub(crate) fn remove_legacy_backups(out: &Path, links: &[crate::journal::Link]) -> Result<()> {
     let aside = folder(out);
-    // Never follows a link: one in the folder is removed, not its target.
-    match fs::remove_dir_all(&aside) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", platform::shown_path(&aside)))
-        }
-        _ => Ok(()),
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
     }
+    let endpoints = links
+        .iter()
+        .filter(|l| l.kind != crate::journal::LinkKind::Symbolic)
+        .flat_map(|l| [&l.path, &l.target]);
+    let mut protected = HashSet::new();
+    for rel in endpoints {
+        let path = aside.join(rel);
+        match platform::path_identity(&path) {
+            Ok(id) => {
+                protected.insert((id.volume, id.file));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("checking {}", platform::shown_path(&path)));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&aside, &aside, &mut files)?;
+    for rel in files {
+        let path = aside.join(&rel);
+        if engine::link_on_the_way(out, &rel).is_none()
+            && fs::symlink_metadata(out.join(&rel)).is_ok_and(|m| !m.is_dir())
+            && let Ok(id) = platform::path_identity(&path)
+            && !protected.contains(&(id.volume, id.file))
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", platform::shown_path(&path)))?;
+        }
+    }
+    Ok(())
+}
+
+/// A renamed backup or a file added between runs must survive cleanup.
+pub(crate) fn remove_recorded(
+    out: &Path,
+    records: &std::collections::BTreeMap<PathBuf, platform::Identity>,
+) -> Result<()> {
+    let aside = folder(out);
+    if !fs::symlink_metadata(&aside).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    for (rel, record) in records {
+        let path = aside.join(rel);
+        // A rename changes ctime, but leaves the file number, size and mtime.
+        if engine::link_on_the_way(&aside, rel).is_none()
+            && let Ok(id) = platform::path_identity(&path)
+            && (id.volume, id.file, id.size, id.mtime)
+                == (record.volume, record.file, record.size, record.mtime)
+        {
+            fs::remove_file(&path)
+                .with_context(|| format!("removing {}", platform::shown_path(&path)))?;
+        }
+    }
+    Ok(())
 }
 
 /// The files and links under `dir`, relative to `root`.

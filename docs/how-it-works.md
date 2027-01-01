@@ -81,6 +81,7 @@ From then on the archive is parsed through `storage::Reader`, which serves the l
 | `watch_id` | Only for a download started by `watch`. Identifies the same job across journal replacements so the watcher never resumes an unrelated extraction at that path. |
 | `committed_len` | The archive length after the latest commit. Every unit starting at or past it is done. |
 | `links` | Symlinks and hard links to create at the very end |
+| `links_retired_before_settle` | True from the first save for writers that clear durable links before putting originals back. Absent in older journals. |
 | `resume` | While a large file is streamed: its unit, how many bytes of it are flushed, the bit of the archive decoding restarts at, and the CRC-32 so far. For a compressed tar, also `stream`, the decoder's and the tar parser's state, tagged `gzip`, `bzip2` or `xz`. See below. |
 | `done` | Present and true once the final commit is journaled: every unit is extracted, and only the archive's removal and the links are left. A compressed stream's start may already be punched away by then, so a resume finishes without reading it. |
 | `keep` | Present and true when the extraction keeps the archive; see [Keeping the archive](#keeping-the-archive) |
@@ -89,7 +90,7 @@ From then on the archive is parsed through `storage::Reader`, which serves the l
 | `staging` | Random names reserved for empty files in the current merge batch, keyed by relative output name |
 | `link_stages` | Random names reserved before creating links or fallback copies |
 | `settling` | Random names reserved for extracted copies during the final comparison |
-| `owned` | File identities for a merge, keyed by relative output name, with the expected length and the last streaming checkpoint size |
+| `owned` | File identities for a merge, keyed by relative output name, with the expected length and the last streaming checkpoint size. Ordinary Skip and Keep both runs use this map for pending hard link targets from the final commit until link creation finishes. |
 | `replace` | Present when the extraction replaces existing files or merges an export set, with `moved` once they are all moved aside; see [Replacing existing files](#replacing-existing-files) |
 | `folders` | Present when the archive has folder entries with permissions or a modified time: how many are saved in `<archive>.hatchzip-folders`, and its CRC-32. A resume checks the file before it changes anything. A look at the archive and a restore never read it, and a run with every entry out finishes without it, warning how many folders keep their defaults |
 | `folders_left` | Present and true once the links are made and the replaced files settled: a resume only sets the folders and cleans up |
@@ -344,7 +345,9 @@ Either way, a header is padded to a whole number of 16-byte blocks. Every offset
 
 `restore` needs the password of an archive with encrypted file names (`hatchzip restore --password`, `--password-file` or `--password-stdin`, or the prompt, as for extract): without it, it can neither list what is left nor encrypt the end of archive header it appends. The password is proven while the headers left are read, before anything is written, and it is never stored. Without one, restore is refused and the extraction can still be completed. The desktop app asks for it the same way.
 
-Refused before anything is touched: symbolic links, hard links and file copies, dictionaries over 4 GB (UnRAR refuses them by default, and decoding one needs that much memory), compression versions UnRAR doesn't know, a set with a volume missing or out of order, a stray volume after the last one (the last says no more follow), and any header that fails its checksum, as damage (exit 4).
+RAR 5 hard links and file copies must name an earlier regular file in the same archive. The journal keeps the reference until the target is committed. HatchZip then links or copies the extracted file. A drive without hard links gets a copy and a warning. Symbolic links are made at the end as in tar.
+
+Refused before anything is touched: junctions, invalid file references, dictionaries over 4 GB (UnRAR refuses them by default, and decoding one needs that much memory), compression versions UnRAR doesn't know, a set with a volume missing or out of order, a stray volume after the last one (the last says no more follow), and any header that fails its checksum, as damage (exit 4).
 
 `restore` appends an end of archive header, saying no volume follows, to the last volume left, in that volume's format; everything before it is untouched files with their headers. One header there can change: the main header of a RAR 5 volume may say where the volume's quick open and recovery records are, and these lie behind its files, so they are cut off before any file is. UnRAR follows the offset of a quick open record and reports "Unexpected end of archive" when it is past the end, so restore writes 0 over each such offset, which means no record, clears the flag that says the volume has a recovery record, and writes the header's new checksum. In an archive with encrypted file names, the end header is encrypted like the others, and so is a changed main header: a RAR 5 volume's under the key its archive encryption header names, behind a fresh IV, and a RAR 4 volume's behind a fresh salt.
 
@@ -538,6 +541,23 @@ Before writing a merge batch, HatchZip saves the random temporary names in `stag
 The journal marks the start of settlement only after every merge link is published. Until then, a missing saved original does not cancel a pending link. Merge links are created exclusively under reserved names. The journal records their identity before the rename to a public name. A retry checks the recorded identity before accepting an existing link, even if a symbolic link already points at the expected target. Where hard links require a copy, the journal records the open part file before the copy starts. A retry checks both the identity and the copied prefix before continuing. A copy that inherits a read-only mode is flushed before that mode is applied. Resume can publish the completed copy after verifying its identity, length and bytes without reopening it for writing. An unrelated part or destination stops the run with the journal intact.
 
 At the end of each archive, HatchZip reserves the comparison names in one journal save before moving extracted copies aside. Resume finds each copy by its reservation and checks its identity, whether or not the saved file has gone back yet. HatchZip restores saved files without replacing anything. It drops an extracted duplicate only after checking its identity and comparing the sizes and bytes of the two regular files again. A difference or a read error keeps both. Cleanup removes only empty folders.
+
+The space plan reserves room for backup identities in both the journal and its temporary copy. For new runs, cleanup deletes only backups chosen for replacement whose recorded file number, volume, size and modification time still match.
+
+Older journals list the files to keep without recording backup identities. Only a plain Replace run can discard a legacy backup with a matching output file, and only if the path is neither a hard link nor its target. A run with any Skip or Keep both choice leaves unrecognized backups for manual recovery. If files remain in `.hatchzip-replaced`, move them somewhere safe outside the output folder without overwriting any extracted files, then run the same command again.
+
+### A stop while putting files back
+
+For ordinary Skip and Keep both runs, HatchZip flushes all links and their folders, then saves the journal with an empty link list before putting back any original. A resume never recreates those links. Deleting an extracted link between runs has the same effect as deleting an extracted regular file. After a restart the individual symbolic link names are no longer available for the warning about renamed targets.
+
+With `links_retired_before_settle` set, links still listed after the final commit are pending. Pending RAR references use the recorded target digest. For other hard links HatchZip checks the volume, file number, exact size and modification time saved in `owned` at that commit. While these identities are needed, the journal uses version 22 so older builds cannot replay links after a stopped restore. The journal records its usual version in `pending_base_version`, so loading it still checks selected volume locations and bindings. For RAR references, version 23 wraps version 22 by setting `base_version` to 22. Loading unwraps both versions before checking selected volumes. Once the links and identities are cleared, only skipped references still require version 23.
+
+A partial run continued by this build gains the marker at the final commit. Without the marker, an older run may already have started putting files back. HatchZip stops if a hard link or its target is among the names to put back. Check the extracted files and links, including numbered copies, and preserve any originals still in `.hatchzip-replaced`.
+
+- **Kept archive.** Run `hatchzip restore t.tar -o out` with the archive and output folder named in the message. This discards progress and keeps the archive.
+- **In-place extraction.** At this point `hatchzip restore` cannot rebuild the archive. Keep the journal until the output and all originals have been accounted for. If anything is missing, keep the remaining archive and progress files. Never remove a nonempty backup folder.
+
+For example, on macOS or Linux, after verifying a completed in-place extraction of `t.tar` into `out`, remove the empty backup folder with `rmdir out/.hatchzip-replaced`. This refuses a nonempty folder. Remove empty subfolders first if necessary. Only after verification, remove the progress files listed in the message with `rm -i t.tar.hatchzip t.tar.hatchzip-tail`. Include `t.tar.hatchzip-folders` only if listed. The truncated archive can then be discarded. Never discard a kept archive as part of this cleanup.
 
 ## Restore
 

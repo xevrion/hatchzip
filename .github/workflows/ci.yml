@@ -116,7 +116,7 @@ jobs:
             fi
             has '^crates/android/' && bridge=true
             has '^deny\.toml$' && deny=true
-            has '^(crates/core/|fuzz/|vendor/)' && fuzz=true
+            has '^(crates/core/|fuzz/|vendor/|Cargo\.toml$)' && fuzz=true
             has '^(crates/core/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' && core=true
             has '^(crates/(core|cli|shell|explorer)/|vendor/|crates/gui/src/platform/|crates/gui/(build\.rs|Cargo\.toml|src/main\.rs)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)' && windows=true
             has '^(vendor/.*|crates/core/src/platform/(macos|unix|mod)\.rs|crates/(shell|gui)/src/platform/(macos|mod)\.rs|crates/shell/src/platform/macos-quick-action\.wflow|crates/shell/tests/register\.rs|crates/gui/(build\.rs|Cargo\.toml)|Cargo\.lock|rust-toolchain\.toml)$' && macos=true
@@ -413,7 +413,9 @@ jobs:
           workspaces: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: rustup toolchain install nightly --profile minimal
-      - run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins --features rar
+      # --locked: fuzz.yml refuses a fuzz/Cargo.lock that no longer matches
+      # the core's dependencies, so catch that here, before main.
+      - run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins --features rar --locked
 
   # The sponsor pages must list what site/support.json says, the same check
   # pages.yml runs before a deploy. Python only, a few seconds.

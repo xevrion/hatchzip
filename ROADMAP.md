@@ -36,7 +36,6 @@ Updated 2026-12-30.
 
 From [TODO.md](TODO.md) and the format notes:
 
-- **RAR hard links and file copies.**
 - **Decide whether `--verify-first` becomes the default.**
 
 ## Not planned
