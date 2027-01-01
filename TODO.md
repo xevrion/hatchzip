@@ -105,7 +105,8 @@ Ticked when it is merged and tested, not when it is started.
 - [x] `.tar.zst`: a frame start is a free resume point, so multi-frame files are freed frame by frame and the usual single frame is extracted only while the archive is kept. See `docs/formats.md`
 - [x] RAR: per file, not per volume, with the crash tests at every commit for RAR 5 and RAR 4 sets and single files; RAR 5 passwords proven by the check value, RAR 4 by decoding the smallest encrypted file; `restore`; fixtures from RAR 6.24 including real RAR 4; tests pass on Linux, CI runs them on macOS and Windows; x86_64 musl release build linked and run locally, aarch64 linked locally but only run in CI
 - [x] RAR symbolic links (RAR 5 Unix and Windows links, RAR 4 Unix links), made at the end like tar's
-- [ ] RAR: hard links and file copies, and solid archives in place, which needs a decoder whose state can be saved (UnRAR's can't)
+- [x] RAR 5 hard links and file copies
+- [ ] RAR: solid archives in place, which needs a decoder whose state can be saved (UnRAR's can't)
 - [x] RAR encrypted file names (`-hp`): headers decrypted in Rust, RAR 5 with AES-256 and the check value of the archive encryption header, RAR 4 with AES-128 and RAR 3's SHA-1 key derivation; fixtures from RAR 6.24, single and multi-volume, crash tests at every commit; Windows and macOS only in CI
 - [x] RAR: `restore` for encrypted file names, with `--password`, `--password-file` or `--password-stdin`, writing the new end of archive header encrypted like the rest
 - [ ] RAR: run the aarch64 musl release build on Arm once (the `linux-arm` release job does it on every release)

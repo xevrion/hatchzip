@@ -55,6 +55,8 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Free space inside one 7z solid block](./7z-solid-single-block.md) covers a default 7-Zip archive of one LZMA2 block, streamed, killed after the first punched point, resumed.
 - [Go past a damaged file in a RAR](./rar-skip-damaged.md) covers `--skip-damaged` on a RAR 5 file and volume set the helper writes, stopped without the flag, and crashes before and at the damaged file's commit. Built with `launch --features rar`.
 - [Tar hard links made as copies, and a stray part after a split tar](./tar-links-and-stray-part.md) covers the copy a hard link becomes without hard links, next to a file at its part name, and a `.tar.001` set with an unrelated `.005`.
+- [RAR 5 hard links and file copies](./rar-links.md) checks containment and resumes after both references are journaled.
+
 - [Extract a RAR in place](./rar-extract.md) covers a stored RAR 5 file and a volume set the helper writes, each extracted with every volume removed. Built with `launch --features rar`.
 - [Extract a compressed tar in place](./tar-compressed-extract.md) covers `.tar.gz`, `.tar.bz2`, `.tar.xz` in blocks and `.tar.zst` in frames, each extracted with the archive removed.
 - [Find archives that are already extracted](./cleanup-report.md) covers `cleanup`: archives extracted by other tools found identical, one changed byte found, and nothing on disk changed.

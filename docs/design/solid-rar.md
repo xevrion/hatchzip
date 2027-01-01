@@ -193,7 +193,7 @@ All of these can still be extracted with `--keep-archive`, where they can today.
 - A dictionary over the limit, or two windows over half of the memory.
 - A file with no checksum.
 - A file that declares a larger window than the first one of its solid group. RAR does not write these; a straight decode may accept one that a restored decoder refuses.
-- What is refused or kept today: `--only`, `--skip-damaged`, volumes picked by hand, hard links and file copies, a hard-linked archive.
+- What is refused or kept today: `--only`, `--skip-damaged`, volumes picked by hand, a hard-linked archive. RAR 5 hard links and file copies must still point to earlier regular files.
 
 ## 9. Evidence
 

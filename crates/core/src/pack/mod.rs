@@ -1427,6 +1427,7 @@ fn verify_index(file: &fs::File, expected: &[(&str, ArchiveKind)]) -> Result<()>
                     ArchiveKind::File => "a file".to_owned(),
                     ArchiveKind::Dir => "a folder".to_owned(),
                     ArchiveKind::Symlink => "a symbolic link".to_owned(),
+                    ArchiveKind::FileCopy(to) => format!("a copy of '{}'", to.display()),
                     ArchiveKind::HardLink(to) => format!("a hard link to '{}'", to.display()),
                 };
                 return Err(bad(anyhow!(

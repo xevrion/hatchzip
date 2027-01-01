@@ -32,7 +32,7 @@ const STILL_ARRIVING: Duration = Duration::from_secs(60);
 /// What browsers and download managers add to a file's name for the part
 /// not yet downloaded, or for their own record of it, while the file itself
 /// may already have its final name and even its full length.
-const DOWNLOAD_SUFFIXES: [&str; 6] = [
+pub const DOWNLOAD_SUFFIXES: [&str; 6] = [
     ".part",
     ".crdownload",
     ".download",
@@ -724,7 +724,7 @@ impl Comparison {
         // decoder can tell in a format that packs entries together.
         let mut items = job.units.iter().flat_map(|u| &u.items);
         if items.any(|i| {
-            matches!(i.kind, Kind::Dir | Kind::HardLink(_))
+            matches!(i.kind, Kind::Dir | Kind::HardLink(_) | Kind::FileCopy(_))
                 && compared.starts.get(&i.path).is_some_and(|s| !s.is_empty())
         }) {
             return Some(report.skipped(Why::Unlisted, UNLISTED));
@@ -802,7 +802,7 @@ fn hard_links(
 ) -> Vec<(PathBuf, Identity)> {
     let mut found = Vec::new();
     for item in job.units.iter().flat_map(|u| &u.items) {
-        let Kind::HardLink(target) = &item.kind else {
+        let (Kind::HardLink(target) | Kind::FileCopy(target)) = &item.kind else {
             continue;
         };
         let path = root.join(&item.path);
