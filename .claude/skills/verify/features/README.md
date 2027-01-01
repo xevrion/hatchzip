@@ -43,6 +43,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Extract a ZIP in place](./zip-extract.md) covers list, check, test, extract and the archive's removal for a ZIP.
 - [Extract a 7z with solid blocks](./7z-solid-extract.md) covers a multi-block 7z, the one format where block size sets the space cost.
 - [Extract a tar in place](./tar-extract.md) covers a plain tar, which has no index and is cut at its truncation point.
+- [Skip after an edit](./skip-existing-edit.md) checks that a resumed extraction preserves both files.
 - [Resume after a crash](./resume-after-crash.md) covers a killed extraction continued by running the same command.
 - [Pack and remove sources](./pack-remove-sources.md) covers `pack --remove-sources`, which destroys a folder instead of an archive.
 - [Compress one file with Zstandard](./pack-zst.md) checks that the source stays intact and extraction reproduces its bytes.

@@ -2109,3 +2109,124 @@ fn merged_case_variants_keep_the_original_spelling() {
         assert_consumed(&b);
     }
 }
+
+fn changed_skip(point: &str, edit: &str) {
+    let (tmp, archive, out) = unlinked_tar();
+    if edit == "legacy" {
+        // With no records every occupied Skip path needs manual recovery.
+        fs::remove_file(out.join("extra")).unwrap();
+    }
+    fs::write(out.join("a"), b"mine").unwrap();
+    let crash = skip(
+        &archive,
+        &out,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(aborted(&crash), "{}", stderr(&crash));
+    let progress = &side_files(&archive)[0];
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(progress).unwrap()).unwrap();
+    assert_eq!(journal["version"], 24);
+    assert_eq!(journal["base_version"], 6);
+    if edit == "legacy" {
+        journal["version"] = journal
+            .as_object_mut()
+            .unwrap()
+            .remove("base_version")
+            .unwrap();
+        journal.as_object_mut().unwrap().remove("skip_outputs");
+        fs::write(progress, serde_json::to_vec(&journal).unwrap()).unwrap();
+    }
+    let name = ["a", "extra"]
+        .into_iter()
+        .find(|n| out.join(ASIDE).join(n).exists())
+        .unwrap();
+    let path = out.join(name);
+    let saved = out.join(ASIDE).join(name);
+    let original = fs::read(&saved).unwrap();
+    let time = fs::metadata(&path).unwrap().modified().unwrap();
+    if edit == "recreate" {
+        fs::remove_file(&path).unwrap();
+    }
+    let bytes = if edit == "truncate" {
+        &b"x"[..]
+    } else {
+        b"changed"
+    };
+    fs::write(&path, bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    for _ in 0..2 {
+        let resumed = skip(&archive, &out, &[]);
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{edit} after {point}");
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        let message = stderr(&resumed);
+        assert!(
+            !resumed.status.success()
+                && message.contains(&format!("{ASIDE}/{name}"))
+                && message.contains(&format!("out/{name}")),
+            "{message}"
+        );
+    }
+    fs::rename(&path, tmp.path().join("rescued")).unwrap();
+    assert_ok(&skip(&archive, &out, &[]));
+    assert_eq!(fs::read(out.join("a")).unwrap(), b"mine");
+    let extra = if edit == "legacy" {
+        &b"another"[..]
+    } else {
+        b"my extra"
+    };
+    assert_eq!(fs::read(out.join("extra")).unwrap(), extra);
+    assert_consumed(&archive);
+}
+
+#[test]
+fn skip_checks_edits_during_settlement() {
+    for edit in ["same size", "truncate", "recreate"] {
+        changed_skip("settle", edit);
+    }
+}
+
+#[test]
+fn skip_checks_edits_before_settlement() {
+    // The first batch is already committed when the second one starts.
+    changed_skip("after-journal", "same size");
+    for edit in ["same size", "truncate", "recreate", "legacy"] {
+        changed_skip("before-settle", edit);
+    }
+}
+
+#[test]
+fn skip_checks_edits_after_repeated_settlement_crashes() {
+    let (_tmp, archive, out) = setup();
+    fs::write(out.join("game/many/f4"), b"four").unwrap();
+    for after in ["1", "0"] {
+        let crash = skip(
+            &archive,
+            &out,
+            &[
+                ("HATCHZIP_CRASH_AT", "settle"),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ],
+        );
+        assert!(aborted(&crash));
+    }
+    let name = files()
+        .into_keys()
+        .find(|n| out.join(ASIDE).join(n).is_file())
+        .unwrap();
+    let path = out.join(&name);
+    fs::write(&path, b"changed").unwrap();
+    let resumed = skip(&archive, &out, &[]);
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+    assert!(!resumed.status.success());
+    assert!(out.join(ASIDE).join(name).is_file());
+}
