@@ -117,6 +117,7 @@ object Incoming {
      */
     fun supported(name: String, type: String?): Boolean {
         val base = name.substringAfterLast('/')
+        if (isZeroRarPart(base)) return false
         val lower = base.lowercase()
         if (SUFFIXES.any { lower.endsWith(it) && lower.length > it.length } || isSplitSetPart(base)) return true
         val hasSuffix = lower.contains('.')

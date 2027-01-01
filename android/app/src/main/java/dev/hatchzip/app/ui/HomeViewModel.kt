@@ -247,13 +247,18 @@ class HomeViewModel(
      */
     private fun openFromFolder(treeUri: String, name: String, names: List<String>?, continuing: Boolean): PickedArchive? {
         val folder = documents.listFolder(treeUri, takeGrant = !continuing)
-        val found = names?.let { EngineResult.Ok(it) } ?: engine.volumeNames(name, folder.files.keys.toList())
+        val found = when {
+            names != null -> EngineResult.Ok(names)
+            name !in folder.files -> EngineResult.Ok(null)
+            else -> engine.volumeNames(name, folder.files.keys.toList())
+        }
         val volumes = (found as? EngineResult.Ok)?.value
+            ?.takeIf { continuing || (name in it && it.all(folder.files::containsKey)) }
         if (volumes == null) {
             if (folder.grantModesTaken != 0) grants.release(treeUri, folder.grantModesTaken)
             val message = when (found) {
                 is EngineResult.Err -> Message.Failed(found.error)
-                // The part picked is not in the folder chosen.
+                // The part picked is not in the folder chosen, or not part of the resolved set.
                 is EngineResult.Ok -> Message.Text(R.string.error_missing_part, listOf(name))
             }
             _state.update { it.copy(message = message) }

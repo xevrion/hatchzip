@@ -84,16 +84,18 @@ class IncomingTest {
 
     @Test
     fun anUnsupportedTypeIsRefusedAndClosed() {
-        val opener = Opener(writable = true, name = "notes.pdf")
-        try {
-            Incoming.open(downloads, "application/octet-stream", opener)
-            fail("a PDF was taken for an archive")
-        } catch (e: OpenFailed) {
-            assertEquals(R.string.open_not_archive, e.text)
-            assertEquals(listOf("notes.pdf"), e.args)
+        for (bad in listOf("notes.pdf", "game.zip.000", "game.part0.rar")) {
+            val opener = Opener(writable = true, name = bad)
+            try {
+                Incoming.open(downloads, "application/octet-stream", opener)
+                fail("$bad was taken for an archive")
+            } catch (e: OpenFailed) {
+                assertEquals(R.string.open_not_archive, e.text)
+                assertEquals(listOf(bad), e.args)
+            }
+            // The descriptor and the grant the open took are given back.
+            assertEquals(1, opener.discarded.size)
         }
-        // The descriptor and the grant the open took are given back.
-        assertEquals(1, opener.discarded.size)
     }
 
     @Test
@@ -110,7 +112,13 @@ class IncomingTest {
         listOf(
             "a.gz", "a.apk", "a.zst", "a.r0", "a.r000", "setup.x64", "driver.x86", "a.s12",
             ".zip", ".7z.001", ".zip.001", ".z01", "report.001", "a.z00", "a.z001",
-        ).forEach { assertFalse(it, Incoming.supported(it, "application/octet-stream")) }
+            "a.zip.000", "a.7z.000", "a.7z.0000", "A.ZIP.000",
+            "a.part0.rar", "a.part00.rar", "A.PART0.RAR", ".part0.rar", "a..part0.rar",
+        ).forEach {
+            assertFalse(it, Incoming.supported(it, "application/octet-stream"))
+            assertFalse(it, Incoming.supported(it, "application/zip"))
+            assertFalse(it, Incoming.supported(it, "application/vnd.rar"))
+        }
         // No name to go by: the type decides, but only a type that names an archive by itself.
         assertTrue(Incoming.supported("download", "application/zip"))
         assertFalse(Incoming.supported("download", "application/gzip"))
