@@ -170,8 +170,10 @@ impl Volume {
             && self.remaining(file, end)? == self.remaining_sha256)
     }
 
-    /// A hole can span more than one filesystem transaction. Only the
-    /// original file may finish such a punch.
+    /// A hole can span more than one filesystem transaction. Where file
+    /// numbers are kept, only the original file may finish such a punch.
+    /// Elsewhere (FAT, exFAT, Android's shared storage) none was recorded,
+    /// and the chunk digests decide, as the piece digests do for the rest.
     #[cfg(feature = "rar")]
     pub(crate) fn resume_pieces(
         &self,
@@ -192,9 +194,6 @@ impl Volume {
                     let Some(chunks) = self.chunks.get(i) else {
                         return Ok(false);
                     };
-                    if self.id.is_none() || self.device.is_none() {
-                        return Ok(false);
-                    }
                     let Some(hash) = chunks.verify(file, range.clone(), &mut buf)? else {
                         return Ok(false);
                     };
