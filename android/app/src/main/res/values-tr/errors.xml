@@ -16,6 +16,7 @@
     <string name="error_case_clash">Bu arşivdeki iki ad yalnızca büyük-küçük harfte farklı ve Android bunları ayrı tutamıyor. Birinin adını değiştirip yeniden deneyin ya da arşivi başka bir uygulamayla çıkarın.</string>
     <string name="error_unsupported">Bu arşiv, HatchZip\'in çıkaramadığı bir şey kullanıyor.</string>
     <string name="error_all_extracted">Her şey zaten çıkarıldı. Bitirmek için Devam et\'e dokunun.</string>
+    <string name="error_split_cannot_restore">Bu bölünmüş arşiv burada geri yüklenemiyor. Bitirmek için Devam et\'e dokunun.</string>
     <string name="open_failed">Arşiv açılamadı.</string>
     <string name="open_not_archive">HatchZip %1$s dosyasını açamıyor. zip, 7z, rar ve tar arşivlerini çıkarır; .tar.gz, .tar.bz2, .tar.xz ve .tar.zst dahil.</string>
     <string name="share_file_path">Bu uygulama bir dosya yolu verdi; HatchZip bunu depolama izni olmadan açamaz. Bunun yerine Arşiv seç\'i kullanın.</string>

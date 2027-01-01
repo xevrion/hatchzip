@@ -157,6 +157,8 @@ sealed interface ErrorDetail {
     data object Unsupported : ErrorDetail
     /** Restore refused: every entry is already out, and Continue finishes the run. */
     data object AllExtracted : ErrorDetail
+    /** Restore refused: a split archive extracted in place can't be rebuilt here, and Continue finishes it. */
+    data object SplitCannotRestore : ErrorDetail
     /** The bridge sent a kind this app doesn't know: its English is shown alone. */
     data object UnknownKind : ErrorDetail
 }

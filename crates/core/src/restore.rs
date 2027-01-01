@@ -186,6 +186,22 @@ impl std::fmt::Display for AllExtracted {
 
 impl std::error::Error for AllExtracted {}
 
+/// Restore is refused because a split archive handed over open can't be
+/// rebuilt on that device: parts emptied during the run are deleted by the
+/// caller, and a split ZIP's index would need a new file there. Front ends
+/// look for this error to say so in their own words without offering to drop
+/// the run.
+#[derive(Debug)]
+pub struct SplitCannotRestore(String);
+
+impl std::fmt::Display for SplitCannotRestore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SplitCannotRestore {}
+
 /// [`restore`] for an archive handed over open as `file`, called `name`,
 /// whose progress files are `paths` ([`Paths::held`]). Refused, with
 /// nothing changed, unless `file` is the one the extraction began on (see
@@ -226,11 +242,12 @@ fn restore_held_named(
     // emptied are deleted by whoever handed them over, and a split ZIP's
     // index would need a new file there.
     if Journal::load(paths).is_ok_and(|(j, _)| j.parts.len() > 1) {
-        bail!(
+        return Err(SplitCannotRestore(format!(
             "{} is a split archive that can't be given back what is left of it on this device. \
              Continue the extraction instead. Nothing was modified",
             name.display()
-        );
+        ))
+        .into());
     }
     let (journal, tail) = session::load_held(file, Vec::new(), name, paths, Some(run))?;
     restore_loaded(journal, tail, paths, name.to_path_buf(), password)
@@ -949,5 +966,49 @@ fn remove(path: &Path) -> Result<()> {
             Err(e).with_context(|| format!("removing {}", path.display()))
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_held_refuses_split_archive_with_typed_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let first = d.join("game.7z.001");
+        fs::write(&first, b"part1").unwrap();
+        let run_dir = d.join("run");
+        fs::create_dir_all(&run_dir).unwrap();
+        let paths = Paths::held(Path::new("game.7z.001"), &run_dir);
+        let tail = b"saved tail";
+        let doc = serde_json::json!({
+            "version": 3,
+            "format": "7z",
+            "parts": [["game.7z.001", 10], ["game.7z.002", 10]],
+            "tail_start": 10,
+            "tail_crc": crc32fast::hash(tail),
+            "output": d.join("out"),
+            "total_size": 0,
+            "committed_len": 10,
+            "links": [],
+        });
+        fs::write(&paths.journal, doc.to_string()).unwrap();
+        fs::write(&paths.tail, tail).unwrap();
+
+        let file = fs::File::open(&first).unwrap();
+        let err = restore_held(&file, Path::new("game.7z.001"), &paths)
+            .err()
+            .expect("held split archive restore must be refused");
+        assert!(
+            err.downcast_ref::<SplitCannotRestore>().is_some(),
+            "expected SplitCannotRestore, got {err:#}"
+        );
+        assert!(
+            format!("{err:#}").contains("is a split archive that can't be given back"),
+            "{err:#}"
+        );
+        assert!(paths.journal.exists());
     }
 }

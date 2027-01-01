@@ -216,6 +216,7 @@ class NativeEngine internal constructor(private val calls: Calls) : Engine {
         "caseClash" -> ErrorDetail.CaseClash
         "unsupported" -> ErrorDetail.Unsupported
         "allExtracted" -> ErrorDetail.AllExtracted
+        "splitCannotRestore" -> ErrorDetail.SplitCannotRestore
         else -> null
     }
 

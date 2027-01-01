@@ -61,6 +61,7 @@ internal fun localized(error: EngineError, kinds: Map<ErrorKind, Int> = kindText
         ErrorDetail.CaseClash -> Message.Text(R.string.error_case_clash)
         ErrorDetail.Unsupported -> Message.Text(R.string.error_unsupported)
         ErrorDetail.AllExtracted -> Message.Text(R.string.error_all_extracted)
+        ErrorDetail.SplitCannotRestore -> Message.Text(R.string.error_split_cannot_restore)
         ErrorDetail.UnknownKind -> return null
         null -> null
     } ?: kinds[error.kind]?.let { Message.Text(it) }
