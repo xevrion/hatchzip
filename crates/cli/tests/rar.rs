@@ -5119,3 +5119,60 @@ fn cleanup_does_not_vouch_for_what_a_rar_holds_besides_its_files() {
     let unknown = five(&unknown);
     assert_eq!(unknown["reason"], "unlisted", "{unknown}");
 }
+
+#[test]
+fn rar5_settlement_preserves_edits_to_references() {
+    for choice in ["--skip-existing", "--keep-both"] {
+        let tmp = TempDir::new().unwrap();
+        let v = Version::Five;
+        let entries = [
+            entry("source", b"archive".to_vec()),
+            link_entry(v, "hard", 4, b"source"),
+            link_entry(v, "copy", 5, b"source"),
+        ];
+        let archive = write_rar(tmp.path(), v, &entries, None, Naming::Old);
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        for name in ["source", "copy"] {
+            fs::write(out.join(name), b"mine").unwrap();
+        }
+        let args = [
+            "extract",
+            choice,
+            "--yes",
+            "--keep-free",
+            "0",
+            "-o",
+            out.to_str().unwrap(),
+            archive.to_str().unwrap(),
+        ];
+        let stopped = hatchzip(&args, &[("HATCHZIP_CRASH_AT", "before-settle")]);
+        assert!(aborted(&stopped));
+        let copy = out.join("copy");
+        fs::write(&copy, b"changed").unwrap();
+        if choice == "--skip-existing" {
+            let refused = hatchzip(&args, &[]);
+            assert_eq!(fs::read(&copy).unwrap(), b"changed");
+            assert!(!refused.status.success());
+            fs::rename(&copy, tmp.path().join("rescued")).unwrap();
+        }
+        for _ in 0..2 {
+            if !out.join(".hatchzip-replaced/source").exists()
+                && !out.join(".hatchzip-replaced/copy").exists()
+            {
+                break;
+            }
+            let crash = hatchzip(&args, &[("HATCHZIP_CRASH_AT", "settle")]);
+            assert!(aborted(&crash), "{}", text(&crash));
+        }
+        assert_ok(&hatchzip(&args, &[]));
+        assert_eq!(fs::read(out.join("source")).unwrap(), b"mine");
+        assert_eq!(fs::read(out.join("copy")).unwrap(), b"mine");
+        assert_eq!(fs::read(out.join("hard")).unwrap(), b"archive");
+        if choice == "--keep-both" {
+            assert_eq!(fs::read(out.join("source (2)")).unwrap(), b"archive");
+            assert_eq!(fs::read(out.join("copy (2)")).unwrap(), b"changed");
+        }
+        assert_consumed(&archive);
+    }
+}

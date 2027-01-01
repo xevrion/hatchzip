@@ -234,9 +234,27 @@ pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
             archive.display()
         );
     }
-    let primary = std::path::absolute(storage::first_volume(archive))
-        .with_context(|| format!("resolving {}", archive.display()))?;
+    let absolute =
+        std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
+    let primary = storage::first_volume(&absolute);
     let paths = Paths::for_archive(&primary);
+    if absolute != primary {
+        // Discovery stops at a gap. A later name must not select an earlier
+        // set that leaves it behind. On resume some members are already gone.
+        let parts = if paths.exists() {
+            Journal::load(&paths)?
+                .0
+                .parts
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect()
+        } else {
+            storage::volume_set(&primary, false)?
+        };
+        if !parts.contains(&absolute) && !parts.iter().any(|p| fsutil::same_path(p, &absolute)) {
+            return Err(storage::outside_set(&absolute, &parts));
+        }
+    }
     Ok((primary, paths))
 }
 
@@ -2006,7 +2024,7 @@ pub fn default_output(primary: &Path) -> PathBuf {
     } else {
         for ext in [
             ".zip", ".7z", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tbz", ".tar.zst", ".tzst",
-            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".iso",
+            ".tar", ".tar.gz", ".tgz", ".taz", ".rar", ".exe", ".deb", ".rpm", ".dmg", ".iso",
         ] {
             if lower.ends_with(ext) && name.len() > ext.len() {
                 name.truncate(name.len() - ext.len());

@@ -128,6 +128,8 @@ const PENDING_TARGETS_VERSION: u32 = 22;
 // Older readers can link to a changed target and discard a skipped
 // reference's original file when settling replacements.
 const RAR_REFERENCE_VERSION: u32 = 23;
+// Older readers would overwrite edits without checking the extracted copy.
+const SKIP_OUTPUTS_VERSION: u32 = 24;
 /// A solid RAR records its volumes at version 25 from the first save
 /// until the volumes are deleted ([`Journal::volumes_out`]). Builds before it know
 /// the format `rar` and would read the archive from its start, which is
@@ -135,7 +137,7 @@ const RAR_REFERENCE_VERSION: u32 = 23;
 pub(crate) const RAR_POINT_VERSION: u32 = 25;
 /// The same for a run left to its front end ([`LEAVE_ARCHIVE_VERSION`]).
 pub(crate) const LEAVE_RAR_VERSION: u32 = 26;
-const READABLE: [u32; 24] = [
+const READABLE: [u32; 25] = [
     2,
     3,
     4,
@@ -158,6 +160,7 @@ const READABLE: [u32; 24] = [
     MERGE_VERSION,
     PENDING_TARGETS_VERSION,
     RAR_REFERENCE_VERSION,
+    SKIP_OUTPUTS_VERSION,
     RAR_POINT_VERSION,
     LEAVE_RAR_VERSION,
 ];
@@ -376,6 +379,9 @@ pub struct Journal {
     /// Only these originals were chosen for deletion after extraction.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) discard_backups: std::collections::BTreeMap<PathBuf, crate::platform::Identity>,
+    /// Committed copies that Skip may discard when putting originals back.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) skip_outputs: crate::replace::SkipOutputs,
     /// The large file being extracted while its archive bytes are freed, if
     /// one is in progress. It always belongs to the highest uncommitted unit.
     #[serde(default)]
@@ -1687,6 +1693,7 @@ impl Journal {
             links: Vec::new(),
             links_retired_before_settle: true,
             discard_backups: plan.discard_backups,
+            skip_outputs: Default::default(),
             resume: None,
             done: false,
             restoring: None,
@@ -1809,11 +1816,31 @@ impl Journal {
                 None => journal.version_now(),
             };
         }
-        // Unwrap the reference version before validating any settings.
+        if !journal.skip_outputs.is_empty() {
+            let keep: std::collections::HashSet<_> = journal
+                .replace
+                .iter()
+                .filter(|r| !r.merge && !journal.shared)
+                .flat_map(|r| &r.keep)
+                .collect();
+            if journal.version != SKIP_OUTPUTS_VERSION
+                || !journal.skip_outputs.keys().all(|p| keep.contains(p))
+            {
+                bail!("{} is damaged", paths.journal.display());
+            }
+        }
+        // Unwrap the version before validating any settings.
         // Only the underlying version distinguishes picked volumes from
         // siblings. For early reference journals use the saved volume
         // choices if they match this archive and output.
-        if journal.version == RAR_REFERENCE_VERSION {
+        if journal.version == SKIP_OUTPUTS_VERSION {
+            // This reader also understands pending links and RAR references.
+            journal.version = header
+                .base_version
+                .filter(|v| READABLE.contains(v) && *v < PENDING_TARGETS_VERSION)
+                .filter(|_| !journal.skip_outputs.is_empty())
+                .with_context(|| format!("{} is damaged", paths.journal.display()))?;
+        } else if journal.version == RAR_REFERENCE_VERSION {
             if !journal.needs_reference_reader() {
                 bail!("{} is damaged", paths.journal.display());
             }
@@ -2080,19 +2107,25 @@ impl Journal {
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
         let mut version = self.disk_version();
+        let skip = !self.skip_outputs.is_empty();
         let pending = self.pending_targets();
         let references = self.needs_reference_reader();
-        if !self.rar_version() && !pending && !references && version == self.version {
+        if !self.rar_version() && !skip && !pending && !references && version == self.version {
             return fsutil::write_atomic(&paths.journal, &serde_json::to_vec(self)?);
         }
         let mut value = serde_json::to_value(self)?;
-        if pending {
-            value["pending_base_version"] = version.into();
-            version = PENDING_TARGETS_VERSION;
-        }
-        if references {
+        if skip {
             value["base_version"] = version.into();
-            version = RAR_REFERENCE_VERSION;
+            version = SKIP_OUTPUTS_VERSION;
+        } else {
+            if pending {
+                value["pending_base_version"] = version.into();
+                version = PENDING_TARGETS_VERSION;
+            }
+            if references {
+                value["base_version"] = version.into();
+                version = RAR_REFERENCE_VERSION;
+            }
         }
         if self.rar_version() {
             value["rar_base_version"] = version.into();
@@ -3505,6 +3538,7 @@ mod tests {
             EXPLICIT_NAMES_VERSION,
             RENAMED_VERSION,
             RAR_REFERENCE_VERSION,
+            SKIP_OUTPUTS_VERSION,
             RAR_POINT_VERSION,
             LEAVE_RAR_VERSION,
         ] {

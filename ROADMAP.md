@@ -6,6 +6,7 @@ Updated 2026-12-30.
 
 ## Done, coming in the next release
 
+- **Mac disk images** (`.dmg`) with HFS+ or APFS volumes, extracted with `--keep-archive`.
 - **Windows 11 right-click menu** for archives and folders in signed installers and the Microsoft Store app.
 - **Solid 7z blocks with a filter before LZMA2** (BCJ, ARM64, Delta), as many game archives have, are freed as they extract. (#681)
 - **Single-frame `.tar.zst` and single-block `.tar.xz` in place**, by saving the decoder's state. (#738, #704)
@@ -35,7 +36,6 @@ Updated 2026-12-30.
 
 From [TODO.md](TODO.md) and the format notes:
 
-- **`.dmg` disk images**, kept while extracting at first ([docs/dmg.md](docs/dmg.md)).
 - **Decide whether `--verify-first` becomes the default.**
 
 ## Not planned
