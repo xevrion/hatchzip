@@ -26,6 +26,7 @@ When a version is tagged, the release workflow publishes its section below as th
 
 ### Fixed
 
+- Naming a file outside a split archive now stops extraction before any files change. Previously, HatchZip could extract and remove a different set with the same base name.
 - An extraction with `--keep-both` or `--skip-existing` can now resume after putting an existing file back at the target of a hard link.
 
 ## [0.2.1] - 2026-12-30
