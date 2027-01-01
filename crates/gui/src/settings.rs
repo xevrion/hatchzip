@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::{Context, Result};
-use hatchzip_core::{FileIdentity, session};
+use hatchzip_core::{FileIdentity, archive::storage, session};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -339,9 +339,8 @@ impl Settings {
         let Ok(archive) = std::path::absolute(archive) else {
             return;
         };
-        let archive = session::locate(&archive)
-            .map(|(first, _)| first)
-            .unwrap_or(archive);
+        // History still needs the same key after extraction removes the parts.
+        let archive = storage::first_volume(&archive);
         if task.is_restoring() {
             if task.view.phase == crate::Phase::Done {
                 self.recent.retain(|run| run.archive != archive);
