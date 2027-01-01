@@ -2171,7 +2171,13 @@ impl Job {
             }
             // And for the volumes a solid RAR's point names.
             let volumes = (0..self.units.len())
-                .filter_map(|i| self.solid_of(i).map(|s| s.point_bound()))
+                .filter_map(|i| {
+                    self.solid_of(i)
+                        .filter(|s| s.rar_volumes().is_some())
+                        .map(|s| {
+                            s.point_bound(step_of(s), self.punch_support().map_or(0, |p| p.overlap))
+                        })
+                })
                 .max()
                 .unwrap_or(0);
             let growth = growth.saturating_add(volumes);
@@ -6356,15 +6362,10 @@ impl Run<'_> {
             && let Some(punch) = punching
         {
             let storage = &self.job.storage;
-            let mut free = Vec::new();
             if let Some(before) = self.journal.rar_point() {
-                volumes.carry(before);
-                // A run stopped before it freed all of the last point's.
-                if *punched == start {
-                    free = volumes.not_freed(storage)?;
-                }
+                volumes.advance(storage, before, *punched == start)?;
             }
-            free.extend(volumes.add_freed(storage, byte, punch.overlap)?);
+            let free = volumes.add_freed(storage, byte, punch.overlap)?;
             volumes.record_consumed(storage, byte, self.journal.rar_checkpoint())?;
             pieces = Some(free);
         }

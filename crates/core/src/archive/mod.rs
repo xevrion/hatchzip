@@ -151,7 +151,7 @@ pub trait SolidStream: Send + Sync {
     }
     /// What a point adds to the journal at most, besides what a gzip point
     /// takes: see `engine::Job::journal_bound`.
-    fn point_bound(&self) -> u64 {
+    fn point_bound(&self, _step: u64, _overlap: u64) -> u64 {
         0
     }
 }

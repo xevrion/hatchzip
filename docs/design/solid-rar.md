@@ -111,7 +111,7 @@ A point skips steps 1 and 2, whatever the dictionary, only when the next file th
 
 The first and last blocks of a volume, which the kept archive's check uses, are not enough here: the first is partly freed, and two sets can share both ends.
 
-The initial journal also records the SHA-256 of each complete volume. Before the first point, both resume and restore compare the length, header records and complete digest. A later volume copied back byte for byte can have a new file ID. The run uses that ID on its next save. The first volume keeps its identity, as do all volumes in older initial journals without complete digests. A mismatch stops the run before any output is removed. At the first point the checkpoint replaces these initial records.
+The initial journal also records the SHA-256 of each complete volume. Computing these digests costs one full read of the archive before extraction starts. Before the first point, both resume and restore compare the length, header records and complete digest. A later volume copied back byte for byte can have a new file ID. The run uses that ID on its next save. The first volume keeps its identity, as do all volumes in older initial journals without complete digests. A mismatch stops the run before any output is removed. At the first point the checkpoint replaces these initial records.
 
 | Volume | What resume checks after a point |
 |---|---|
@@ -121,7 +121,9 @@ The initial journal also records the SHA-256 of each complete volume. Before the
 
 **Interrupted punches.** A set overwritten in place can keep its file IDs, lengths and first headers. Each point therefore records a SHA-256 digest for each piece to be freed, up to 16 MiB per piece. A separate digest covers the consumed bytes outside those pieces, including alignment gaps. It covers the whole consumed prefix if the volume is too small to punch. A missing or mismatched digest for these bytes stops the run.
 
-A power loss can leave some blocks of a piece punched and others still allocated. Before punching, the journal also records a SHA-256 for each 4 KiB chunk of the piece. This is the smallest punch alignment HatchZip uses and divides the larger alignments. The space plan counts 64 hexadecimal bytes per chunk and allows for a short final chunk per piece.
+A power loss can leave some blocks of a piece punched and others still allocated. Before punching, the journal also records a SHA-256 for each 4 KiB chunk of the piece. This is the smallest punch alignment HatchZip uses and divides the larger alignments. The space plan counts 64 hexadecimal bytes per chunk for the largest packed range between consecutive points, including the alignment overlap. It follows the file boundaries because one large file can exceed the output step.
+
+Only the latest point keeps chunk digests. Before saving the next point, a resumed run retries any outstanding original pieces while the old journal still covers them. HatchZip flushes the affected volumes and reads the pieces back. Each must be all zeros or match its original digest. Otherwise the old journal stays in force. Earlier pieces keep their offsets and whole digests through cleanup. The final commit also flushes and checks the last punches before dropping their chunk digests.
 
 A piece that reads as zeros or matches its original digest passes. For a mixed piece, every chunk must read as zeros or match its own digest. A changed byte in any other chunk stops the run, as does a mixed piece from an older journal without chunk digests. HatchZip requires a matching stable device and file ID, length, kept headers and alignment gaps. It records the verified mixed bytes' digest in memory. The output for the entire piece was flushed, checked and journaled before punching began.
 

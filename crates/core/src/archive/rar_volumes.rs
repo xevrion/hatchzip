@@ -111,6 +111,12 @@ impl Volume {
             .zip(self.sums.chunks(SUM))
     }
 
+    fn pending(&self) -> impl Iterator<Item = (Range<u64>, &[u8])> {
+        self.pieces()
+            .zip(&self.chunks)
+            .filter_map(|(piece, chunks)| (!chunks.0.is_empty()).then_some(piece))
+    }
+
     /// Where the next piece to free begins, aligned to `unit`.
     fn freed_to(&self, unit: u64) -> Option<u64> {
         match self.ends.last() {
@@ -411,14 +417,48 @@ impl Volumes {
         Ok(())
     }
 
-    /// Takes over the pieces the point in force recorded.
-    pub(crate) fn carry(&mut self, before: &Self) {
+    /// Only the point in force needs chunk hashes. Earlier pieces still
+    /// need their whole digest for the final deletion check.
+    fn carry(&mut self, before: &Self) {
         for (now, was) in self.0.iter_mut().zip(&before.0) {
             now.from = was.from;
             now.ends.clone_from(&was.ends);
             now.sums.clone_from(&was.sums);
-            now.chunks.clone_from(&was.chunks);
+            now.chunks.clear();
         }
+    }
+
+    /// Finish retries while the old journal still covers a second crash.
+    /// Never discard a chunk list until the punch is durable and checked.
+    pub(crate) fn advance(&mut self, storage: &Storage, before: &Self, retry: bool) -> Result<()> {
+        if retry {
+            let pending = self.not_freed(storage, before)?;
+            if !self.free(storage, &pending)? {
+                bail!(
+                    "Cannot finish freeing the RAR volumes. Resume on a filesystem that supports holes"
+                );
+            }
+        }
+        let mut buf = vec![0; BUF];
+        for (v, (now, was)) in self.0.iter().zip(&before.0).enumerate() {
+            if now.left || was.chunks.is_empty() {
+                continue;
+            }
+            let path = &storage.parts()[v].path;
+            let file = volume(storage, v, was.id)?;
+            file.sync_all()
+                .with_context(|| format!("flushing {}", path.display()))?;
+            for (range, sum) in was.pending() {
+                if holds(&file, range, sum, &mut buf)
+                    .with_context(|| format!("checking {}", path.display()))?
+                    == Holds::Other
+                {
+                    return Err(changed(path));
+                }
+            }
+        }
+        self.carry(before);
+        Ok(())
     }
 
     /// Adds what lies before `to`, an offset in the joined archive, and is
@@ -514,15 +554,15 @@ impl Volumes {
 
     /// The recorded pieces that still hold what they did, because a run was
     /// stopped before it punched them, or a power cut brought them back.
-    pub(crate) fn not_freed(&self, storage: &Storage) -> Result<Vec<Piece>> {
+    fn not_freed(&self, storage: &Storage, before: &Self) -> Result<Vec<Piece>> {
         let mut found = Vec::new();
         let mut buf = vec![0; BUF];
-        for (v, entry) in self.0.iter().enumerate() {
-            if entry.left || entry.ends.is_empty() {
+        for (v, entry) in before.0.iter().enumerate() {
+            if self.0[v].left || entry.chunks.is_empty() {
                 continue;
             }
             let file = volume(storage, v, entry.id)?;
-            for (range, sum) in entry.pieces() {
+            for (range, sum) in entry.pending() {
                 let now = holds(&file, range.clone(), sum, &mut buf)
                     .with_context(|| format!("reading {}", storage.parts()[v].path.display()))?;
                 if now == Holds::Original {
@@ -586,6 +626,11 @@ impl Volumes {
                 && part.start < at
             {
                 let was = &before.0[v];
+                if !was.chunks.is_empty() {
+                    volume(storage, v, was.id)?
+                        .sync_all()
+                        .with_context(|| format!("flushing {}", part.path.display()))?;
+                }
                 let end = (at - part.start).min(part.len);
                 if !was
                     .consumed_matches(&file, end)
@@ -872,9 +917,29 @@ mod tests {
         // Through the run's own handle, as a punch goes.
         let first = storage.volume_for_punching(0).unwrap();
         platform::write_all_at(&first, &vec![0; 2 * UNIT as usize], UNIT).unwrap();
-        assert_eq!(volumes.not_freed(&storage).unwrap(), more);
+        assert_eq!(volumes.not_freed(&storage, &volumes).unwrap(), more);
         volumes.0[0].left = true;
-        assert!(volumes.not_freed(&storage).unwrap().is_empty());
+        assert!(volumes.not_freed(&storage, &volumes).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_point_retires_only_confirmed_pieces() {
+        let (_dir, storage, mut before, _) = set();
+        before.add_freed(&storage, 3 * UNIT, UNIT).unwrap();
+        before.add_freed(&storage, 5 * UNIT, UNIT).unwrap();
+        let mut next = before.clone();
+        let file = storage.volume_for_punching(0).unwrap();
+        platform::write_all_at(&file, &vec![0; UNIT as usize], UNIT).unwrap();
+        assert!(next.advance(&storage, &before, false).is_err());
+        assert_eq!(next, before);
+
+        // One piece is now all zeros and the other is still original.
+        platform::write_all_at(&file, &vec![0; UNIT as usize], 2 * UNIT).unwrap();
+        next.advance(&storage, &before, false).unwrap();
+        assert!(next.0[0].chunks.is_empty());
+        assert_eq!(next.0[0].sums, before.0[0].sums);
+        assert!(next.not_freed(&storage, &next).unwrap().is_empty());
+        assert!(next.0[0].is(&file, 5 * UNIT).unwrap());
     }
 
     #[test]

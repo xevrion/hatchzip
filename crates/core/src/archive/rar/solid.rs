@@ -218,6 +218,33 @@ fn needs_state(files: &[File], i: usize) -> Option<usize> {
     files[next].solid.then_some(next)
 }
 
+/// The engine counts padded output, but chunk hashes cover packed bytes.
+/// Follow the same file boundaries, including files larger than a step
+/// and points skipped when the decoder cannot save its window.
+#[cfg(rar_snapshot)]
+fn punch_spans(
+    files: &[File],
+    items: &[Item],
+    mut from: u64,
+    step: u64,
+    points: bool,
+) -> (u64, u64) {
+    let (mut count, mut largest, mut written) = (0, 0, 0u64);
+    for (i, (file, item)) in files.iter().zip(items).enumerate() {
+        if i > 0 && written >= step && (points || needs_state(files, i).is_none()) {
+            largest = largest.max(file.start.saturating_sub(from));
+            from = file.start;
+            count += 1;
+            written = 0;
+        }
+        if item.kind == Kind::File {
+            written = written
+                .saturating_add(item.size.checked_next_multiple_of(4096).unwrap_or(u64::MAX));
+        }
+    }
+    (count, largest)
+}
+
 /// The space plan, worked out from the headers. `from` is the archive byte
 /// decoding begins at, and `points` whether the decoder can be saved.
 fn profile(files: &[File], items: &[Item], from: u64, points: bool) -> Profile {
@@ -630,13 +657,23 @@ mod real {
             Ok(())
         }
 
-        fn point_bound(&self) -> u64 {
-            let volumes = self.heads.len() as u64;
+        fn point_bound(&self, step: u64, overlap: u64) -> u64 {
             use crate::archive::rar_volumes::{CHUNK, PIECE};
+            let volumes = self.heads.len() as u64;
             let len = self.core.storage.original_len();
-            let pieces = len / PIECE + volumes + 2 * (self.profile.files / (1 << 20));
-            // Each full chunk adds one hex SHA-256. Allow a short last chunk per piece.
-            volumes * 512 + pieces * 96 + (len / CHUNK as u64 + pieces) * 64
+            let from = self.core.record.start.as_ref().map_or(0, |s| s.at);
+            let (points, largest) = punch_spans(
+                &self.core.files,
+                &self.core.items,
+                from,
+                step,
+                self.core.points,
+            );
+            // Each boundary (volume or point) can split one piece. A punch
+            // can start up to one alignment unit before the previous point.
+            let pieces = len / PIECE + volumes + points;
+            let live = largest.saturating_add(overlap).min(len);
+            volumes * 512 + pieces * 96 + (live.div_ceil(CHUNK as u64) + volumes) * 64
         }
     }
 
@@ -1389,6 +1426,23 @@ mod tests {
                 none
             ]
         );
+    }
+
+    #[cfg(rar_snapshot)]
+    #[test]
+    fn chunk_space_follows_the_largest_packed_step() {
+        let files = [
+            file(100, 1, false, false),
+            file(200, 1, true, false),
+            file(300, 32_000, true, false),
+            file(25_000, 1, false, false),
+        ];
+        let items = items(&files);
+        // Two small files fill a step after padding. The next file takes
+        // more than a step and cannot be split.
+        assert_eq!(punch_spans(&files, &items, 100, 8192, true), (2, 24_700));
+        // Without snapshots only the last boundary is usable.
+        assert_eq!(punch_spans(&files, &items, 100, 8192, false), (1, 24_900));
     }
 
     /// The plan counts the most output between two places a point can be

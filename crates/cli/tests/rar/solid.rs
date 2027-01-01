@@ -313,6 +313,25 @@ fn a_run_killed_after_every_point_gets_there() {
             }
             let (_, byte) = point(&archive, &before).unwrap();
             assert!(byte > last, "{byte} after {last}");
+            // A point can free the stored file it just passed and the
+            // alignment gap before it. Earlier points keep only piece hashes.
+            let saved = journal(&archive);
+            if cut == Cut::One {
+                assert!(fs::metadata(&side_files(&archive)[0]).unwrap().len() < 12 * 1024);
+            }
+            let mut pending = 0;
+            for v in saved["resume"]["stream"]["rar"].as_array().unwrap() {
+                if let Some(chunks) = v["chunks"].as_array() {
+                    pending += chunks
+                        .iter()
+                        .map(|c| c.as_str().unwrap().len())
+                        .sum::<usize>();
+                }
+            }
+            assert!(
+                pending <= (byte - last + BLOCK).div_ceil(4096) * 64,
+                "{cut:?}: {pending} chunk bytes at {byte} after {last}"
+            );
             last = byte;
             check_killed(&archive, &before, true, &format!("at {byte}"));
         };
@@ -447,17 +466,33 @@ fn a_partial_punch_resumes_after_power_loss() {
                     after,
                     &[]
                 )));
-                let saved = journal(&archive);
-                let (v, piece) = saved["resume"]["stream"]["rar"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .enumerate()
-                    .find(|(_, p)| p["ends"][0].is_number())
-                    .unwrap();
+                // Only the latest punch can still be torn. Some points
+                // advance the decoder without releasing a whole block.
+                let (v, from, end) = loop {
+                    let saved = journal(&archive);
+                    let records = saved["resume"]["stream"]["rar"].as_array().unwrap();
+                    if let Some(range) = records.iter().enumerate().find_map(|(v, piece)| {
+                        let mut from = piece["from"].as_u64()? as usize;
+                        for (i, chunks) in piece["chunks"].as_array()?.iter().enumerate() {
+                            let end = piece["ends"][i].as_u64()? as usize;
+                            if !chunks.as_str()?.is_empty() && end - from >= 8192 {
+                                return Some((v, from, end));
+                            }
+                            from = end;
+                        }
+                        None
+                    }) {
+                        break range;
+                    }
+                    assert!(aborted(&crash(
+                        &archive,
+                        &out,
+                        "stream-after-punch",
+                        0,
+                        &[]
+                    )));
+                };
                 let (path, old) = &before[v];
-                let from = piece["from"].as_u64().unwrap() as usize;
-                let end = piece["ends"][0].as_u64().unwrap() as usize;
                 let mid = from + ((end - from) / 2 / 4096).max(1) * 4096;
                 let mut bytes = fs::read(path).unwrap();
                 assert!(bytes[from..end].iter().all(|&b| b == 0));
