@@ -7,6 +7,11 @@
 #                             compare with the first run
 #   ./run.sh --flush          only time ways to flush many files (no taps,
 #                             several minutes)
+#   ./run.sh --pack           Pack's questions: a folder grant on a test
+#                             folder in DCIM, and a read-only look at a real
+#                             photo folder (a few taps)
+#   ./run.sh --pack --after-reboot
+#                             the same grant after restarting the phone
 #   ./run.sh --clean          remove everything the probe left on the phone
 #
 # Nothing is built here. The probe comes from the latest successful run of
@@ -23,20 +28,30 @@ shared=/sdcard/Download/hatchzip-probe
 plain=/data/local/tmp/hatchzip-probe-scratch
 app_folder=/sdcard/Download/hatchzip-probe-app
 pick=hatchzip-probe-pick.bin
+pack_dir=/sdcard/DCIM/hatchzip-probe-pack
 
 large=64
 small=2000
 mode=first
+pack=0
+pack_files=10000
+pack_kib=32
+pack_videos=4
+pack_video_mb=64
 download=1
 branch=
 
 usage() {
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
     cat <<EOF
 
 Options:
   --large-mb N      size of the large test file (default $large)
   --small-files N   number of small files (default $small)
+  --pack-files N    with --pack: small files in the test folder (default $pack_files)
+  --pack-kib N      with --pack: size of each, in KiB (default $pack_kib)
+  --pack-videos N   with --pack: large files in the test folder (default $pack_videos)
+  --pack-video-mb N with --pack: size of each, in MiB (default $pack_video_mb)
   --branch NAME     take the build from this branch's latest successful run
   --no-download     use the build already in android/probe/build/artifact-*
 EOF
@@ -47,6 +62,11 @@ while [ $# -gt 0 ]; do
         --after-reboot) mode=after ;;
         --clean) mode=clean ;;
         --flush) mode=flush ;;
+        --pack) pack=1 ;;
+        --pack-files) pack_files=${2:?--pack-files needs a number}; shift ;;
+        --pack-kib) pack_kib=${2:?--pack-kib needs a number}; shift ;;
+        --pack-videos) pack_videos=${2:?--pack-videos needs a number}; shift ;;
+        --pack-video-mb) pack_video_mb=${2:?--pack-video-mb needs a number}; shift ;;
         --large-mb) large=${2:?--large-mb needs a number}; shift ;;
         --small-files) small=${2:?--small-files needs a number}; shift ;;
         --branch) branch=${2:?--branch needs a name}; shift ;;
@@ -100,6 +120,7 @@ if [ "$mode" = clean ]; then
         adb shell "$probe clean --dir $shared; $probe clean --dir $plain; $probe clean --dir $app_folder" || true
     fi
     adb shell "rm -f /sdcard/Download/$pick $probe $probe-before.jsonl $probe-after.jsonl" || true
+    adb shell "rm -rf $pack_dir" || true
     adb uninstall "$package" >/dev/null 2>&1 || true
     echo "Removed the probe, its app and its scratch folders from the phone."
     exit 0
@@ -145,7 +166,9 @@ release=$(prop ro.build.version.release)
 name=$(printf '%s-%s' "$model" "$release" | tr ' /' '--' | tr -cd 'A-Za-z0-9._-')
 mkdir -p "$here/results"
 first="$here/results/$name.jsonl"
-if [ "$mode" = flush ]; then
+if [ "$pack" = 1 ]; then
+    results="$here/results/$name-pack$([ "$mode" = after ] && echo -after-reboot).jsonl"
+elif [ "$mode" = flush ]; then
     results="$here/results/$name-flush.jsonl"
 elif [ "$mode" = after ]; then
     results="$here/results/$name-after-reboot.jsonl"
@@ -201,6 +224,101 @@ until adb shell "echo ready > $ready && rm $ready" >/dev/null 2>&1; do
     sleep 2
     waited=$((waited + 2))
 done
+
+if [ "$pack" = 1 ]; then
+    collect() {
+        adb logcat -d -v raw -s "$tag:I" -T "$since" | tr -d '\r' | grep '^{' >>"$results" || true
+    }
+    since="$(adb shell date +%s | tr -d '\r').000"
+    if [ "$mode" = after ]; then
+        echo
+        echo "== Pack, after the restart =="
+        adb shell am start -n "$package/.MainActivity" >/dev/null
+        cat <<EOF
+
+The app "HatchZip probe" is open on the phone. Tap, in order, and wait for
+each to finish:
+
+  1. "3. Check grants"             does the folder grant hold after the restart?
+  2. "4. Delete the picked file"   removes the last test file and its folder
+
+EOF
+        printf 'Press Enter here when the phone is done. '
+        read -r _ || true
+        collect
+        adb shell "rm -rf $pack_dir" || true
+        grep '"check":"pack_kept_reopen"\|"check":"pack_cleanup"' "$results" || true
+        echo "Results: $results"
+        exit 0
+    fi
+
+    need_kb=$(((pack_files * pack_kib + pack_videos * pack_video_mb * 1024) * 3))
+    free_kb=$(adb shell df -k /sdcard | tail -n 1 | awk '{ print $4 }' | tr -d '\r')
+    if [ "${free_kb:-0}" -lt "$need_kb" ]; then
+        echo "The pack test needs about $((need_kb / 1024)) MB free; the phone has $((${free_kb:-0} / 1024)) MB. Use smaller --pack-files or --pack-videos." >&2
+        exit 1
+    fi
+    if ! adb install -r "$art/hatchzip-probe.apk" >/dev/null 2>&1; then
+        adb uninstall "$package" >/dev/null 2>&1 || true
+        adb install "$art/hatchzip-probe.apk" >/dev/null
+    fi
+    echo
+    echo "== Pack: making $pack_files files of $pack_kib KiB and $pack_videos of $pack_video_mb MiB in DCIM/hatchzip-probe-pack =="
+    # Made by the shell, so the app did not create them, named like a
+    # camera's. Random bytes, so nothing real is ever in the folder.
+    adb shell "rm -rf $pack_dir && mkdir -p $pack_dir && cd $pack_dir &&
+        i=0; while [ \$i -lt $pack_files ]; do
+            head -c $((pack_kib * 1024)) /dev/urandom > IMG_\$i.jpg; i=\$((i + 1)); done &&
+        i=0; while [ \$i -lt $pack_videos ]; do
+            dd if=/dev/urandom of=VID_\$i.mp4 bs=1048576 count=$pack_video_mb 2>/dev/null; i=\$((i + 1)); done"
+    media_rows() {
+        local out
+        out=$(adb shell "content query --uri content://media/external/file --projection _id --where \"_data LIKE '%/hatchzip-probe-pack/%'\"" 2>/dev/null) || {
+            echo -1
+            return
+        }
+        printf '%s\n' "$out" | grep -c '^Row' || true
+    }
+    sleep 5
+    printf '{"v":1,"label":"adb-shell","suite":"pack","check":"media_rows_before","ok":true,"rows":%s,"files":%s}\n' \
+        "$(media_rows)" "$((pack_files + pack_videos))" | tee -a "$results"
+    adb shell am force-stop "$package"
+    adb shell am start -n "$package/.MainActivity" >/dev/null
+    cat <<EOF
+
+The app "HatchZip probe" is open on the phone. Tap, in order, and wait for
+each to finish (the buttons turn grey while a step runs):
+
+  1. "7. Pack checks (test folder)"   the folder picker opens in
+     DCIM/hatchzip-probe-pack. Tap "Use this folder", then "Allow".
+     It deletes the test files; it refuses any other folder.
+     Ends with pack_left_by_path, after a few minutes.
+  2. "8. Read a photo folder (read only)"   optional. The picker opens in
+     DCIM: open Camera, tap "Use this folder", then "Allow". It only reads:
+     it counts the files and deflates a few to see what compressing would
+     save. No name or picture leaves the phone.
+
+EOF
+    printf 'Press Enter here when the phone is done. '
+    read -r _ || true
+    collect
+    sleep 2
+    printf '{"v":1,"label":"adb-shell","suite":"pack","check":"after_delete","ok":true,"rows":%s,"names":%s,"trashed":%s}\n' \
+        "$(media_rows)" \
+        "$(adb shell "ls -A $pack_dir | wc -l" | tr -d '\r ')" \
+        "$(adb shell "ls -A $pack_dir | grep -c '^\.trashed-'" | tr -d '\r ' || true)" | tee -a "$results"
+
+    echo
+    echo "== Pack results (copy from here) =="
+    echo '```'
+    grep '"suite":"env","check":"device"' "$results" | head -n 1
+    grep '"check":"pack_\|"suite":"pack"' "$results"
+    echo '```'
+    echo
+    echo "Every line: $results"
+    echo "Next: restart the phone, unlock it, then run: $0 --pack --after-reboot"
+    exit 0
+fi
 
 if [ "$mode" = flush ]; then
     # The same files flushed six ways, and one large file written by one

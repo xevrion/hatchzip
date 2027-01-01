@@ -53,7 +53,7 @@ import java.util.concurrent.Executors;
  * access. Every answer is one JSON line, shown here and written to logcat
  * under one tag, so `adb logcat -s HatchZipProbe` collects them.
  *
- * Started with extras (auto, auto_pick, auto_grants, auto_delete) it runs
+ * Started with extras (auto, auto_pick, auto_pack, auto_grants, auto_delete) it runs
  * the same steps without taps, which is how the emulator job in CI uses it.
  */
 public final class MainActivity extends Activity {
@@ -61,6 +61,8 @@ public final class MainActivity extends Activity {
 
     private static final int PICK_ONE = 1;
     private static final int PICK_MANY = 2;
+    private static final int PICK_PACK = 3;
+    private static final int PICK_REAL = 4;
     private static final int READ_WRITE =
             Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     /** The folder the app makes for itself in Download/. */
@@ -84,6 +86,8 @@ public final class MainActivity extends Activity {
     private boolean autoGrants;
     private boolean autoDelete;
     private boolean autoFlush;
+    private boolean autoPack;
+    private PackProbe pack;
     private boolean automatic;
 
     @Override
@@ -98,7 +102,9 @@ public final class MainActivity extends Activity {
         autoGrants = intent.getBooleanExtra("auto_grants", false);
         autoDelete = intent.getBooleanExtra("auto_delete", false);
         autoFlush = intent.getBooleanExtra("auto_flush", false);
-        automatic = auto || autoPick != null || autoGrants || autoDelete || autoFlush;
+        autoPack = intent.getBooleanExtra("auto_pack", false);
+        automatic = auto || autoPick != null || autoGrants || autoDelete || autoFlush || autoPack;
+        pack = new PackProbe(this, this::log, prefs);
 
         buildScreen();
         log(device());
@@ -112,6 +118,8 @@ public final class MainActivity extends Activity {
                 }
                 if (autoPick != null) {
                     ui.post(this::pickDocument);
+                } else if (autoPack) {
+                    ui.post(this::pickPackFolder);
                 } else {
                     finishAutomatic();
                 }
@@ -139,14 +147,23 @@ public final class MainActivity extends Activity {
         TextView warning = new TextView(this);
         warning.setText(
                 "A measuring tool, not the HatchZip app. Step 2 overwrites the file you pick"
-                        + " and leaves it empty, so pick only a throwaway file.");
+                        + " and leaves it empty, so pick only a throwaway file. Step 7 deletes the"
+                        + " files in DCIM/" + PackProbe.FOLDER + " and refuses any other folder.");
         column.addView(warning);
         button(column, "1. Folder checks", () -> submit(this::folderChecks));
         button(column, "2. Pick a throwaway file", this::pickDocument);
-        button(column, "3. Check grants", () -> submit(this::grantsCheck));
-        button(column, "4. Delete the picked file", () -> submit(this::deleteDocument));
+        button(column, "3. Check grants", () -> submit(() -> {
+            grantsCheck();
+            pack.reopenKept();
+        }));
+        button(column, "4. Delete the picked file", () -> submit(() -> {
+            deleteDocument();
+            pack.cleanup();
+        }));
         button(column, "5. Grant limit (optional)", this::grantLimit);
         button(column, "6. Flush speed", () -> submit(this::flushBench));
+        button(column, "7. Pack checks (test folder)", this::pickPackFolder);
+        button(column, "8. Read a photo folder (read only)", this::pickRealFolder);
         button(column, "Copy log", this::copyLog);
         button(column, "Share log", this::shareLog);
         ScrollView top = new ScrollView(this);
@@ -480,6 +497,10 @@ public final class MainActivity extends Activity {
             grantLimitPicked(result == RESULT_OK ? data : null);
             return;
         }
+        if (request == PICK_PACK || request == PICK_REAL) {
+            treePicked(request, result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (request != PICK_ONE) {
             return;
         }
@@ -776,15 +797,41 @@ public final class MainActivity extends Activity {
         });
     }
 
+    // ---- steps 7 and 8: Pack's questions ----------------------------------------
+
+    private void pickPackFolder() {
+        startActivityForResult(PackProbe.pickTree(true), PICK_PACK);
+    }
+
+    private void pickRealFolder() {
+        startActivityForResult(PackProbe.pickTree(false), PICK_REAL);
+    }
+
+    private void treePicked(int request, Uri tree) {
+        if (tree == null) {
+            log(new Json(request == PICK_PACK ? "pack_tree" : "pack_real_list")
+                    .skipped("no folder was picked"));
+        } else if (request == PICK_PACK) {
+            submit(() -> pack.testFolder(tree));
+        } else {
+            submit(() -> pack.realFolder(tree));
+        }
+        if (automatic) {
+            submit(this::finishAutomatic);
+        }
+    }
+
     // ---- unattended runs -------------------------------------------------------
 
     /** Worker thread. The last steps of a run started with extras. */
     private void finishAutomatic() {
         if (autoGrants) {
             grantsCheck();
+            pack.reopenKept();
         }
         if (autoDelete) {
             deleteDocument();
+            pack.cleanup();
         }
         log(new Json("auto_done").ok());
     }

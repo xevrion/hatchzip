@@ -138,6 +138,21 @@ App checks (suite `java`):
 | `delete_document` | Does `DocumentsContract.deleteDocument` remove the emptied file? | How a finished archive is deleted without All files access. |
 | `space_download`, `space_private` | `getAllocatableBytes` next to `statvfs`. | How much more Android could free, and how much to keep free. |
 
+Pack checks (suite `java`, `pack_*`, and suite `pack` from the shell), for [Pack on Android](../../docs/android.md#milestone-2-pack). `run.sh --pack` makes `DCIM/hatchzip-probe-pack` as the shell user, 10,000 random files of 32 KiB named `IMG_<n>.jpg` and 4 of 64 MiB named `VID_<n>.mp4`, so the app did not create them; step 7 takes a folder grant on it and refuses any other folder. Step 8 reads a folder the person picks and changes nothing.
+
+| Check | Question | What the answer decides |
+|---|---|---|
+| `pack_tree` | Does the folder picker grant a folder inside `DCIM`, and does the grant persist? | Whether Pack can start from a camera folder at all. |
+| `pack_list` | Time to list every file through the grant, and how many say `FLAG_SUPPORTS_DELETE`. | The wait before the Check screen, and which files can be removed. |
+| `pack_path_list`, `pack_path_stat`, `pack_path_read`, `pack_path_unlink` | Does the grant open the same files to plain paths? | Descriptor-based sources (expected) or the desktop's path code. |
+| `pack_open`, `pack_identity_reopen` | Time to open each file `"r"`, and are inode, size and time the same on a second open? | The cost per file of handing a batch to the engine, and the check before each removal. |
+| `pack_store_copy` | Every file read through its descriptor, appended to one file in `Download/`, flushed, read back and compared. | How fast a stored pack can be on this phone (`mib_per_s_x100`). Not a ZIP; the reads and writes only. |
+| `pack_create_by_path` | Which file types the app may create by path in a `DCIM` folder (0, or the errno). | Whether a restore can put files back where they were. |
+| `pack_delete`, `pack_space_freed` | Time per `deleteDocument`, and how soon `statvfs` shows the space. | The cost of removing a batch, and when the next batch can be sized. |
+| `pack_left_by_path`, `media_rows_before`, `after_delete` | Are the files gone, or kept as `.trashed-*`, and are MediaStore's rows gone? | Whether a removal goes to a trash, and what gallery apps show. |
+| `pack_kept_reopen` | After a restart, does the grant hold and is the kept file the same file? | Resume after a reboot. |
+| `pack_real_list`, `pack_real_deflate` | A real folder's size and listing time, and what deflate level 6 saves on a sample of its JPEG, HEIC and MP4 files. | Whether storing by default is right for real camera files. |
+
 `hatchzip-probe compare BEFORE AFTER` prints, for every check in both files, whether the result and the identity fields are the same. `run.sh --after-reboot` does this for the two runs.
 
 ## What it does not measure
