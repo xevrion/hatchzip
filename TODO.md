@@ -44,12 +44,12 @@ Ticked when it is merged and tested, not when it is started.
 - [x] Extract while downloading: read the archive from a URL and never store it (for formats that can be read front to back). Done as `curl URL | hatchzip extract -` for tar and compressed tar; HatchZip itself stays off the network
 - [ ] HatchZip Link: list a remote ZIP and download selected files with HTTP Range requests, keeping network access out of the extractor
 - [x] Windows Defender quarantining a file mid-run: read each file back before its bytes are cut (see Safety and polish). The read back is in, and Defender refusing a file (error 225) was run for real. A file it removes in the middle of a run was run for real on 2026-12-12 with `.github/workflows/defender-midrun.yml` (https://github.com/xevrion/hatchzip/actions/runs/48948471381): with the run suspended at the EICAR entry, real-time protection left the file in place for 600 s, a Defender scan of the output folder then removed it, and the resumed run stopped with "'eicar\eicar.com' disappeared while it was extracted ... nothing more was cut". The archive still held the entry byte for byte (journal prefix compared, `hatchzip list`, `hatchzip restore`), and all 1023 other files were intact on disk or in the restored archive
+- [x] List and extract [UDIF disk images](docs/dmg.md) with HFS+ or APFS volumes, keeping the image
 - [ ] Package for the AUR, Gentoo GURU and Flatpak. The Homebrew tap, Scoop bucket, PyPI, winget and Chocolatey are live
 - [x] File-manager menus: Thunar, COSMIC Files and the Windows 11 top-level menu
 - [x] [Steam Deck notes](https://hatchzip.dev/steam-deck.html) for the AppImage in desktop mode and games on microSD
 - [x] COSMIC Files context actions (`crates/shell`, files tested, not yet clicked). Older versions use Open with
 - [ ] Antivirus false positives: signed Windows builds (unsigned builds get flagged by VirusTotal engines), and an FAQ until then. The macOS app is signed and notarized
-- [ ] `.dmg` disk images (requested): read-only UDIF images (zlib, bzip2, LZFSE, LZMA chunks) holding HFS+ or APFS; extracting the files means reading the file system inside. Pure Rust readers exist; in place is possible only partly, per 1 MiB chunk by hole punching, so the plan is keep-archive first ([research](docs/dmg.md))
 
 ## GUI, like WinRAR and 7-Zip
 

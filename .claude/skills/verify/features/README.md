@@ -38,6 +38,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
+- [Extract a DMG](./dmg-extract.md) checks a sealed APFS volume and that the image stays intact.
 - [Watch a download folder](./watch.md) covers incomplete downloads, extraction and restart.
 - [Edit a ZIP](./zip-edit.md) covers a crash, cleanup, replacement and extraction.
 - [Extract a ZIP in place](./zip-extract.md) covers list, check, test, extract and the archive's removal for a ZIP.
