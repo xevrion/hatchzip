@@ -1377,7 +1377,36 @@ fn split_zip_membership_follows_the_folders_case_rules() {
         assert_ok(&extract(&mixed, &out, &[]));
         assert_tree(&out, &files);
     } else {
-        refuse_stray_part(dir, "game.ZiP", "game.z01", "game.zip");
+        fs::write(&mixed, b"not a member").unwrap();
+        let before: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect();
+        let names: Vec<_> = before
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        let held = hatchzip_core::archive::storage::held_volume_names("game.ZiP", &names);
+        let located = hatchzip_core::session::locate(&mixed);
+        let run = extract(&mixed, &dir.join("out"), &[]);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "game.ZiP extracted the other set");
+        assert_unchanged(&before);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), before.len());
+        assert!(located.is_err());
+        assert!(held.is_err());
+        for text in [
+            "game.ZiP",
+            "game.zip",
+            "are both named as one volume",
+            "Nothing was modified",
+        ] {
+            assert!(stderr.contains(text), "{stderr}");
+        }
     }
 }
 
@@ -2159,4 +2188,232 @@ fn resumes_a_split_zip_made_by_info_zip_after_a_crash() {
         &files,
         &[0, 4, 20],
     );
+}
+
+#[test]
+fn ambiguous_numbered_rollover_width_refuses_in_place_extract_without_deleting() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    let files_short = sample_files();
+    let zip_short = zip_of(d, "game.zip", &files_short);
+    let short_bytes = fs::read(&zip_short).unwrap();
+    fs::remove_file(&zip_short).unwrap();
+    let mid = short_bytes.len() / 2;
+    let p001 = d.join("game.zip.001");
+    let p002 = d.join("game.zip.002");
+    fs::write(&p001, &short_bytes[..mid]).unwrap();
+    fs::write(&p002, &short_bytes[mid..]).unwrap();
+
+    // Put a 4-digit padded set `.0001`..`.1000` in the same folder.
+    let mut wide_files = Files::new();
+    wide_files.insert("wide.txt".into(), b"wide set content".repeat(200));
+    let zip_wide = zip_of(d, "wide.zip", &wide_files);
+    let wide_bytes = fs::read(&zip_wide).unwrap();
+    fs::remove_file(&zip_wide).unwrap();
+    let chunk = (wide_bytes.len() / 1000).max(1);
+    for i in 1..=1000usize {
+        let start = ((i - 1) * chunk).min(wide_bytes.len());
+        let end = if i == 1000 {
+            wide_bytes.len()
+        } else {
+            (i * chunk).min(wide_bytes.len())
+        };
+        fs::write(d.join(format!("game.zip.{i:04}")), &wide_bytes[start..end]).unwrap();
+    }
+
+    let p0001 = d.join("game.zip.0001");
+    let p1000 = d.join("game.zip.1000");
+    let short_snap = snapshot(&p001);
+    let wide_first_bytes = fs::read(&p0001).unwrap();
+    let wide_last_bytes = fs::read(&p1000).unwrap();
+
+    let out = d.join("out");
+    let run = extract(&p1000, &out, &[]);
+    assert!(!run.status.success(), "ambiguous .1000 must refuse");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("game.zip.001"), "{stderr}");
+    assert!(stderr.contains("game.zip.0001"), "{stderr}");
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+
+    // Nothing in either set was modified or deleted, and no progress files exist.
+    assert_unchanged(&short_snap);
+    assert_no_side_files(&p001);
+    assert_no_side_files(&p0001);
+    assert_eq!(fs::read(&p0001).unwrap(), wide_first_bytes);
+    assert_eq!(fs::read(&p1000).unwrap(), wide_last_bytes);
+    assert!(!out.exists());
+
+    // Naming `.001` directly still extracts only the 3-digit set.
+    assert_ok(&extract(&p001, &out, &[]));
+    assert_tree(&out, &files_short);
+    assert_consumed(&p001);
+    assert_eq!(fs::read(&p0001).unwrap(), wide_first_bytes);
+    assert_eq!(fs::read(&p1000).unwrap(), wide_last_bytes);
+}
+
+#[test]
+fn ambiguous_split_zip_case_variants_refuse_in_place_extract_without_deleting() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    if !hatchzip_core::session::case_sensitive(d) {
+        return;
+    }
+    let files = sample_files();
+    let raw = split_zip_of(d, &files, &Split::default());
+    // Rename segments to `Game.Z01`.. and create both `Game.Zip` and `Game.ZIP`.
+    let orig_parts = split_zip_parts(&raw);
+    assert!(orig_parts.len() >= 2);
+    let mut z_parts = Vec::new();
+    for (idx, part) in orig_parts.iter().enumerate() {
+        if idx + 1 == orig_parts.len() {
+            let zip_title = d.join("Game.Zip");
+            let zip_upper = d.join("Game.ZIP");
+            let bytes = fs::read(part).unwrap();
+            fs::remove_file(part).unwrap();
+            fs::write(&zip_title, &bytes).unwrap();
+            fs::write(&zip_upper, &bytes).unwrap();
+        } else {
+            let renamed = d.join(format!("Game.Z{:02}", idx + 1));
+            fs::rename(part, &renamed).unwrap();
+            z_parts.push(renamed);
+        }
+    }
+    let z01 = d.join("Game.Z01");
+    let zip_title = d.join("Game.Zip");
+    let zip_upper = d.join("Game.ZIP");
+    let before: Vec<(PathBuf, Vec<u8>)> = z_parts
+        .iter()
+        .chain([&zip_title, &zip_upper])
+        .map(|p| (p.clone(), fs::read(p).unwrap()))
+        .collect();
+
+    for picked in [&z01, &zip_title, &zip_upper] {
+        let out = d.join("out");
+        let run = extract(picked, &out, &[]);
+        assert!(
+            !run.status.success(),
+            "{} must refuse when Game.Zip and Game.ZIP coexist",
+            picked.display()
+        );
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains("Game.Zip"), "{stderr}");
+        assert!(stderr.contains("Game.ZIP"), "{stderr}");
+        assert!(stderr.contains("Nothing was modified"), "{stderr}");
+        for (p, bytes) in &before {
+            assert_eq!(
+                fs::read(p).unwrap(),
+                *bytes,
+                "{} was modified or deleted",
+                p.display()
+            );
+        }
+        assert_no_side_files(&z01);
+        assert!(!out.exists());
+    }
+
+    // Removing the extra variant lets in-place extraction succeed cleanly.
+    fs::remove_file(&zip_upper).unwrap();
+    let out = d.join("out");
+    assert_ok(&extract(&zip_title, &out, &[]));
+    assert_tree(&out, &files);
+    assert_consumed(&z01);
+}
+
+#[cfg(feature = "rar")]
+#[test]
+fn ambiguous_rar_rollover_width_refuses_in_place_extract_without_deleting() {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar/rar5");
+    if !fixture_dir.exists() {
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    let mut copied = Vec::new();
+    for entry in fs::read_dir(&fixture_dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with("set.part") {
+            let dest = d.join(&name);
+            fs::copy(entry.path(), &dest).unwrap();
+            copied.push(dest);
+        }
+    }
+    assert!(copied.len() >= 2);
+    let p01 = d.join("set.part01.rar");
+    let p10 = d.join("set.part10.rar");
+    fs::write(&p01, b"padded first").unwrap();
+    fs::write(&p10, b"rollover tenth").unwrap();
+    let before: Vec<(PathBuf, Vec<u8>)> = copied
+        .iter()
+        .chain([&p01, &p10])
+        .map(|p| (p.clone(), fs::read(p).unwrap()))
+        .collect();
+
+    let out = d.join("out");
+    let run = extract(&p10, &out, &[]);
+    assert!(
+        !run.status.success(),
+        "ambiguous set.part10.rar must refuse"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("set.part1.rar"), "{stderr}");
+    assert!(stderr.contains("set.part01.rar"), "{stderr}");
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+    for (p, bytes) in &before {
+        assert_eq!(fs::read(p).unwrap(), *bytes, "{} changed", p.display());
+    }
+    assert!(!out.exists());
+}
+
+#[test]
+fn reverse_rollover_from_wider_first_volume_refuses_without_deleting() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+
+    // Create a 3-digit set `.001`..`.999` and a 4-digit set `.0001`..`.1000`
+    // sharing the rollover volume `.1000`.
+    for i in 1..=999usize {
+        fs::write(d.join(format!("game.zip.{i:03}")), b"narrow").unwrap();
+    }
+    let mut wide_files = Files::new();
+    wide_files.insert("wide.txt".into(), b"wide set content".repeat(200));
+    let zip_wide = zip_of(d, "wide.zip", &wide_files);
+    let wide_bytes = fs::read(&zip_wide).unwrap();
+    fs::remove_file(&zip_wide).unwrap();
+    let chunk = (wide_bytes.len() / 1000).max(1);
+    for i in 1..=1000usize {
+        let start = ((i - 1) * chunk).min(wide_bytes.len());
+        let end = if i == 1000 {
+            wide_bytes.len()
+        } else {
+            (i * chunk).min(wide_bytes.len())
+        };
+        fs::write(d.join(format!("game.zip.{i:04}")), &wide_bytes[start..end]).unwrap();
+    }
+
+    let p001 = d.join("game.zip.001");
+    let p0001 = d.join("game.zip.0001");
+    let p1000 = d.join("game.zip.1000");
+    let wide_first_bytes = fs::read(&p0001).unwrap();
+    let wide_last_bytes = fs::read(&p1000).unwrap();
+
+    let out = d.join("out");
+    let run = extract(&p0001, &out, &[]);
+    assert!(
+        !run.status.success(),
+        "starting from .0001 when .001..999 share .1000 must refuse"
+    );
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("game.zip.1000"), "{stderr}");
+    assert!(stderr.contains("game.zip.001"), "{stderr}");
+    assert!(stderr.contains("Move"), "{stderr}");
+    assert!(stderr.contains("Nothing was modified"), "{stderr}");
+    assert!(!stderr.contains("Name the first volume"), "{stderr}");
+
+    assert_eq!(fs::read(&p001).unwrap(), b"narrow");
+    assert_eq!(fs::read(&p0001).unwrap(), wide_first_bytes);
+    assert_eq!(fs::read(&p1000).unwrap(), wide_last_bytes);
+    assert_no_side_files(&p001);
+    assert_no_side_files(&p0001);
+    assert!(!out.exists());
 }

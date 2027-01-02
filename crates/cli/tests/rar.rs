@@ -5176,3 +5176,92 @@ fn rar5_settlement_preserves_edits_to_references() {
         assert_consumed(&archive);
     }
 }
+
+#[test]
+fn mixed_case_rar5_in_place_crash_and_resume() {
+    let renames = [
+        ("set.part1.rar", "set.part1.rar"),
+        ("set.part2.rar", "set.PART2.RAR"),
+        ("set.part3.rar", "set.part3.rar"),
+        ("set.part4.rar", "set.Part4.Rar"),
+        ("set.part5.rar", "set.part5.rar"),
+        ("set.part6.rar", "set.PART6.RAR"),
+        ("set.part7.rar", "set.part7.rar"),
+    ];
+    for resume_pick in ["set.PART2.RAR", "set.part1.rar"] {
+        let tmp = TempDir::new().unwrap();
+        let d = tmp.path();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar/rar5");
+        for (orig, renamed) in renames {
+            fs::copy(src.join(orig), d.join(renamed)).unwrap();
+        }
+        let first = d.join("set.part1.rar");
+        let picked = d.join(resume_pick);
+        let out = d.join("out");
+        let crashed = extract(
+            &picked,
+            &out,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "after-journal"),
+                ("HATCHZIP_CRASH_AFTER", "0"),
+            ],
+        );
+        assert!(
+            aborted(&crashed),
+            "{resume_pick}: {}",
+            String::from_utf8_lossy(&crashed.stderr)
+        );
+        let [journal, _] = side_files(&first);
+        assert!(
+            journal.exists(),
+            "{resume_pick}: missing journal on first volume"
+        );
+        assert_ok(&extract(&picked, &out, &[]));
+        assert_tree(&out, &sample());
+        assert_consumed(&first);
+        assert!(volumes(d).is_empty(), "{resume_pick}: volumes left behind");
+    }
+
+    // Also exercise solid RAR 5 crash-and-resume with mixed-case volume names (uses rar/solid.rs).
+    let solid_renames = [
+        ("set.part1.rar", "set.part1.rar"),
+        ("set.part2.rar", "set.PART2.RAR"),
+        ("set.part3.rar", "set.part3.rar"),
+        ("set.part4.rar", "set.Part4.Rar"),
+    ];
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rar/rar5-solid-set");
+    for (orig, renamed) in solid_renames {
+        fs::copy(src.join(orig), d.join(renamed)).unwrap();
+    }
+    let first = d.join("set.part1.rar");
+    let picked = d.join("set.PART2.RAR");
+    let out = d.join("out");
+    let crashed = extract(
+        &picked,
+        &out,
+        &[
+            ("HATCHZIP_STREAM_STEP", "40000"),
+            ("HATCHZIP_CRASH_AT", "stream-after-journal"),
+            ("HATCHZIP_CRASH_AFTER", "0"),
+        ],
+    );
+    assert!(
+        aborted(&crashed),
+        "solid mixed-case crash: {}",
+        String::from_utf8_lossy(&crashed.stderr)
+    );
+    assert_ok(&extract(
+        &picked,
+        &out,
+        &[("HATCHZIP_STREAM_STEP", "40000")],
+    ));
+    assert_tree(&out, &solid());
+    assert_consumed(&first);
+    assert!(
+        volumes(d).is_empty(),
+        "solid mixed-case volumes left behind"
+    );
+}

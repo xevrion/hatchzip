@@ -772,8 +772,11 @@ pub fn open(
         );
     }
 
-    let selected = storage
-        .selected_volumes()
+    let mixed_names = !storage.is_held()
+        && storage.parts().iter().enumerate().skip(1).any(|(i, p)| {
+            super::storage::spelling_volume_path(storage.primary(), i).as_ref() != Some(&p.path)
+        });
+    let selected = (storage.selected_volumes() || mixed_names)
         .then(|| SelectedVolumes::new(storage.parts()))
         .transpose()?
         .map(Arc::new);
@@ -852,7 +855,16 @@ pub fn open(
     let files = Arc::new(files);
     let (stream, refusal) = match units.first().filter(|_| solid) {
         None => (None, None),
-        Some(unit) => match solid::open(storage, &files, unit, &parsed, &ids, password, point)? {
+        Some(unit) => match solid::open(
+            storage,
+            &files,
+            unit,
+            &parsed,
+            &ids,
+            password,
+            point,
+            selected.clone(),
+        )? {
             Ok(stream) => (Some(stream), None),
             Err(why) => (None, Some(why)),
         },
@@ -2966,7 +2978,17 @@ impl SelectedVolumes {
     /// UnRAR reports the full path after opening a volume. In a different
     /// folder it can find a same-named file before asking for a path.
     fn change(&self, name: &Path, action: native::LPARAM, dst: *mut native::WCHAR) -> c_int {
-        let Some(volume) = name.file_name().and_then(|f| self.0.get(f)) else {
+        let Some(file_name) = name.file_name() else {
+            return -1;
+        };
+        let volume = self.0.get(file_name).or_else(|| {
+            let ask = file_name.to_str()?;
+            self.0
+                .iter()
+                .find(|(k, _)| k.to_str().is_some_and(|k| k.eq_ignore_ascii_case(ask)))
+                .map(|(_, v)| v)
+        });
+        let Some(volume) = volume else {
             return -1;
         };
         if action == native::RAR_VOL_NOTIFY {

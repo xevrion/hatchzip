@@ -2354,12 +2354,11 @@ impl Journal {
         } else {
             let count = self.parts.len();
             for i in 0..count {
-                let Some(volume) = storage::volume_path_in(&paths.archive, i, count) else {
+                let Some(volume) =
+                    storage::recorded_volume_path_in(&paths.archive, i, count, &self.parts[i].0)
+                else {
                     return Err(foreign());
                 };
-                if !fsutil::same_path(&volume, &self.parts[i].0) {
-                    return Err(foreign());
-                }
                 // Everything opened, cut or deleted after this uses the path the
                 // person opened, not the journal's spelling of it.
                 self.parts[i].0 = volume;
@@ -3647,5 +3646,95 @@ mod tests {
         ] {
             assert!(Journal::load(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn mixed_case_held_and_deleted_split_journals_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let tail = b"saved tail";
+        let tail_crc = crc32fast::hash(tail);
+        let write_journal = |paths: &Paths, format: &str, parts: serde_json::Value| {
+            let total: u64 = parts
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p[1].as_u64().unwrap())
+                .sum();
+            let doc = serde_json::json!({
+                "version": VERSION,
+                "format": format,
+                "parts": parts,
+                "tail_start": total - tail.len() as u64,
+                "tail_crc": tail_crc,
+                "output": d.join("out"),
+                "total_size": 0,
+                "committed_len": 10,
+                "links": [],
+            });
+            fs::write(&paths.journal, doc.to_string()).unwrap();
+            fs::write(&paths.tail, tail).unwrap();
+        };
+
+        // Held split ZIP (`Title.Z01` + `Title.Z02` + `Title.Zip`) with no
+        // files on disk keeps the exact recorded `.Zip` filename on reload.
+        let run_dir = d.join("held-zip");
+        fs::create_dir_all(&run_dir).unwrap();
+        let held_paths = Paths::held(Path::new("Title.Z01"), &run_dir);
+        write_journal(
+            &held_paths,
+            crate::archive::SPLIT_ZIP,
+            serde_json::json!([["Title.Z01", 10], ["Title.Z02", 10], ["Title.Zip", 10]]),
+        );
+        let (loaded, _) = Journal::load(&held_paths).unwrap();
+        assert_eq!(
+            loaded
+                .parts
+                .iter()
+                .map(|(p, _)| p.as_path())
+                .collect::<Vec<_>>(),
+            [
+                Path::new("Title.Z01"),
+                Path::new("Title.Z02"),
+                Path::new("Title.Zip")
+            ]
+        );
+
+        // Desktop old-style RAR (`MixedOld.Rar` + `MixedOld.r00` + `MixedOld.r01`)
+        // still reloads after in-place extraction deleted `.r00` and `.r01`.
+        let rar_first = d.join("MixedOld.Rar");
+        fs::write(&rar_first, b"rar").unwrap();
+        let rar_paths = Paths::for_archive(&rar_first);
+        let r00 = d.join("MixedOld.r00");
+        let r01 = d.join("MixedOld.r01");
+        write_journal(
+            &rar_paths,
+            crate::archive::RAR,
+            serde_json::json!([[&rar_first, 10], [&r00, 10], [&r01, 10]]),
+        );
+        let (loaded_rar, _) = Journal::load(&rar_paths).unwrap();
+        assert_eq!(
+            loaded_rar
+                .parts
+                .iter()
+                .map(|(p, _)| p.as_path())
+                .collect::<Vec<_>>(),
+            [rar_first.as_path(), r00.as_path(), r01.as_path()]
+        );
+
+        // A foreign filename or wrong volume index is still refused.
+        write_journal(
+            &held_paths,
+            crate::archive::SPLIT_ZIP,
+            serde_json::json!([["Title.Z01", 10], ["Title.Z02", 10], ["Other.Zip", 10]]),
+        );
+        assert!(Journal::load(&held_paths).is_err());
+
+        write_journal(
+            &rar_paths,
+            crate::archive::RAR,
+            serde_json::json!([[&rar_first, 10], [d.join("MixedOld.r02"), 10]]),
+        );
+        assert!(Journal::load(&rar_paths).is_err());
     }
 }

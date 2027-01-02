@@ -210,8 +210,21 @@ impl std::fmt::Display for DownloadChanged {
 impl std::error::Error for DownloadChanged {}
 
 impl Watch {
+    pub(crate) fn has_part(&self, path: &Path) -> bool {
+        self.part(path).is_some()
+    }
+
+    fn part(&self, path: &Path) -> Option<&platform::Identity> {
+        self.parts.get(path).or_else(|| {
+            self.parts
+                .iter()
+                .find(|(p, _)| crate::fsutil::same_path(p, path))
+                .map(|(_, id)| id)
+        })
+    }
+
     fn matches(&self, path: &Path, id: platform::Identity) -> bool {
-        self.parts.get(path).is_some_and(|old| {
+        self.part(path).is_some_and(|old| {
             old.file != 0
                 && old.file == id.file
                 && old.volume == id.volume
@@ -766,10 +779,14 @@ impl Storage {
             if !path.is_file() {
                 bail!("{} is not an available volume file", path.display());
             }
-            // Recorded under the set's own spelling, as the run's journal and
-            // record keep it: a file given in another case was taken only in
-            // a folder that ignores case, where this names the same file.
-            let path = path.with_file_name(&name);
+            // Recorded under the set's own spelling in case-insensitive
+            // folders, as the journal keeps it. On case-sensitive folders,
+            // keep the real on-disk filename (e.g. `Game.Zip` for `Game.Z01`).
+            let path = if path.parent().is_some_and(crate::platform::ignores_case) {
+                path.with_file_name(&name)
+            } else {
+                path
+            };
             if let Some(earlier) = choices.insert(name, path.clone())
                 && !crate::fsutil::same_path(&earlier, &path)
             {
@@ -820,16 +837,19 @@ impl Storage {
         }
 
         let last = naming.last();
-        let last_name = last.as_deref().and_then(Path::file_name);
+        let last_name = last
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(std::ffi::OsStr::to_os_string);
+        let dir_listings: Vec<DirListing<'_>> = dirs.iter().map(|d| DirListing::read(d)).collect();
         let mut paths = vec![primary.clone()];
         while let Some(next) = naming.volume(paths.len()) {
             if let Some(path) = find(&next, &mut choices, &dirs)? {
+                check_selected_rollover(&naming, &primary, &path, paths.len() + 1, &dir_listings)?;
                 paths.push(path);
                 continue;
             }
-            let given_later = choices
-                .keys()
-                .any(|name| Some(name.as_os_str()) != last_name);
+            let given_later = choices.keys().any(|name| last_name.as_ref() != Some(name));
             if given_later {
                 return Err(super::MissingVolume::new(next).into());
             }
@@ -837,7 +857,25 @@ impl Storage {
         }
         // A split ZIP ends with its `.zip`, which holds the index.
         if let Some(last) = last {
-            match find(&last, &mut choices, &dirs)? {
+            let mut found = last_name.as_deref().and_then(|n| choices.remove(n));
+            for cand_name in naming.last_candidates() {
+                for candidate in dirs.iter().map(|d| d.join(&cand_name)) {
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    match &found {
+                        None => found = Some(candidate),
+                        Some(f) if crate::fsutil::same_path(f, &candidate) => {}
+                        Some(f) => bail!(
+                            "{} and {} are both named as one volume of this archive. Move one of \
+                             them away. Nothing was modified",
+                            f.display(),
+                            candidate.display()
+                        ),
+                    }
+                }
+            }
+            match found {
                 Some(path) => paths.push(path),
                 None => return Err(super::MissingVolume::new(last).into()),
             }
@@ -1900,16 +1938,91 @@ fn first_emptied(path: &Path, binding: &VolumeBinding) -> Result<bool> {
 
 /// The path of the first volume, if `path` names any volume of a split set.
 pub fn first_volume(path: &Path) -> PathBuf {
-    if let Some(rar) = rar_volume(path) {
+    let listing = DirListing::for_path(path);
+    first_volume_with(path, &listing)
+}
+
+/// [`first_volume`] reusing `sorted_names`, the sorted UTF-8 filenames
+/// already listed from `path`'s folder, so callers like `watch` avoid
+/// re-reading the directory for every file.
+pub fn first_volume_in_dir(path: &Path, ignores_case: bool, sorted_names: &[String]) -> PathBuf {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let listing = DirListing::borrowed(parent, ignores_case, sorted_names);
+    first_volume_with(path, &listing)
+}
+
+fn first_volume_with(path: &Path, listing: &DirListing<'_>) -> PathBuf {
+    if let Ok(resolved) = resolve_first_volume_in(path, listing) {
+        return resolved;
+    }
+    // On width/case ambiguity, keep main's fixed-width naming instead of
+    // guessing a narrower set; extraction paths call `resolve_first_volume`
+    // and refuse before anything is opened.
+    if let Some(rar) = rar_spelling(path)
+        && !(matches!(rar.style, RarStyle::Old { .. }) && rar.index == 0)
+    {
         return rar.first();
     }
-    if let Some(zip) = zip_volume(path) {
+    if let Some(zip) = zip_naming(path)
+        && zip.disk.is_some()
+    {
         return zip.segment(0);
     }
-    match split_suffix(path) {
-        Some((base, width, _)) => numbered(&base, width, 1),
+    match split_suffix_full(path) {
+        Some((base, width, _, _)) => numbered(&base, width, 1),
         None => path.to_path_buf(),
     }
+}
+
+/// Resolves the first volume of `path`'s split set, refusing ambiguous
+/// rollover widths or conflicting case variants before anything is opened.
+pub(crate) fn resolve_first_volume(path: &Path) -> Result<PathBuf> {
+    let listing = DirListing::for_path(path);
+    resolve_first_volume_in(path, &listing)
+}
+
+fn resolve_first_volume_in(path: &Path, listing: &DirListing<'_>) -> Result<PathBuf> {
+    if let Some(rar) = rar_volume_checked_in(path, listing)? {
+        return Ok(rar.first());
+    }
+    if let Some(first) = zip_first_volume_checked_in(path, listing)? {
+        return Ok(first);
+    }
+    match split_suffix_full(path) {
+        Some((base, width, padded, _)) => {
+            let w = resolve_numbered_width_checked(path, &base, width, padded, |p| {
+                listing.has_or_journal(p)
+            })?;
+            Ok(numbered(&base, w, 1))
+        }
+        None => Ok(path.to_path_buf()),
+    }
+}
+
+/// Whether `candidate` names a volume that shares a split-set stem/base with
+/// `primary`, used as a conservative fallback when `resolve_first_volume`
+/// itself refuses due to ambiguity.
+pub(crate) fn shares_volume_stem(candidate: &Path, primary: &Path) -> bool {
+    let same = |a: &Path, b: &Path| crate::platform::path_key(a) == crate::platform::path_key(b);
+    if let (Some((cb, _, _)), Some((pb, _, _))) = (split_suffix(candidate), split_suffix(primary))
+        && same(&cb, &pb)
+    {
+        return true;
+    }
+    if let (Some(cr), Some(pr)) = (rar_spelling(candidate), rar_spelling(primary))
+        && same(&cr.stem, &pr.stem)
+    {
+        return true;
+    }
+    if let (Some(cz), Some(pz)) = (zip_naming(candidate), zip_naming(primary))
+        && same(&cz.stem, &pz.stem)
+    {
+        return true;
+    }
+    false
 }
 
 pub(crate) fn outside_set(path: &Path, parts: &[PathBuf]) -> anyhow::Error {
@@ -1943,6 +2056,20 @@ pub fn volume_path(primary: &Path, index: usize) -> Option<PathBuf> {
     }
 }
 
+/// Pure spelling-derived path for volume `index` of `primary` without reading
+/// disk: matches what external readers like UnRAR derive from `primary`'s own
+/// extension casing.
+#[cfg(feature = "rar")]
+pub(crate) fn spelling_volume_path(primary: &Path, index: usize) -> Option<PathBuf> {
+    if index == 0 {
+        return Some(primary.to_path_buf());
+    }
+    if let Some(rar) = rar_spelling(primary) {
+        return rar.volume(index);
+    }
+    split_suffix(primary).map(|(base, width, _)| numbered(&base, width, index as u64 + 1))
+}
+
 /// [`volume_path`] for a set of `count` volumes. Only a native split ZIP
 /// needs the count: its last segment is `<stem>.zip`, not the next number.
 /// A set of one is never split, whatever its name: an earlier build may have
@@ -1958,6 +2085,83 @@ pub fn volume_path_in(primary: &Path, index: usize, count: usize) -> Option<Path
         });
     }
     volume_path(primary, index)
+}
+
+/// [`volume_path_in`] checked against the `recorded` path in a journal: keeps
+/// a valid `.zip`/`.Zip`/`.ZIP`, `.partN.rar`/`.PARTN.RAR` or old-style
+/// `.rNN`/`.RNN` case variant even after in-place extraction deleted that
+/// volume (or in a held run with no files on disk), while rebasing onto
+/// `primary`'s folder.
+pub(crate) fn recorded_volume_path_in(
+    primary: &Path,
+    index: usize,
+    count: usize,
+    recorded: &Path,
+) -> Option<PathBuf> {
+    recorded_volume_path_in_with(primary, index, count, recorded, crate::fsutil::same_path)
+}
+
+fn recorded_volume_path_in_with(
+    primary: &Path,
+    index: usize,
+    count: usize,
+    recorded: &Path,
+    same_path: impl Fn(&Path, &Path) -> bool,
+) -> Option<PathBuf> {
+    if index == 0 {
+        return same_path(primary, recorded).then(|| primary.to_path_buf());
+    }
+    let rebased = primary.with_file_name(recorded.file_name()?);
+    if !same_path(&rebased, recorded) {
+        return None;
+    }
+    if count > 1
+        && index + 1 == count
+        && let Some(zip) = split_zip_naming(primary)
+    {
+        let matched = zip_naming(&rebased).is_some_and(|z| {
+            z.disk.is_none() && (z.stem == zip.stem || same_path(&z.stem, &zip.stem))
+        });
+        return matched.then_some(rebased);
+    }
+    if count > 1
+        && let Some(mut rar) = rar_spelling(primary)
+        && rar.index == 0
+    {
+        match rar.style {
+            RarStyle::Old { .. } => {
+                for seq in [false, true] {
+                    if let RarStyle::Old { upper_seq, .. } = &mut rar.style {
+                        *upper_seq = seq;
+                    }
+                    if rar
+                        .volume(index)
+                        .is_some_and(|v| v == rebased || same_path(&v, &rebased))
+                    {
+                        return Some(rebased);
+                    }
+                }
+                return None;
+            }
+            RarStyle::Part { width, .. } => {
+                let matched = rar_spelling(&rebased).is_some_and(|rec| {
+                    rec.index == index
+                        && (rec.stem == rar.stem || same_path(&rec.stem, &rar.stem))
+                        && matches!(
+                            rec.style,
+                            RarStyle::Part {
+                                width: rw,
+                                padded: rp,
+                                ..
+                            } if rw == width || (rw > width && !rp)
+                        )
+                });
+                return matched.then_some(rebased);
+            }
+        }
+    }
+    let v = volume_path_in(primary, index, count)?;
+    same_path(&v, recorded).then_some(v)
 }
 
 /// Whether `path` is named as the first volume of a split set, wherever its
@@ -1996,7 +2200,8 @@ pub fn part_after_found(primary: &Path) -> Option<PathBuf> {
 pub fn names_a_volume(path: &Path) -> bool {
     split_suffix(path).is_some()
         || zip_naming(path).is_some_and(|z| z.disk.is_some())
-        || rar_spelling(path).is_some_and(|r| !(matches!(r.style, RarStyle::Old) && r.index == 0))
+        || rar_spelling(path)
+            .is_some_and(|r| !(matches!(r.style, RarStyle::Old { .. }) && r.index == 0))
 }
 
 /// The parts of the split set `picked` belongs to, first to last, found by
@@ -2014,28 +2219,89 @@ pub fn names_a_volume(path: &Path) -> bool {
 pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<String>>> {
     let has = |n: &Path| names.iter().any(|x| Path::new(x) == n);
     let picked = Path::new(picked);
-    let resolved = |parts: Vec<PathBuf>| {
-        if !parts.iter().any(|p| p == picked) {
-            return Err(outside_set(picked, &parts));
+    let resolved = |parts: Vec<String>| {
+        if !parts.iter().any(|p| Path::new(p) == picked) {
+            let paths: Vec<PathBuf> = parts.into_iter().map(PathBuf::from).collect();
+            return Err(outside_set(picked, &paths));
         }
-        Ok(Some(
-            parts
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect(),
-        ))
+        Ok(Some(parts))
     };
-    if let Some(zip) = zip_naming(picked) {
-        let first = zip.segment(0);
-        if zip.disk.is_none() && !has(&first) {
-            return Ok(None);
+    let is_old_rar_z_continuation = rar_spelling(picked).is_some_and(|r| {
+        matches!(r.style, RarStyle::Old { .. })
+            && r.index >= 802
+            && names.iter().any(|n| {
+                rar_spelling(Path::new(n)).is_some_and(|o| {
+                    o.stem == r.stem && matches!(o.style, RarStyle::Old { .. }) && o.index == 0
+                })
+            })
+            && names.iter().any(|n| {
+                rar_spelling(Path::new(n)).is_some_and(|o| {
+                    o.stem == r.stem && matches!(o.style, RarStyle::Old { .. }) && o.index == 800
+                })
+            })
+            && {
+                let any_z00 = names.iter().any(|n| {
+                    rar_spelling(Path::new(n)).is_some_and(|o| {
+                        o.stem == r.stem
+                            && matches!(o.style, RarStyle::Old { .. })
+                            && o.index == 801
+                    })
+                });
+                if any_z00 {
+                    r.volume(801).is_some_and(|z00| has(&z00))
+                } else {
+                    r.volume(800).is_some_and(|y99| has(&y99))
+                }
+            }
+    });
+    if !is_old_rar_z_continuation && let Some(zip) = zip_naming(picked) {
+        let mut first_matches: Vec<String> = names
+            .iter()
+            .filter(|n| {
+                zip_naming(Path::new(n)).is_some_and(|z| z.stem == zip.stem && z.disk == Some(0))
+            })
+            .cloned()
+            .collect();
+        first_matches.sort();
+        first_matches.dedup();
+        if first_matches.len() > 1 {
+            let cands: Vec<PathBuf> = first_matches.into_iter().map(PathBuf::from).collect();
+            return Err(ambiguous_volume_error(&cands));
         }
-        if !has(&first) {
-            return Err(super::MissingVolume::new(first).into());
-        }
+        let Some(first) = first_matches.pop() else {
+            if zip.disk.is_none() {
+                return Ok(None);
+            }
+            return Err(super::MissingVolume::new(zip.segment(0)).into());
+        };
+        let mut zip = zip;
+        zip.upper_z = zip_naming(Path::new(&first)).is_some_and(|z| z.upper_z);
         let mut parts = vec![first];
-        while has(&zip.segment(parts.len())) {
-            parts.push(zip.segment(parts.len()));
+        loop {
+            let disk = parts.len();
+            let mut next_matches: Vec<String> = names
+                .iter()
+                .filter(|n| {
+                    zip_naming(Path::new(n))
+                        .is_some_and(|z| z.stem == zip.stem && z.disk == Some(disk))
+                })
+                .cloned()
+                .collect();
+            next_matches.sort();
+            next_matches.dedup();
+            if next_matches.len() > 1 {
+                let cands: Vec<PathBuf> = next_matches.into_iter().map(PathBuf::from).collect();
+                return Err(ambiguous_volume_error(&cands));
+            }
+            let expected = zip.segment(disk);
+            if next_matches
+                .first()
+                .is_some_and(|m| Path::new(m) == expected)
+            {
+                parts.push(next_matches.pop().unwrap());
+            } else {
+                break;
+            }
         }
         let beyond = names.iter().any(|n| {
             zip_naming(Path::new(n))
@@ -2045,56 +2311,338 @@ pub fn held_volume_names(picked: &str, names: &[String]) -> Result<Option<Vec<St
             let expected = zip.segment(parts.len());
             return Err(super::MissingVolume::new(expected).into());
         }
-        let last = zip.last();
-        if !has(&last) {
-            bail!(
+        let mut last_matches: Vec<String> = names
+            .iter()
+            .filter(|n| {
+                zip_naming(Path::new(n)).is_some_and(|z| z.stem == zip.stem && z.disk.is_none())
+            })
+            .cloned()
+            .collect();
+        last_matches.sort();
+        last_matches.dedup();
+        if last_matches.len() > 1 {
+            let cands: Vec<PathBuf> = last_matches.into_iter().map(PathBuf::from).collect();
+            return Err(ambiguous_volume_error(&cands));
+        }
+        let Some(last) = last_matches.pop() else {
+            let expected = zip.last_with(has);
+            let why = format!(
                 "{} is missing. It is the last part of this split ZIP and holds its index, so put \
                  it next to {} and try again. Nothing was modified",
-                last.display(),
-                parts[0].display()
+                expected.display(),
+                parts[0]
             );
-        }
+            return Err(super::MissingVolume::because(expected, why).into());
+        };
         parts.push(last);
         return resolved(parts);
     }
-    if let Some(rar) = rar_spelling(picked) {
-        let single = matches!(rar.style, RarStyle::Old)
-            && rar.index == 0
-            && !rar.volume(1).is_some_and(|p| has(&p));
-        if single {
-            return Ok(None);
+    if let Some(mut rar) = rar_spelling(picked) {
+        match &mut rar.style {
+            RarStyle::Part {
+                width,
+                padded: false,
+                part,
+                ext,
+            } if rar.index > 0 && *width > 1 => {
+                let max_w = *width;
+                let mut matching_widths = Vec::new();
+                for w in 1..=max_w {
+                    let has_w = names.iter().any(|n| {
+                        rar_spelling(Path::new(n)).is_some_and(|r| {
+                            r.stem == rar.stem
+                                && matches!(
+                                    r.style,
+                                    RarStyle::Part {
+                                        width: rw,
+                                        padded: rp,
+                                        ..
+                                    } if rw == w && (rp || w < max_w)
+                                )
+                        })
+                    });
+                    if has_w {
+                        matching_widths.push(w);
+                    }
+                }
+                match matching_widths.as_slice() {
+                    [] => {}
+                    [only] => *width = *only,
+                    many => {
+                        let cands: Vec<PathBuf> = many
+                            .iter()
+                            .map(|&w| {
+                                let mut s = rar.stem.as_os_str().to_owned();
+                                s.push(format!("{part}{:0w$}{ext}", 1usize));
+                                PathBuf::from(s)
+                            })
+                            .collect();
+                        return Err(ambiguous_width_error(picked, &cands));
+                    }
+                }
+            }
+            _ => {}
         }
-        let first = rar.first();
-        if !has(&first) {
-            return Err(super::MissingVolume::new(first).into());
+        if matches!(rar.style, RarStyle::Old { .. }) {
+            let old_matches = |idx: usize, z_upper: Option<bool>| -> Vec<String> {
+                let mut found: Vec<String> = names
+                    .iter()
+                    .filter(|n| {
+                        rar_spelling(Path::new(n)).is_some_and(|r| {
+                            r.stem == rar.stem
+                                && r.index == idx
+                                && matches!(
+                                    r.style,
+                                    RarStyle::Old { upper_seq, .. }
+                                        if z_upper.is_none_or(|want| upper_seq == want)
+                                )
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                found.sort();
+                found.dedup();
+                found
+            };
+            let second_matches = old_matches(1, None);
+            if second_matches.len() > 1 {
+                let cands: Vec<PathBuf> = second_matches.into_iter().map(PathBuf::from).collect();
+                return Err(ambiguous_volume_error(&cands));
+            }
+            if rar.index == 0 && second_matches.is_empty() {
+                return Ok(None);
+            }
+            let mut first_matches = old_matches(0, None);
+            if first_matches.len() > 1 {
+                let cands: Vec<PathBuf> = first_matches.into_iter().map(PathBuf::from).collect();
+                return Err(ambiguous_volume_error(&cands));
+            }
+            let Some(first) = first_matches.pop() else {
+                return Err(super::MissingVolume::new(rar.first()).into());
+            };
+            let mut parts = vec![first];
+            let mut z00_upper: Option<bool> = None;
+            loop {
+                let idx = parts.len();
+                let z_filter = (idx >= 802).then_some(z00_upper).flatten();
+                let mut next_matches = old_matches(idx, z_filter);
+                if next_matches.len() > 1 {
+                    let cands: Vec<PathBuf> = next_matches.into_iter().map(PathBuf::from).collect();
+                    return Err(ambiguous_volume_error(&cands));
+                }
+                let Some(next) = next_matches.pop() else {
+                    break;
+                };
+                if idx == 801
+                    && let Some(RarSet {
+                        style: RarStyle::Old { upper_seq, .. },
+                        ..
+                    }) = rar_spelling(Path::new(&next))
+                {
+                    z00_upper = Some(upper_seq);
+                }
+                parts.push(next);
+            }
+            let beyond = names.iter().any(|n| {
+                rar_spelling(Path::new(n)).is_some_and(|r| {
+                    if r.stem != rar.stem || r.index < parts.len() {
+                        return false;
+                    }
+                    let RarStyle::Old { upper_seq, .. } = r.style else {
+                        return false;
+                    };
+                    if r.index >= 802 {
+                        // A `.Z01` beside a lowercase `.z00` (or when the RAR
+                        // never even reached `.z00`) is a separate split ZIP.
+                        z00_upper.is_some_and(|want| upper_seq == want)
+                    } else {
+                        true
+                    }
+                })
+            });
+            if beyond && let Some(expected) = rar.volume(parts.len()) {
+                return Err(super::MissingVolume::new(expected).into());
+            }
+            return resolved(parts);
         }
+        let part_width = match rar.style {
+            RarStyle::Part { width, .. } => width,
+            RarStyle::Old { .. } => unreachable!(),
+        };
+        let part_matches = |idx: usize| -> Vec<String> {
+            let mut found: Vec<String> = names
+                .iter()
+                .filter(|n| {
+                    rar_spelling(Path::new(n)).is_some_and(|r| {
+                        r.stem == rar.stem
+                            && r.index == idx
+                            && matches!(
+                                r.style,
+                                RarStyle::Part {
+                                    width: rw,
+                                    padded: rp,
+                                    ..
+                                } if rw == part_width || (rw > part_width && !rp)
+                            )
+                    })
+                })
+                .cloned()
+                .collect();
+            found.sort();
+            found.dedup();
+            found
+        };
+        let mut first_matches = part_matches(0);
+        if first_matches.len() > 1 {
+            let cands: Vec<PathBuf> = first_matches.into_iter().map(PathBuf::from).collect();
+            return Err(ambiguous_volume_error(&cands));
+        }
+        let Some(first) = first_matches.pop() else {
+            return Err(super::MissingVolume::new(rar.first()).into());
+        };
         let mut parts = vec![first];
-        while let Some(next) = rar.volume(parts.len()).filter(|p| has(p)) {
+        loop {
+            let idx = parts.len();
+            let mut next_matches = part_matches(idx);
+            if next_matches.len() > 1 {
+                let cands: Vec<PathBuf> = next_matches.into_iter().map(PathBuf::from).collect();
+                return Err(ambiguous_volume_error(&cands));
+            }
+            let Some(next) = next_matches.pop() else {
+                break;
+            };
+            let alt_widths = colliding_rollover_widths(1, part_width, idx + 1);
+            if !alt_widths.is_empty() {
+                let mut others: Vec<PathBuf> = Vec::new();
+                for alt_w in alt_widths {
+                    let mut alt_found: Vec<PathBuf> = names
+                        .iter()
+                        .filter(|n| {
+                            rar_spelling(Path::new(n)).is_some_and(|r| {
+                                r.stem == rar.stem
+                                    && r.index == 0
+                                    && matches!(r.style, RarStyle::Part { width: rw, .. } if rw == alt_w)
+                            })
+                        })
+                        .map(PathBuf::from)
+                        .collect();
+                    alt_found.sort();
+                    alt_found.dedup();
+                    others.extend(alt_found);
+                }
+                if !others.is_empty() {
+                    return Err(ambiguous_rollover_error(
+                        Path::new(&next),
+                        Path::new(&parts[0]),
+                        &others,
+                    ));
+                }
+            }
             parts.push(next);
         }
         let beyond = names.iter().any(|n| {
-            rar_spelling(Path::new(n))
-                .is_some_and(|r| r.stem == rar.stem && r.same_style(&rar) && r.index >= parts.len())
+            rar_spelling(Path::new(n)).is_some_and(|r| {
+                if r.stem != rar.stem || !rar.continues_with(&r) || r.index < parts.len() {
+                    return false;
+                }
+                if let RarStyle::Part {
+                    width: b,
+                    padded: false,
+                    ..
+                } = r.style
+                    && b > part_width
+                {
+                    let has_padded_set = names.iter().any(|m| {
+                        rar_spelling(Path::new(m)).is_some_and(|other| {
+                            other.stem == rar.stem
+                                && matches!(
+                                    other.style,
+                                    RarStyle::Part {
+                                        width: ow,
+                                        padded: true,
+                                        ..
+                                    } if ow == b
+                                )
+                        })
+                    });
+                    if has_padded_set {
+                        return false;
+                    }
+                }
+                true
+            })
         });
         if beyond && let Some(expected) = rar.volume(parts.len()) {
             return Err(super::MissingVolume::new(expected).into());
         }
         return resolved(parts);
     }
-    let Some((base, width, _)) = split_suffix(picked) else {
+    let Some((base, raw_width, padded, _)) = split_suffix_full(picked) else {
         return Ok(None);
+    };
+    let width = if !padded && raw_width > 3 {
+        let mut matching_widths = Vec::new();
+        for w in 3..=raw_width {
+            let has_w = names.iter().any(|n| {
+                split_suffix_full(Path::new(n))
+                    .is_some_and(|(b, wf, pf, _)| b == base && wf == w && (pf || w < raw_width))
+            });
+            if has_w {
+                matching_widths.push(w);
+            }
+        }
+        match matching_widths.as_slice() {
+            [] => raw_width,
+            [only] => *only,
+            many => {
+                let cands: Vec<PathBuf> = many.iter().map(|&w| numbered(&base, w, 1)).collect();
+                return Err(ambiguous_width_error(picked, &cands));
+            }
+        }
+    } else {
+        raw_width
     };
     let first = numbered(&base, width, 1);
     if !has(&first) {
         return Err(super::MissingVolume::new(first).into());
     }
-    let mut parts = vec![first];
-    while has(&numbered(&base, width, parts.len() as u64 + 1)) {
-        parts.push(numbered(&base, width, parts.len() as u64 + 1));
+    let mut parts = vec![first.to_string_lossy().into_owned()];
+    loop {
+        let next_n = parts.len() as u64 + 1;
+        let next = numbered(&base, width, next_n);
+        if !has(&next) {
+            break;
+        }
+        let alt_widths = colliding_rollover_widths(3, width, next_n as usize);
+        if !alt_widths.is_empty() {
+            let others: Vec<PathBuf> = alt_widths
+                .into_iter()
+                .map(|w| numbered(&base, w, 1))
+                .filter(|alt| has(alt))
+                .collect();
+            if !others.is_empty() {
+                return Err(ambiguous_rollover_error(&next, &first, &others));
+            }
+        }
+        parts.push(next.to_string_lossy().into_owned());
     }
     let beyond = names.iter().any(|n| {
-        split_suffix(Path::new(n))
-            .is_some_and(|(b, w, i)| b == base && w == width && i > parts.len() as u64)
+        split_suffix_full(Path::new(n)).is_some_and(|(b, w, p, i)| {
+            if b != base || i <= parts.len() as u64 {
+                return false;
+            }
+            if w == width {
+                return true;
+            }
+            if w > width && !p {
+                let has_padded_set = names.iter().any(|m| {
+                    split_suffix_full(Path::new(m))
+                        .is_some_and(|(ob, ow, op, _)| ob == base && ow == w && op)
+                });
+                return !has_padded_set;
+            }
+            false
+        })
     });
     if beyond {
         let expected = numbered(&base, width, parts.len() as u64 + 1);
@@ -2141,8 +2689,13 @@ fn split_zip_naming(primary: &Path) -> Option<ZipSet> {
 /// The volumes of the set `path` starts. `need_last` refuses a split ZIP
 /// without its `.zip`, which holds the index.
 pub(crate) fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
-    if rar_volume(path).is_none()
-        && let Some(zip) = zip_volume(path)
+    let listing = DirListing::for_path(path);
+    volume_set_in(path, need_last, &listing)
+}
+
+fn volume_set_in(path: &Path, need_last: bool, listing: &DirListing<'_>) -> Result<Vec<PathBuf>> {
+    if rar_volume_checked_in(path, listing)?.is_none()
+        && let Some(zip) = zip_volume_checked_in(path, listing)?
     {
         if zip.disk != Some(0) {
             bail!(
@@ -2151,27 +2704,62 @@ pub(crate) fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
                 zip.segment(0).display()
             );
         }
+        let z01 = listing.ext_matches(
+            &zip.stem,
+            &[".z01", ".Z01"],
+            |e| e.eq_ignore_ascii_case(".z01"),
+            false,
+        );
+        if z01.len() > 1 {
+            return Err(ambiguous_volume_error(&z01));
+        }
         let mut parts = vec![path.to_path_buf()];
-        while zip.segment(parts.len()).exists() {
-            parts.push(zip.segment(parts.len()));
+        loop {
+            let disk = parts.len();
+            let lo = format!(".z{:02}", disk + 1);
+            let hi = format!(".Z{:02}", disk + 1);
+            let next = listing.ext_matches(
+                &zip.stem,
+                &[&lo, &hi],
+                |e| e.eq_ignore_ascii_case(&lo),
+                false,
+            );
+            if next.len() > 1 {
+                return Err(ambiguous_volume_error(&next));
+            }
+            let expected = zip.segment(disk);
+            if listing.has_file(&expected) {
+                parts.push(expected);
+            } else {
+                break;
+            }
         }
-        let last = zip.last();
-        if !last.exists() && !need_last {
-            return Ok(parts);
+        let mut last_matches = listing.ext_matches(
+            &zip.stem,
+            &zip.last_exts(),
+            |e| e.eq_ignore_ascii_case(".zip"),
+            false,
+        );
+        if last_matches.len() > 1 {
+            return Err(ambiguous_volume_error(&last_matches));
         }
-        if !last.exists() {
+        let Some(last) = last_matches.pop() else {
+            if !need_last {
+                return Ok(parts);
+            }
+            let expected = zip.last();
             let why = format!(
                 "{} is missing. It is the last part of this split ZIP and holds its index, so put \
                  it next to {} and try again. Nothing was modified",
-                last.display(),
+                expected.display(),
                 path.display()
             );
-            return Err(super::MissingVolume::because(last, why).into());
-        }
+            return Err(super::MissingVolume::because(expected, why).into());
+        };
         parts.push(last);
         return Ok(parts);
     }
-    if let Some(rar) = rar_volume(path) {
+    if let Some(rar) = rar_volume_checked_in(path, listing)? {
         if rar.index != 0 {
             bail!(
                 "{} is not the first volume. Open {} instead",
@@ -2180,50 +2768,233 @@ pub(crate) fn volume_set(path: &Path, need_last: bool) -> Result<Vec<PathBuf>> {
             );
         }
         let mut volumes = vec![path.to_path_buf()];
-        while let Some(next) = rar.volume(volumes.len()).filter(|p| p.exists()) {
-            volumes.push(next);
+        let mut z00_upper = false;
+        loop {
+            let idx = volumes.len();
+            let Some(expected) = rar.volume(idx) else {
+                break;
+            };
+            let mut next = match &rar.style {
+                RarStyle::Old { .. } => {
+                    let ext = expected
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| format!(".{e}"))
+                        .unwrap_or_default();
+                    let lo = ext.to_ascii_lowercase();
+                    let hi = ext.to_ascii_uppercase();
+                    if idx >= 802 {
+                        // `.z01`..`.z99` overlaps with native split ZIPs: keep
+                        // `.z00`/`.Z00`'s exact case so a lowercase RAR ending
+                        // at `.z00` never absorbs a separate `.Z01` + `.ZIP`.
+                        let target = if z00_upper { &hi } else { &lo };
+                        listing.ext_matches(
+                            &rar.stem,
+                            &[target],
+                            |e| {
+                                if listing.ignores_case {
+                                    e.eq_ignore_ascii_case(target)
+                                } else {
+                                    e == target
+                                }
+                            },
+                            false,
+                        )
+                    } else {
+                        listing.ext_matches(
+                            &rar.stem,
+                            &[&lo, &hi],
+                            |e| e.eq_ignore_ascii_case(&lo),
+                            false,
+                        )
+                    }
+                }
+                RarStyle::Part {
+                    width, part, ext, ..
+                } => {
+                    let target = format!("{part}{:0width$}{ext}", idx + 1);
+                    listing.ext_matches(
+                        &rar.stem,
+                        &[&target],
+                        |e| e.eq_ignore_ascii_case(&target),
+                        false,
+                    )
+                }
+            };
+            if next.len() > 1 {
+                return Err(ambiguous_volume_error(&next));
+            }
+            let Some(next_path) = next.pop() else {
+                break;
+            };
+            if matches!(rar.style, RarStyle::Old { .. })
+                && idx == 801
+                && let Some(ext) = next_path.extension().and_then(|e| e.to_str())
+            {
+                z00_upper = ext.as_bytes()[0].is_ascii_uppercase();
+            }
+            if let RarStyle::Part {
+                width, part, ext, ..
+            } = &rar.style
+            {
+                let alt_widths = colliding_rollover_widths(1, *width, idx + 1);
+                if !alt_widths.is_empty() {
+                    let mut others = Vec::new();
+                    for alt_w in alt_widths {
+                        let alt_ext = format!("{part}{:0alt_w$}{ext}", 1usize);
+                        others.extend(listing.ext_matches(
+                            &rar.stem,
+                            &[&alt_ext],
+                            |e| e.eq_ignore_ascii_case(&alt_ext),
+                            true,
+                        ));
+                    }
+                    if !others.is_empty() {
+                        return Err(ambiguous_rollover_error(&next_path, &volumes[0], &others));
+                    }
+                }
+            }
+            volumes.push(next_path);
         }
         return Ok(volumes);
     }
-    let Some((base, width, n)) = split_suffix(path) else {
+    let Some((base, width, padded, n)) = split_suffix_full(path) else {
         return Ok(vec![path.to_path_buf()]);
     };
     if n != 1 {
+        let w = resolve_numbered_width_checked(path, &base, width, padded, |p| {
+            listing.has_or_journal(p)
+        })?;
         bail!(
             "{} is not the first part. Open {} instead",
             path.display(),
-            numbered(&base, width, 1).display()
+            numbered(&base, w, 1).display()
         );
     }
     let mut parts = vec![path.to_path_buf()];
     loop {
-        let next = numbered(&base, width, parts.len() as u64 + 1);
-        if !next.exists() {
+        let next_n = parts.len() as u64 + 1;
+        let next = numbered(&base, width, next_n);
+        if !listing.has_file(&next) {
             // A later part on disk means this one is missing from the middle
             // of the set, not that the set ends here. Without this the
             // archive reads as cut short, and the format's message points
             // at its later parts or at salvage instead of the gap.
             if need_last {
                 let resumes = (1..=GAP_LOOKAHEAD)
-                    .any(|k| numbered(&base, width, parts.len() as u64 + 1 + k).exists());
+                    .any(|k| listing.has_file(&numbered(&base, width, next_n + k)));
                 if resumes {
                     return Err(super::MissingVolume::new(next).into());
                 }
             }
             return Ok(parts);
         }
+        let alt_widths = colliding_rollover_widths(3, width, next_n as usize);
+        if !alt_widths.is_empty() {
+            let others: Vec<PathBuf> = alt_widths
+                .into_iter()
+                .map(|w| numbered(&base, w, 1))
+                .filter(|alt| listing.has_or_journal(alt))
+                .collect();
+            if !others.is_empty() {
+                return Err(ambiguous_rollover_error(&next, &parts[0], &others));
+            }
+        }
         parts.push(next);
     }
+}
+
+/// Other minimum digit widths (`>= min_width`, `!= set_width`) that format
+/// 1-based volume `next_n` identically to `set_width`, returned at the
+/// power-of-10 rollover boundary where the sets collide.
+fn colliding_rollover_widths(min_width: usize, set_width: usize, next_n: usize) -> Vec<usize> {
+    if next_n < 2 {
+        return Vec::new();
+    }
+    let next_w = next_n.to_string().len();
+    let prev_w = (next_n - 1).to_string().len();
+    if next_w <= prev_w || next_w < set_width {
+        return Vec::new();
+    }
+    if next_w == set_width {
+        (min_width..set_width).collect()
+    } else {
+        vec![next_w]
+    }
+}
+
+fn check_selected_rollover(
+    naming: &VolumeNaming,
+    primary: &Path,
+    path: &Path,
+    next_n: usize,
+    listings: &[DirListing<'_>],
+) -> Result<()> {
+    let mut others: Vec<PathBuf> = Vec::new();
+    match naming {
+        VolumeNaming::Numbered { base, width } => {
+            let alt_widths = colliding_rollover_widths(3, *width, next_n);
+            for alt_w in alt_widths {
+                let Some(alt_name) = numbered(base, alt_w, 1)
+                    .file_name()
+                    .map(std::ffi::OsStr::to_os_string)
+                else {
+                    continue;
+                };
+                for listing in listings {
+                    let cand = listing.parent.join(&alt_name);
+                    if listing.has_or_journal(&cand)
+                        && !others.iter().any(|o| crate::fsutil::same_path(o, &cand))
+                    {
+                        others.push(cand);
+                    }
+                }
+            }
+        }
+        VolumeNaming::Rar(RarSet {
+            stem,
+            style: RarStyle::Part {
+                width, part, ext, ..
+            },
+            ..
+        }) => {
+            let alt_widths = colliding_rollover_widths(1, *width, next_n);
+            let Some(stem_name) = stem.file_name().map(std::ffi::OsStr::to_os_string) else {
+                return Ok(());
+            };
+            for alt_w in alt_widths {
+                let alt_ext = format!("{part}{:0alt_w$}{ext}", 1usize);
+                for listing in listings {
+                    let dir_stem = listing.parent.join(&stem_name);
+                    for cand in listing.ext_matches(
+                        &dir_stem,
+                        &[&alt_ext],
+                        |e| e.eq_ignore_ascii_case(&alt_ext),
+                        true,
+                    ) {
+                        if !others.iter().any(|o| crate::fsutil::same_path(o, &cand)) {
+                            others.push(cand);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if !others.is_empty() {
+        return Err(ambiguous_rollover_error(path, primary, &others));
+    }
+    Ok(())
 }
 
 /// How many numbers past a missing part to look for a later one. A few
 /// covers a part or two lost from a set without listing the folder.
 const GAP_LOOKAHEAD: u64 = 4;
 
-/// `game.7z.001` is `("game.7z", 3, 1)`. Only names with a real extension
-/// before the number count, so a file that just happens to end in digits
-/// isn't mistaken for a volume.
-pub(crate) fn split_suffix(path: &Path) -> Option<(PathBuf, usize, u64)> {
+/// `game.7z.001` is `("game.7z", 3, true, 1)`. Only names with a real
+/// extension before the number count, so a file that just happens to end in
+/// digits isn't mistaken for a volume.
+fn split_suffix_full(path: &Path) -> Option<(PathBuf, usize, bool, u64)> {
     let name = path.file_name()?.to_str()?;
     let (stem, digits) = name.rsplit_once('.')?;
     if digits.len() < 3 || !digits.bytes().all(|b| b.is_ascii_digit()) || !stem.contains('.') {
@@ -2232,8 +3003,316 @@ pub(crate) fn split_suffix(path: &Path) -> Option<(PathBuf, usize, u64)> {
     Some((
         path.with_file_name(stem),
         digits.len(),
+        digits.starts_with('0'),
         digits.parse().ok()?,
     ))
+}
+
+/// `game.7z.001` is `("game.7z", 3, 1)`. Only names with a real extension
+/// before the number count, so a file that just happens to end in digits
+/// isn't mistaken for a volume.
+pub(crate) fn split_suffix(path: &Path) -> Option<(PathBuf, usize, u64)> {
+    let (base, width, _, n) = split_suffix_full(path)?;
+    Some((base, width, n))
+}
+
+fn format_candidates(candidates: &[PathBuf]) -> String {
+    match candidates {
+        [] => String::new(),
+        [only] => only.display().to_string(),
+        [a, b] => format!("{} and {}", a.display(), b.display()),
+        [head @ .., last] => {
+            let prefix = head
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{prefix} and {}", last.display())
+        }
+    }
+}
+
+fn ambiguous_width_error(path: &Path, candidates: &[PathBuf]) -> anyhow::Error {
+    anyhow!(
+        "{} could belong to more than one split set ({}). Move one of those sets away. Nothing \
+         was modified",
+        path.display(),
+        format_candidates(candidates)
+    )
+}
+
+fn ambiguous_rollover_error(shared: &Path, first: &Path, others: &[PathBuf]) -> anyhow::Error {
+    let mut sets = Vec::with_capacity(1 + others.len());
+    sets.push(first.to_path_buf());
+    sets.extend_from_slice(others);
+    let target = if others.len() == 1 {
+        format!("{} and its set", others[0].display())
+    } else {
+        format!("{} and their sets", format_candidates(others))
+    };
+    anyhow!(
+        "{} could belong to more than one split set ({}). Move {target} away. Nothing was \
+         modified",
+        shared.display(),
+        format_candidates(&sets),
+    )
+}
+
+fn ambiguous_volume_error(candidates: &[PathBuf]) -> anyhow::Error {
+    if candidates.len() == 2 {
+        anyhow!(
+            "{} and {} are both named as one volume of this archive. Move one of them away. \
+             Nothing was modified",
+            candidates[0].display(),
+            candidates[1].display()
+        )
+    } else {
+        anyhow!(
+            "{} are all named as one volume of this archive. Move the extra ones away. Nothing \
+             was modified",
+            format_candidates(candidates)
+        )
+    }
+}
+
+fn distinct_disk_matches(candidates: Vec<PathBuf>, with_journal: bool) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for cand in candidates {
+        let present = if with_journal {
+            exists_or_journal(&cand)
+        } else {
+            cand.exists()
+        };
+        if !present {
+            continue;
+        }
+        if !found.iter().any(|f| crate::fsutil::same_path(f, &cand)) {
+            found.push(cand);
+        }
+    }
+    found
+}
+
+/// One folder's sorted UTF-8 filenames shared across a discovery pass so
+/// probing every volume in a split set or scanning a watch folder never
+/// repeats `fs::read_dir`.
+struct DirListing<'a> {
+    parent: PathBuf,
+    ignores_case: bool,
+    from_disk: bool,
+    names: Option<std::borrow::Cow<'a, [String]>>,
+}
+
+impl<'a> DirListing<'a> {
+    fn for_path(path: &Path) -> DirListing<'static> {
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        DirListing::read(parent)
+    }
+
+    fn read(parent: &Path) -> DirListing<'static> {
+        let ignores_case = crate::platform::ignores_case(parent);
+        let names = fs::read_dir(parent).ok().map(|entries| {
+            let mut list: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            list.sort();
+            std::borrow::Cow::Owned(list)
+        });
+        DirListing {
+            parent: parent.to_path_buf(),
+            ignores_case,
+            from_disk: true,
+            names,
+        }
+    }
+
+    fn borrowed(parent: &Path, ignores_case: bool, sorted_names: &'a [String]) -> Self {
+        Self {
+            parent: parent.to_path_buf(),
+            ignores_case,
+            from_disk: true,
+            names: Some(std::borrow::Cow::Borrowed(sorted_names)),
+        }
+    }
+
+    #[cfg(test)]
+    fn from_names(
+        parent: &Path,
+        ignores_case: bool,
+        names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> DirListing<'static> {
+        let mut names: Vec<String> = names.into_iter().map(Into::into).collect();
+        names.sort();
+        DirListing {
+            parent: parent.to_path_buf(),
+            ignores_case,
+            from_disk: false,
+            names: Some(std::borrow::Cow::Owned(names)),
+        }
+    }
+
+    fn has_file(&self, path: &Path) -> bool {
+        if let (Some(name), Some(names)) = (path.file_name().and_then(|n| n.to_str()), &self.names)
+        {
+            let exact = names.binary_search_by(|n| n.as_str().cmp(name)).is_ok();
+            if exact {
+                return !self.from_disk || path.exists();
+            }
+            if !self.ignores_case {
+                return false;
+            }
+            if !self.from_disk {
+                return names.iter().any(|n| n.eq_ignore_ascii_case(name));
+            }
+            return path.exists();
+        }
+        self.from_disk && path.exists()
+    }
+
+    fn has_or_journal(&self, path: &Path) -> bool {
+        if self.has_file(path) {
+            return true;
+        }
+        let mut journal = path.as_os_str().to_owned();
+        journal.push(".hatchzip");
+        self.has_file(Path::new(&journal))
+    }
+
+    fn ext_matches(
+        &self,
+        stem: &Path,
+        fallback_exts: &[&str],
+        ext_matches: impl Fn(&str) -> bool,
+        with_journal: bool,
+    ) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        if let (Some(stem_name), Some(names)) =
+            (stem.file_name().and_then(|n| n.to_str()), &self.names)
+        {
+            let mut matching: Vec<PathBuf> = Vec::new();
+            let mut consider = |name: &str, rest: &str| {
+                if !rest.starts_with('.') {
+                    return;
+                }
+                if ext_matches(rest) {
+                    let full = self.parent.join(name);
+                    if !self.from_disk || full.exists() {
+                        matching.push(full);
+                    }
+                } else if with_journal
+                    && let Some(inner) = rest.strip_suffix(".hatchzip")
+                    && ext_matches(inner)
+                {
+                    let journal = self.parent.join(name);
+                    if !self.from_disk || journal.exists() {
+                        matching.push(self.parent.join(&name[..name.len() - ".hatchzip".len()]));
+                    }
+                }
+            };
+            if !self.ignores_case {
+                let start = names.partition_point(|n| n.as_str() < stem_name);
+                for name in &names[start..] {
+                    let Some(rest) = name.strip_prefix(stem_name) else {
+                        break;
+                    };
+                    consider(name, rest);
+                }
+                matching.sort();
+                matching.dedup();
+                found = matching;
+            } else {
+                let stem_len = stem_name.len();
+                for name in names.iter() {
+                    if name.is_char_boundary(stem_len)
+                        && name[..stem_len].eq_ignore_ascii_case(stem_name)
+                    {
+                        consider(name, &name[stem_len..]);
+                    }
+                }
+                matching.sort();
+                for cand in matching {
+                    let dup = if self.from_disk {
+                        found.iter().any(|f| crate::fsutil::same_path(f, &cand))
+                    } else {
+                        found.iter().any(|f| {
+                            f.to_string_lossy()
+                                .eq_ignore_ascii_case(&cand.to_string_lossy())
+                        })
+                    };
+                    if !dup {
+                        found.push(cand);
+                    }
+                }
+            }
+        }
+        let covered_by_listing = self.names.is_some()
+            && stem
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|s| !self.ignores_case || s.is_ascii());
+        if found.is_empty() && self.from_disk && !covered_by_listing {
+            let fallback: Vec<PathBuf> = fallback_exts
+                .iter()
+                .map(|ext| {
+                    let mut s = stem.as_os_str().to_owned();
+                    s.push(ext);
+                    PathBuf::from(s)
+                })
+                .collect();
+            found = distinct_disk_matches(fallback, with_journal);
+        }
+        found
+    }
+}
+
+/// Resolves the set's padding width (`3..=width`) when `path` is an unpadded
+/// rollover volume such as `game.7z.1000`, refusing when more than one width
+/// has volumes in the folder.
+fn resolve_numbered_width_checked(
+    path: &Path,
+    base: &Path,
+    width: usize,
+    padded: bool,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<usize> {
+    if padded || width <= 3 {
+        return Ok(width);
+    }
+    let mut matches = Vec::new();
+    for w in 3..=width {
+        let edge = u32::try_from(w - 1)
+            .ok()
+            .and_then(|e| 10u64.checked_pow(e))
+            .map(|p| p - 1);
+        if [Some(1), Some(2), Some(999), edge]
+            .into_iter()
+            .flatten()
+            .any(|k| exists(&numbered(base, w, k)))
+        {
+            matches.push(w);
+        }
+    }
+    match matches.as_slice() {
+        [] => Ok(width),
+        [only] => Ok(*only),
+        many => {
+            let cands: Vec<PathBuf> = many.iter().map(|&w| numbered(base, w, 1)).collect();
+            Err(ambiguous_width_error(path, &cands))
+        }
+    }
+}
+
+fn exists_or_journal(path: &Path) -> bool {
+    if path.exists() {
+        return true;
+    }
+    let mut journal = path.as_os_str().to_owned();
+    journal.push(".hatchzip");
+    Path::new(&journal).exists()
 }
 
 fn numbered(base: &Path, width: usize, n: u64) -> PathBuf {
@@ -2438,15 +3517,19 @@ struct RarSet {
     style: RarStyle,
     /// 0 for the first volume.
     index: usize,
-    /// Upper case extensions stay upper case.
-    upper: bool,
 }
 
 enum RarStyle {
-    /// `name.part1.rar`, `name.part01.rar`: the number's width is kept.
-    Part { width: usize },
+    /// `name.part1.rar`, `name.Part01.RAR`: literal `.part` and `.rar`
+    /// spellings and the minimum digit width are kept.
+    Part {
+        width: usize,
+        padded: bool,
+        part: String,
+        ext: String,
+    },
     /// `name.rar`, `name.r00`, `name.r01`, ..., `name.r99`, `name.s00`, ...
-    Old,
+    Old { first_ext: String, upper_seq: bool },
 }
 
 impl RarSet {
@@ -2457,105 +3540,342 @@ impl RarSet {
     /// `None` past `name.z99`, the last name the old style has.
     fn volume(&self, index: usize) -> Option<PathBuf> {
         let mut name = self.stem.as_os_str().to_owned();
-        let case = |s: String| if self.upper { s.to_uppercase() } else { s };
-        match self.style {
-            RarStyle::Part { width } => {
-                name.push(case(format!(".part{:0width$}.rar", index.checked_add(1)?)));
+        match &self.style {
+            RarStyle::Part {
+                width, part, ext, ..
+            } => {
+                name.push(format!("{part}{:0width$}{ext}", index.checked_add(1)?));
             }
-            RarStyle::Old if index == 0 => name.push(case(".rar".into())),
-            RarStyle::Old => {
+            RarStyle::Old { first_ext, .. } if index == 0 => name.push(first_ext),
+            RarStyle::Old { upper_seq, .. } => {
                 let n = index - 1;
+                let (base, max) = if *upper_seq {
+                    (b'R', b'Z')
+                } else {
+                    (b'r', b'z')
+                };
                 let letter = u8::try_from(n / 100)
                     .ok()
-                    .and_then(|l| b'r'.checked_add(l))
-                    .filter(|l| *l <= b'z')?;
-                name.push(case(format!(".{}{:02}", letter as char, n % 100)));
+                    .and_then(|l| base.checked_add(l))
+                    .filter(|l| *l <= max)?;
+                name.push(format!(".{}{:02}", letter as char, n % 100));
             }
         }
         Some(PathBuf::from(name))
     }
 
-    /// Whether `other` names its volumes the same way: both `.partN.rar`
-    /// with as many digits, or both `.rar`, `.r00`.
-    fn same_style(&self, other: &RarSet) -> bool {
+    /// Resolves ambiguous first-volume naming when constructed from a later
+    /// volume, refusing when multiple rollover widths or case variants exist.
+    fn resolve_disk_checked_in(&mut self, path: &Path, listing: &DirListing<'_>) -> Result<()> {
+        match &mut self.style {
+            RarStyle::Part {
+                width,
+                padded,
+                part,
+                ext,
+            } => {
+                if !*padded && self.index > 0 && *width > 1 {
+                    let max_w = *width;
+                    let mut matches = Vec::new();
+                    for w in 1..=max_w {
+                        let edge = (w >= 3)
+                            .then(|| {
+                                u32::try_from(w - 1)
+                                    .ok()
+                                    .and_then(|e| 10usize.checked_pow(e))
+                                    .map(|p| p - 1)
+                            })
+                            .flatten();
+                        let probes = (1usize..=9).chain((w >= 3).then_some(10)).chain(edge);
+                        let found = probes.into_iter().any(|n| {
+                            let probe_ext = format!("{part}{n:0w$}{ext}");
+                            !listing
+                                .ext_matches(
+                                    &self.stem,
+                                    &[&probe_ext],
+                                    |e| e.eq_ignore_ascii_case(&probe_ext),
+                                    n == 1,
+                                )
+                                .is_empty()
+                        });
+                        if found {
+                            matches.push(w);
+                        }
+                    }
+                    match matches.as_slice() {
+                        [] => {}
+                        [only] => *width = *only,
+                        many => {
+                            let cands: Vec<PathBuf> = many
+                                .iter()
+                                .map(|&w| {
+                                    let first_ext = format!("{part}{:0w$}{ext}", 1usize);
+                                    listing
+                                        .ext_matches(
+                                            &self.stem,
+                                            &[&first_ext],
+                                            |e| e.eq_ignore_ascii_case(&first_ext),
+                                            true,
+                                        )
+                                        .into_iter()
+                                        .next()
+                                        .unwrap_or_else(|| {
+                                            let mut s = self.stem.as_os_str().to_owned();
+                                            s.push(&first_ext);
+                                            PathBuf::from(s)
+                                        })
+                                })
+                                .collect();
+                            return Err(ambiguous_width_error(path, &cands));
+                        }
+                    }
+                }
+                let first_ext = format!("{part}{:0width$}{ext}", 1usize);
+                let first_matches = listing.ext_matches(
+                    &self.stem,
+                    &[&first_ext],
+                    |e| e.eq_ignore_ascii_case(&first_ext),
+                    true,
+                );
+                if first_matches.len() > 1 {
+                    return Err(ambiguous_volume_error(&first_matches));
+                }
+                if let Some(only) = first_matches.first()
+                    && let Some(found) = rar_spelling(only)
+                    && let RarStyle::Part {
+                        part: fp, ext: fe, ..
+                    } = found.style
+                {
+                    *part = fp;
+                    *ext = fe;
+                }
+            }
+            RarStyle::Old {
+                first_ext,
+                upper_seq,
+            } => {
+                let r00 = listing.ext_matches(
+                    &self.stem,
+                    &[".r00", ".R00"],
+                    |e| e.eq_ignore_ascii_case(".r00"),
+                    false,
+                );
+                if r00.len() > 1 {
+                    return Err(ambiguous_volume_error(&r00));
+                }
+                if self.index == 0 {
+                    if let Some(only) = r00.first()
+                        && let Some(ext) = only.extension().and_then(|e| e.to_str())
+                    {
+                        *upper_seq = ext.as_bytes()[0].is_ascii_uppercase();
+                    }
+                    if !r00.is_empty() {
+                        let rar_first = listing.ext_matches(
+                            &self.stem,
+                            &[".rar", ".Rar", ".RAR"],
+                            |e| e.eq_ignore_ascii_case(".rar"),
+                            true,
+                        );
+                        if rar_first.len() > 1 {
+                            return Err(ambiguous_volume_error(&rar_first));
+                        }
+                    }
+                } else {
+                    if self.index > 800 {
+                        let y99 = listing.ext_matches(
+                            &self.stem,
+                            &[".y99", ".Y99"],
+                            |e| e.eq_ignore_ascii_case(".y99"),
+                            false,
+                        );
+                        if y99.is_empty() {
+                            return Ok(());
+                        }
+                        if y99.len() > 1 {
+                            return Err(ambiguous_volume_error(&y99));
+                        }
+                        if self.index >= 802 {
+                            let z00 = listing.ext_matches(
+                                &self.stem,
+                                &[".z00", ".Z00"],
+                                |e| e.eq_ignore_ascii_case(".z00"),
+                                false,
+                            );
+                            if z00.len() > 1 {
+                                return Err(ambiguous_volume_error(&z00));
+                            }
+                            let mut expected = self.stem.as_os_str().to_owned();
+                            if !z00.is_empty() {
+                                expected.push(if *upper_seq { ".Z00" } else { ".z00" });
+                            } else {
+                                expected.push(if *upper_seq { ".Y99" } else { ".y99" });
+                            }
+                            if !listing.has_file(Path::new(&expected)) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    let rar_first = listing.ext_matches(
+                        &self.stem,
+                        &[".rar", ".Rar", ".RAR"],
+                        |e| e.eq_ignore_ascii_case(".rar"),
+                        true,
+                    );
+                    if rar_first.len() > 1 {
+                        return Err(ambiguous_volume_error(&rar_first));
+                    }
+                    if let Some(only) = rar_first.first()
+                        && let Some(ext) = only.extension().and_then(|e| e.to_str())
+                    {
+                        *first_ext = format!(".{ext}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `other` can follow `self` in the same set (including unpadded
+    /// digit-width rollovers such as `part9.rar` to `part10.rar`).
+    fn continues_with(&self, other: &RarSet) -> bool {
         match (&self.style, &other.style) {
-            (RarStyle::Part { width: a }, RarStyle::Part { width: b }) => a == b,
-            (RarStyle::Old, RarStyle::Old) => true,
+            (
+                RarStyle::Part { width: a, .. },
+                RarStyle::Part {
+                    width: b,
+                    padded: b_padded,
+                    ..
+                },
+            ) => *b == *a || (*b > *a && !b_padded),
+            (RarStyle::Old { .. }, RarStyle::Old { .. }) => true,
             _ => false,
         }
     }
 
-    fn has_volume(&self, index: usize) -> bool {
-        self.volume(index).is_some_and(|p| p.exists())
+    fn has_volume_in(&self, index: usize, listing: &DirListing<'_>) -> bool {
+        self.volume(index).is_some_and(|p| listing.has_file(&p))
+    }
+
+    fn has_first_in(&self, listing: &DirListing<'_>) -> bool {
+        self.volume(0).is_some_and(|p| listing.has_or_journal(&p))
     }
 }
 
-/// Recognises a volume of a RAR set by its name. A bare `name.rar` counts
-/// only if `name.r00` sits next to it, so a single RAR file is not a set.
-fn rar_volume(path: &Path) -> Option<RarSet> {
-    let set = rar_naming(path)?;
-    if matches!(set.style, RarStyle::Old) && set.index == 0 && !set.has_volume(1) {
-        return None;
+/// Recognises a volume of a RAR set by its name, refusing width or case
+/// ambiguities before anything is opened.
+fn rar_volume_checked_in(path: &Path, listing: &DirListing<'_>) -> Result<Option<RarSet>> {
+    let Some(set) = rar_naming_checked_in(path, listing)? else {
+        return Ok(None);
+    };
+    if matches!(set.style, RarStyle::Old { .. }) && set.index == 0 && !set.has_volume_in(1, listing)
+    {
+        return Ok(None);
     }
-    Some(set)
+    Ok(Some(set))
 }
 
 /// A bare `name.rar` can be the first volume even with `name.r00` gone.
-fn rar_naming(path: &Path) -> Option<RarSet> {
-    let set = rar_spelling(path)?;
+fn rar_naming_checked_in(path: &Path, listing: &DirListing<'_>) -> Result<Option<RarSet>> {
+    let Some(mut set) = rar_spelling(path) else {
+        return Ok(None);
+    };
+    set.resolve_disk_checked_in(path, listing)?;
     // A .zNN can also be a ZIP volume. Old RAR names are used for normal
-    // discovery only where the first volume and, for .zNN, .y99 exist.
-    if matches!(set.style, RarStyle::Old)
+    // discovery only where the first volume and, for .zNN, .y99 (and for
+    // .z01..z99, a same-case .z00) exist.
+    if matches!(set.style, RarStyle::Old { .. })
         && set.index > 0
-        && (!set.has_volume(0) || (set.index > 800 && !set.has_volume(800)))
+        && (!set.has_first_in(listing)
+            || (set.index > 800
+                && listing
+                    .ext_matches(
+                        &set.stem,
+                        &[".y99", ".Y99"],
+                        |e| e.eq_ignore_ascii_case(".y99"),
+                        false,
+                    )
+                    .is_empty())
+            || (set.index >= 802 && {
+                let any_z00 = !listing
+                    .ext_matches(
+                        &set.stem,
+                        &[".z00", ".Z00"],
+                        |e| e.eq_ignore_ascii_case(".z00"),
+                        false,
+                    )
+                    .is_empty();
+                if any_z00 {
+                    !set.has_volume_in(801, listing)
+                } else {
+                    !set.has_volume_in(800, listing)
+                }
+            }))
     {
-        return None;
+        return Ok(None);
     }
-    Some(set)
+    Ok(Some(set))
+}
+
+fn rar_naming(path: &Path) -> Option<RarSet> {
+    let listing = DirListing::for_path(path);
+    rar_naming_checked_in(path, &listing).ok().flatten()
 }
 
 fn rar_spelling(path: &Path) -> Option<RarSet> {
     let name = path.file_name()?.to_str()?;
-    let lower = name.to_ascii_lowercase();
-    let upper = name.chars().rev().take(3).all(|c| !c.is_ascii_lowercase());
-    let (stem_len, ext) = lower.rsplit_once('.').map(|(s, e)| (s.len(), e))?;
-    let stem = &name[..stem_len];
-    if ext == "rar" {
-        if let Some((before, digits)) = stem.to_ascii_lowercase().rsplit_once(".part")
-            && !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    if ext.eq_ignore_ascii_case("rar") {
+        let digit_start = stem
+            .as_bytes()
+            .iter()
+            .rposition(|b| !b.is_ascii_digit())
+            .map_or(0, |i| i + 1);
+        let digits = &stem[digit_start..];
+        if !digits.is_empty()
+            && digit_start > 5
+            && stem.as_bytes()[digit_start - 5..digit_start].eq_ignore_ascii_case(b".part")
         {
             let n: usize = digits.parse().ok()?;
             return Some(RarSet {
-                stem: path.with_file_name(&name[..before.len()]),
+                stem: path.with_file_name(&stem[..digit_start - 5]),
                 style: RarStyle::Part {
                     width: digits.len(),
+                    padded: digits.starts_with('0'),
+                    part: stem[digit_start - 5..digit_start].to_owned(),
+                    ext: name[stem.len()..].to_owned(),
                 },
                 index: n.checked_sub(1)?,
-                upper,
             });
         }
         return Some(RarSet {
             stem: path.with_file_name(stem),
-            style: RarStyle::Old,
+            style: RarStyle::Old {
+                first_ext: name[stem.len()..].to_owned(),
+                upper_seq: ext.as_bytes()[0].is_ascii_uppercase(),
+            },
             index: 0,
-            upper,
         });
     }
     let bytes = ext.as_bytes();
     if bytes.len() == 3
-        && (b'r'..=b'z').contains(&bytes[0])
+        && (b'r'..=b'z').contains(&bytes[0].to_ascii_lowercase())
         && bytes[1].is_ascii_digit()
         && bytes[2].is_ascii_digit()
     {
-        let n = usize::from(bytes[0] - b'r') * 100
+        let n = usize::from(bytes[0].to_ascii_lowercase() - b'r') * 100
             + usize::from(bytes[1] - b'0') * 10
             + usize::from(bytes[2] - b'0');
+        let upper_seq = bytes[0].is_ascii_uppercase();
         return Some(RarSet {
             stem: path.with_file_name(stem),
-            style: RarStyle::Old,
+            style: RarStyle::Old {
+                first_ext: if upper_seq { ".RAR" } else { ".rar" }.into(),
+                upper_seq,
+            },
             index: n + 1,
-            upper,
         });
     }
     None
@@ -2605,6 +3925,24 @@ impl VolumeNaming {
         }
     }
 
+    /// Candidate filenames for the ending volume (`.zip`, `.Zip`, `.ZIP`), in
+    /// preference order, so a picked folder on a case-sensitive filesystem
+    /// finds `Game.Zip` beside `Game.Z02`.
+    fn last_candidates(&self) -> Vec<std::ffi::OsString> {
+        match self {
+            Self::Zip(zip) => zip
+                .last_exts()
+                .into_iter()
+                .filter_map(|ext| {
+                    zip.named(ext)
+                        .file_name()
+                        .map(std::ffi::OsStr::to_os_string)
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The index of the volume after the first that `path` is named as, in
     /// whatever folder it is. A split ZIP's `.zip` counts as one too.
     fn continuation(&self, path: &Path) -> Option<usize> {
@@ -2612,13 +3950,17 @@ impl VolumeNaming {
         let index = match self {
             Self::Rar(_) => rar_spelling(path)?.index,
             Self::Numbered { .. } => usize::try_from(split_suffix(path)?.2.checked_sub(1)?).ok()?,
-            Self::Zip(_) => match zip_naming(path)?.disk {
-                Some(disk) => disk,
-                None => {
-                    let last = self.last()?;
-                    let same = last
+            Self::Zip(zip) => match zip_naming(path)? {
+                ZipSet {
+                    disk: Some(disk), ..
+                } => disk,
+                ZipSet {
+                    stem, disk: None, ..
+                } => {
+                    let same = zip
+                        .stem
                         .file_name()
-                        .is_some_and(|l| crate::fsutil::same_name(path, l));
+                        .is_some_and(|s| crate::fsutil::same_name(&stem, s));
                     return same.then_some(usize::MAX);
                 }
             },
@@ -2640,23 +3982,47 @@ struct ZipSet {
     stem: PathBuf,
     /// The disk a `.zNN` segment is (`.z01` is 0), `None` for the `.zip`.
     disk: Option<usize>,
-    /// Upper case extensions stay upper case.
-    upper: bool,
+    /// Whether numbered segments use uppercase `.ZNN`.
+    upper_z: bool,
+    /// Exact `.zip` / `.Zip` / `.ZIP` spelling when parsed from the last segment.
+    zip_ext: Option<String>,
 }
 
 impl ZipSet {
-    fn named(&self, ext: String) -> PathBuf {
+    fn named(&self, ext: &str) -> PathBuf {
         let mut name = self.stem.as_os_str().to_owned();
-        name.push(if self.upper { ext.to_uppercase() } else { ext });
+        name.push(ext);
         PathBuf::from(name)
     }
 
     fn segment(&self, disk: usize) -> PathBuf {
-        self.named(format!(".z{:02}", disk + 1))
+        let z = if self.upper_z { 'Z' } else { 'z' };
+        self.named(&format!(".{z}{:02}", disk + 1))
+    }
+
+    fn last_exts(&self) -> [&'static str; 3] {
+        if self.upper_z {
+            [".ZIP", ".Zip", ".zip"]
+        } else {
+            [".zip", ".Zip", ".ZIP"]
+        }
+    }
+
+    fn last_with(&self, exists: impl Fn(&Path) -> bool) -> PathBuf {
+        if let Some(ext) = &self.zip_ext {
+            return self.named(ext);
+        }
+        for ext in self.last_exts() {
+            let p = self.named(ext);
+            if exists(&p) {
+                return p;
+            }
+        }
+        self.named(if self.upper_z { ".ZIP" } else { ".zip" })
     }
 
     fn last(&self) -> PathBuf {
-        self.named(".zip".into())
+        self.last_with(exists_or_journal)
     }
 }
 
@@ -2664,13 +4030,13 @@ impl ZipSet {
 fn zip_naming(path: &Path) -> Option<ZipSet> {
     let name = path.file_name()?.to_str()?;
     let (stem, ext) = name.rsplit_once('.')?;
-    if stem.is_empty() {
+    if stem.is_empty() || ext.is_empty() {
         return None;
     }
-    let upper = !ext.chars().any(|c| c.is_ascii_lowercase());
+    let upper_z = ext.as_bytes()[0].is_ascii_uppercase();
     let lower = ext.to_ascii_lowercase();
-    let disk = if lower == "zip" {
-        None
+    let (disk, zip_ext) = if lower == "zip" {
+        (None, Some(name[stem.len()..].to_owned()))
     } else {
         let digits = lower.strip_prefix('z')?;
         // `.z01` to `.z99`, then `.z100` with no padding.
@@ -2681,30 +4047,53 @@ fn zip_naming(path: &Path) -> Option<ZipSet> {
             return None;
         }
         let n: usize = digits.parse().ok()?;
-        Some(n.checked_sub(1)?)
+        (Some(n.checked_sub(1)?), None)
     };
     Some(ZipSet {
         stem: path.with_file_name(stem),
         disk,
-        upper,
+        upper_z,
+        zip_ext,
     })
 }
 
-/// The native split ZIP `path` is a segment of. Any `.zNN` is one; a `.zip`
-/// only when `<stem>.z01` is next to it, or the journal of an extraction
-/// that has already deleted `<stem>.z01`'s neighbours is. Callers ask
-/// [`rar_volume`] first, which takes a `.zNN` next to its RAR set.
-fn zip_volume(path: &Path) -> Option<ZipSet> {
-    let set = zip_naming(path)?;
-    if set.disk.is_none() {
-        let first = set.segment(0);
-        let mut journal = first.as_os_str().to_owned();
-        journal.push(".hatchzip");
-        if !first.exists() && !Path::new(&journal).exists() {
-            return None;
-        }
+/// The native split ZIP `path` is a segment of, refusing conflicting case
+/// variants of `.z01` or `.zip` in the same folder.
+fn zip_volume_checked_in(path: &Path, listing: &DirListing<'_>) -> Result<Option<ZipSet>> {
+    let Some(mut set) = zip_naming(path) else {
+        return Ok(None);
+    };
+    let z01 = listing.ext_matches(
+        &set.stem,
+        &[".z01", ".Z01"],
+        |e| e.eq_ignore_ascii_case(".z01"),
+        true,
+    );
+    if z01.len() > 1 {
+        return Err(ambiguous_volume_error(&z01));
     }
-    Some(set)
+    if set.disk.is_none() && z01.is_empty() {
+        return Ok(None);
+    }
+    if let Some(first) = z01.first()
+        && let Some(ext) = first.extension().and_then(|e| e.to_str())
+    {
+        set.upper_z = ext.as_bytes()[0].is_ascii_uppercase();
+    }
+    let zips = listing.ext_matches(
+        &set.stem,
+        &set.last_exts(),
+        |e| e.eq_ignore_ascii_case(".zip"),
+        true,
+    );
+    if zips.len() > 1 {
+        return Err(ambiguous_volume_error(&zips));
+    }
+    Ok(Some(set))
+}
+
+fn zip_first_volume_checked_in(path: &Path, listing: &DirListing<'_>) -> Result<Option<PathBuf>> {
+    Ok(zip_volume_checked_in(path, listing)?.map(|zip| zip.segment(0)))
 }
 
 #[cfg(test)]
@@ -2915,12 +4304,7 @@ mod tests {
     /// not followed past `.z99`, where the letter would leave the alphabet.
     #[test]
     fn old_style_rar_volume_names_end_at_z99() {
-        let set = RarSet {
-            stem: PathBuf::from("set"),
-            style: RarStyle::Old,
-            index: 0,
-            upper: false,
-        };
+        let set = rar_spelling(Path::new("set.rar")).unwrap();
         let name = |i| set.volume(i).map(|p| p.to_string_lossy().into_owned());
         assert_eq!(name(0).as_deref(), Some("set.rar"));
         assert_eq!(name(1).as_deref(), Some("set.r00"));
@@ -3231,5 +4615,866 @@ mod tests {
             err.get_ref().is_some_and(|e| e.is::<DownloadChanged>()),
             "expected DownloadChanged, got {err:?}"
         );
+    }
+
+    #[test]
+    fn unpadded_and_padded_rar_rollover_volumes_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let names: Vec<String> = (1..=10).map(|i| format!("game.part{i}.rar")).collect();
+        for name in &names {
+            fs::write(d.join(name), name).unwrap();
+        }
+        let first = d.join("game.part1.rar");
+        assert_eq!(first_volume(&d.join("game.part10.rar")), first);
+        let storage = Storage::open(&first, false).unwrap();
+        let opened: Vec<String> = storage
+            .parts()
+            .iter()
+            .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(opened, names);
+        assert_eq!(
+            held_volume_names("game.part1.rar", &names).unwrap(),
+            Some(names.clone())
+        );
+        assert_eq!(
+            held_volume_names("game.part10.rar", &names).unwrap(),
+            Some(names.clone())
+        );
+
+        let gapped: Vec<String> = names
+            .iter()
+            .filter(|n| n.as_str() != "game.part9.rar")
+            .cloned()
+            .collect();
+        let err = held_volume_names("game.part1.rar", &gapped).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(Path::new("game.part9.rar"))
+        );
+        fs::remove_file(d.join("game.part9.rar")).unwrap();
+        let partial = Storage::open(&first, false).unwrap();
+        assert_eq!(partial.parts().len(), 8);
+        assert_eq!(partial.volume_after_last(), Some(d.join("game.part9.rar")));
+        let selected_err =
+            match Storage::open_selected_volumes(&first, &[d.join("game.part10.rar")], false) {
+                Ok(_) => panic!("selecting part10 with part9 missing must fail"),
+                Err(e) => e,
+            };
+        assert_eq!(
+            selected_err
+                .downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(d.join("game.part9.rar").as_path())
+        );
+
+        let padded_dir = tempfile::tempdir().unwrap();
+        let pd = padded_dir.path();
+        let padded: Vec<String> = (1..=10).map(|i| format!("game.part{i:02}.rar")).collect();
+        for name in &padded {
+            fs::write(pd.join(name), name).unwrap();
+        }
+        assert_eq!(
+            first_volume(&pd.join("game.part10.rar")),
+            pd.join("game.part01.rar")
+        );
+        assert_eq!(
+            held_volume_names("game.part10.rar", &padded).unwrap(),
+            Some(padded)
+        );
+        let missing_first = held_volume_names(
+            "game.part20.rar",
+            &["game.part03.rar".into(), "game.part20.rar".into()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            missing_first
+                .downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(Path::new("game.part01.rar"))
+        );
+        let missing_three = held_volume_names(
+            "game.part100.rar",
+            &["game.part010.rar".into(), "game.part100.rar".into()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            missing_three
+                .downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(Path::new("game.part001.rar"))
+        );
+
+        // An unrelated padded set in the same folder does not trigger a gap
+        // on a shorter unpadded set.
+        let both_sets: Vec<String> = [
+            "game.part1.rar",
+            "game.part2.rar",
+            "game.part01.rar",
+            "game.part10.rar",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert_eq!(
+            held_volume_names("game.part1.rar", &both_sets).unwrap(),
+            Some(vec!["game.part1.rar".into(), "game.part2.rar".into()])
+        );
+    }
+
+    #[test]
+    fn numbered_split_rollover_past_999_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let names: Vec<String> = (1..=1000).map(|i| format!("game.7z.{i:03}")).collect();
+        for name in &names {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        let first = d.join("game.7z.001");
+        let last = d.join("game.7z.1000");
+        assert_eq!(first_volume(&last), first);
+        let naming = VolumeNaming::of_first(&first).unwrap();
+        assert_eq!(naming.volume(999), Some(last.clone()));
+        assert_eq!(naming.continuation(&last), Some(999));
+
+        let storage = Storage::open(&first, false).unwrap();
+        assert_eq!(storage.parts().len(), 1000);
+        assert_eq!(storage.parts()[999].path, last);
+        assert_eq!(
+            held_volume_names("game.7z.001", &names).unwrap(),
+            Some(names.clone())
+        );
+        assert_eq!(
+            held_volume_names("game.7z.1000", &names).unwrap(),
+            Some(names.clone())
+        );
+
+        let gapped: Vec<String> = names
+            .iter()
+            .filter(|n| n.as_str() != "game.7z.999")
+            .cloned()
+            .collect();
+        let err = held_volume_names("game.7z.001", &gapped).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(Path::new("game.7z.999"))
+        );
+        fs::remove_file(d.join("game.7z.999")).unwrap();
+        let open_err = match Storage::open(&first, false) {
+            Ok(_) => panic!("missing 7z.999 before 7z.1000 must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            open_err
+                .downcast_ref::<crate::archive::MissingVolume>()
+                .map(|m| m.expected.as_path()),
+            Some(d.join("game.7z.999").as_path())
+        );
+
+        let padded_dir = tempfile::tempdir().unwrap();
+        let pd = padded_dir.path();
+        fs::write(pd.join("pack.7z.0001"), b"x").unwrap();
+        fs::write(pd.join("pack.7z.1000"), b"x").unwrap();
+        assert_eq!(
+            first_volume(&pd.join("pack.7z.1000")),
+            pd.join("pack.7z.0001")
+        );
+        let padded_names: Vec<String> = (1..=1000).map(|i| format!("pack.7z.{i:04}")).collect();
+        assert_eq!(
+            held_volume_names("pack.7z.1000", &padded_names).unwrap(),
+            Some(padded_names)
+        );
+
+        let mixed_widths: Vec<String> =
+            ["pack.7z.001", "pack.7z.002", "pack.7z.0001", "pack.7z.1000"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+        assert_eq!(
+            held_volume_names("pack.7z.001", &mixed_widths).unwrap(),
+            Some(vec!["pack.7z.001".into(), "pack.7z.002".into()])
+        );
+    }
+
+    #[test]
+    fn mixed_case_rar_and_split_zip_volumes_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let same_paths = |got: &[PathBuf], expected: &[PathBuf]| {
+            assert_eq!(
+                got.len(),
+                expected.len(),
+                "got {got:?}, expected {expected:?}"
+            );
+            for (g, e) in got.iter().zip(expected) {
+                assert!(
+                    crate::fsutil::same_path(g, e),
+                    "expected {}, got {}",
+                    e.display(),
+                    g.display()
+                );
+            }
+        };
+
+        for name in ["Game.Part1.rar", "Game.Part2.rar"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+        assert_eq!(
+            first_volume(&d.join("Game.Part2.rar")),
+            d.join("Game.Part1.rar")
+        );
+        assert_eq!(
+            Storage::open(&d.join("Game.Part1.rar"), false)
+                .unwrap()
+                .parts()
+                .len(),
+            2
+        );
+        assert_eq!(
+            held_volume_names(
+                "Game.Part2.rar",
+                &["Game.Part1.rar".into(), "Game.Part2.rar".into()],
+            )
+            .unwrap(),
+            Some(vec!["Game.Part1.rar".into(), "Game.Part2.rar".into()])
+        );
+
+        for name in ["upper.part1.RAR", "upper.part2.RAR"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+        assert_eq!(
+            first_volume(&d.join("upper.part2.RAR")),
+            d.join("upper.part1.RAR")
+        );
+        assert_eq!(
+            held_volume_names(
+                "upper.part2.RAR",
+                &["upper.part1.RAR".into(), "upper.part2.RAR".into()],
+            )
+            .unwrap(),
+            Some(vec!["upper.part1.RAR".into(), "upper.part2.RAR".into()])
+        );
+
+        for name in ["Old.Rar", "Old.R00", "Old.R01"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+        assert!(crate::fsutil::same_path(
+            &first_volume(&d.join("Old.R01")),
+            &d.join("Old.Rar")
+        ));
+        assert_eq!(
+            Storage::open(&d.join("Old.Rar"), false)
+                .unwrap()
+                .parts()
+                .len(),
+            3
+        );
+        assert_eq!(
+            held_volume_names(
+                "Old.R01",
+                &["Old.Rar".into(), "Old.R00".into(), "Old.R01".into()],
+            )
+            .unwrap(),
+            Some(vec!["Old.Rar".into(), "Old.R00".into(), "Old.R01".into()])
+        );
+
+        for name in ["MixedOld.Rar", "MixedOld.r00", "MixedOld.r01"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+        assert!(crate::fsutil::same_path(
+            &first_volume(&d.join("MixedOld.r01")),
+            &d.join("MixedOld.Rar")
+        ));
+        assert_eq!(
+            Storage::open(&d.join("MixedOld.Rar"), false)
+                .unwrap()
+                .parts()
+                .len(),
+            3
+        );
+        assert_eq!(
+            held_volume_names(
+                "MixedOld.Rar",
+                &[
+                    "MixedOld.Rar".into(),
+                    "MixedOld.r00".into(),
+                    "MixedOld.r01".into(),
+                ],
+            )
+            .unwrap(),
+            Some(vec![
+                "MixedOld.Rar".into(),
+                "MixedOld.r00".into(),
+                "MixedOld.r01".into(),
+            ])
+        );
+
+        for name in ["Title.Z01", "Title.Z02", "Title.Zip"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+        assert_eq!(first_volume(&d.join("Title.Zip")), d.join("Title.Z01"));
+        let opened: Vec<PathBuf> = Storage::open(&d.join("Title.Z01"), false)
+            .unwrap()
+            .parts()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        same_paths(
+            &opened,
+            &[
+                d.join("Title.Z01"),
+                d.join("Title.Z02"),
+                d.join("Title.Zip"),
+            ],
+        );
+        assert_eq!(
+            held_volume_names(
+                "Title.Zip",
+                &["Title.Z01".into(), "Title.Z02".into(), "Title.Zip".into()],
+            )
+            .unwrap(),
+            Some(vec![
+                "Title.Z01".into(),
+                "Title.Z02".into(),
+                "Title.Zip".into()
+            ])
+        );
+        fs::remove_file(d.join("Title.Zip")).unwrap();
+        fs::write(d.join("Title.Zip.hatchzip"), b"{}").unwrap();
+        assert_eq!(
+            platform::path_key(&split_zip_last(&d.join("Title.Z01")).unwrap()),
+            platform::path_key(&d.join("Title.Zip"))
+        );
+
+        for name in ["mixed.Z01", "mixed.zip"] {
+            fs::write(d.join(name), name).unwrap();
+        }
+        assert!(crate::fsutil::same_path(
+            &first_volume(&d.join("mixed.zip")),
+            &d.join("mixed.Z01")
+        ));
+        let opened: Vec<PathBuf> = Storage::open(&d.join("mixed.Z01"), false)
+            .unwrap()
+            .parts()
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        same_paths(&opened, &[d.join("mixed.Z01"), d.join("mixed.zip")]);
+        assert_eq!(
+            held_volume_names("mixed.Z01", &["mixed.Z01".into(), "mixed.zip".into()]).unwrap(),
+            Some(vec!["mixed.Z01".into(), "mixed.zip".into()])
+        );
+        assert_eq!(
+            held_volume_names("mixed.zip", &["mixed.Z01".into(), "mixed.zip".into()]).unwrap(),
+            Some(vec!["mixed.Z01".into(), "mixed.zip".into()])
+        );
+
+        let split = tempfile::tempdir().unwrap();
+        let (a, b) = (split.path().join("a"), split.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("Split.Z01"), b"1").unwrap();
+        fs::write(b.join("Split.Z02"), b"2").unwrap();
+        fs::write(b.join("Split.Zip"), b"3").unwrap();
+        let opened: Vec<PathBuf> =
+            Storage::open_selected_volumes(&a.join("Split.Z01"), &[b.join("Split.Zip")], false)
+                .unwrap()
+                .parts()
+                .iter()
+                .map(|p| p.path.clone())
+                .collect();
+        same_paths(
+            &opened,
+            &[
+                a.join("Split.Z01"),
+                b.join("Split.Z02"),
+                b.join("Split.Zip"),
+            ],
+        );
+        let from_mid: Vec<PathBuf> =
+            Storage::open_selected_volumes(&a.join("Split.Z01"), &[b.join("Split.Z02")], false)
+                .unwrap()
+                .parts()
+                .iter()
+                .map(|p| p.path.clone())
+                .collect();
+        same_paths(
+            &from_mid,
+            &[
+                a.join("Split.Z01"),
+                b.join("Split.Z02"),
+                b.join("Split.Zip"),
+            ],
+        );
+    }
+
+    #[test]
+    fn held_volume_names_missing_zip_index_is_missing_volume() {
+        let err = held_volume_names("g.z01", &["g.z01".into(), "g.z02".into()]).unwrap_err();
+        let missing = err
+            .downcast_ref::<crate::archive::MissingVolume>()
+            .expect("missing .zip index must return MissingVolume");
+        assert_eq!(missing.expected, Path::new("g.zip"));
+        assert!(
+            format!("{err:#}").contains("It is the last part of this split ZIP"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn volume_parsers_handle_non_ascii_and_degenerate_names_without_panicking() {
+        let non_ascii = rar_spelling(Path::new("épart1.rar")).expect("old-style .rar");
+        assert!(matches!(non_ascii.style, RarStyle::Old { .. }));
+        assert_eq!(non_ascii.index, 0);
+        assert!(zip_naming(Path::new("foo.")).is_none());
+        assert!(!names_a_volume(Path::new("foo.")));
+        assert_eq!(first_volume(Path::new("foo.")), PathBuf::from("foo."));
+
+        // Oversized digit widths must not overflow probe arithmetic.
+        let huge_rar = Path::new("game.part100000000000000000000.rar");
+        let _ = first_volume(huge_rar);
+        let huge_num = Path::new("game.7z.100000000000000000000");
+        let _ = first_volume(huge_num);
+    }
+
+    #[test]
+    fn ambiguous_rollover_width_refuses_in_disk_and_held_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        fs::write(d.join("game.zip.001"), b"a").unwrap();
+        fs::write(d.join("game.zip.002"), b"b").unwrap();
+        fs::write(d.join("game.zip.0001"), b"c").unwrap();
+        fs::write(d.join("game.zip.1000"), b"d").unwrap();
+
+        let err = resolve_first_volume(&d.join("game.zip.1000")).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("game.zip.001"), "{msg}");
+        assert!(msg.contains("game.zip.0001"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let held_num_names: Vec<String> = [
+            "game.zip.001",
+            "game.zip.002",
+            "game.zip.0001",
+            "game.zip.1000",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let err = held_volume_names("game.zip.1000", &held_num_names).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("game.zip.001"), "{msg}");
+        assert!(msg.contains("game.zip.0001"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        fs::write(d.join("game.part1.rar"), b"a").unwrap();
+        fs::write(d.join("game.part2.rar"), b"b").unwrap();
+        fs::write(d.join("game.part01.rar"), b"c").unwrap();
+        fs::write(d.join("game.part10.rar"), b"d").unwrap();
+
+        let err = resolve_first_volume(&d.join("game.part10.rar")).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("game.part1.rar"), "{msg}");
+        assert!(msg.contains("game.part01.rar"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let held_rar_names: Vec<String> = [
+            "game.part1.rar",
+            "game.part2.rar",
+            "game.part01.rar",
+            "game.part10.rar",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let err = held_volume_names("game.part10.rar", &held_rar_names).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("game.part1.rar"), "{msg}");
+        assert!(msg.contains("game.part01.rar"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        // Starting from part1.rar when part1..part10 coexist with part01.rar
+        // must also refuse at the rollover boundary.
+        let mut rar_boundary: Vec<String> = (1..=10).map(|i| format!("game.part{i}.rar")).collect();
+        rar_boundary.push("game.part01.rar".into());
+        let err = held_volume_names("game.part1.rar", &rar_boundary).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("game.part1.rar"), "{msg}");
+        assert!(msg.contains("game.part01.rar"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let boundary_dir = tempfile::tempdir().unwrap();
+        for name in &rar_boundary {
+            fs::write(boundary_dir.path().join(name), b"x").unwrap();
+        }
+        let err = match Storage::open(&boundary_dir.path().join("game.part1.rar"), false) {
+            Ok(_) => panic!("part1..part10 alongside part01 must refuse"),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(msg.contains("game.part1.rar"), "{msg}");
+        assert!(msg.contains("game.part01.rar"), "{msg}");
+    }
+
+    #[test]
+    fn ambiguous_case_variants_refuse_in_held_and_disk_discovery() {
+        let zip_cases: Vec<String> = ["Game.Z01", "Game.Zip", "Game.ZIP"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        for picked in ["Game.Z01", "Game.Zip", "Game.ZIP"] {
+            let err = held_volume_names(picked, &zip_cases).unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(msg.contains("Game.Zip"), "{picked}: {msg}");
+            assert!(msg.contains("Game.ZIP"), "{picked}: {msg}");
+            assert!(msg.contains("Nothing was modified"), "{picked}: {msg}");
+        }
+
+        let z02_cases: Vec<String> = ["Game.z01", "Game.z02", "Game.Z02", "Game.zip"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let err = held_volume_names("Game.z01", &z02_cases).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Game.z02"), "{msg}");
+        assert!(msg.contains("Game.Z02"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let z01_cases: Vec<String> = ["Game.z01", "Game.Z01", "Game.Zip"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let err = held_volume_names("Game.Zip", &z01_cases).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Game.z01"), "{msg}");
+        assert!(msg.contains("Game.Z01"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let old_rar_cases: Vec<String> = ["Old.Rar", "Old.r00", "Old.R00"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let err = held_volume_names("Old.Rar", &old_rar_cases).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Old.r00"), "{msg}");
+        assert!(msg.contains("Old.R00"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let old_rar_first_cases: Vec<String> = ["Old.rar", "Old.RAR", "Old.r00"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let err = held_volume_names("Old.r00", &old_rar_first_cases).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Old.rar"), "{msg}");
+        assert!(msg.contains("Old.RAR"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        let part_rar_cases: Vec<String> = ["Game.Part1.rar", "Game.part1.rar", "Game.Part2.rar"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let err = held_volume_names("Game.Part2.rar", &part_rar_cases).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Game.Part1.rar"), "{msg}");
+        assert!(msg.contains("Game.part1.rar"), "{msg}");
+        assert!(msg.contains("Nothing was modified"), "{msg}");
+
+        // On case-sensitive folders, verify disk discovery refuses before open too.
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        if !crate::platform::ignores_case(d) {
+            fs::write(d.join("Game.Z01"), b"1").unwrap();
+            fs::write(d.join("Game.Zip"), b"2").unwrap();
+            fs::write(d.join("Game.ZIP"), b"3").unwrap();
+            for picked in ["Game.Z01", "Game.Zip", "Game.ZIP"] {
+                let err = resolve_first_volume(&d.join(picked)).unwrap_err();
+                let msg = format!("{err:#}");
+                assert!(msg.contains("Game.Zip"), "{picked}: {msg}");
+                assert!(msg.contains("Game.ZIP"), "{picked}: {msg}");
+                assert!(msg.contains("Nothing was modified"), "{picked}: {msg}");
+            }
+            let err = match Storage::open(&d.join("Game.Z01"), false) {
+                Ok(_) => panic!("case-variant split ZIP must refuse"),
+                Err(e) => e,
+            };
+            let msg = format!("{err:#}");
+            assert!(msg.contains("Game.Zip"), "{msg}");
+            assert!(msg.contains("Game.ZIP"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn mixed_case_rar_resolves_and_resumes_on_case_sensitive_fs() {
+        let dir = Path::new("/linux");
+        let names = ["Game.part1.rar", "Game.PART2.RAR", "Game.part3.rar"];
+        let listing = DirListing::from_names(dir, false, names);
+
+        // Picking mixed-case later volume resolves to the real on-disk first volume spelling.
+        assert_eq!(
+            resolve_first_volume_in(&dir.join("Game.PART2.RAR"), &listing).unwrap(),
+            dir.join("Game.part1.rar")
+        );
+        assert_eq!(
+            volume_set_in(&dir.join("Game.part1.rar"), true, &listing).unwrap(),
+            vec![
+                dir.join("Game.part1.rar"),
+                dir.join("Game.PART2.RAR"),
+                dir.join("Game.part3.rar"),
+            ]
+        );
+
+        // Even after Game.part1.rar is gone, its journal side file still anchors resolution.
+        let journal_listing =
+            DirListing::from_names(dir, false, ["Game.part1.rar.hatchzip", "Game.PART2.RAR"]);
+        assert_eq!(
+            resolve_first_volume_in(&dir.join("Game.PART2.RAR"), &journal_listing).unwrap(),
+            dir.join("Game.part1.rar")
+        );
+
+        // Rollover mixed-case volume (Game.PART10.RAR -> Game.part1.rar).
+        let mut rollover: Vec<String> = (1..=9).map(|i| format!("Game.part{i}.rar")).collect();
+        rollover.push("Game.PART10.RAR".into());
+        let rollover_listing =
+            DirListing::from_names(dir, false, rollover.iter().map(String::as_str));
+        assert_eq!(
+            resolve_first_volume_in(&dir.join("Game.PART10.RAR"), &rollover_listing).unwrap(),
+            dir.join("Game.part1.rar")
+        );
+
+        // Case-sensitive journal reload validation accepts mixed-case extension/part
+        // while rejecting stem or padding mismatches.
+        let exact = |a: &Path, b: &Path| a == b;
+        assert_eq!(
+            recorded_volume_path_in_with(
+                &dir.join("Game.part1.rar"),
+                1,
+                3,
+                &dir.join("Game.PART2.RAR"),
+                exact,
+            ),
+            Some(dir.join("Game.PART2.RAR"))
+        );
+        assert_eq!(
+            recorded_volume_path_in_with(
+                &dir.join("Game.part1.rar"),
+                9,
+                10,
+                &dir.join("Game.PART10.RAR"),
+                exact,
+            ),
+            Some(dir.join("Game.PART10.RAR"))
+        );
+        assert_eq!(
+            recorded_volume_path_in_with(
+                &dir.join("Game.part1.rar"),
+                1,
+                3,
+                &dir.join("GAME.PART2.RAR"),
+                exact,
+            ),
+            None
+        );
+        assert_eq!(
+            recorded_volume_path_in_with(
+                &dir.join("Game.part1.rar"),
+                1,
+                3,
+                &dir.join("Game.PART02.RAR"),
+                exact,
+            ),
+            None
+        );
+        assert_eq!(
+            recorded_volume_path_in_with(
+                &dir.join("Game.part01.rar"),
+                1,
+                3,
+                &dir.join("Game.PART2.RAR"),
+                exact,
+            ),
+            None
+        );
+        assert_eq!(
+            recorded_volume_path_in_with(
+                &dir.join("Game.part01.rar"),
+                1,
+                3,
+                &dir.join("Game.PART02.RAR"),
+                exact,
+            ),
+            Some(dir.join("Game.PART02.RAR"))
+        );
+        // Old-style RAR works even when no files exist on disk (deleted mid-run or held).
+        assert_eq!(
+            recorded_volume_path_in_with(&dir.join("Game.rar"), 1, 3, &dir.join("Game.R00"), exact,),
+            Some(dir.join("Game.R00"))
+        );
+        assert_eq!(
+            recorded_volume_path_in_with(&dir.join("Game.rar"), 1, 3, &dir.join("Game.r00"), exact,),
+            Some(dir.join("Game.r00"))
+        );
+    }
+
+    #[test]
+    fn reverse_rollover_ambiguity_refuses_in_all_discovery_paths_with_move_guidance() {
+        let dir = Path::new("/linux");
+        let assert_move_err = |err: anyhow::Error, shared: &str, other: &str| {
+            let msg = format!("{err:#}");
+            assert!(msg.contains(shared), "{msg}");
+            assert!(msg.contains(other), "{msg}");
+            assert!(msg.contains("Move"), "{msg}");
+            assert!(msg.contains("Nothing was modified"), "{msg}");
+            assert!(!msg.contains("Name the first volume"), "{msg}");
+        };
+
+        // Numbered rollover: .001..999 + .0001..0999 + .1000.
+        let mut num_names: Vec<String> = (1..=999).map(|i| format!("game.zip.{i:03}")).collect();
+        num_names.extend((1..=1000).map(|i| format!("game.zip.{i:04}")));
+        let num_listing = DirListing::from_names(dir, false, num_names.iter().map(String::as_str));
+
+        assert_move_err(
+            volume_set_in(&dir.join("game.zip.001"), true, &num_listing).unwrap_err(),
+            "game.zip.1000",
+            "game.zip.0001",
+        );
+        assert_move_err(
+            volume_set_in(&dir.join("game.zip.0001"), true, &num_listing).unwrap_err(),
+            "game.zip.1000",
+            "game.zip.001",
+        );
+        assert_move_err(
+            held_volume_names("game.zip.001", &num_names).unwrap_err(),
+            "game.zip.1000",
+            "game.zip.0001",
+        );
+        assert_move_err(
+            held_volume_names("game.zip.0001", &num_names).unwrap_err(),
+            "game.zip.1000",
+            "game.zip.001",
+        );
+
+        // RAR part rollover: part1..part9 + part01..part09 + part10.
+        let mut rar_names: Vec<String> = (1..=9).map(|i| format!("game.part{i}.rar")).collect();
+        rar_names.extend((1..=10).map(|i| format!("game.part{i:02}.rar")));
+        let rar_listing = DirListing::from_names(dir, false, rar_names.iter().map(String::as_str));
+
+        assert_move_err(
+            volume_set_in(&dir.join("game.part1.rar"), true, &rar_listing).unwrap_err(),
+            "game.part10.rar",
+            "game.part01.rar",
+        );
+        assert_move_err(
+            volume_set_in(&dir.join("game.part01.rar"), true, &rar_listing).unwrap_err(),
+            "game.part10.rar",
+            "game.part1.rar",
+        );
+        assert_move_err(
+            held_volume_names("game.part1.rar", &rar_names).unwrap_err(),
+            "game.part10.rar",
+            "game.part01.rar",
+        );
+        assert_move_err(
+            held_volume_names("game.part01.rar", &rar_names).unwrap_err(),
+            "game.part10.rar",
+            "game.part1.rar",
+        );
+
+        // Selected-volumes open path must refuse in both directions too.
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        for name in &rar_names {
+            fs::write(d.join(name), b"x").unwrap();
+        }
+        let narrow_sel: Vec<PathBuf> = (1..=10)
+            .map(|i| d.join(format!("game.part{i}.rar")))
+            .collect();
+        let err = match Storage::open_selected_volumes(&narrow_sel[0], &narrow_sel[1..], false) {
+            Ok(_) => panic!("part1..part10 selected alongside part01 must refuse"),
+            Err(e) => e,
+        };
+        assert_move_err(err, "game.part10.rar", "game.part01.rar");
+
+        let wide_sel: Vec<PathBuf> = (1..=10)
+            .map(|i| d.join(format!("game.part{i:02}.rar")))
+            .collect();
+        let err = match Storage::open_selected_volumes(&wide_sel[0], &wide_sel[1..], false) {
+            Ok(_) => panic!("part01..part10 selected alongside part1 must refuse"),
+            Err(e) => e,
+        };
+        assert_move_err(err, "game.part10.rar", "game.part1.rar");
+    }
+
+    #[test]
+    fn old_rar_ending_at_z00_does_not_absorb_different_case_split_zip() {
+        let dir = Path::new("/linux");
+        let mut names = vec!["Game.rar".to_string()];
+        for letter in b'r'..=b'y' {
+            for n in 0..100 {
+                names.push(format!("Game.{}{n:02}", letter as char));
+            }
+        }
+        names.push("Game.z00".into());
+        assert_eq!(names.len(), 802);
+
+        // Add an unrelated uppercase split ZIP next to the lowercase old-style RAR.
+        let mut with_upper_zip = names.clone();
+        with_upper_zip.push("Game.Z01".into());
+        with_upper_zip.push("Game.ZIP".into());
+        let listing = DirListing::from_names(dir, false, with_upper_zip.iter().map(String::as_str));
+
+        // Old-style RAR stops at Game.z00 and never absorbs Game.Z01.
+        let rar_vols = volume_set_in(&dir.join("Game.rar"), true, &listing).unwrap();
+        assert_eq!(rar_vols.len(), 802);
+        assert_eq!(rar_vols.last().unwrap(), &dir.join("Game.z00"));
+
+        let held_rar = held_volume_names("Game.rar", &with_upper_zip)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held_rar.len(), 802);
+        assert_eq!(held_rar.last().unwrap(), "Game.z00");
+
+        // The uppercase split ZIP still resolves and opens as its own 2-part ZIP.
+        assert_eq!(
+            resolve_first_volume_in(&dir.join("Game.Z01"), &listing).unwrap(),
+            dir.join("Game.Z01")
+        );
+        assert_eq!(
+            resolve_first_volume_in(&dir.join("Game.ZIP"), &listing).unwrap(),
+            dir.join("Game.Z01")
+        );
+        assert_eq!(
+            volume_set_in(&dir.join("Game.Z01"), true, &listing).unwrap(),
+            vec![dir.join("Game.Z01"), dir.join("Game.ZIP")]
+        );
+        assert_eq!(
+            held_volume_names("Game.Z01", &with_upper_zip).unwrap(),
+            Some(vec!["Game.Z01".into(), "Game.ZIP".into()])
+        );
+        assert_eq!(
+            held_volume_names("Game.ZIP", &with_upper_zip).unwrap(),
+            Some(vec!["Game.Z01".into(), "Game.ZIP".into()])
+        );
+
+        // Same-case 803-part old-style RAR (Game.z00 + Game.z01) still discovers Game.z01.
+        let mut same_case_rar = names;
+        same_case_rar.push("Game.z01".into());
+        let same_listing =
+            DirListing::from_names(dir, false, same_case_rar.iter().map(String::as_str));
+        let full_rar = volume_set_in(&dir.join("Game.rar"), true, &same_listing).unwrap();
+        assert_eq!(full_rar.len(), 803);
+        assert_eq!(full_rar.last().unwrap(), &dir.join("Game.z01"));
+        assert_eq!(
+            resolve_first_volume_in(&dir.join("Game.z01"), &same_listing).unwrap(),
+            dir.join("Game.rar")
+        );
+        let held_full = held_volume_names("Game.rar", &same_case_rar)
+            .unwrap()
+            .unwrap();
+        assert_eq!(held_full.len(), 803);
+        assert_eq!(held_full.last().unwrap(), "Game.z01");
     }
 }

@@ -508,3 +508,39 @@ fn a_title_with_part_in_it_is_not_a_download_marker() {
         assert_tree(&dir.join(folder), &files);
     }
 }
+
+#[test]
+fn mixed_case_native_split_zip_waits_and_extracts() {
+    let files = sample_files();
+    for (stem, last_ext) in [("game", "zip"), ("Game", "Zip")] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let whole = zip_of(dir, "whole.zip", &files);
+        let bytes = fs::read(&whole).unwrap();
+        fs::remove_file(&whole).unwrap();
+        let segments = split_zip_segments(&bytes, &Split::default());
+        assert!(segments.len() > 1);
+        for (i, seg) in segments.iter().enumerate() {
+            let name = if i + 1 == segments.len() {
+                format!("{stem}.{last_ext}")
+            } else {
+                format!("{stem}.Z{:02}", i + 1)
+            };
+            fs::write(dir.join(name), seg).unwrap();
+        }
+        let index = dir.join(format!("{stem}.{last_ext}"));
+        let index_bytes = fs::read(&index).unwrap();
+        fs::remove_file(&index).unwrap();
+        once(dir, "0", &[]);
+        assert!(receipts(dir).is_empty());
+        assert!(!dir.join(stem).exists());
+
+        fs::write(&index, index_bytes).unwrap();
+        once(dir, "0", &[]);
+        assert_tree(&dir.join(stem), &files);
+        let log = receipts(dir);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["archive"], format!("{stem}.Z01"));
+        assert_eq!(log[0]["result"], "done");
+    }
+}

@@ -123,22 +123,34 @@ struct Scan {
 impl Scan {
     fn read(dir: &Path) -> Result<Self> {
         let mut scan = Self::default();
+        let fold = !session::case_sensitive(dir);
+        let set_key = |s: &str| {
+            if fold { s.to_lowercase() } else { s.to_owned() }
+        };
+        let mut entries = Vec::new();
+        let mut sorted_names = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
+            sorted_names.push(name.clone());
+            entries.push((entry, name));
+        }
+        sorted_names.sort();
+        let mut groups: BTreeMap<String, (String, Stamp)> = BTreeMap::new();
+        for (entry, name) in entries {
             let path = entry.path();
             // A name that ends as an archive is a download's own, even with
             // "Part" or "tmp" in its title, as in "Movie.Part.1.zip".
             if archive::named_format(&path).is_none()
                 && let Some(stem) = temporary(&name)
             {
-                scan.blocked.insert(stem.to_ascii_lowercase());
+                scan.blocked.insert(stem.to_lowercase());
                 scan.blocked.insert(
                     session::default_output(Path::new(stem))
                         .to_string_lossy()
-                        .to_ascii_lowercase(),
+                        .to_lowercase(),
                 );
                 continue;
             }
@@ -147,26 +159,36 @@ impl Scan {
             {
                 continue;
             }
-            let first = storage::first_volume(&path);
+            let first = storage::first_volume_in_dir(&path, fold, &sorted_names);
             if archive::named_format(&first).is_none() && !storage::is_split_zip(&first) {
                 continue;
             }
-            let key = first.file_name().unwrap().to_string_lossy().into_owned();
+            let first_name = first.file_name().unwrap().to_string_lossy().into_owned();
+            let group = set_key(&first_name);
             let Ok(meta) = entry.metadata() else {
-                scan.blocked.insert(key.to_ascii_lowercase());
+                scan.blocked.insert(first_name.to_lowercase());
                 continue;
             };
             if !meta.is_file() {
-                scan.blocked.insert(key.to_ascii_lowercase());
+                scan.blocked.insert(first_name.to_lowercase());
                 continue;
             }
             let Ok(mut id) = hatchzip_core::meta_identity(&path, &meta) else {
-                scan.blocked.insert(key.to_ascii_lowercase());
+                scan.blocked.insert(first_name.to_lowercase());
                 continue;
             };
             // Attribute-only changes do not make a failed download new.
             id.ctime = (0, 0);
-            scan.sets.entry(key).or_default().insert(name, id);
+            let (primary, parts) = groups
+                .entry(group.clone())
+                .or_insert_with(|| (first_name, Stamp::new()));
+            if set_key(&name) == group {
+                *primary = name.clone();
+            }
+            parts.insert(name, id);
+        }
+        for (_, (primary, parts)) in groups {
+            scan.sets.insert(primary, parts);
         }
         Ok(scan)
     }
@@ -175,10 +197,10 @@ impl Scan {
         !self.blocked.contains(
             &session::default_output(Path::new(name))
                 .to_string_lossy()
-                .to_ascii_lowercase(),
+                .to_lowercase(),
         ) && !parts
             .keys()
-            .any(|p| self.blocked.contains(&p.to_ascii_lowercase()))
+            .any(|p| self.blocked.contains(&p.to_lowercase()))
     }
 }
 
@@ -602,5 +624,45 @@ mod tests {
 
         let other = anyhow::anyhow!("unrelated");
         assert!(!download_changed(&other));
+    }
+
+    #[test]
+    fn scan_groups_mixed_case_and_rollover_split_sets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in [
+            "Game.Part1.rar",
+            "Game.Part2.rar",
+            "mixed.Z01",
+            "mixed.zip",
+            "Title.Z01",
+            "Title.Zip",
+        ] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        for i in 1..=10 {
+            fs::write(dir.join(format!("roll.part{i}.rar")), b"x").unwrap();
+        }
+
+        let scan = Scan::read(dir).unwrap();
+        assert_eq!(scan.sets.len(), 4);
+        assert_eq!(
+            scan.sets["Game.Part1.rar"]
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            ["Game.Part1.rar", "Game.Part2.rar"]
+        );
+        assert_eq!(scan.sets["roll.part1.rar"].len(), 10);
+        assert!(scan.sets["roll.part1.rar"].contains_key("roll.part1.rar"));
+        assert!(scan.sets["roll.part1.rar"].contains_key("roll.part10.rar"));
+        assert_eq!(
+            scan.sets["mixed.Z01"].keys().cloned().collect::<Vec<_>>(),
+            ["mixed.Z01", "mixed.zip"]
+        );
+        assert_eq!(
+            scan.sets["Title.Z01"].keys().cloned().collect::<Vec<_>>(),
+            ["Title.Z01", "Title.Zip"]
+        );
     }
 }

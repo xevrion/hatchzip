@@ -23,7 +23,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use super::{Damaged, File, Parsed, VolumeId};
+use super::{Damaged, File, Parsed, SelectedVolumes, VolumeId};
 use crate::archive::rar_volumes::{Volume, Volumes};
 use crate::archive::storage::{Part, Storage};
 use crate::archive::targz::{CodecKind, Inside, Profile};
@@ -450,6 +450,7 @@ impl Record {
 /// Makes a solid archive one the engine frees as it extracts it, or says
 /// why it can't be. With `point`, a resumed run's, there is no such answer:
 /// what stops the run then is an error, found before anything is touched.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open(
     storage: &Arc<Storage>,
     files: &Arc<Vec<File>>,
@@ -458,13 +459,14 @@ pub(super) fn open(
     ids: &[Option<VolumeId>],
     password: Option<&str>,
     point: Option<&Resume>,
+    volumes: Option<Arc<SelectedVolumes>>,
 ) -> Result<std::result::Result<Solid, String>> {
     let Some(start) = &parsed.start else {
         if let Some(why) = refusal(storage, files, parsed) {
             return Ok(Err(why));
         }
         let record = Record::read(storage, parsed, ids, None)?;
-        return Solid::new(storage, files, unit, record, password, true, None).map(Ok);
+        return Solid::new(storage, files, unit, record, password, true, None, volumes).map(Ok);
     };
     let stream = point.and_then(|p| p.stream.as_deref());
     let was = stream
@@ -497,6 +499,7 @@ pub(super) fn open(
         password,
         two_fit(largest),
         state,
+        volumes,
     )?;
     solid
         .check()
@@ -541,6 +544,7 @@ mod real {
         files: Arc<Vec<File>>,
         items: Vec<Item>,
         password: Option<String>,
+        volumes: Option<Arc<SelectedVolumes>>,
         /// Where the unit begins, which a point is recorded under.
         unit: u64,
         /// The decoder in front of the first file of a resumed run.
@@ -564,6 +568,7 @@ mod real {
     }
 
     impl Solid {
+        #[allow(clippy::too_many_arguments)]
         pub(super) fn new(
             storage: &Arc<Storage>,
             files: &Arc<Vec<File>>,
@@ -572,6 +577,7 @@ mod real {
             password: Option<&str>,
             points: bool,
             state: Option<Inside>,
+            volumes: Option<Arc<SelectedVolumes>>,
         ) -> Result<Self> {
             let from = record.start.as_ref().map_or(unit.start, |s| s.at);
             let core = Core {
@@ -579,6 +585,7 @@ mod real {
                 files: files.clone(),
                 items: unit.items.clone(),
                 password: password.map(str::to_string),
+                volumes,
                 unit: unit.start,
                 state,
                 points,
@@ -698,7 +705,14 @@ mod real {
         fn open(&self, volume: usize) -> Result<Session> {
             let mode = native::RAR_OM_EXTRACT;
             let password = self.password.as_deref();
-            Session::open(&self.storage, volume, mode, password, 0, None)
+            Session::open(
+                &self.storage,
+                volume,
+                mode,
+                password,
+                0,
+                self.volumes.as_ref(),
+            )
         }
 
         fn session(&self) -> Result<Session> {
@@ -856,7 +870,15 @@ mod real {
             let f = &core.files[i];
             let mode = native::RAR_OM_EXTRACT;
             let password = core.password.as_deref();
-            let mut s = Session::open_in(None, &core.storage, f.first, mode, password, i, None)?;
+            let mut s = Session::open_in(
+                None,
+                &core.storage,
+                f.first,
+                mode,
+                password,
+                i,
+                core.volumes.as_ref(),
+            )?;
             s.seek_header(f.start - core.storage.parts()[f.first].start)?;
             Ok(s)
         }
@@ -1312,6 +1334,7 @@ mod stub {
     pub enum Solid {}
 
     impl Solid {
+        #[allow(clippy::too_many_arguments)]
         pub(super) fn new(
             _: &Arc<Storage>,
             _: &Arc<Vec<File>>,
@@ -1320,6 +1343,7 @@ mod stub {
             _: Option<&str>,
             _: bool,
             _: Option<Inside>,
+            _: Option<Arc<SelectedVolumes>>,
         ) -> Result<Self> {
             bail!("this build cannot free a solid RAR as it is extracted")
         }

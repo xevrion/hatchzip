@@ -254,10 +254,13 @@ fn primary(archive: &Path) -> PathBuf {
 /// `archives` without the ones named twice or already `pending`. An archive
 /// that ran before and failed is not pending, so asking again runs it again.
 fn new_archives<'a>(archives: &'a [PathBuf], pending: &[PathBuf]) -> Vec<&'a PathBuf> {
-    let mut seen: HashSet<PathBuf> = pending.iter().map(|a| primary(a)).collect();
+    let mut seen: HashSet<Vec<u8>> = pending
+        .iter()
+        .map(|a| hatchzip_core::path_key(&primary(a)))
+        .collect();
     archives
         .iter()
-        .filter(|a| seen.insert(primary(a)))
+        .filter(|a| seen.insert(hatchzip_core::path_key(&primary(a))))
         .collect()
 }
 

@@ -236,7 +236,7 @@ pub fn locate(archive: &Path) -> Result<(PathBuf, Paths)> {
     }
     let absolute =
         std::path::absolute(archive).with_context(|| format!("resolving {}", archive.display()))?;
-    let primary = storage::first_volume(&absolute);
+    let primary = storage::resolve_first_volume(&absolute)?;
     let paths = Paths::for_archive(&primary);
     if absolute != primary {
         // Discovery stops at a gap. A later name must not select an earlier
@@ -306,45 +306,35 @@ pub fn nested_offer(path: &Path, written: &HashSet<PathBuf>) -> Option<PathBuf> 
 /// files show: a set missing its last segments before the `.zip` passes,
 /// and only opening it, which checks the index, finds that.
 pub fn volumes_written(primary: &Path, written: &HashSet<PathBuf>) -> bool {
-    let mut volumes = Vec::new();
-    if storage::is_split_zip(primary) {
-        for disk in 0.. {
-            let Some(segment) = storage::split_zip_segment(primary, disk) else {
-                break;
-            };
-            if !segment.exists() {
-                break;
-            }
-            volumes.push(segment);
-        }
-        match storage::split_zip_last(primary) {
-            Some(last) if last.exists() => volumes.push(last),
-            _ => return false,
-        }
-    } else {
-        for index in 0.. {
-            let Some(volume) = storage::volume_path(primary, index) else {
-                break;
-            };
-            if index > 0 && !volume.exists() {
-                break;
-            }
-            volumes.push(volume);
-        }
-    }
-    let beyond_a_gap = written.iter().any(|w| {
-        w.parent() == primary.parent()
-            && !volumes.contains(w)
-            && storage::first_volume(w) == primary
-    });
-    if beyond_a_gap {
+    let written_keys: HashSet<Vec<u8>> = written
+        .iter()
+        .map(|p| crate::platform::path_key(p))
+        .collect();
+    let primary_key = crate::platform::path_key(primary);
+    if !written_keys.contains(&primary_key) {
         return false;
     }
-    volumes
+    let Ok(volumes) = storage::volume_set(primary, true) else {
+        return false;
+    };
+    let volume_keys: HashSet<Vec<u8>> = volumes
         .iter()
-        .filter(|v| v.exists())
-        .all(|v| written.contains(v))
-        && written.contains(primary)
+        .map(|v| crate::platform::path_key(v))
+        .collect();
+    if !volume_keys.is_subset(&written_keys) {
+        return false;
+    }
+    let beyond_a_gap = written.iter().any(|w| {
+        w.parent()
+            .zip(primary.parent())
+            .is_some_and(|(a, b)| a == b || fsutil::same_path(a, b))
+            && !volume_keys.contains(&crate::platform::path_key(w))
+            && match storage::resolve_first_volume(w) {
+                Ok(first) => crate::platform::path_key(&first) == primary_key,
+                Err(_) => storage::shares_volume_stem(w, primary),
+            }
+    });
+    !beyond_a_gap
 }
 
 /// Where an extraction goes, and who said so. A half-extracted archive's
@@ -982,7 +972,7 @@ fn open_any(
                 return Err(storage::DownloadChanged.into());
             }
             for (path, _) in &journal.parts {
-                if !watch.parts.contains_key(path) {
+                if !watch.has_part(path) {
                     return Err(storage::DownloadChanged.into());
                 }
                 watch.check_path(path)?;
@@ -3728,5 +3718,53 @@ mod tests {
             format_named(&long),
             "'1', '2', '3', '4', '5', '6', '7', '8', '9', '10', and 2 more"
         );
+    }
+
+    #[test]
+    fn volumes_written_rejects_preexisting_mixed_case_rar_volumes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+
+        // Pre-existing uppercase Game.R01 alongside written lowercase Game.rar + Game.r00.
+        let old_dir = dir.join("old");
+        fs::create_dir_all(&old_dir).unwrap();
+        let rar = old_dir.join("Game.rar");
+        let r00 = old_dir.join("Game.r00");
+        let r01 = old_dir.join("Game.R01");
+        fs::write(&rar, b"a").unwrap();
+        fs::write(&r00, b"b").unwrap();
+        fs::write(&r01, b"preexisting").unwrap();
+        let mut written = HashSet::from([rar.clone(), r00.clone()]);
+        assert!(!volumes_written(&rar, &written));
+        written.insert(r01);
+        assert!(volumes_written(&rar, &written));
+
+        // Pre-existing uppercase Game.PART3.RAR alongside written Game.part1.rar + Game.part2.rar.
+        let part_dir = dir.join("part");
+        fs::create_dir_all(&part_dir).unwrap();
+        let p1 = part_dir.join("Game.part1.rar");
+        let p2 = part_dir.join("Game.part2.rar");
+        let p3 = part_dir.join("Game.PART3.RAR");
+        fs::write(&p1, b"1").unwrap();
+        fs::write(&p2, b"2").unwrap();
+        fs::write(&p3, b"preexisting").unwrap();
+        let mut written = HashSet::from([p1.clone(), p2.clone()]);
+        assert!(!volumes_written(&p1, &written));
+        written.insert(p3);
+        assert!(volumes_written(&p1, &written));
+
+        // An unrelated ambiguous rollover set in the same folder does not fail another set.
+        let num_dir = dir.join("num");
+        fs::create_dir_all(&num_dir).unwrap();
+        let g1 = num_dir.join("game.zip.001");
+        let g2 = num_dir.join("game.zip.002");
+        let o1 = num_dir.join("other.zip.001");
+        let o0001 = num_dir.join("other.zip.0001");
+        let o1000 = num_dir.join("other.zip.1000");
+        for p in [&g1, &g2, &o1, &o0001, &o1000] {
+            fs::write(p, b"x").unwrap();
+        }
+        let written = HashSet::from([g1.clone(), g2, o1, o0001, o1000]);
+        assert!(volumes_written(&g1, &written));
     }
 }
