@@ -222,41 +222,42 @@ impl Index {
             zip.len() == self.entries.len(),
             "ZIP readers disagree on entry count"
         );
+        let passwords = password.map(super::zip_password_bytes);
         for (i, e) in self.entries.iter().enumerate() {
-            let mut f = if short(&e.central, 8) & 1 != 0 {
-                zip.by_index_decrypt(
-                    i,
-                    password
-                        .context("encrypted ZIP requires --password")?
-                        .as_bytes(),
-                )
-            } else {
-                zip.by_index(i)
-            }
-            .map_err(|err| match err {
-                super::ZipError::InvalidPassword => anyhow::Error::from(super::WrongPassword),
-                other => other.into(),
-            })
-            .with_context(|| format!("cannot decode {:?}", e.name))?;
-            ensure!(
-                f.name()? == e.name && !f.is_symlink(),
-                "cannot safely edit a link or ambiguous name {:?}",
-                e.name
-            );
-            let mut buf = [0; 65536];
-            let mut size = 0;
-            loop {
-                check_stop(stop)?;
-                let n = f
-                    .read(&mut buf)
-                    .with_context(|| format!("verifying {:?}", e.name))?;
-                if n == 0 {
-                    break;
+            if short(&e.central, 8) & 1 != 0 {
+                let candidates = passwords
+                    .as_deref()
+                    .context("encrypted ZIP requires --password")?;
+                let mut last_err = None;
+                let mut ok = false;
+                for bytes in candidates {
+                    match zip.by_index_decrypt(i, bytes) {
+                        Ok(mut f) => match verify_entry(&mut f, &e.name, stop) {
+                            Ok(()) => {
+                                ok = true;
+                                break;
+                            }
+                            Err(err) => last_err = Some(err),
+                        },
+                        Err(super::ZipError::InvalidPassword) => {}
+                        Err(other) => {
+                            return Err(other)
+                                .with_context(|| format!("cannot decode {:?}", e.name));
+                        }
+                    }
                 }
-                size += n as u64;
-                ensure!(size <= f.size(), "too much data in {:?}", e.name);
+                if !ok {
+                    return Err(last_err.unwrap_or_else(|| {
+                        anyhow::Error::from(super::WrongPassword)
+                            .context(format!("cannot decode {:?}", e.name))
+                    }));
+                }
+            } else {
+                let mut f = zip
+                    .by_index(i)
+                    .with_context(|| format!("cannot decode {:?}", e.name))?;
+                verify_entry(&mut f, &e.name, stop)?;
             }
-            ensure!(size == f.size(), "short data in {:?}", e.name);
         }
         Ok(())
     }
@@ -807,7 +808,7 @@ pub fn edit(
         }
         let pos = out.stream_position()?;
         let mut writer = writer::Writer::after_copies(out, pos, index.zip64)?;
-        if encrypted {
+        if encrypted && !changes.add.is_empty() {
             writer.protect(Some(pack::Password::new(password.unwrap())?));
         }
         for ((src, name), listed) in changes.add.iter().zip(sources) {
@@ -919,4 +920,84 @@ pub fn edit(
         .context("ZIP replaced, but its ownership record could not be removed")?;
     fsutil::sync_dir(path.parent().unwrap_or(Path::new(".")))
         .context("ZIP replaced, but its directory could not be flushed")
+}
+
+fn verify_entry<R: Read>(
+    f: &mut zip::read::ZipFile<'_, R>,
+    name: &str,
+    stop: &AtomicBool,
+) -> Result<()> {
+    ensure!(
+        f.name()? == name && !f.is_symlink(),
+        "cannot safely edit a link or ambiguous name {name:?}"
+    );
+    let mut buf = [0; 65536];
+    let mut size = 0;
+    loop {
+        check_stop(stop)?;
+        let n = f
+            .read(&mut buf)
+            .with_context(|| format!("verifying {name:?}"))?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        ensure!(size <= f.size(), "too much data in {name:?}");
+    }
+    ensure!(size == f.size(), "short data in {name:?}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_accepts_non_ascii_password_matching_pack_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("secret.zip");
+        let keep_path = dir.path().join("keep.txt");
+        fs::write(&keep_path, b"kept content").unwrap();
+        let add_path = dir.path().join("added.txt");
+        fs::write(&add_path, b"new content").unwrap();
+
+        let pw = "caf\u{e9}";
+        let stop = AtomicBool::new(false);
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut w = writer::Writer::new(file, false);
+            w.protect(Some(pack::Password::new(pw).unwrap()));
+            let entry = writer::Meta {
+                name: "keep.txt",
+                mode: 0o644,
+                mtime: None,
+            };
+            let mut src = File::open(&keep_path).unwrap();
+            w.add_file(
+                &entry,
+                &mut src,
+                12,
+                writer::Method::Store,
+                &stop,
+                &mut |_| {},
+            )
+            .unwrap();
+            w.finish().unwrap();
+        }
+
+        edit(
+            &zip_path,
+            Some(pw),
+            0,
+            &stop,
+            |names| {
+                Ok(Changes {
+                    names: names.iter().map(|s| Some((*s).to_owned())).collect(),
+                    add: vec![(add_path.clone(), "added.txt".into())],
+                })
+            },
+            || Ok(true),
+        )
+        .unwrap();
+    }
 }
