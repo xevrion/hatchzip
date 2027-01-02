@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -4849,10 +4849,15 @@ impl Run<'_> {
                 }
                 extracted => extracted,
             };
-            let Some(extracted) = extracted.map_err(|e| self.not_written(e, &what))? else {
+            let (extracted, finished) = extracted.map_err(|e| self.not_written(e, &what))?;
+            if finished == 0 {
                 return Ok(Outcome::Paused);
-            };
-            match self.commit(next, end, extracted, false, &out) {
+            }
+            // A stop request leaves a batch part finished. Its units up to
+            // the highest unfinished one are claimed like a smaller batch,
+            // and the loop then sees the request.
+            let claimed = next + finished;
+            match self.commit(next, claimed, extracted, false, &out) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Outcome::Paused),
                 // Nothing of the batch is claimed and the archive is whole:
@@ -4863,7 +4868,7 @@ impl Run<'_> {
                 }
                 Err(e) => return Err(e),
             }
-            next = end;
+            next = claimed;
         }
 
         Ok(Outcome::Finished(self.finish(&out)?))
@@ -5045,9 +5050,11 @@ impl Run<'_> {
     }
 
     /// Commits `units[start..end]`, all extracted, and truncates the archive
-    /// behind them. Returns `false` if a stop request interrupted the read
-    /// back: nothing is claimed then, and the next run does the batch again.
-    /// `streamed` says the batch is one unit extracted as a stream.
+    /// behind them. `streamed` says the batch is one unit extracted as a
+    /// stream. Only there does a stop request end the read back, and this
+    /// returns `false`: nothing is claimed then, and the next run goes on
+    /// from the last resume point. An ordinary batch has no such point, so
+    /// its read back is finished and the batch claimed before the run stops.
     fn commit(
         &mut self,
         start: usize,
@@ -5194,7 +5201,12 @@ impl Run<'_> {
         if !written.is_empty() {
             self.job.activity.set(Activity::ReadingBack);
         }
-        match read_back(&written, self.checking(out), together) {
+        static NO_STOP: AtomicBool = AtomicBool::new(false);
+        let mut checking = self.checking(out);
+        if !streamed {
+            checking.stop = &NO_STOP;
+        }
+        match read_back(&written, checking, together) {
             Err(e) if is_interrupt(&e) => return Ok(false),
             done => done?,
         }
@@ -6574,9 +6586,12 @@ impl Run<'_> {
         gone
     }
 
-    /// Returns `None` if a stop request interrupted the batch. Nothing in the
-    /// archive has been touched at that point, so the batch simply reruns.
-    fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Extracted>> {
+    /// Extracts `batch` and returns how many of its units are finished,
+    /// counted down from the highest without a gap, with what those wrote.
+    /// Fewer than all means a stop request interrupted it. Nothing in the
+    /// archive has been touched at that point, so the units not counted
+    /// simply rerun.
+    fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<(Extracted, usize)> {
         let width = self.writers_for(batch, out);
         let done = if width < 2 {
             self.extract_with(batch, out, None)
@@ -6639,7 +6654,7 @@ impl Run<'_> {
         batch: &[Unit],
         out: &Path,
         pool: Option<&Pool>,
-    ) -> Result<Option<Extracted>> {
+    ) -> Result<(Extracted, usize)> {
         let on_bytes = &*self.progress.on_bytes;
         let reads_back = self.reads_back();
         let flush_names = names_need_flush(&self.paths, out);
@@ -6669,20 +6684,28 @@ impl Run<'_> {
                     .map_err(|e| self.job.locate_damage(unit, e))
                 {
                     Ok(()) => {}
-                    Err(e) if is_interrupt(&e) => return Ok(None),
+                    // The finished units are the lowest of the batch, and
+                    // the archive is only ever cut from the highest down.
+                    Err(e) if is_interrupt(&e) => {
+                        self.forget_unfinished(batch, out);
+                        return Ok((Extracted::default(), 0));
+                    }
                     Err(e) => return Err(e),
                 }
             }
-            return Ok(Some(Extracted {
+            let all = Extracted {
                 links: sink.links,
                 written: sink.written.unwrap_or_default(),
-
                 folders: None,
-            }));
+            };
+            return Ok((all, batch.len()));
         }
         let threads = self.threads(batch.len());
-        let results: Vec<Result<Extracted>> = batch
-            .par_iter()
+        // Each thread takes the next unit of the batch, not a stretch of its
+        // own, so that a stop request leaves the finished ones side by side.
+        let turn = AtomicUsize::new(0);
+        let mut results: Vec<(usize, Result<Extracted>)> = (0..batch.len())
+            .into_par_iter()
             .map_init(
                 || {
                     let sink = DiskSink {
@@ -6700,35 +6723,49 @@ impl Run<'_> {
                     };
                     (self.job.format.worker(threads), sink)
                 },
-                |(worker, sink), unit| {
-                    let w = worker
-                        .as_mut()
-                        .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
-                    self.extract_unit(&mut **w, unit, sink)
-                        .map_err(|e| self.job.locate_damage(unit, e))?;
-                    Ok(Extracted {
-                        links: std::mem::take(&mut sink.links),
-                        written: sink
-                            .written
+                |(worker, sink), _| {
+                    let i = turn.fetch_add(1, Ordering::Relaxed);
+                    let unit = &batch[i];
+                    let mut extract = || {
+                        let w = worker
                             .as_mut()
-                            .map(std::mem::take)
-                            .unwrap_or_default(),
-                        folders: None,
-                    })
+                            .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
+                        // An interrupted unit may have left some of its own.
+                        sink.links.clear();
+                        if let Some(written) = &mut sink.written {
+                            written.clear();
+                        }
+                        self.extract_unit(&mut **w, unit, sink)
+                            .map_err(|e| self.job.locate_damage(unit, e))?;
+                        Ok(Extracted {
+                            links: std::mem::take(&mut sink.links),
+                            written: sink
+                                .written
+                                .as_mut()
+                                .map(std::mem::take)
+                                .unwrap_or_default(),
+                            folders: None,
+                        })
+                    };
+                    (i, extract())
                 },
             )
             .collect();
+        results.sort_unstable_by_key(|(i, _)| *i);
 
         let mut all = Extracted::default();
-        let mut interrupted = false;
+        let mut finished = 0;
         let mut failed: Option<anyhow::Error> = None;
-        for r in results {
+        for (i, r) in results {
             match r {
-                Ok(e) => {
+                Ok(e) if i == finished => {
                     all.links.extend(e.links);
                     all.written.extend(e.written);
+                    finished += 1;
                 }
-                Err(e) if is_interrupt(&e) => interrupted = true,
+                // Finished behind one that is not.
+                Ok(_) => {}
+                Err(e) if is_interrupt(&e) => {}
                 // Units decoded side by side can each meet a writer's
                 // failure: the one whose file it was gets the failure
                 // itself, the others only stand-ins for it. The failure is
@@ -6739,7 +6776,16 @@ impl Run<'_> {
         if let Some(e) = failed {
             return Err(e);
         }
-        Ok((!interrupted).then_some(all))
+        self.forget_unfinished(&batch[finished..], out);
+        Ok((all, finished))
+    }
+
+    /// Drops what was noted of damage in `units`, which a stop request left
+    /// unclaimed: the next run extracts them again and notes it again.
+    fn forget_unfinished(&self, units: &[Unit], out: &Path) {
+        for unit in units {
+            self.job.forget_damaged(self.job.decodable(unit), out);
+        }
     }
 
     fn finish(mut self, out: &Path) -> Result<Finished> {
@@ -12213,7 +12259,8 @@ mod run_tests {
             crate::session::begin(&job, &Paths::for_archive(&path), out.clone(), keep, None)?;
         let run = run(job, journal, &path);
         fs::create_dir_all(&out)?;
-        let batch = run.extract_batch(&run.job.units, &out)?.unwrap();
+        let (batch, finished) = run.extract_batch(&run.job.units, &out)?;
+        assert_eq!(finished, run.job.units.len());
         Ok((run, batch))
     }
 
