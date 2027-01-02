@@ -151,6 +151,11 @@ const READABLE: [u32; 20] = [
 /// and refuse it as a newer journal, instead of extracting the last segment
 /// on its own and cutting away the index the rest of the set needs. Builds
 /// that know split ZIPs open the set from its `.z01` and never read it.
+/// A split ZIP whose central directory uses fixed-slot ZIP64 (`0x0001`)
+/// records that disagree with the compact reading writes version 27 (placed
+/// after versions 22..=26 on `main`). Older builds read compact offsets and
+/// could treat an unextracted entry as already past `committed_len` and free it.
+const FIXED_ZIP64_VERSION: u32 = 27;
 const STUB_VERSION: u32 = 1000;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -435,6 +440,11 @@ pub struct Journal {
     /// resumes and finishes the run as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<PathBuf>,
+    /// Whether this split ZIP's central directory uses fixed-slot ZIP64
+    /// (`0x0001`) values that disagree with the compact reading; see
+    /// [`FIXED_ZIP64_VERSION`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed_zip64: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -1213,6 +1223,7 @@ pub struct Plan {
     pub rename_trailing: bool,
     /// See [`Journal::made`].
     pub made: Vec<PathBuf>,
+    pub(crate) fixed_zip64: bool,
 }
 
 /// Whether reading names as `names` needs [`NAMES_VERSION`] or
@@ -1526,6 +1537,13 @@ impl Journal {
                      again. Nothing was modified"
                 );
             }
+            if plan.fixed_zip64 {
+                bail!(
+                    "this split ZIP uses non-standard ZIP64 headers and cannot be extracted while \
+                     its parts are in several folders. Put every part next to the first one and \
+                     try again. Nothing was modified"
+                );
+            }
             if plan.shared
                 || plan.replace.as_ref().is_some_and(|r| r.merge)
                 || (rar && plan.tail_start != storage.original_len())
@@ -1542,6 +1560,8 @@ impl Journal {
             } else {
                 SELECTED_IN_PLACE_VERSION
             }
+        } else if plan.fixed_zip64 && plan.format == crate::archive::SPLIT_ZIP {
+            FIXED_ZIP64_VERSION
         } else if !plan.renamed.is_empty() {
             RENAMED_VERSION
         } else if names_explicit {
@@ -1600,6 +1620,7 @@ impl Journal {
             case_beyond_ascii: plan.case_beyond_ascii,
             folders,
             folders_left: false,
+            fixed_zip64: plan.fixed_zip64 && plan.format == crate::archive::SPLIT_ZIP,
             only: plan.only,
             shared: plan.shared,
             skip_damaged: false,
@@ -1653,7 +1674,12 @@ impl Journal {
                 paths.journal.display()
             );
         }
-        if !READABLE.contains(&version) {
+        let has_fixed_zip64 = version == FIXED_ZIP64_VERSION
+            && serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|v| v.get("fixed_zip64")?.as_bool())
+                == Some(true);
+        if !READABLE.contains(&version) && !has_fixed_zip64 {
             let which = if version > VERSION {
                 "a newer"
             } else {
@@ -1744,9 +1770,10 @@ impl Journal {
         let names = version == NAMES_VERSION;
         let explicit_names = version == EXPLICIT_NAMES_VERSION;
         let renamed_v = version == RENAMED_VERSION;
+        let fixed_zip64_v = version == FIXED_ZIP64_VERSION;
+        let top_v = renamed_v || fixed_zip64_v;
         let any_names = names || explicit_names;
-        let later =
-            folders || selects || skips || shares || selected_volumes || any_names || renamed_v;
+        let later = folders || selects || skips || shares || selected_volumes || any_names || top_v;
         let replaces = version == REPLACE_VERSION || version == CHOOSE_VERSION;
         let inside = |p: &PathBuf| {
             p.components().next().is_some()
@@ -1757,30 +1784,32 @@ impl Journal {
             && !shares
             && !selected_volumes
             && !any_names
-            && !renamed_v
+            && !top_v
             && journal.folders.is_some() != folders)
-            || (!any_names && !renamed_v && journal.shared != shares)
+            || (!any_names && !top_v && journal.shared != shares)
             || (journal.shared && journal.keep)
             || (journal.folders_left && journal.folders.is_none())
             || (!skips
                 && !selected_volumes
                 && !any_names
-                && !renamed_v
+                && !top_v
                 && journal.only.is_some() != selects)
             || ((journal.only.is_some() || selects || version == SELECTED_KEEP_VERSION)
                 && !journal.keep)
             || (version == SELECTED_IN_PLACE_VERSION && journal.keep)
-            || (!any_names && !renamed_v && journal.skip_damaged != skips)
+            || (!any_names && !top_v && journal.skip_damaged != skips)
             || (journal.skip_damaged && journal.replace.is_some())
             || (!journal.skip_damaged && !journal.damaged.is_empty())
-            || (!renamed_v && journal.names.is_some() != any_names)
-            || (!renamed_v && journal.names_explicit != explicit_names)
+            || (!top_v && journal.names.is_some() != any_names)
+            || (!top_v && journal.names_explicit != explicit_names)
             || (journal.names_explicit && journal.names.is_none())
             || (journal.names == Some(NameEncoding::Cp437) && !journal.names_explicit)
             || (journal.names.is_some()
                 && !matches!(journal.format.as_str(), "zip" | crate::archive::SPLIT_ZIP))
             || (renamed_v && journal.renamed.is_empty())
-            || (selected_volumes && !journal.renamed.is_empty())
+            || (selected_volumes && (!journal.renamed.is_empty() || journal.fixed_zip64))
+            || (!fixed_zip64_v && journal.fixed_zip64)
+            || (journal.fixed_zip64 && journal.format != crate::archive::SPLIT_ZIP)
             || !journal
                 .damaged
                 .iter()
@@ -1965,6 +1994,9 @@ impl Journal {
     /// The version a journal with these fields is written as, for any but
     /// selected volumes.
     fn version_now(&self) -> u32 {
+        if self.fixed_zip64 {
+            return FIXED_ZIP64_VERSION;
+        }
         if !self.renamed.is_empty() {
             return RENAMED_VERSION;
         }
@@ -2335,6 +2367,48 @@ mod tests {
         assert!(Journal::load(&write_with(&dir, 4, &format!(r#","keep":true{moving}"#))).is_err());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fixed_zip64_split_journals_write_version_27_and_reject_mismatches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let write_split = |version: u32, extra: &str| {
+            let paths = Paths::for_archive(&dir.join("set.z01"));
+            let tail = b"saved tail";
+            fs::write(&paths.tail, tail).unwrap();
+            let json = format!(
+                r#"{{"version":{version},"format":"split-zip","parts":[[{},5],[{},{}]],"tail_start":5,"tail_crc":{},"output":"out","total_size":0,"committed_len":0,"links":[]{extra}}}"#,
+                serde_json::to_string(&dir.join("set.z01")).unwrap(),
+                serde_json::to_string(&dir.join("set.zip")).unwrap(),
+                tail.len(),
+                crc32fast::hash(tail)
+            );
+            fs::write(&paths.journal, json).unwrap();
+            paths
+        };
+
+        let paths = write_split(FIXED_ZIP64_VERSION, r#","fixed_zip64":true,"keep":true"#);
+        let (journal, _) = Journal::load(&paths).unwrap();
+        assert!(journal.fixed_zip64);
+        assert!(journal.keep);
+        assert_eq!(journal.version, FIXED_ZIP64_VERSION);
+        journal.save(&paths).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.journal).unwrap()).unwrap();
+        assert_eq!(saved["version"], FIXED_ZIP64_VERSION);
+        assert_eq!(saved["fixed_zip64"], true);
+
+        assert!(Journal::load(&write_split(FIXED_ZIP64_VERSION, "")).is_err());
+        assert!(Journal::load(&write_split(VERSION, r#","fixed_zip64":true"#)).is_err());
+        assert!(
+            Journal::load(&write_with(
+                dir,
+                FIXED_ZIP64_VERSION,
+                r#","fixed_zip64":true"#
+            ))
+            .is_err()
+        );
     }
 
     /// A run left to its front end is version 16 from its first journal to

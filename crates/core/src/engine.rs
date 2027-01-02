@@ -1450,9 +1450,17 @@ impl Job {
         };
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open_with_names(&storage, None, password, names, rule)?
+            archive::open_with_names_and_zip64(
+                journal.fixed_zip64,
+                &storage,
+                None,
+                password,
+                names,
+                rule,
+            )?
         } else {
-            archive::open_with_names(
+            archive::open_with_names_and_zip64(
+                journal.fixed_zip64,
                 &storage,
                 Some((&journal.format, tail, point)),
                 password,
@@ -1716,6 +1724,10 @@ impl Job {
     /// the plan counts the journal with room for them. A front end that
     /// allows it only after planning plans a journal without that room,
     /// and the run keeps to the plan.
+    pub(crate) fn fixed_zip64(&self) -> bool {
+        self.format.fixed_zip64()
+    }
+
     pub fn plan_skipping_damaged(&mut self) {
         self.skip_planned = true;
     }

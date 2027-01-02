@@ -2,7 +2,7 @@
 //! replacement has passed both the raw record checks and a full decode.
 
 use super::{
-    Part, SplitIndex, descriptor_len, open_archive, parse_split, record_values, safe_path, u16_at,
+    Part, SplitIndex, Zip64Mode, descriptor_len, open_archive, parse_split, safe_path, u16_at,
     u32_at, u64_at,
 };
 use crate::{
@@ -107,14 +107,18 @@ impl Index {
             entries,
             comment,
             zip64,
-        } = parse_split(&mut |pos, len| read_at(file, pos, len), 0, &[part]).context(
-            "edit requires a complete single-volume ZIP, without split or spanned parts",
-        )?;
+            ..
+        } = parse_split(
+            &mut |pos, len| read_at(file, pos, len),
+            0,
+            &[part],
+            Zip64Mode::Probe,
+        )
+        .context("edit requires a complete single-volume ZIP, without split or spanned parts")?;
         let mut spans = Vec::new();
         let mut items = Vec::new();
-        for (offset, range) in entries {
+        for (offset, range, values) in entries {
             let central = records[range].to_vec();
-            let values = record_values(&central).context("invalid ZIP64 record")?;
             let name = std::str::from_utf8(&central[46..46 + short(&central, 28)])
                 .context("edit requires UTF-8 entry names")?
                 .to_owned();

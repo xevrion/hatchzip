@@ -909,6 +909,10 @@ pub trait Format: Send + Sync {
     fn prove_password(&self) -> Result<()> {
         Ok(())
     }
+
+    fn fixed_zip64(&self) -> bool {
+        false
+    }
 }
 
 /// What `check` reports about one solid block: see [`Format::restarts`].
@@ -1058,7 +1062,44 @@ pub fn open_as_detected(
     )
 }
 
+pub(crate) use zip::Zip64Mode;
+
 pub(crate) fn open_with_names(
+    storage: &Arc<Storage>,
+    resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
+    password: Option<&str>,
+    names: names::NameMode,
+    rename_rule: crate::renames::RenameRule<'_>,
+) -> Result<Opened> {
+    let fixed = false;
+    let mode = if resume.is_some() {
+        Zip64Mode::from_journal(fixed)
+    } else {
+        Zip64Mode::Probe
+    };
+    open_with_names_mode(mode, storage, resume, password, names, rename_rule)
+}
+
+pub(crate) fn open_with_names_and_zip64(
+    fixed_zip64: bool,
+    storage: &Arc<Storage>,
+    resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
+    password: Option<&str>,
+    names: names::NameMode,
+    rename_rule: crate::renames::RenameRule<'_>,
+) -> Result<Opened> {
+    open_with_names_mode(
+        Zip64Mode::from_journal(fixed_zip64),
+        storage,
+        resume,
+        password,
+        names,
+        rename_rule,
+    )
+}
+
+fn open_with_names_mode(
+    zip64_mode: Zip64Mode,
     storage: &Arc<Storage>,
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
     password: Option<&str>,
@@ -1084,7 +1125,7 @@ pub(crate) fn open_with_names(
     }
     match name.as_str() {
         "zip" => zip::open(storage, tail, password, names, rename_rule),
-        zip::SPLIT => zip::open_split(storage, tail, password, names, rename_rule),
+        zip::SPLIT => zip::open_split(storage, tail, password, names, rename_rule, zip64_mode),
         "7z" => sevenz::open(storage, tail, password, point),
         "tar" => tar::open(storage, tail),
         ar::NAME => ar::open(storage, tail),
@@ -1268,9 +1309,12 @@ pub fn rebuild_index(
     keep: u64,
     hard_links: &[(&Path, &Path)],
     password: Option<&str>,
+    fixed_zip64: bool,
 ) -> Result<NewIndex> {
+    let zip64_mode = Zip64Mode::from_journal(fixed_zip64);
     if format == zip::SPLIT {
-        let (append, new_last) = zip::rebuild_split_index(storage.parts(), &tail, keep)?;
+        let (append, new_last) =
+            zip::rebuild_split_index_with(storage.parts(), &tail, keep, zip64_mode)?;
         return Ok(NewIndex {
             append,
             patches: Vec::new(),
@@ -1278,7 +1322,10 @@ pub fn rebuild_index(
         });
     }
     let (append, patches) = match format {
-        "zip" => (zip::rebuild_index(&tail, keep)?, Vec::new()),
+        "zip" => (
+            zip::rebuild_index_with(&tail, keep, zip64_mode)?,
+            Vec::new(),
+        ),
         "tar" => (tar::closing(hard_links)?, Vec::new()),
         ar::NAME => (Vec::new(), Vec::new()),
         iso::NAME => iso::rebuild(storage, keep)?,

@@ -2783,6 +2783,7 @@ fn begin_with(
         renamed: job.renamed.pairs(),
         rename_trailing: job.rename_trailing,
         made,
+        fixed_zip64: job.fixed_zip64(),
     };
     // Before the journal, while the archive is whole: a resume is handed
     // a file, and this is what tells it whether that is the archive.

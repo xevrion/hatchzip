@@ -376,6 +376,7 @@ fn restore_loaded(
             keep,
             &hard,
             given,
+            journal.fixed_zip64,
         )?)
     };
 
