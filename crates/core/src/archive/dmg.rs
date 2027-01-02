@@ -260,6 +260,14 @@ fn be64(b: &[u8], at: usize) -> u64 {
     u64::from_be_bytes(b[at..at + 8].try_into().expect("8 bytes"))
 }
 
+pub(super) fn has_valid_trailer(mut r: impl Read + Seek, file_len: u64) -> Result<bool> {
+    match read_koly(&mut r, file_len) {
+        Ok(_) => Ok(true),
+        Err(e) if e.is::<io::Error>() => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
 fn read_koly<R: Read + Seek>(r: &mut R, file_len: u64) -> Result<Koly> {
     ensure!(
         file_len >= KOLY_LEN,
@@ -763,6 +771,9 @@ mod tests {
 
         let mut bad = img.clone();
         let k = bad.len() - 512;
+        assert!(has_valid_trailer(Cursor::new(&img), img.len() as u64).unwrap());
+        bad[k + 224..k + 232].fill(0);
+        assert!(!has_valid_trailer(Cursor::new(&bad), bad.len() as u64).unwrap());
         bad[k + 224..k + 232].copy_from_slice(&u64::MAX.to_be_bytes());
         assert!(refused(bad).contains("property list runs past"));
 

@@ -1388,7 +1388,7 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     let n = read_up_to(&mut r, &mut head)?;
     let head = &head[..n];
     #[cfg(feature = "dmg")]
-    if disk_image::matches(storage, head)? {
+    if disk_image::matches_head(storage, head)? {
         return Ok(disk_image::NAME);
     }
     let starts = |magic: &[u8]| head.starts_with(magic);
@@ -1456,10 +1456,13 @@ fn sniff(storage: &Arc<Storage>) -> Result<&'static str> {
     if !ends_as_a_zip(storage) && iso::is_iso(&mut |o, b| read_at_offset(storage, o, b))? {
         return Ok(iso::NAME);
     }
-    // Before the name: a .tar.lz4 is LZ4 whatever its name says. A tar ends
-    // with zeros, never a koly block.
+    // Before the name: a .tar.lz4 is LZ4 whatever its name says.
     if let Some(why) = not_supported_yet(storage, head, &name)? {
         return Err(Unsupported(why).into());
+    }
+    #[cfg(feature = "dmg")]
+    if disk_image::matches_tail(storage, head)? {
+        return Ok(disk_image::NAME);
     }
     if let Some(what) = misnamed(storage, head, &name) {
         return Err(Damaged(anyhow::anyhow!(
@@ -1569,17 +1572,7 @@ fn tar_header_adds_up(head: &[u8]) -> bool {
 /// byte of structure after them, so a stray `1F 9D` or `60 EA` at the start
 /// of some other file still gets the ZIP message.
 fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Option<anyhow::Error>> {
-    let what = if head.starts_with(b"\x04\x22\x4D\x18") {
-        Some((
-            "is LZ4-compressed (.lz4)",
-            "Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that",
-        ))
-    } else if head.starts_with(b"MSCF\0\0\0\0") {
-        Some(("is a cabinet file (.cab)", "7-Zip can extract it"))
-    } else {
-        by_head(head)
-    };
-    let Some((is, tool)) = what else {
+    let Some((is, tool)) = unsupported_by_head(head) else {
         return Ok(None);
     };
     if ends_as_a_zip(storage) {
@@ -1591,9 +1584,16 @@ fn not_supported_yet(storage: &Storage, head: &[u8], name: &str) -> Result<Optio
     )))
 }
 
-/// The formats `not_supported_yet` knows by the first 512 bytes alone,
-/// past the LZ4 and cabinet magics.
-fn by_head(head: &[u8]) -> Option<(&'static str, &'static str)> {
+fn unsupported_by_head(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    if head.starts_with(b"\x04\x22\x4D\x18") {
+        return Some((
+            "is LZ4-compressed (.lz4)",
+            "Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that",
+        ));
+    }
+    if head.starts_with(b"MSCF\0\0\0\0") {
+        return Some(("is a cabinet file (.cab)", "7-Zip can extract it"));
+    }
     let starts = |magic: &[u8]| head.starts_with(magic);
     let all = |range: std::ops::Range<usize>, ok: fn(&u8) -> bool| {
         head.get(range).is_some_and(|b| b.iter().all(ok))
@@ -1763,7 +1763,7 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     let head = &head[..n];
     let storage = Storage::open(path, false).ok()?;
     #[cfg(feature = "dmg")]
-    if disk_image::matches(&storage, head).ok()? {
+    if disk_image::matches_head(&storage, head).ok()? {
         return Some(disk_image::NAME);
     }
     let starts = |magic: &[u8]| head.starts_with(magic);
@@ -1831,6 +1831,10 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     }
     if starts(b"PK\x03\x04") || starts(b"PK\x05\x06") {
         return zip_has_an_index(path).then_some("zip");
+    }
+    #[cfg(feature = "dmg")]
+    if unsupported_by_head(head).is_none() && disk_image::matches_tail(&storage, head).ok()? {
+        return Some(disk_image::NAME);
     }
     None
 }

@@ -245,6 +245,9 @@ fn an_rpm_with_no_headers_is_damaged() {
 fn every_cpio_header_is_refused_naming_cpio() {
     let says = "is a cpio archive (.cpio), which HatchZip doesn't extract yet. cpio -id or bsdtar \
                 -xf extracts it";
+    let mut cpio = ascii_cpio("070701");
+    cpio.extend(b"cdsaencr");
+    refused("initrd.cpio", &cpio, says);
     for magic in ["070701", "070702", "070707"] {
         refused(
             "initrd.cpio",
@@ -344,8 +347,29 @@ fn an_unknown_file_still_gets_the_zip_message() {
     assert!(stderr.contains("not a ZIP archive"), "{stderr}");
 }
 
+#[test]
+fn tar_members_ending_in_dmg_signatures() {
+    let mut encrypted = vec![0; 512];
+    encrypted[504..].copy_from_slice(b"cdsaencr");
+    for data in [encrypted, koly()] {
+        let tmp = TempDir::new().unwrap();
+        let files = Files::from([("member".into(), data)]);
+        let mut bytes = tar_bytes_of(&files);
+        // Stop at the last member, before the two zero blocks.
+        bytes.truncate(bytes.len() - 1024);
+        assert!(bytes.ends_with(&files["member"]));
+        let path = tmp.path().join("cut");
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(hatchzip_core::archive::detect(&path), Some("tar"));
+        let out = tmp.path().join("out");
+        assert_ok(&extract(&path, &out, &[]));
+        assert_tree(&out, &files);
+        assert_consumed(&path);
+    }
+}
+
 /// A ZIP, 7z and tar whose bytes hold CD001 where an ISO's volume
-/// descriptor sits, and a ZIP that ends with a koly block in its comment,
+/// descriptor sits, and ZIPs with DMG signatures in their comments,
 /// are still what they were.
 #[test]
 fn supported_formats_with_the_same_bytes_are_unchanged() {
@@ -374,16 +398,22 @@ fn supported_formats_with_the_same_bytes_are_unchanged() {
         tar_of(tmp.path(), "a.tar", &files),
     ];
 
-    // A ZIP comment that puts a koly block in the last 512 bytes.
-    let zip = zip_of(tmp.path(), "koly.zip", &files);
-    let mut bytes = fs::read(&zip).unwrap();
-    let n = bytes.len();
-    assert_eq!(bytes[n - 22..n - 18], *b"PK\x05\x06");
-    bytes[n - 2..].copy_from_slice(&600u16.to_le_bytes());
-    bytes.extend(vec![b' '; 600 - 512]);
-    bytes.extend(koly());
-    fs::write(&zip, bytes).unwrap();
-    archives.push(zip);
+    let mut padded = vec![b' '; 600 - 512];
+    padded.extend(koly());
+    for (name, comment) in [
+        ("koly.zip", padded),
+        ("encrypted.zip", b"cdsaencr".to_vec()),
+    ] {
+        let zip = zip_of(tmp.path(), name, &files);
+        let mut bytes = fs::read(&zip).unwrap();
+        let n = bytes.len();
+        assert_eq!(bytes[n - 22..n - 18], *b"PK\x05\x06");
+        bytes[n - 2..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        bytes.extend(comment);
+        fs::write(&zip, bytes).unwrap();
+        assert_eq!(hatchzip_core::archive::detect(&zip), Some("zip"));
+        archives.push(zip);
+    }
 
     for (i, archive) in archives.iter().enumerate() {
         let out = tmp.path().join(format!("out{i}"));

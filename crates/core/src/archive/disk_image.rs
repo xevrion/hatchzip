@@ -32,11 +32,21 @@ fn encrypted(head: &[u8], tail: &[u8]) -> bool {
     head.starts_with(b"encrcdsa") || tail.ends_with(b"cdsaencr")
 }
 
-pub fn matches(storage: &Storage, head: &[u8]) -> Result<bool> {
-    // An ar archive has no index. Its last member can end in either DMG trailer.
-    if head.starts_with(super::ar::MAGIC) {
-        return Ok(false);
+pub fn matches_head(storage: &Storage, head: &[u8]) -> Result<bool> {
+    if head.starts_with(b"encrcdsa") {
+        return Ok(!super::ends_as_a_zip(storage));
     }
+    // UDBZ and ULMO images can start with a compressed partition. Require
+    // a structurally valid UDIF trailer before overriding either stream.
+    Ok(
+        (head.starts_with(b"BZh") || head.starts_with(b"\xFD7zXZ\0"))
+            && super::dmg::has_valid_trailer(storage.reader(None), storage.original_len())?
+            && !super::ends_as_a_zip(storage),
+    )
+}
+
+// A member of another archive can end in either signature.
+pub fn matches_tail(storage: &Storage, head: &[u8]) -> Result<bool> {
     let mut trailer = [0; 512];
     let tail = if storage.original_len() <= 512 {
         head
