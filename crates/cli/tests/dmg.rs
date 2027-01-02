@@ -108,6 +108,7 @@ fn reads_hdiutil_images_without_mounting_them() {
         let image = tmp.path().join("sample.dmg");
         fs::write(&image, bytes).unwrap();
         let a = image.to_str().unwrap();
+        assert_eq!(hatchzip_core::archive::detect(&image), Some("dmg"));
         let listing = hatchzip(&["list", a, "--json"], &[]);
         assert_ok(&listing);
         let json: serde_json::Value = serde_json::from_slice(&listing.stdout).unwrap();
