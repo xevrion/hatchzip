@@ -49,6 +49,9 @@ struct Zip {
     /// Whether `names` was detected rather than given, so a resume reads
     /// only names that are not UTF-8 with it.
     names_auto: bool,
+    /// Whether a split ZIP's central directory used fixed-slot ZIP64 records
+    /// that disagreed with the compact reading.
+    fixed_zip64: bool,
 }
 
 /// Opens the archive. The zip crate defaults to scanning the whole file for
@@ -148,6 +151,7 @@ pub(crate) fn open(
     let refusals = Refusals {
         refusal: refusals.refusal.or(doubt),
         duplicate: refusals.duplicate,
+        fixed_zip64: false,
     };
     listing(
         "zip",
@@ -166,6 +170,7 @@ pub(crate) fn open(
 struct Refusals {
     refusal: Option<ZipRefusal>,
     duplicate: Option<String>,
+    fixed_zip64: bool,
 }
 
 /// Refusals made before anything is touched, and where the tail starts:
@@ -200,6 +205,7 @@ fn fresh_checks<R: Read + Seek>(
         Refusals {
             refusal: refusal.map(ZipRefusal::Unlisted),
             duplicate,
+            fixed_zip64: false,
         },
     ))
 }
@@ -230,6 +236,7 @@ fn listing<R: Read + Seek>(
             names,
             names_explicit,
             names_auto: auto && names.is_some(),
+            fixed_zip64: refusals.fixed_zip64,
         }),
         units,
         tail_start,
@@ -658,6 +665,10 @@ impl Format for Zip {
         self.duplicate.clone()
     }
 
+    fn fixed_zip64(&self) -> bool {
+        self.fixed_zip64
+    }
+
     fn accounted(&self, units: &[Unit]) -> Result<Option<Accounted>> {
         if self.refusal.is_some() {
             return Ok(None);
@@ -963,7 +974,10 @@ fn check_records(reader: Reader, dir_start: u64) -> Result<(Option<String>, usiz
             let mut record = fixed.to_vec();
             record.extend_from_slice(&name);
             record.extend_from_slice(&extra);
-            record_values(&record).map_or(0xFFFF, |v| v.disk)
+            let saved_pos = r.stream_position()?;
+            let resolved = resolve_single_record(&mut r, dir_start, &record);
+            r.seek(SeekFrom::Start(saved_pos))?;
+            resolved.map_or(0xFFFF, |v| v.disk)
         } else {
             len(34) as u64
         };
@@ -1085,14 +1099,19 @@ fn index_doubt<R: Read + Seek>(
         }
         claimed.push(start);
     }
-    let all = read_at(&mut r, from, (len - from) as usize)?;
+    let all = Tail {
+        start: from,
+        bytes: read_at(&mut r, from, (len - from) as usize)?,
+    };
     // Each record that holds together, as the bytes it spans: from its
     // central directory, through the record itself, to the end of its
     // comment.
     let mut holding: Vec<(Option<u64>, u64, u64)> = candidates
         .iter()
         .zip(claimed)
-        .filter(|&(&at, _)| rebuild_from(&all, from, (base - from) as usize + at, len).is_ok())
+        .filter(|&(&at, _)| {
+            rebuild_from(&all, (base - from) as usize + at, len, Zip64Mode::Compact).is_ok()
+        })
         .map(|(&at, start)| {
             let comment = u64::from(u16_at(&t, at + 20).unwrap_or(0));
             let record = base + at as u64;
@@ -1251,7 +1270,12 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
 /// `keep`, to be written at `keep`. The records come from the saved tail as
 /// they are: the local header offsets in them still point at the same bytes,
 /// since nothing below `keep` moves.
+#[cfg(test)]
 pub fn rebuild_index(tail: &Tail, keep: u64) -> Result<Vec<u8>> {
+    rebuild_index_with(tail, keep, Zip64Mode::Probe)
+}
+
+pub(crate) fn rebuild_index_with(tail: &Tail, keep: u64, mode: Zip64Mode) -> Result<Vec<u8>> {
     let t = &tail.bytes;
     // The saved tail is HatchZip's own write, but the archive it came from
     // can hold a forged record in its comment. As for a split set, every
@@ -1262,7 +1286,7 @@ pub fn rebuild_index(tail: &Tail, keep: u64) -> Result<Vec<u8>> {
         return Err(damaged_tail());
     }
     for &eocd in &candidates {
-        if let Ok(bytes) = rebuild_from(t, tail.start, eocd, keep) {
+        if let Ok(bytes) = rebuild_from(tail, eocd, keep, mode) {
             built.push(bytes);
         }
     }
@@ -1275,7 +1299,9 @@ pub fn rebuild_index(tail: &Tail, keep: u64) -> Result<Vec<u8>> {
 /// The index rebuilt from the end record at `eocd`, if that record holds
 /// together: its central directory must run exactly to where it starts and
 /// hold the number of entries it declares.
-fn rebuild_from(t: &[u8], tail_start: u64, eocd: usize, keep: u64) -> Result<Vec<u8>> {
+fn rebuild_from(tail: &Tail, eocd: usize, keep: u64, mode: Zip64Mode) -> Result<Vec<u8>> {
+    let t = &tail.bytes;
+    let tail_start = tail.start;
     let comment_len = u16_at(t, eocd + 20).ok_or_else(damaged_tail)? as usize;
     let comment = &t[eocd + 22..eocd + 22 + comment_len];
 
@@ -1304,12 +1330,14 @@ fn rebuild_from(t: &[u8], tail_start: u64, eocd: usize, keep: u64) -> Result<Vec
     // to the ZIP, while adjusted ones count from the start of the file. The
     // difference is carried over, so the new index uses the same convention
     // and the stub still finds it.
-    let shift = (tail_start + cd_start as u64)
+    let cd_start_abs = tail_start + cd_start as u64;
+    let shift = cd_start_abs
         .checked_sub(cd_offset)
         .ok_or_else(damaged_tail)?;
 
     let mut records = Vec::new();
     let (mut count, mut walked) = (0u64, 0u64);
+    let (mut saw_fixed, mut saw_padded_compact) = (false, false);
     let mut at = cd_start;
     while at < cd_end {
         if u32_at(t, at) != Some(CDFH) {
@@ -1320,9 +1348,35 @@ fn rebuild_from(t: &[u8], tail_start: u64, eocd: usize, keep: u64) -> Result<Vec
         let comment_len = u16_at(t, at + 32).ok_or_else(damaged_tail)? as usize;
         let len = 46 + name_len + extra_len + comment_len;
         let record = t.get(at..at + len).ok_or_else(damaged_tail)?;
-        let extra = &record[46 + name_len..46 + name_len + extra_len];
-        let offset = local_header_offset(record, extra).ok_or_else(damaged_tail)?;
-        if offset.checked_add(shift).ok_or_else(damaged_tail)? < keep {
+        let (compact, fixed) = record_readings(record).ok_or_else(damaged_tail)?;
+        let chosen = match (mode, fixed) {
+            (_, None) | (Zip64Mode::Compact, _) => compact,
+            (Zip64Mode::Fixed, Some(fv)) => fv,
+            (Zip64Mode::Probe, Some(fv)) => {
+                let mut read_tail = |pos: u64, n: usize| from_tail(tail, pos, n);
+                let c_pos = compact.offset.checked_add(shift).ok_or_else(damaged_tail)?;
+                let f_pos = fv.offset.checked_add(shift).ok_or_else(damaged_tail)?;
+                let c_ok = compact.disk == 0
+                    && local_header_matches(&mut read_tail, cd_start_abs, c_pos, record, &compact);
+                let f_ok = fv.disk == 0
+                    && local_header_matches(&mut read_tail, cd_start_abs, f_pos, record, &fv);
+                match (c_ok, f_ok) {
+                    (true, false) => {
+                        saw_padded_compact = true;
+                        compact
+                    }
+                    (false, true) => {
+                        saw_fixed = true;
+                        fv
+                    }
+                    _ => return Err(damaged_tail()),
+                }
+            }
+        };
+        if saw_fixed && saw_padded_compact {
+            return Err(damaged_tail());
+        }
+        if chosen.offset.checked_add(shift).ok_or_else(damaged_tail)? < keep {
             records.extend_from_slice(record);
             count += 1;
         }
@@ -1396,30 +1450,6 @@ fn end_records(
     out.extend_from_slice(comment);
 }
 
-/// The record's local header offset, from its ZIP64 extra field when the
-/// 32-bit one is saturated. That field lists only the saturated values, in a
-/// fixed order: uncompressed size, compressed size, offset.
-fn local_header_offset(record: &[u8], mut extra: &[u8]) -> Option<u64> {
-    let offset = u32_at(record, 42)?;
-    if offset != 0xFFFF_FFFF {
-        return Some(offset.into());
-    }
-    while extra.len() >= 4 {
-        let id = u16_at(extra, 0)?;
-        let len = u16_at(extra, 2)? as usize;
-        let body = extra.get(4..4 + len)?;
-        if id == 0x0001 {
-            let skip = [24, 20]
-                .iter()
-                .filter(|&&field| u32_at(record, field) == Some(0xFFFF_FFFF))
-                .count();
-            return u64_at(body, skip * 8);
-        }
-        extra = &extra[4 + len..];
-    }
-    None
-}
-
 /// The format name of a native split ZIP (`game.z01`, ..., `game.zip`) in
 /// the journal. Builds that don't know it refuse the journal before they
 /// read the archive.
@@ -1434,16 +1464,42 @@ const MAX_INDEX: u64 = 1_000_000_000;
 /// (disk, offset) pair mapped to an offset in the joined set: part `d`
 /// starts at `parts[d].start`, and an offset counts from the start of its
 /// segment file, the split marker in `.z01` included.
-struct SplitIndex {
+/// How central directory ZIP64 (`0x0001`) blocks are read when the compact
+/// and fixed-slot interpretations disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Zip64Mode {
+    /// Fresh open: probe the local headers and sizes in the archive, and
+    /// accept a disagreed record only when one reading matches.
+    Probe,
+    /// Existing or compact journals: always use the compact reading.
+    Compact,
+    /// Journals written at `FIXED_ZIP64_VERSION`: use the fixed-slot reading
+    /// verified when the run began.
+    Fixed,
+}
+
+impl Zip64Mode {
+    pub(crate) fn from_journal(fixed_zip64: bool) -> Self {
+        if fixed_zip64 {
+            Self::Fixed
+        } else {
+            Self::Compact
+        }
+    }
+}
+
+pub(super) struct SplitIndex {
     /// Where the central directory starts in the joined set.
     cd_start: u64,
     /// The central directory as stored.
     records: Vec<u8>,
-    /// Each record's local header in the joined set, and the record's bytes
-    /// in `records`, in the order of the central directory.
-    entries: Vec<(u64, Range<usize>)>,
+    /// Each record's local header in the joined set, its byte range in
+    /// `records`, and its resolved values, in central directory order.
+    entries: Vec<(u64, Range<usize>, RecordValues)>,
     comment: Vec<u8>,
     zip64: bool,
+    /// Whether any record required the fixed-slot ZIP64 reading over compact.
+    fixed_zip64: bool,
 }
 
 fn damaged(why: &str) -> anyhow::Error {
@@ -1464,44 +1520,58 @@ fn joined(parts: &[Part], disk: u64, off: u64) -> Option<u64> {
     (off < p.len || (!last && off == p.len)).then_some(p.start + off)
 }
 
-/// A central directory record's sizes, local header offset and disk. The
-/// ZIP64 extra field lists only the fixed fields that are saturated, in
-/// this order.
-struct RecordValues {
-    uncompressed: u64,
-    compressed: u64,
-    offset: u64,
-    disk: u64,
+/// A central directory record's sizes, local header offset and disk.
+/// APPNOTE 4.5.3 lists only the fixed fields that are saturated, in this
+/// order, though some writers emit the full 24-byte or 28-byte block (or
+/// pair both sizes) whenever any field overflows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RecordValues {
+    pub(crate) uncompressed: u64,
+    pub(crate) compressed: u64,
+    pub(crate) offset: u64,
+    pub(crate) disk: u64,
 }
 
-fn record_values(record: &[u8]) -> Option<RecordValues> {
+/// Returns the compact APPNOTE 4.5.3 reading of `record` together with the
+/// fixed-slot reading when a full (24/28-byte) or paired-sizes (16/20-byte)
+/// `0x0001` block is longer than `compact_len` and yields different values.
+fn record_readings(record: &[u8]) -> Option<(RecordValues, Option<RecordValues>)> {
     let name_len = u16_at(record, 28)? as usize;
     let extra_len = u16_at(record, 30)? as usize;
     let mut extra = record.get(46 + name_len..46 + name_len + extra_len)?;
-    let mut v = RecordValues {
+    let base = RecordValues {
         uncompressed: u32_at(record, 24)?.into(),
         compressed: u32_at(record, 20)?.into(),
         offset: u32_at(record, 42)?.into(),
         disk: u16_at(record, 34)?.into(),
     };
     let saturated = [
-        v.uncompressed == 0xFFFF_FFFF,
-        v.compressed == 0xFFFF_FFFF,
-        v.offset == 0xFFFF_FFFF,
-        v.disk == 0xFFFF,
+        base.uncompressed == 0xFFFF_FFFF,
+        base.compressed == 0xFFFF_FFFF,
+        base.offset == 0xFFFF_FFFF,
+        base.disk == 0xFFFF,
     ];
     if !saturated.contains(&true) {
-        return Some(v);
+        return Some((base, None));
     }
+    let compact_len = 8 * usize::from(saturated[0])
+        + 8 * usize::from(saturated[1])
+        + 8 * usize::from(saturated[2])
+        + 4 * usize::from(saturated[3]);
     while extra.len() >= 4 {
         let id = u16_at(extra, 0)?;
         let len = u16_at(extra, 2)? as usize;
         let body = extra.get(4..4 + len)?;
         if id == 0x0001 {
+            let mut compact = base;
             let mut at = 0;
-            for (i, field) in [&mut v.uncompressed, &mut v.compressed, &mut v.offset]
-                .into_iter()
-                .enumerate()
+            for (i, field) in [
+                &mut compact.uncompressed,
+                &mut compact.compressed,
+                &mut compact.offset,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 if saturated[i] {
                     *field = u64_at(body, at)?;
@@ -1509,13 +1579,192 @@ fn record_values(record: &[u8]) -> Option<RecordValues> {
                 }
             }
             if saturated[3] {
-                v.disk = u32_at(body, at)?.into();
+                compact.disk = u32_at(body, at)?.into();
             }
-            return Some(v);
+
+            let full_layout = body.len() > compact_len
+                && ((body.len() == 24 && !saturated[3]) || body.len() == 28);
+            let paired_sizes = body.len() > compact_len
+                && !saturated[2]
+                && body.len() == 16 + 4 * usize::from(saturated[3]);
+            let fixed = if full_layout || paired_sizes {
+                let mut fv = base;
+                if saturated[0] {
+                    fv.uncompressed = u64_at(body, 0)?;
+                }
+                if saturated[1] {
+                    fv.compressed = u64_at(body, 8)?;
+                }
+                if saturated[2] {
+                    fv.offset = u64_at(body, 16)?;
+                }
+                if saturated[3] {
+                    let disk_at = if full_layout { 24 } else { 16 };
+                    fv.disk = u32_at(body, disk_at)?.into();
+                }
+                (fv != compact).then_some(fv)
+            } else {
+                None
+            };
+            return Some((compact, fixed));
         }
         extra = &extra[4 + len..];
     }
     None
+}
+
+/// Checks whether `header` in `[0, archive_end)` holds a local file header
+/// for `record` whose sizes (in the local header or its data descriptor)
+/// match `v`.
+fn local_header_matches(
+    read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>>,
+    archive_end: u64,
+    header: u64,
+    record: &[u8],
+    v: &RecordValues,
+) -> bool {
+    let Some(name_len) = u16_at(record, 28).map(usize::from) else {
+        return false;
+    };
+    let Some(name) = record.get(46..46 + name_len) else {
+        return false;
+    };
+    let Some(after_fixed) = header.checked_add(30) else {
+        return false;
+    };
+    if after_fixed > archive_end {
+        return false;
+    }
+    let Ok(local) = read(header, 30) else {
+        return false;
+    };
+    let flags = u16_at(&local, 6).unwrap_or(0);
+    let cd_flags = u16_at(record, 8).unwrap_or(0);
+    if u32_at(&local, 0) != Some(LOCAL)
+        || u16_at(&local, 8) != u16_at(record, 10)
+        || flags & 1 != cd_flags & 1
+        || u16_at(&local, 26).map(usize::from) != Some(name_len)
+    {
+        return false;
+    }
+    let local_extra_len = u16_at(&local, 28).map_or(0, usize::from);
+    let Some(var_len) = name_len.checked_add(local_extra_len) else {
+        return false;
+    };
+    let Some(data_start) = after_fixed.checked_add(var_len as u64) else {
+        return false;
+    };
+    let Some(data_end) = data_start.checked_add(v.compressed) else {
+        return false;
+    };
+    if data_end > archive_end {
+        return false;
+    }
+    let Ok(var) = read(after_fixed, var_len) else {
+        return false;
+    };
+    if var.get(..name_len) != Some(name) {
+        return false;
+    }
+    let Some(crc) = u32_at(record, 16) else {
+        return false;
+    };
+    if flags & 0x0008 == 0 {
+        if u32_at(&local, 14) != Some(crc) {
+            return false;
+        }
+        let mut comp = u64::from(u32_at(&local, 18).unwrap_or(0));
+        let mut uncomp = u64::from(u32_at(&local, 22).unwrap_or(0));
+        if comp == 0xFFFF_FFFF || uncomp == 0xFFFF_FFFF {
+            let mut extra = &var[name_len..];
+            let mut resolved = false;
+            while extra.len() >= 4 {
+                let id = u16_at(extra, 0).unwrap_or(0);
+                let len = u16_at(extra, 2).map_or(0, usize::from);
+                let Some(body) = extra.get(4..4 + len) else {
+                    return false;
+                };
+                if id == 0x0001 {
+                    if body.len() >= 16 {
+                        if uncomp == 0xFFFF_FFFF {
+                            let Some(u) = u64_at(body, 0) else {
+                                return false;
+                            };
+                            uncomp = u;
+                        }
+                        if comp == 0xFFFF_FFFF {
+                            let Some(c) = u64_at(body, 8) else {
+                                return false;
+                            };
+                            comp = c;
+                        }
+                        resolved = true;
+                    } else if body.len() == 8 && (uncomp == 0xFFFF_FFFF) != (comp == 0xFFFF_FFFF) {
+                        let Some(val) = u64_at(body, 0) else {
+                            return false;
+                        };
+                        if uncomp == 0xFFFF_FFFF {
+                            uncomp = val;
+                        } else {
+                            comp = val;
+                        }
+                        resolved = true;
+                    }
+                    break;
+                }
+                extra = &extra[4 + len..];
+            }
+            if !resolved {
+                return false;
+            }
+        }
+        comp == v.compressed && uncomp == v.uncompressed
+    } else {
+        let local_comp = u64::from(u32_at(&local, 18).unwrap_or(0));
+        let local_uncomp = u64::from(u32_at(&local, 22).unwrap_or(0));
+        if (local_comp != 0 && local_comp != 0xFFFF_FFFF && local_comp != v.compressed)
+            || (local_uncomp != 0 && local_uncomp != 0xFFFF_FFFF && local_uncomp != v.uncompressed)
+        {
+            return false;
+        }
+        let avail = archive_end.saturating_sub(data_end).min(24) as usize;
+        if avail < 12 {
+            return false;
+        }
+        let Ok(after) = read(data_end, avail) else {
+            return false;
+        };
+        let desc_len = descriptor_len(&after, crc, v.compressed, v.uncompressed);
+        desc_len > 0
+            && data_end
+                .checked_add(desc_len)
+                .is_some_and(|e| e <= archive_end)
+    }
+}
+
+fn resolve_single_record<R: Read + Seek>(
+    r: &mut R,
+    archive_end: u64,
+    record: &[u8],
+) -> Option<RecordValues> {
+    let (compact, fixed) = record_readings(record)?;
+    let Some(fv) = fixed else {
+        return Some(compact);
+    };
+    let mut read = |pos: u64, len: usize| -> Result<Vec<u8>> {
+        r.seek(SeekFrom::Start(pos))?;
+        let mut buf = vec![0; len];
+        r.read_exact(&mut buf)?;
+        Ok(buf)
+    };
+    let c_ok = compact.disk == 0
+        && local_header_matches(&mut read, archive_end, compact.offset, record, &compact);
+    let f_ok = fv.disk == 0 && local_header_matches(&mut read, archive_end, fv.offset, record, &fv);
+    match (c_ok, f_ok) {
+        (true, false) => Some(compact),
+        (false, true) => Some(fv),
+        _ => None,
+    }
 }
 
 /// The end record is authoritative: the set must have exactly the parts it
@@ -1556,10 +1805,11 @@ fn check_part_count(parts: &[Part], this: u64) -> Result<()> {
 /// The real end record's own comment can hold a forged one, so every
 /// record that fits the end of the set is read, and the set is accepted
 /// only when exactly one of them holds together.
-fn parse_split(
+pub(super) fn parse_split(
     read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>>,
     lowest: u64,
     parts: &[Part],
+    mode: Zip64Mode,
 ) -> Result<SplitIndex> {
     let n = parts.len() - 1;
     let total = parts[n].start + parts[n].len;
@@ -1578,7 +1828,7 @@ fn parse_split(
     let mut valid = Vec::new();
     let mut only = None;
     for &at in &candidates {
-        match parse_end_record(&t, at, total - want, lowest, parts, read) {
+        match parse_end_record(&t, at, total - want, lowest, parts, read, mode) {
             Ok(index) => valid.push(index),
             // A lone record reports its own failure, so a set that is
             // merely damaged still says what is wrong with it.
@@ -1609,6 +1859,7 @@ fn parse_end_record(
     lowest: u64,
     parts: &[Part],
     read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>>,
+    mode: Zip64Mode,
 ) -> Result<SplitIndex> {
     let eocd = base + at as u64;
     let short = |i: usize| u64::from(u16_at(t, at + i).unwrap_or(0));
@@ -1700,6 +1951,7 @@ fn parse_end_record(
     let records = read(cd_start, cd_size as usize)?;
 
     let mut entries = Vec::new();
+    let (mut saw_fixed, mut saw_padded_compact) = (false, false);
     let mut at = 0;
     while at < records.len() {
         let r = &records[at..];
@@ -1718,11 +1970,55 @@ fn parse_end_record(
             ))
             .into());
         }
-        let v =
-            record_values(record).ok_or_else(|| damaged("a record's ZIP64 field is missing"))?;
-        let header = joined(parts, v.disk, v.offset)
-            .ok_or_else(|| damaged("an entry is recorded past the end of its part"))?;
-        entries.push((header, at..at + len));
+        let (compact, fixed) =
+            record_readings(record).ok_or_else(|| damaged("a record's ZIP64 field is missing"))?;
+        let (v, header) = match (mode, fixed) {
+            (_, None) | (Zip64Mode::Compact, _) => {
+                let h = joined(parts, compact.disk, compact.offset)
+                    .ok_or_else(|| damaged("an entry is recorded past the end of its part"))?;
+                (compact, h)
+            }
+            (Zip64Mode::Fixed, Some(fv)) => {
+                let h = joined(parts, fv.disk, fv.offset)
+                    .ok_or_else(|| damaged("an entry is recorded past the end of its part"))?;
+                saw_fixed = true;
+                (fv, h)
+            }
+            (Zip64Mode::Probe, Some(fv)) => {
+                let c_pos = joined(parts, compact.disk, compact.offset);
+                let f_pos = joined(parts, fv.disk, fv.offset);
+                let c_ok = c_pos
+                    .is_some_and(|h| local_header_matches(read, cd_start, h, record, &compact));
+                let f_ok =
+                    f_pos.is_some_and(|h| local_header_matches(read, cd_start, h, record, &fv));
+                match (c_ok, f_ok) {
+                    (true, false) => {
+                        saw_padded_compact = true;
+                        (compact, c_pos.unwrap())
+                    }
+                    (false, true) => {
+                        saw_fixed = true;
+                        (fv, f_pos.unwrap())
+                    }
+                    (true, true) => {
+                        return Err(damaged(
+                            "a record's ZIP64 extra field matches two different local headers",
+                        ));
+                    }
+                    (false, false) => {
+                        return Err(damaged(
+                            "a record's ZIP64 extra field does not match its local header",
+                        ));
+                    }
+                }
+            }
+        };
+        if saw_fixed && saw_padded_compact {
+            return Err(damaged(
+                "the central directory mixes incompatible ZIP64 extra field layouts",
+            ));
+        }
+        entries.push((header, at..at + len, v));
         at += len;
     }
     if entries.len() as u64 != count {
@@ -1736,6 +2032,7 @@ fn parse_end_record(
         entries,
         comment,
         zip64: locator.is_some(),
+        fixed_zip64: saw_fixed,
     })
 }
 
@@ -1750,10 +2047,8 @@ fn parse_end_record(
 /// and the part lengths, so a resume rebuilds it byte for byte.
 fn normalize(index: &SplitIndex) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(index.records.len() + 1024);
-    for (header, range) in &index.entries {
+    for (header, range, v) in &index.entries {
         let record = &index.records[range.clone()];
-        let v =
-            record_values(record).ok_or_else(|| damaged("a record's ZIP64 field is missing"))?;
         let field = |i| u16_at(record, i).map_or(0, usize::from);
         let (name_len, extra_len) = (field(28), field(30));
         let mut fixed = record[..46].to_vec();
@@ -1832,7 +2127,7 @@ fn check_split_start(storage: &Storage) -> Result<()> {
 /// before it are freed.
 fn check_local_headers(storage: &Storage, index: &SplitIndex) -> Result<()> {
     let mut r = storage.reader(None);
-    for (header, range) in &index.entries {
+    for (header, range, v) in &index.entries {
         let record = &index.records[range.clone()];
         let name = &record[46..46 + u16_at(record, 28).map_or(0, usize::from)];
         let wrong = || {
@@ -1856,7 +2151,6 @@ fn check_local_headers(storage: &Storage, index: &SplitIndex) -> Result<()> {
         let found = if flags & 0x0008 == 0 {
             u32_at(&local, 14)
         } else {
-            let v = record_values(record).ok_or_else(wrong)?;
             let data_end = (header + 30 + name.len() as u64)
                 .checked_add(u64::from(u16_at(&local, 28).unwrap_or(0)))
                 .and_then(|d| d.checked_add(v.compressed))
@@ -1888,6 +2182,7 @@ pub(crate) fn open_split(
     password: Option<&str>,
     names: NameMode,
     rename_rule: crate::renames::RenameRule<'_>,
+    mode: Zip64Mode,
 ) -> Result<Opened> {
     let parts = storage.parts();
     if let Some(p) = parts.iter().find(|p| p.len == 0) {
@@ -1902,6 +2197,7 @@ pub(crate) fn open_split(
             &mut |at: u64, len: usize| from_tail(t, at, len),
             t.start,
             parts,
+            mode,
         )?,
         None => {
             check_split_start(storage)?;
@@ -1910,6 +2206,7 @@ pub(crate) fn open_split(
                 &mut |at: u64, len: usize| read_at(&mut r, at, len),
                 0,
                 parts,
+                mode,
             )?
         }
     };
@@ -1967,18 +2264,18 @@ pub(crate) fn open_split(
     };
     // What the crate reads must be the index checked above.
     let meta = zip.metadata();
-    let same = meta.len() == index.entries.len()
-        && zip.central_directory_start() == index.cd_start
-        && index
-            .entries
-            .iter()
-            .enumerate()
-            .all(|(i, (header, _))| meta.entry(i).is_ok_and(|e| e.header_start() == *header));
+    let same =
+        meta.len() == index.entries.len()
+            && zip.central_directory_start() == index.cd_start
+            && index.entries.iter().enumerate().all(|(i, (header, _, _))| {
+                meta.entry(i).is_ok_and(|e| e.header_start() == *header)
+            });
     if !same {
         return Err(damaged("the zip library reads it differently"));
     }
     let refusals = Refusals {
         duplicate,
+        fixed_zip64: index.fixed_zip64,
         ..Default::default()
     };
     listing(
@@ -2002,18 +2299,29 @@ pub(crate) fn open_split(
 /// from its `.zip`: an index alone on the last disk is a valid split ZIP.
 /// Nothing is renamed, so nothing the journal names changes its meaning.
 /// Returns the bytes and whether they are that new segment.
+#[cfg(test)]
 pub fn rebuild_split_index(parts: &[Part], tail: &Tail, keep: u64) -> Result<(Vec<u8>, bool)> {
+    rebuild_split_index_with(parts, tail, keep, Zip64Mode::Compact)
+}
+
+pub(crate) fn rebuild_split_index_with(
+    parts: &[Part],
+    tail: &Tail,
+    keep: u64,
+    mode: Zip64Mode,
+) -> Result<(Vec<u8>, bool)> {
     let index = parse_split(
         &mut |at: u64, len: usize| from_tail(tail, at, len),
         tail.start,
         parts,
+        mode,
     )
     .map_err(|e| {
         anyhow!("{e:#}. The saved index is damaged; run extract to complete the extraction")
     })?;
     let mut out = Vec::new();
     let mut count = 0u64;
-    for (header, range) in &index.entries {
+    for (header, range, _) in &index.entries {
         if *header < keep {
             out.extend_from_slice(&index.records[range.clone()]);
             count += 1;
@@ -2050,7 +2358,15 @@ mod tests {
 
     use ::zip::write::{SimpleFileOptions, ZipWriter};
 
-    use super::*;
+    use super::{parse_split as parse_split_mode, *};
+
+    fn parse_split(
+        read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>>,
+        lowest: u64,
+        parts: &[Part],
+    ) -> Result<SplitIndex> {
+        parse_split_mode(read, lowest, parts, Zip64Mode::Probe)
+    }
 
     /// The name zip 9.5 refuses on every system because of its `c:` folder.
     /// Windows can't create that folder, so it stays refused there.
@@ -2323,6 +2639,7 @@ mod tests {
             names: None,
             names_explicit: false,
             names_auto: false,
+            fixed_zip64: false,
         };
         (tmp, format, unit)
     }
@@ -2806,7 +3123,7 @@ mod tests {
         let in_last = index
             .entries
             .iter()
-            .map(|(h, _)| *h)
+            .map(|(h, _, _)| *h)
             .filter(|&h| h > parts[n].start)
             .min();
         let early = index.entries[12].0;
@@ -2828,7 +3145,7 @@ mod tests {
             }
             restored.extend(&bytes);
             let back = parse_split(&mut read_joined(&restored), 0, &left).unwrap();
-            let want = index.entries.iter().filter(|(h, _)| *h < keep).count();
+            let want = index.entries.iter().filter(|(h, _, _)| *h < keep).count();
             assert_eq!(back.entries.len(), want, "{keep}");
         }
     }
@@ -3641,6 +3958,404 @@ mod tests {
         assert!(why.contains("holds 65538 entries"), "{why}");
         assert!(why.contains("lists 2"), "{why}");
         assert_eq!(std::fs::read(&path)?, buf);
+        Ok(())
+    }
+
+    #[test]
+    fn non_strict_and_padded_zip64_extra_blocks_probe_local_headers_and_version_journals()
+    -> Result<()> {
+        fn cdfh(
+            name: &[u8],
+            crc: u32,
+            uncompressed32: u32,
+            compressed32: u32,
+            offset32: u32,
+            disk16: u16,
+            zip64_body: &[u8],
+        ) -> Vec<u8> {
+            let extra_len = (4 + zip64_body.len()) as u16;
+            let mut r = Vec::new();
+            r.extend_from_slice(&CDFH.to_le_bytes());
+            r.extend_from_slice(&45u16.to_le_bytes());
+            r.extend_from_slice(&45u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&crc.to_le_bytes());
+            r.extend_from_slice(&compressed32.to_le_bytes());
+            r.extend_from_slice(&uncompressed32.to_le_bytes());
+            r.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            r.extend_from_slice(&extra_len.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&disk16.to_le_bytes());
+            r.extend_from_slice(&0u16.to_le_bytes());
+            r.extend_from_slice(&0u32.to_le_bytes());
+            r.extend_from_slice(&offset32.to_le_bytes());
+            r.extend_from_slice(name);
+            r.extend_from_slice(&0x0001u16.to_le_bytes());
+            r.extend_from_slice(&(zip64_body.len() as u16).to_le_bytes());
+            r.extend_from_slice(zip64_body);
+            r
+        }
+
+        fn local_entry(name: &[u8], payload: &[u8], zip64_sizes: bool) -> (Vec<u8>, u32) {
+            let crc = crc32fast::hash(payload);
+            let mut out = Vec::new();
+            let extra = if zip64_sizes {
+                let mut e = Vec::with_capacity(20);
+                e.extend_from_slice(&0x0001u16.to_le_bytes());
+                e.extend_from_slice(&16u16.to_le_bytes());
+                e.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+                e.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+                e
+            } else {
+                Vec::new()
+            };
+            out.extend_from_slice(&LOCAL.to_le_bytes());
+            out.extend_from_slice(&45u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            let sz32 = if zip64_sizes {
+                0xFFFF_FFFFu32
+            } else {
+                payload.len() as u32
+            };
+            out.extend_from_slice(&sz32.to_le_bytes());
+            out.extend_from_slice(&sz32.to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+            out.extend_from_slice(name);
+            out.extend_from_slice(&extra);
+            out.extend_from_slice(payload);
+            (out, crc)
+        }
+
+        // 1. Strict 24-byte (all 3 64-bit fields saturated) and strict 28-byte (all 4 saturated)
+        //    read identically with no fixed-vs-compact disagreement.
+        let mut strict24_body = Vec::new();
+        strict24_body.extend_from_slice(&5_000_000_000u64.to_le_bytes());
+        strict24_body.extend_from_slice(&4_200_000_000u64.to_le_bytes());
+        strict24_body.extend_from_slice(&4_500_000_000u64.to_le_bytes());
+        let strict24 = cdfh(
+            b"entry.bin",
+            0,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            0,
+            &strict24_body,
+        );
+        let (c24, f24) = record_readings(&strict24).expect("strict 24-byte ZIP64");
+        assert!(f24.is_none());
+        assert_eq!(
+            c24,
+            RecordValues {
+                uncompressed: 5_000_000_000,
+                compressed: 4_200_000_000,
+                offset: 4_500_000_000,
+                disk: 0,
+            }
+        );
+
+        let mut strict28_body = strict24_body.clone();
+        strict28_body.extend_from_slice(&70_000u32.to_le_bytes());
+        let strict28 = cdfh(
+            b"entry.bin",
+            0,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            0xFFFF,
+            &strict28_body,
+        );
+        let (c28, f28) = record_readings(&strict28).expect("strict 28-byte ZIP64");
+        assert!(f28.is_none());
+        assert_eq!(
+            c28,
+            RecordValues {
+                uncompressed: 5_000_000_000,
+                compressed: 4_200_000_000,
+                offset: 4_500_000_000,
+                disk: 70_000,
+            }
+        );
+
+        // 2. Paired-sizes branch: 16-byte [uncompressed, compressed] and 20-byte
+        //    [uncompressed, compressed, disk] when offset is unsaturated and only compressed size
+        //    is saturated. Verified against local header sizes.
+        let payload = b"paired-sizes-payload";
+        let (entry_bytes, crc) = local_entry(b"paired.bin", payload, true);
+        for with_disk in [false, true] {
+            let mut joined = b"PK".to_vec();
+            let offset = joined.len() as u64;
+            joined.extend_from_slice(&entry_bytes);
+            let cd_start = joined.len() as u64;
+            let mut body = Vec::new();
+            let fake_other = if with_disk { 999u64 } else { 777u64 };
+            body.extend_from_slice(&fake_other.to_le_bytes());
+            body.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            if with_disk {
+                body.extend_from_slice(&0u32.to_le_bytes());
+            }
+            let rec = cdfh(
+                b"paired.bin",
+                crc,
+                payload.len() as u32,
+                0xFFFF_FFFF,
+                offset as u32,
+                if with_disk { 0xFFFF } else { 0 },
+                &body,
+            );
+            joined.extend_from_slice(&rec);
+            end_records(&mut joined, false, 0, 1, rec.len() as u64, cd_start, &[]);
+            let parts = vec![Part {
+                path: PathBuf::from("paired.zip"),
+                start: 0,
+                len: joined.len() as u64,
+            }];
+            let parsed = parse_split(&mut read_joined(&joined), 0, &parts)?;
+            assert!(parsed.fixed_zip64);
+            assert_eq!(parsed.entries[0].0, offset);
+            assert_eq!(parsed.entries[0].2.compressed, payload.len() as u64);
+            assert_eq!(parsed.entries[0].2.disk, 0);
+        }
+
+        // 3. Disambiguation when compact and fixed-slot disagree on a 24-byte 0x0001 block:
+        //    - Padded compact record [real_offset, 99, 88] falls back to compact (fixed_zip64=false).
+        //    - Neither matches -> refused.
+        //    - Both match -> refused.
+        let (local_a, crc_a) = local_entry(b"a.bin", b"hello", false);
+        {
+            let mut joined = b"PK".to_vec();
+            joined.extend_from_slice(&local_a);
+            let cd_start = joined.len() as u64;
+            let mut body = Vec::new();
+            body.extend_from_slice(&4u64.to_le_bytes());
+            body.extend_from_slice(&99u64.to_le_bytes());
+            body.extend_from_slice(&88u64.to_le_bytes());
+            let rec = cdfh(b"a.bin", crc_a, 5, 5, 0xFFFF_FFFF, 0, &body);
+            joined.extend_from_slice(&rec);
+            end_records(&mut joined, false, 0, 1, rec.len() as u64, cd_start, &[]);
+            let parts = vec![Part {
+                path: PathBuf::from("padded.zip"),
+                start: 0,
+                len: joined.len() as u64,
+            }];
+            let parsed = parse_split(&mut read_joined(&joined), 0, &parts)?;
+            assert!(
+                !parsed.fixed_zip64,
+                "padded compact must not force new journal version"
+            );
+            assert_eq!(parsed.entries[0].0, 4);
+        }
+        {
+            let mut joined = b"PK".to_vec();
+            joined.extend_from_slice(&local_a);
+            let cd_start = joined.len() as u64;
+            let mut body = Vec::new();
+            body.extend_from_slice(&12u64.to_le_bytes());
+            body.extend_from_slice(&5u64.to_le_bytes());
+            body.extend_from_slice(&16u64.to_le_bytes());
+            let rec = cdfh(b"a.bin", crc_a, 5, 5, 0xFFFF_FFFF, 0, &body);
+            joined.extend_from_slice(&rec);
+            end_records(&mut joined, false, 0, 1, rec.len() as u64, cd_start, &[]);
+            let parts = vec![Part {
+                path: PathBuf::from("neither.zip"),
+                start: 0,
+                len: joined.len() as u64,
+            }];
+            assert!(parse_split(&mut read_joined(&joined), 0, &parts).is_err());
+        }
+        {
+            let mut joined = b"PK".to_vec();
+            let off1 = joined.len() as u64;
+            joined.extend_from_slice(&local_a);
+            let off2 = joined.len() as u64;
+            joined.extend_from_slice(&local_a);
+            let cd_start = joined.len() as u64;
+            let mut body = Vec::new();
+            body.extend_from_slice(&off1.to_le_bytes());
+            body.extend_from_slice(&5u64.to_le_bytes());
+            body.extend_from_slice(&off2.to_le_bytes());
+            let rec = cdfh(b"a.bin", crc_a, 5, 5, 0xFFFF_FFFF, 0, &body);
+            joined.extend_from_slice(&rec);
+            end_records(&mut joined, false, 0, 1, rec.len() as u64, cd_start, &[]);
+            let parts = vec![Part {
+                path: PathBuf::from("both.zip"),
+                start: 0,
+                len: joined.len() as u64,
+            }];
+            assert!(parse_split(&mut read_joined(&joined), 0, &parts).is_err());
+        }
+
+        // 4. Rebuild a single-file ZIP index whose entries carry 24-byte full ZIP64 blocks while
+        //    sizes stay unsaturated in the fixed CDFH fields.
+        let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        w.start_file("a.txt", opts)?;
+        w.write_all(b"alpha")?;
+        w.start_file("b.txt", opts)?;
+        w.write_all(b"bravo")?;
+        let base = w.finish()?.into_inner();
+        let eocd = base.len() - 22;
+        let cd_len = u32_at(&base, eocd + 12).unwrap() as usize;
+        let cd_at = u32_at(&base, eocd + 16).unwrap() as usize;
+
+        let mut custom_cd = Vec::new();
+        let mut offsets = Vec::new();
+        let mut at = cd_at;
+        for _ in 0..2 {
+            let nlen = u16_at(&base, at + 28).unwrap() as usize;
+            let elen = u16_at(&base, at + 30).unwrap() as usize;
+            let clen = u16_at(&base, at + 32).unwrap() as usize;
+            let len = 46 + nlen + elen + clen;
+            let mut r = base[at..at + len].to_vec();
+            let orig_uncomp = u32_at(&r, 24).unwrap() as u64;
+            let orig_comp = u32_at(&r, 20).unwrap() as u64;
+            let orig_off = u32_at(&r, 42).unwrap() as u64;
+            offsets.push(orig_off);
+            r[42..46].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            let mut field = Vec::with_capacity(28);
+            field.extend_from_slice(&0x0001u16.to_le_bytes());
+            field.extend_from_slice(&24u16.to_le_bytes());
+            field.extend_from_slice(&orig_uncomp.to_le_bytes());
+            field.extend_from_slice(&orig_comp.to_le_bytes());
+            field.extend_from_slice(&orig_off.to_le_bytes());
+            let new_elen = (elen + field.len()) as u16;
+            r[30..32].copy_from_slice(&new_elen.to_le_bytes());
+            r.splice(46 + nlen..46 + nlen, field);
+            custom_cd.extend_from_slice(&r);
+            at += len;
+        }
+        assert_eq!(at, cd_at + cd_len);
+
+        let mut archive = base[..cd_at].to_vec();
+        archive.extend_from_slice(&custom_cd);
+        end_records(
+            &mut archive,
+            false,
+            0,
+            2,
+            custom_cd.len() as u64,
+            cd_at as u64,
+            &[],
+        );
+        let tail = Tail {
+            start: 0,
+            bytes: archive,
+        };
+        let rebuilt = rebuild_index(&tail, offsets[1])?;
+        let rebuilt_eocd = rebuilt.len() - 22;
+        assert_eq!(u16_at(&rebuilt, rebuilt_eocd + 10), Some(1));
+
+        // 5. Split ZIP with non-strict 24-byte and 28-byte ZIP64 extra blocks where sizes stay
+        //    unsaturated: fresh open sets fixed_zip64=true, session::begin writes journal v27,
+        //    and resume/restore use Zip64Mode::Fixed while existing journals stay Compact.
+        let (zip, files) = many_files();
+        for full_len in [24usize, 28usize] {
+            let (mut joined, mut parts) = split_set(&zip, 7_000, false);
+            let orig = parse_split(&mut read_joined(&joined), 0, &parts)?;
+            let prefix_len = orig.cd_start as usize;
+            let mut new_cd = Vec::new();
+            for (_, range, _) in &orig.entries {
+                let mut r = orig.records[range.clone()].to_vec();
+                let nlen = u16_at(&r, 28).unwrap() as usize;
+                let elen = u16_at(&r, 30).unwrap() as usize;
+                let uncomp = u32_at(&r, 24).unwrap() as u64;
+                let comp = u32_at(&r, 20).unwrap() as u64;
+                let off = u32_at(&r, 42).unwrap() as u64;
+                let disk = u16_at(&r, 34).unwrap() as u32;
+                r[42..46].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+                if full_len == 28 {
+                    r[34..36].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                }
+                let mut field = Vec::with_capacity(4 + full_len);
+                field.extend_from_slice(&0x0001u16.to_le_bytes());
+                field.extend_from_slice(&(full_len as u16).to_le_bytes());
+                field.extend_from_slice(&uncomp.to_le_bytes());
+                field.extend_from_slice(&comp.to_le_bytes());
+                field.extend_from_slice(&off.to_le_bytes());
+                if full_len == 28 {
+                    field.extend_from_slice(&disk.to_le_bytes());
+                }
+                r[30..32].copy_from_slice(&((elen + field.len()) as u16).to_le_bytes());
+                r.splice(46 + nlen..46 + nlen, field);
+                new_cd.extend_from_slice(&r);
+            }
+            let last_idx = parts.len() - 1;
+            let cd_off = orig.cd_start - parts[last_idx].start;
+            joined.truncate(prefix_len);
+            joined.extend_from_slice(&new_cd);
+            end_records(
+                &mut joined,
+                false,
+                last_idx as u32,
+                orig.entries.len() as u64,
+                new_cd.len() as u64,
+                cd_off,
+                &[],
+            );
+            parts[last_idx].len = joined.len() as u64 - parts[last_idx].start;
+
+            let parsed = parse_split(&mut read_joined(&joined), 0, &parts)?;
+            assert!(parsed.fixed_zip64);
+            assert_eq!(
+                parsed
+                    .entries
+                    .iter()
+                    .map(|(h, _, _)| *h)
+                    .collect::<Vec<_>>(),
+                orig.entries.iter().map(|(h, _, _)| *h).collect::<Vec<_>>()
+            );
+
+            let tmp = tempfile::tempdir()?;
+            let mut z01_path = PathBuf::new();
+            for (idx_p, p) in parts.iter().enumerate() {
+                let fname = if idx_p + 1 == parts.len() {
+                    "set.zip".to_string()
+                } else {
+                    format!("set.z{:02}", idx_p + 1)
+                };
+                let fpath = tmp.path().join(fname);
+                if idx_p == 0 {
+                    z01_path = fpath.clone();
+                }
+                let slice = &joined[p.start as usize..(p.start + p.len) as usize];
+                std::fs::write(&fpath, slice)?;
+            }
+            let job = crate::engine::Job::open(&z01_path, true, None, Default::default())?;
+            assert!(job.fixed_zip64());
+            let paths = crate::journal::Paths::for_archive(&z01_path);
+            let out_dir = tmp.path().join("out");
+            let journal = crate::session::begin(&job, &paths, out_dir, true, None)?;
+            assert!(journal.fixed_zip64);
+            let raw_j: serde_json::Value = serde_json::from_slice(&std::fs::read(&paths.journal)?)?;
+            assert_eq!(raw_j["version"], 27);
+            let (loaded, saved_tail) = crate::journal::Journal::load(&paths)?;
+            assert!(loaded.fixed_zip64);
+            let resumed =
+                crate::engine::Job::resume(&loaded, saved_tail, false, None, Default::default())?;
+            assert_eq!(resumed.units.len(), files.len());
+
+            let normalized = normalize(&parsed)?;
+            let mut one_file = joined[..parsed.cd_start as usize].to_vec();
+            one_file.extend_from_slice(&normalized);
+            let mut z = ZipArchive::with_config(
+                Config {
+                    archive_offset: ArchiveOffset::Known(0),
+                },
+                Cursor::new(one_file),
+            )?;
+            for (name, data) in &files {
+                let mut out = Vec::new();
+                z.by_name(name)?.read_to_end(&mut out)?;
+                assert_eq!(&out, data);
+            }
+        }
         Ok(())
     }
 }

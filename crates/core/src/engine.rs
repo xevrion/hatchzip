@@ -1473,9 +1473,17 @@ impl Job {
         };
         let opened = if journal.selected_volumes() && journal.keep {
             // Every original volume is present when a kept set resumes.
-            archive::open_with_names(&storage, None, password, names, rule)?
+            archive::open_with_names_and_zip64(
+                journal.fixed_zip64,
+                &storage,
+                None,
+                password,
+                names,
+                rule,
+            )?
         } else {
-            archive::open_with_names(
+            archive::open_with_names_and_zip64(
+                journal.fixed_zip64,
                 &storage,
                 Some((&journal.format, tail, point)),
                 password,
@@ -1785,6 +1793,12 @@ impl Job {
             }
         }
         Ok(())
+    }
+
+    /// Whether opening this archive selected the fixed-slot ZIP64 central
+    /// directory reading over a disagreeing compact reading.
+    pub fn fixed_zip64(&self) -> bool {
+        self.format.fixed_zip64()
     }
 
     /// Says, before the plan is made, that this run will be allowed to save
