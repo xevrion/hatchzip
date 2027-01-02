@@ -508,3 +508,127 @@ fn a_title_with_part_in_it_is_not_a_download_marker() {
         assert_tree(&dir.join(folder), &files);
     }
 }
+
+#[test]
+fn split_archives_with_part_or_tmp_in_their_title_extract() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    let files = sample_files();
+    split_up(&zip_of(dir, "Movie.Part.1.zip", &files), 3);
+    split_up(&zip_of(dir, "old.tmp.zip", &files), 3);
+    let whole = zip_of(dir, "whole.zip", &files);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    write_split_zip(
+        dir,
+        "Story.Part.Two",
+        &split_zip_segments(&bytes, &Split::default()),
+        false,
+    );
+    once(dir, "0", &[]);
+    for folder in ["Movie.Part.1", "old.tmp", "Story.Part.Two"] {
+        assert_tree(&dir.join(folder), &files);
+    }
+}
+
+#[test]
+fn download_markers_still_block_titles_with_part_or_tmp() {
+    let files = sample_files();
+
+    // Single archive with "Part" in its title.
+    {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        zip_of(dir, "Movie.Part.1.zip", &files);
+        for marker_name in [
+            "Movie.Part.1.zip.aria2",
+            "Movie.Part.1.zip.st",
+            "Movie.Part.1.zip.part",
+            "Movie.Part.1.zip.part.1",
+            "Movie.Part.1.zip.crdownload",
+            "Movie.Part.1.zip.!qB",
+            "Movie.Part.1.zip.tmp",
+            "Movie.Part.1.crdownload",
+            "Movie.Part.1.tmp",
+        ] {
+            let marker = dir.join(marker_name);
+            fs::write(&marker, []).unwrap();
+            once(dir, "0", &[]);
+            fs::remove_file(&marker).unwrap();
+            assert!(
+                receipts(dir).is_empty() && !dir.join("Movie.Part.1").exists(),
+                "{marker_name} did not block Movie.Part.1.zip"
+            );
+        }
+        once(dir, "0", &[]);
+        assert_tree(&dir.join("Movie.Part.1"), &files);
+    }
+
+    // Single archive with "tmp" in its title.
+    {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        zip_of(dir, "old.tmp.zip", &files);
+        for marker_name in ["old.tmp.zip.aria2", "old.tmp.zip.part", "old.tmp.zip.tmp"] {
+            let marker = dir.join(marker_name);
+            fs::write(&marker, []).unwrap();
+            once(dir, "0", &[]);
+            fs::remove_file(&marker).unwrap();
+            assert!(
+                receipts(dir).is_empty() && !dir.join("old.tmp").exists(),
+                "{marker_name} did not block old.tmp.zip"
+            );
+        }
+        once(dir, "0", &[]);
+        assert_tree(&dir.join("old.tmp"), &files);
+    }
+
+    // Numbered and native split archives with "Part" in their title.
+    {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        split_up(&zip_of(dir, "Movie.Part.2.zip", &files), 3);
+        for marker_name in [
+            "Movie.Part.2.zip.002.aria2",
+            "Movie.Part.2.zip.002.part",
+            "Movie.Part.2.zip.002.part.1",
+        ] {
+            let marker = dir.join(marker_name);
+            fs::write(&marker, []).unwrap();
+            once(dir, "0", &[]);
+            fs::remove_file(&marker).unwrap();
+            assert!(
+                receipts(dir).is_empty() && !dir.join("Movie.Part.2").exists(),
+                "{marker_name} did not block Movie.Part.2.zip.001"
+            );
+        }
+        once(dir, "0", &[]);
+        assert_tree(&dir.join("Movie.Part.2"), &files);
+    }
+
+    {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        let whole = zip_of(dir, "whole.zip", &files);
+        let bytes = fs::read(&whole).unwrap();
+        fs::remove_file(&whole).unwrap();
+        write_split_zip(
+            dir,
+            "Story.Part.Two",
+            &split_zip_segments(&bytes, &Split::default()),
+            false,
+        );
+        for marker_name in ["Story.Part.Two.z01.aria2", "Story.Part.Two.z01.part"] {
+            let marker = dir.join(marker_name);
+            fs::write(&marker, []).unwrap();
+            once(dir, "0", &[]);
+            fs::remove_file(&marker).unwrap();
+            assert!(
+                receipts(dir).is_empty() && !dir.join("Story.Part.Two").exists(),
+                "{marker_name} did not block Story.Part.Two.z01"
+            );
+        }
+        once(dir, "0", &[]);
+        assert_tree(&dir.join("Story.Part.Two"), &files);
+    }
+}

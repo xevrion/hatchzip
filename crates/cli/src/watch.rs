@@ -88,28 +88,42 @@ fn load(dir: &Path) -> Result<Records> {
     }
 }
 
-fn temporary(name: &str) -> Option<&str> {
-    name.match_indices('.')
-        .find_map(|(at, _)| {
-            let suffix = name[at + 1..].split('.').next()?;
-            ["part", "crdownload", "!qb", "tmp"]
-                .iter()
-                .any(|x| suffix.eq_ignore_ascii_case(x))
-                .then_some(&name[..at])
+fn is_archive_file(path: &Path) -> bool {
+    if archive::named_format(path).is_some() {
+        return true;
+    }
+    if !storage::names_a_volume(path) {
+        return false;
+    }
+    let first = storage::first_volume(path);
+    archive::named_format(&first).is_some() || storage::is_split_zip(&first)
+}
+
+fn temporary<'a>(dir: &Path, name: &'a str) -> Option<&'a str> {
+    // A downloader's record beside a file that already has its name,
+    // and even its full length, as "game.zip.aria2" is. Check this before
+    // interior ".part." or ".tmp." segments so "Movie.Part.1.zip.aria2"
+    // names the archive rather than "Movie". Only beside an archive:
+    // "main.st" says nothing about "main.zip".
+    DOWNLOAD_SUFFIXES
+        .iter()
+        .find_map(|suffix| {
+            let at = name.len().checked_sub(suffix.len())?;
+            if !name.get(at..)?.eq_ignore_ascii_case(suffix) {
+                return None;
+            }
+            let stem = &name[..at];
+            is_archive_file(&dir.join(stem)).then_some(stem)
         })
         .or_else(|| {
-            // A downloader's record beside a file that already has its name,
-            // and even its full length, as "game.zip.aria2" is. Only beside
-            // an archive: "main.st" says nothing about "main.zip".
-            DOWNLOAD_SUFFIXES.iter().find_map(|suffix| {
-                let at = name.len().checked_sub(suffix.len())?;
-                if !name.get(at..)?.eq_ignore_ascii_case(suffix) {
-                    return None;
-                }
-                let stem = &name[..at];
-                let path = Path::new(stem);
-                (archive::named_format(path).is_some() || storage::names_a_volume(path))
-                    .then_some(stem)
+            // Take the rightmost marker so a title like "Movie.Part.1.zip.part.1"
+            // or "old.tmp.zip.crdownload" still blocks that archive.
+            name.rmatch_indices('.').find_map(|(at, _)| {
+                let suffix = name[at + 1..].split('.').next()?;
+                ["part", "crdownload", "!qb", "tmp"]
+                    .iter()
+                    .any(|x| suffix.eq_ignore_ascii_case(x))
+                    .then_some(&name[..at])
             })
         })
 }
@@ -129,10 +143,11 @@ impl Scan {
                 continue;
             };
             let path = entry.path();
-            // A name that ends as an archive is a download's own, even with
-            // "Part" or "tmp" in its title, as in "Movie.Part.1.zip".
-            if archive::named_format(&path).is_none()
-                && let Some(stem) = temporary(&name)
+            // A name that ends as an archive or one of its split volumes is a
+            // download's own, even with "Part" or "tmp" in its title, as in
+            // "Movie.Part.1.zip" or "Movie.Part.1.zip.002".
+            if !is_archive_file(&path)
+                && let Some(stem) = temporary(dir, &name)
             {
                 scan.blocked.insert(stem.to_ascii_lowercase());
                 scan.blocked.insert(
@@ -602,5 +617,33 @@ mod tests {
 
         let other = anyhow::anyhow!("unrelated");
         assert!(!download_changed(&other));
+    }
+
+    #[test]
+    fn temporary_uses_rightmost_marker_on_titles_with_part_or_tmp() {
+        let dir = Path::new(".");
+        assert_eq!(
+            temporary(dir, "Movie.Part.1.zip.aria2"),
+            Some("Movie.Part.1.zip")
+        );
+        assert_eq!(
+            temporary(dir, "Movie.Part.1.zip.part.1"),
+            Some("Movie.Part.1.zip")
+        );
+        assert_eq!(
+            temporary(dir, "Movie.Part.1.zip.002.aria2"),
+            Some("Movie.Part.1.zip.002")
+        );
+        assert_eq!(
+            temporary(dir, "Story.Part.Two.z01.part"),
+            Some("Story.Part.Two.z01")
+        );
+        assert_eq!(temporary(dir, "old.tmp.zip.tmp"), Some("old.tmp.zip"));
+        assert_eq!(temporary(dir, "bundle.zip.part.001"), Some("bundle.zip"));
+        assert_eq!(
+            temporary(dir, "bundle.zip.part.001.aria2"),
+            Some("bundle.zip")
+        );
+        assert_eq!(temporary(dir, "bundle.st"), None);
     }
 }
