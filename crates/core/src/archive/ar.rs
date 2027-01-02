@@ -372,6 +372,21 @@ mod tests {
     }
 
     #[test]
+    fn ar_member_ending_in_encrypted_dmg_magic() -> Result<()> {
+        // Restoring the fuzz input at byte 106 leaves this member last.
+        let mut bytes = MAGIC.to_vec();
+        member(&mut bytes, "a/", b"a much longer name than sixteecdsaencr");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cut");
+        std::fs::write(&path, bytes)?;
+        let storage = Arc::new(Storage::open(&path, false)?);
+        let opened = crate::archive::open_as_detected(&storage, None, None)?;
+        assert_eq!(opened.name, "ar");
+        assert_eq!(crate::archive::detect(&path), Some("ar"));
+        Ok(())
+    }
+
+    #[test]
     fn reads_short_gnu_and_bsd_names_and_skips_tables() -> Result<()> {
         let long = "a-name-longer-than-sixteen.txt";
         let mut b = MAGIC.to_vec();

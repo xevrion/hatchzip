@@ -33,6 +33,10 @@ fn encrypted(head: &[u8], tail: &[u8]) -> bool {
 }
 
 pub fn matches(storage: &Storage, head: &[u8]) -> Result<bool> {
+    // An ar archive has no index. Its last member can end in either DMG trailer.
+    if head.starts_with(super::ar::MAGIC) {
+        return Ok(false);
+    }
     let mut trailer = [0; 512];
     let tail = if storage.original_len() <= 512 {
         head
