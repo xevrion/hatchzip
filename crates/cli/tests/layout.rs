@@ -640,6 +640,40 @@ fn folders_differing_only_in_case_extract_everywhere() {
     assert_consumed(&archive);
 }
 
+/// Windows may also open `Documents list.doc` as `DOCUME~1.DOC`, and an
+/// entry of that name would then replace it. A drive that gives files no
+/// short names keeps the two apart, as every other system does.
+#[test]
+fn a_name_windows_may_give_another_entry_depends_on_the_destination() {
+    let clashing = Files::from([
+        ("a/DOCUME~1.DOC".into(), b"short\n".to_vec()),
+        ("a/Documents list.doc".into(), b"long\n".to_vec()),
+    ]);
+    let apart = Files::from([
+        ("a/DOCUME~1.DOC".into(), b"short\n".to_vec()),
+        ("a/Letters list.doc".into(), b"long\n".to_vec()),
+        ("b/Documents list.doc".into(), b"elsewhere\n".to_vec()),
+    ]);
+    let probe = TempDir::new().unwrap();
+    fs::write(probe.path().join("Documents list.doc"), b"").unwrap();
+    let gives_short_names = probe.path().join("DOCUME~1.DOC").exists();
+    for (name, build) in case_builders() {
+        for files in [&clashing, &apart] {
+            let tmp = TempDir::new().unwrap();
+            let archive = build(tmp.path(), files);
+            if gives_short_names && files == &clashing {
+                assert_refused(&archive, "could replace the other");
+                continue;
+            }
+            let out = tmp.path().join("out");
+            let run = extract(&archive, &out, &[]);
+            assert!(run.status.success(), "{name}: {run:?}");
+            assert_tree(&out, files);
+            assert_consumed(&archive);
+        }
+    }
+}
+
 /// Only the root must keep A and a apart. Simulate a case-insensitive a
 /// subfolder: its F and f may merge, including after a journaled crash.
 #[test]

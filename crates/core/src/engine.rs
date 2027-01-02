@@ -577,6 +577,9 @@ pub(crate) struct CaseClashes {
     /// A resumed run has no list of its own, only what its journal recorded.
     recorded: Vec<PathBuf>,
     recorded_beyond_ascii: bool,
+    /// For each folder, a long name and the entry whose name Windows may
+    /// give it as its short one.
+    short: BTreeMap<PathBuf, (PathBuf, PathBuf)>,
 }
 
 impl CaseClashes {
@@ -660,6 +663,62 @@ impl CaseClashes {
                 one_line(&nearest)
             ))
             .into());
+        }
+        Ok(())
+    }
+
+    /// Fills [`CaseClashes::short`] from `names`, as [`CaseClashes::of`]
+    /// takes them.
+    fn add_short_names(&mut self, names: &[(String, &Path, bool)]) {
+        fn split(path: &Path) -> Option<(String, Cow<'_, str>)> {
+            let folder = fsutil::fold_name(&path.parent()?.to_string_lossy());
+            Some((folder, path.file_name()?.to_string_lossy()))
+        }
+        let mut short: HashMap<(String, platform::ShortStem), &Path> = HashMap::new();
+        // Few archives hold a name with a tilde, and the rest end here.
+        for (_, path, _) in names.iter().filter(|n| n.0.contains('~')) {
+            let Some((folder, name)) = split(path) else {
+                continue;
+            };
+            for stem in platform::stems_behind(&name) {
+                short.insert((folder.clone(), stem), path);
+            }
+        }
+        if short.is_empty() {
+            return;
+        }
+        for (_, path, _) in names {
+            let Some((folder, name)) = split(path) else {
+                continue;
+            };
+            for stem in platform::stems_of(&name) {
+                if let Some(taken) = short.get(&(folder.clone(), stem)) {
+                    self.short
+                        .entry(path.parent().unwrap_or(Path::new("")).to_path_buf())
+                        .or_insert_with(|| (path.to_path_buf(), taken.to_path_buf()));
+                }
+            }
+        }
+    }
+
+    /// Refuses a long name next to the name Windows may give it as its short
+    /// one, where `out` gives files short names: opening either would open
+    /// the same file, so one entry would replace the other.
+    pub(crate) fn check_short_names(&self, out: &Path) -> Result<()> {
+        let folders = self.short.keys().map(PathBuf::as_path);
+        if let Some((met, nearest)) =
+            first_not_apart(out, folders, |dir| !platform::gives_short_names(dir))
+        {
+            let (long, short) = &self.short[met];
+            bail!(
+                "in {}, Windows also gives files a short name, and the one for '{}' can be \
+                 '{}', which is another entry of this archive, so one could replace the other; \
+                 extraction refused. Extract to a drive without short names, or with another \
+                 program",
+                one_line(&nearest),
+                one_line(long),
+                one_line(short)
+            );
         }
         Ok(())
     }
@@ -1039,7 +1098,9 @@ pub(crate) fn check_layout(units: &[Unit]) -> Result<CaseClashes> {
         .chain(folders.keys().map(|f| (key(f), *f, false)))
         .collect();
     names.sort_unstable();
-    Ok(CaseClashes::of(&names))
+    let mut clashes = CaseClashes::of(&names);
+    clashes.add_short_names(&names);
+    Ok(clashes)
 }
 
 /// The replay behind [`Job::space_needed`], one unit at a time, as the run
@@ -2047,6 +2108,13 @@ impl Job {
     /// would be one file, and would race inside a parallel batch.
     pub(crate) fn check_case(&self, out: &Path) -> Result<()> {
         self.case_clashes.check(out)
+    }
+
+    /// [`Job::check_case`], and [`CaseClashes::check_short_names`] too, which
+    /// may make a file next to the output for a moment to ask.
+    pub(crate) fn check_names(&self, out: &Path) -> Result<()> {
+        self.check_case(out)?;
+        self.case_clashes.check_short_names(out)
     }
 
     /// What a run has to record: see [`Journal::case_folders`].

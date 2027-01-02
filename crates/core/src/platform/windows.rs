@@ -2118,6 +2118,47 @@ pub fn case_sensitive(_dir: &Path) -> bool {
     false
 }
 
+/// Whether a file with a long name made in `dir` gets a short one too, told
+/// by making one there: the setting is per volume, and asking for it takes
+/// an administrator. Where that fails the answer is yes.
+pub(crate) fn gives_short_names(dir: &Path) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(
+        ".hatchzip-probe-names-{}-{seq}",
+        std::process::id()
+    ));
+    let Ok(file) = create_new_no_follow(&probe) else {
+        return true;
+    };
+    let name = short_name(&probe);
+    drop(file);
+    let _ = fs::remove_file(&probe);
+    !matches!(name, Ok(None))
+}
+
+/// The short name of the file or folder at `path`, if it has one besides its
+/// own.
+fn short_name(path: &Path) -> io::Result<Option<String>> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    let wide = verbatim_wide(path)?;
+    let mut found = WIN32_FIND_DATAW::default();
+    // SAFETY: `wide` ends in a null, and `found` is a local the call fills.
+    let search = unsafe { FindFirstFileW(wide.as_ptr(), &mut found) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the search was opened above and is closed only here.
+    unsafe { FindClose(search) };
+    let name = &found.cAlternateFileName;
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    Ok((len > 0).then(|| String::from_utf16_lossy(&name[..len])))
+}
+
 /// Whether `dir` is known to ignore case. Unknown filesystems answer false.
 pub fn ignores_case(dir: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
@@ -2949,6 +2990,52 @@ mod tests {
             super::ignores_case(tmp.path()),
             tmp.path().join("probe.txt").exists()
         );
+    }
+
+    /// What Windows really names a file is asked for each kind of name, also
+    /// once so many begin alike that it turns to checksums.
+    #[test]
+    fn short_names_are_the_ones_windows_gives() {
+        use super::super::{stems_behind, stems_of};
+
+        let names = [
+            "Documents list.doc",
+            "my file.txt",
+            "a b.txt",
+            "a.b.c.txt",
+            ".gitignore",
+            ".a",
+            "x.jpeg",
+            "...a.b.c",
+            "a+b,c;d=e[f].txt",
+            "\u{e9}t\u{e9}.txt",
+            "x.\u{e9}",
+            "\u{65e5}\u{672c}\u{8a9e}.txt",
+            "\u{1f642}long.txt",
+            "a~1 long name.txt",
+            "DOCUME~1x.DOC",
+            "1 2 3 4 5 6 7.txt",
+            "v1.2.3 notes",
+            "file (1).txt",
+        ];
+        let alike = (0..6).map(|i| format!("Documents list {i}.doc"));
+        let names: Vec<String> = names.map(String::from).into_iter().chain(alike).collect();
+        let tmp = tempfile::tempdir().unwrap();
+        let gives = super::gives_short_names(tmp.path());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+        for name in &names {
+            let path = tmp.path().join(name);
+            fs::write(&path, b"").unwrap();
+            let short = super::short_name(&path).unwrap();
+            assert_eq!(short.is_some(), gives, "{name} got {short:?}");
+            if let Some(short) = short {
+                let behind = stems_behind(&short);
+                assert!(
+                    stems_of(name).iter().any(|s| behind.contains(s)),
+                    "{name} got {short}"
+                );
+            }
+        }
     }
 
     #[test]

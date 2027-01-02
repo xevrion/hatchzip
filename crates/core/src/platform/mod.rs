@@ -383,6 +383,102 @@ pub(crate) fn windows_name_problem(name: &str) -> Option<&'static str> {
     None
 }
 
+/// What Windows builds the short name of a long one from, in upper case:
+/// `Documents list.doc` becomes `DOCUME~1.DOC`, or `DO33C8~1.DOC` once four
+/// others begin alike.
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct ShortStem {
+    base: String,
+    /// `base` is at most two characters and a checksum of the long name
+    /// follows it, whose value is not worked out here.
+    checksum: bool,
+    extension: String,
+}
+
+/// What `name` can be the short name of: nothing unless it is written the
+/// way Windows writes one. `DEFACE~1` may stand for a name that begins with
+/// `deface` or, with a checksum, for one that begins with `de`.
+pub(crate) fn stems_behind(name: &str) -> Vec<ShortStem> {
+    if !fits_short_name(name) {
+        return Vec::new();
+    }
+    let (stem, extension) = name.split_once('.').unwrap_or((name, ""));
+    let Some((base, number)) = stem.rsplit_once('~') else {
+        return Vec::new();
+    };
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Vec::new();
+    }
+    let stem = |base: &str, checksum| ShortStem {
+        base: base.to_ascii_uppercase(),
+        checksum,
+        extension: extension.to_ascii_uppercase(),
+    };
+    let mut stems = vec![stem(base, false)];
+    if let Some(at @ 0..=2) = base.len().checked_sub(4)
+        && base[at..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        stems.push(stem(&base[..at], true));
+    }
+    stems
+}
+
+/// What Windows would build a short name for `name` from: nothing for a name
+/// that is short already, which gets none. Spaces, further dots and
+/// characters outside ASCII are left out.
+pub(crate) fn stems_of(name: &str) -> Vec<ShortStem> {
+    if fits_short_name(name) {
+        return Vec::new();
+    }
+    let kept = |part: &str, len| -> String {
+        part.chars()
+            .filter(|c| c.is_ascii() && !matches!(c, ' ' | '.'))
+            .map(|c| match c {
+                '+' | ',' | ';' | '=' | '[' | ']' => '_',
+                c => c.to_ascii_uppercase(),
+            })
+            .take(len)
+            .collect()
+    };
+    let name = name.trim_start_matches('.');
+    let (base, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let extension = kept(extension, 3);
+    let mut stems = vec![ShortStem {
+        base: kept(base, 2),
+        checksum: true,
+        extension: extension.clone(),
+    }];
+    let base = kept(base, 6);
+    if base.len() > 2 {
+        stems.push(ShortStem {
+            base,
+            checksum: false,
+            extension,
+        });
+    }
+    stems
+}
+
+/// Whether `name` needs no short name beside it: up to eight characters and
+/// an extension of up to three, all of them allowed in one.
+fn fits_short_name(name: &str) -> bool {
+    let (base, extension) = name.split_once('.').unwrap_or((name, ""));
+    (1..=8).contains(&base.len())
+        && extension.len() <= 3
+        && name.is_ascii()
+        && !extension.contains('.')
+        && !name.contains([' ', '+', ',', ';', '=', '[', ']'])
+}
+
+/// Whether files made in `dir` may get a short name besides their own. Only
+/// Windows gives them one.
+pub(crate) fn gives_short_names(_dir: &Path) -> bool {
+    #[cfg(windows)]
+    return windows::gives_short_names(_dir);
+    #[cfg(not(windows))]
+    false
+}
+
 /// Flushes a link's copy, or the text a Windows symbolic link is written
 /// as, before it takes the link's name. A debug build can be told to fail
 /// it, so the tests can show that an unflushed copy never takes the name.
@@ -735,6 +831,44 @@ mod punch_tests {
         let p = super::Path::new("/tmp/Game.zip");
         assert_eq!(super::path_key_with(p, true), b"/tmp/game.zip");
         assert_eq!(super::path_key_with(p, false), b"/tmp/Game.zip");
+    }
+}
+
+#[cfg(test)]
+mod short_name_tests {
+    use super::{stems_behind, stems_of};
+
+    fn may_be(long: &str, short: &str) -> bool {
+        let behind = stems_behind(short);
+        stems_of(long).iter().any(|stem| behind.contains(stem))
+    }
+
+    #[test]
+    fn a_short_name_is_told_from_a_name_that_only_looks_like_one() {
+        for (long, short) in [
+            ("Documents list.doc", "DOCUME~1.DOC"),
+            ("Documents list.doc", "docume~3.doc"),
+            ("Documents list 4.doc", "DO33C8~1.DOC"),
+            ("a.b.c.txt", "ABC~1.TXT"),
+            ("a+b,c;d=e[f].txt", "A_B_C_~1.TXT"),
+            ("x.html", "XB885~1.HTM"),
+            (".gitignore", "GITIGN~1"),
+        ] {
+            assert!(may_be(long, short), "{long} {short}");
+        }
+        for (long, short) in [
+            ("Documents list.doc", "DOCUME~1.TXT"),
+            ("Documents list.doc", "DOCTOR~1.DOC"),
+            ("Documents list.doc", "DOCUME~A.DOC"),
+            ("Documents list.doc", "DOCUME~.DOC"),
+            ("Documents list.doc", "DOCUMENT.DOC"),
+            ("Documents list.doc", "DOCUMENT~1.DOC"),
+            // Short already, so Windows gives neither another name.
+            ("DOCUME.DOC", "DOCUME~1.DOC"),
+            ("DOCUME~2.DOC", "DOCUME~1.DOC"),
+        ] {
+            assert!(!may_be(long, short), "{long} {short}");
+        }
     }
 }
 
