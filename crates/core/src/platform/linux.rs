@@ -43,12 +43,17 @@ pub(super) fn clear_edit_acl(copy: &File) -> io::Result<()> {
     // Chmod can unmask named entries inherited from the parent. Remove
     // them before applying permissions, then install only the ZIP's ACL.
     match copy.remove_xattr(ACCESS_ACL) {
-        Err(e) if !matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => {
-            return Err(e);
-        }
-        _ => {}
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP)) => Ok(()),
+        // Android's shared storage refuses the removal even where there is
+        // nothing to remove.
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => match copy.get_xattr(ACCESS_ACL) {
+            Ok(None) => Ok(()),
+            Err(none) if none.raw_os_error() == Some(libc::ENOTSUP) => Ok(()),
+            _ => Err(e),
+        },
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 pub(crate) fn edit_metadata(_path: &Path, original: &File, copy: &File) -> io::Result<()> {
