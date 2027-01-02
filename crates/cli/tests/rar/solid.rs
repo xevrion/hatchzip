@@ -452,8 +452,22 @@ fn an_identical_later_copy_before_the_first_point_is_accepted() {
 
 #[test]
 fn a_partial_punch_resumes_after_power_loss() {
-    for cut in [Cut::One, Cut::Across, Cut::Between] {
-        for after in [1, 4, 9] {
+    partial_punches(&[Cut::One, Cut::Across, Cut::Between], &[1, 4, 9], &[]);
+}
+
+/// The same where no file number is recorded: on FAT and exFAT, and on
+/// Android's shared storage, which cannot say what is behind it.
+#[test]
+fn a_partial_punch_resumes_without_stable_file_numbers() {
+    for numbers in ["lost", "unknown"] {
+        let env = [("HATCHZIP_HELD_FILE_NUMBERS", numbers)];
+        partial_punches(&[Cut::One, Cut::Across], &[1, 4], &env);
+    }
+}
+
+fn partial_punches(cuts: &[Cut], points: &[usize], env: &[(&str, &str)]) {
+    for &cut in cuts {
+        for &after in points {
             for junk in [false, true] {
                 let tmp = TempDir::new().unwrap();
                 let (files, archive) = padded(tmp.path(), 1, cut);
@@ -464,7 +478,7 @@ fn a_partial_punch_resumes_after_power_loss() {
                     &out,
                     "stream-after-punch",
                     after,
-                    &[]
+                    env
                 )));
                 // Only the latest punch can still be torn. Some points
                 // advance the decoder without releasing a whole block.
@@ -489,7 +503,7 @@ fn a_partial_punch_resumes_after_power_loss() {
                         &out,
                         "stream-after-punch",
                         0,
-                        &[]
+                        env
                     )));
                 };
                 let (path, old) = &before[v];
@@ -504,20 +518,23 @@ fn a_partial_punch_resumes_after_power_loss() {
                 fs::write(path, &bytes).unwrap();
                 if junk {
                     let held = manifest(tmp.path());
-                    let refused = run(&archive, &out, &[]);
+                    let refused = run(&archive, &out, env);
                     assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
                     assert_eq!(manifest(tmp.path()), held);
                     bytes[from..mid].fill(0);
                     bytes[mid..end].copy_from_slice(&old[mid..end]);
                     fs::write(path, &bytes).unwrap();
                 }
-                if after == 4 && !junk {
+                let record = &journal(&archive)["resume"]["stream"]["rar"][v];
+                let numbered = !record["id"].is_null();
+                assert!(env.is_empty() || !numbered, "a file number was recorded");
+                if after == 4 && !junk && numbered {
                     // Even an identical copy cannot prove a torn punch by file ID.
                     let aside = tmp.path().join("original");
                     fs::rename(path, &aside).unwrap();
                     fs::write(path, &bytes).unwrap();
                     let held = manifest(tmp.path());
-                    let refused = run(&archive, &out, &[]);
+                    let refused = run(&archive, &out, env);
                     assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
                     assert_eq!(manifest(tmp.path()), held);
                     fs::remove_file(path).unwrap();
@@ -528,7 +545,7 @@ fn a_partial_punch_resumes_after_power_loss() {
                     &out,
                     &files,
                     &format!("{cut:?}, after {after}, junk {junk}"),
-                    &run(&archive, &out, &[]),
+                    &run(&archive, &out, env),
                 );
             }
         }
