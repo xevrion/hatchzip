@@ -1391,7 +1391,7 @@ fn open_fresh(
     if writable {
         check_no_links_on_the_way(&job, &output)?;
         check_collisions(&job, &output)?;
-        job.check_case(&output)?;
+        job.check_names(&output)?;
     }
     Ok(State::Fresh(job, output))
 }
@@ -1964,7 +1964,7 @@ pub fn retarget(job: &Job, out: &Path) -> Result<PathBuf> {
     check_path_lengths(&job.units, &out)?;
     check_no_links_on_the_way(job, &out)?;
     check_collisions(job, &out)?;
-    job.check_case(&out)?;
+    job.check_names(&out)?;
     Ok(out)
 }
 
@@ -2346,7 +2346,7 @@ pub fn plan(
     if !resuming && let Some(why) = job.extraction_refusal() {
         bail!("{why}. The archive was not modified");
     }
-    job.check_case(out)?;
+    job.check_names(out)?;
     check_destination(out, resuming)?;
     if !resuming {
         check_archive_name_length(job, out)?;
@@ -2691,7 +2691,7 @@ fn begin_with(
         check_held_own_files(job, paths, &output)?;
     }
     // Front ends ask earlier; the folder may have changed since.
-    job.check_case(&output)?;
+    job.check_names(&output)?;
     check_destination(&output, false)?;
     let found = match shared {
         true => Vec::new(),

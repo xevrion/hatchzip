@@ -157,6 +157,12 @@ The file starts like a ZIP archive, but its index (the central directory at the 
 
 The archive holds two entries whose names differ only in upper and lower case. Most Windows and macOS drives treat such names as the same file, so one entry would overwrite the other. Nothing was modified. Extract to a folder on a case-sensitive file system, such as a case-sensitive APFS volume or an ext4 drive, where both files are kept, or use another program and choose which file to keep.
 
+## A name that Windows can give another file
+
+> in DIR, Windows also gives files a short name, and the one for 'Documents list.doc' can be 'DOCUME~1.DOC', which is another entry of this archive, so one could replace the other; extraction refused. Extract to a drive without short names, or with another program
+
+On many Windows drives a file with a long name can also be opened by a short one such as `DOCUME~1.DOC`. The archive holds an entry with that very name too, so writing one could overwrite the other. Nothing was modified. Extract to a drive that gives no short names, which `fsutil 8dot3name query D:` tells in an administrator's terminal, or use another program.
+
 ## A name that appears twice
 
 > 'same.txt' appears more than once in the archive; extraction refused

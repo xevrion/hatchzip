@@ -158,7 +158,8 @@ impl Listing {
     /// Refuses `out` as the output folder when a fresh extraction into it
     /// would be refused for what the listing holds: names that differ only
     /// in case where the folder they meet in isn't known to keep them
-    /// apart, a full path longer than this system allows, a link on the way
+    /// apart, a name that Windows may also give another entry as its short
+    /// one, a full path longer than this system allows, a link on the way
     /// to an entry, and a destination that can't become a folder. A
     /// relative `out` is resolved against the current folder first, as an
     /// extraction resolves it. Files already at the entries' paths are not
@@ -170,6 +171,7 @@ impl Listing {
     pub fn check_destination(&self, out: &Path) -> Result<()> {
         let out = std::path::absolute(out)?;
         self.case_clashes.check(&out)?;
+        self.case_clashes.check_short_names(&out)?;
         session::check_path_lengths(&self.units, &out)?;
         session::no_links_on_the_way(&self.units, &out)?;
         session::check_destination(&out, false)
