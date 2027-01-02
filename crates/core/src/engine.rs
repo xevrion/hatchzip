@@ -1719,15 +1719,17 @@ impl Job {
         Ok(())
     }
 
+    /// Whether opening this archive selected the fixed-slot ZIP64 central
+    /// directory reading over a disagreeing compact reading.
+    pub fn fixed_zip64(&self) -> bool {
+        self.format.fixed_zip64()
+    }
+
     /// Says, before the plan is made, that this run will be allowed to save
     /// damaged entries and go on ([`crate::session::skip_damaged`]), so that
     /// the plan counts the journal with room for them. A front end that
     /// allows it only after planning plans a journal without that room,
     /// and the run keeps to the plan.
-    pub(crate) fn fixed_zip64(&self) -> bool {
-        self.format.fixed_zip64()
-    }
-
     pub fn plan_skipping_damaged(&mut self) {
         self.skip_planned = true;
     }

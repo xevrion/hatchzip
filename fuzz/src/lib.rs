@@ -291,8 +291,15 @@ fn restored(job: &Job, bytes: &[u8]) {
         let parts = [(path.clone(), bytes.len() as u64)];
         let storage = Storage::from_parts(&parts, false).expect("opening the cut archive");
         let tail = tail.clone();
-        let Ok(index) = archive::rebuild_index(job.format_name, &storage, tail, keep, &[], None)
-        else {
+        let Ok(index) = archive::rebuild_index(
+            job.format_name,
+            &storage,
+            tail,
+            keep,
+            &[],
+            None,
+            job.fixed_zip64(),
+        ) else {
             continue;
         };
         for (at, patch) in &index.patches {
@@ -319,9 +326,15 @@ fn restored_split_zip(job: &Job, joined: &[u8]) {
     let zip = &parts.last().expect("a set has volumes").path;
     for keep in cuts(job) {
         let tail = tail.clone();
-        let Ok(index) =
-            archive::rebuild_index(job.format_name, &job.storage, tail, keep, &[], None)
-        else {
+        let Ok(index) = archive::rebuild_index(
+            job.format_name,
+            &job.storage,
+            tail,
+            keep,
+            &[],
+            None,
+            job.fixed_zip64(),
+        ) else {
             continue;
         };
         let dir = folder().join("restored");
