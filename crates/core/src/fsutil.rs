@@ -217,15 +217,45 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// [`write_atomic`] for what is not held in memory: `write` writes it.
 pub(crate) fn write_atomic_from(path: &Path, write: crate::archive::StateWriter<'_>) -> Result<()> {
+    write_atomic_using(path, write, ".tmp", platform::create_new_no_follow)
+}
+
+/// A held pack shares its destination with other apps. Use a fresh suffix
+/// there so an existing temporary file is never claimed as ours.
+pub(crate) fn write_atomic_with_suffix(path: &Path, bytes: &[u8], suffix: &str) -> Result<()> {
+    write_atomic_using(
+        path,
+        &mut |to| Ok(to.write_all(bytes)?),
+        suffix,
+        platform::create_new_no_follow,
+    )
+}
+
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_using(
+        path,
+        &mut |to| Ok(to.write_all(bytes)?),
+        ".tmp",
+        platform::create_private_file,
+    )
+}
+
+fn write_atomic_using(
+    path: &Path,
+    write: crate::archive::StateWriter<'_>,
+    suffix: &str,
+    create: fn(&Path) -> std::io::Result<fs::File>,
+) -> Result<()> {
     // `game.zip.hatchzip.tmp`: every file its own temporary name, under its
     // own. Swapping the extension gave the journal and the saved tail the
     // same one, `game.zip.tmp`, a name that may well be someone else's.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(suffix);
     let tmp = PathBuf::from(tmp);
     // Left by a crash, or put there by someone else. Removing a link
     // removes only the link.
-    if let Err(e) = fs::remove_file(&tmp)
+    if suffix == ".tmp"
+        && let Err(e) = fs::remove_file(&tmp)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         return Err(e).with_context(|| format!("removing {}", platform::shown_path(&tmp)));
@@ -244,7 +274,7 @@ pub(crate) fn write_atomic_from(path: &Path, write: crate::archive::StateWriter<
     // A failed create leaves the name alone: whatever is there now appeared
     // after the removal above and is not this call's to remove.
     let mut f = full_for_test(true)
-        .map_or_else(|| platform::create_new_no_follow(&tmp), Err)
+        .map_or_else(|| create(&tmp), Err)
         .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
         .map_err(|e| e.context(NotReplaced(path.to_path_buf())))?;
     let written = write(&mut f)
@@ -257,6 +287,9 @@ pub(crate) fn write_atomic_from(path: &Path, write: crate::archive::StateWriter<
     // open file.
     drop(f);
     written.map_err(not_replaced)?;
+    if suffix != ".tmp" {
+        crate::engine::crash_point("pack-snapshot-written");
+    }
     // The data is flushed above; the rename publishes it. On Windows it
     // flushes the new name, since the file may be the output choice
     // recorded in the profile folder, on another volume from the archive

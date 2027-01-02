@@ -1,6 +1,6 @@
 # HatchZip for Android: design
 
-Status: milestone 1 is built (`crates/android` and `android/app`) and its first public test build has not shipped yet; Pack and `Android/data` and `Android/obb` are designs. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
+Extraction and Pack are implemented in `crates/android` and `android/app`. The first public test build has yet to ship, and Pack still needs device verification. Support for `Android/data` and `Android/obb` is in design. Discussion is on [#117](https://github.com/xevrion/hatchzip/issues/117).
 
 The Android app is a focused extractor, not a file manager. The person picks an archive (later also through "Open with" or the share sheet), the app checks the space, extracts in place into a folder of its own in `Download`, and continues where it stopped if Android kills the app or the phone restarts. Browsing and managing files is left to other apps.
 
@@ -456,14 +456,22 @@ Out:
 
 ## Milestone 2: Pack
 
-Status: design approved on 2026-12-15, nothing built. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
+Status: implemented for primary storage, pending emulator and phone verification. Pack on Android is `hatchzip pack --remove-sources` for a folder on the phone, usually a camera folder: it writes a ZIP and removes each file once it is safely in the archive, so a gallery larger than the free space can still be packed. The invariant from `AGENTS.md` holds unchanged: no file is removed before its bytes are in the archive, flushed, compared with the file and journaled.
 
 The engine is `crates/core/src/pack/remove.rs` as it is on the desktop: batches of at most 512 files or 2 GiB, sized to the free space; each batch written after the last committed byte, flushed, read back and compared byte for byte with its source read again, journaled, and only then removed. Resume cuts the archive back to the journal's committed length and compares every committed entry whose source is still there before removing it. `finish` closes the archive with what is in it; `restore` finishes it and extracts it back into the folder. What changes on Android is how sources are listed, read and removed.
+
+### Implementation and verification
+
+The Check screen keeps originals by default. Enabling removal shows the permanent deletion warning and changes the confirmation button. The Play build checks Pro when opening the picker and starting a new pack. One pack can be unfinished at a time.
+
+`PackController` saves the original document IDs, file numbers, sizes, times, grant URIs, options and a random run ID in app-private storage. A new listing on Continue is intersected with that selection. Files added later are never requested. The IO dispatcher drives the native calls through `Native.pack`. A paused batch releases its descriptors. The core in `pack/remove/held.rs` uses the same writer, comparison, journal format and index checks as the desktop. Only the Android provider removes documents. Resume checks the unfinished file number and a SHA-256 digest of each committed region before cutting the tail. The first ZIP local header carries a generation and SHA-256 digest for journal continuity. For each complete file in an interrupted batch, the service reopens the selected document and compares its file number, size, modification time and SHA-256 digest with the selection and the decoded ZIP data before the tail can be cut. For a partial final entry it checks the full source size and compares the digest of the decoded prefix with the same range of the reopened document. Finish checks each entry again, including its CRC. Before publishing a previously completed ZIP or starting extraction for Restore, the engine verifies the archive identity, committed entries and complete index. Once extraction has started, its own journal governs recovery. Restore probes both final and temporary file extensions in the original folder and records the chosen restore destination before extraction.
+
+The host bridge tests cover interrupted batches and file replacement. `NativePackTest` in the emulator job uses a shell-owned throwaway file and checks the ZIP contents after deletion. Phone measurements, power loss, gallery behavior and access after reinstall remain unverified. The private record does not survive uninstall. Keep both adjacent files for desktop recovery with `hatchzip pack --finish`.
 
 ### Picking the folder
 
 - `ACTION_OPEN_DOCUMENT_TREE`, opening at `DCIM` (`EXTRA_INITIAL_URI`). Android 11 and later refuse the root of a volume, `Download` itself, `Android/data` and `Android/obb` here (see [Split archives](#split-archives)); `DCIM`, `DCIM/Camera`, `Pictures` and folders inside `Download` are allowed. Which of these the picker grants on API 30, 34 and 36 is the first thing the probe checks.
-- One persisted grant per pack, on the tree, released when the pack ends, as for a split set (`releaseUnlessARunHolds`, the startup sweep, `GrantsInUse`). The cap of 512 never comes near.
+- One persisted grant on the source tree and one for an optional destination, released when the pack ends, as for a split set (`releaseUnlessARunHolds`, the startup sweep, `GrantsInUse`). New grants use the same capacity limit as the queue.
 - Only `com.android.externalstorage.documents` trees on primary storage (`primary:` document IDs) in the first version. The archive and its sources must be on one volume for removing a source to make room for the archive, and the archive is written by path (below), which an SD card may refuse. SD cards are measured on the phones before they are allowed.
 - MediaStore is not used. Listing other apps' photos through it needs `READ_MEDIA_IMAGES` and `READ_MEDIA_VIDEO`, which Play allows only to apps whose core function is broad photo access, with a declaration ([Play's photo and video permissions policy](https://support.google.com/googleplay/android-developer/answer/16935362)); Android 14's partial access would hand the app a subset the person chose in another screen. Deleting them through `MediaStore.createDeleteRequest` shows a system dialog for each request, and the dialog has been reported to crash with about 10,000 URIs ([issue 202984438](https://issuetracker.google.com/issues/202984438)). `MANAGE_MEDIA` skips the dialog but needs the read permission too. A tree grant needs none of this, and deleting a document in a granted tree asks nothing.
 
@@ -500,7 +508,7 @@ Camera files are already compressed. On 35 media files on an Apple M6 (2026-12-1
 - Each batch's photos disappear from gallery apps when the batch is removed: the deletion goes through FUSE, and MediaProvider drops their rows. The archive shows in Files, not in the gallery.
 - Google Photos keeps whatever it already backed up. A photo not backed up exists only in the archive afterwards; the Check screen says this in one line.
 - What a gallery app knows beyond the file (favourites, albums, edits kept in its own database) is not in the file and is lost. EXIF stays inside each photo. `NEVER_KEPT` applies: the fraction of a second of each modification time is not kept.
-- After a restore the files come back owned by HatchZip, with a new `DATE_ADDED`. Galleries that sort by `DATE_TAKEN` (from EXIF) should keep the order; videos and screenshots without it may move. Checked on both phones.
+- After a restore the files come back owned by HatchZip, with a new `DATE_ADDED`. Galleries that sort by `DATE_TAKEN` (from EXIF) should keep the order; videos and screenshots without it may move. Gallery ordering still needs checking on both phones.
 - The camera keeps writing into `DCIM/Camera` during a run. New files are not in the plan, so they stay, as on the desktop.
 
 ### Kill, reboot, resume
@@ -523,14 +531,14 @@ The Start card for an unfinished pack has three actions:
 
 | Case | What happens |
 |---|---|
-| A file changes, grows or is replaced while packed | Left out and left alone (`Changed`), as on the desktop. |
-| A file changes between compare and removal | The service's check fails; kept, listed in the report. |
+| A file changes, grows or is replaced while packed | A change detected through the last descriptor check keeps the document (`Changed`). SAF deletes by document ID. Another app replacing the document between that check and `deleteDocument` can cause the replacement to be deleted. |
+| A file changes between comparison and the final descriptor check | The service keeps it and lists it in the report. |
 | `deleteDocument` fails | Kept, in both places, listed. |
-| Grant revoked mid-run | The next `packFeed` fails to open; the run stops at the batch boundary, journal intact. Continue asks for the folder. |
+| Grant revoked mid-run | The next `packFeed` fails to open; the run stops at the batch boundary, journal intact. Continue asks for the folder. Finish and Restore can recover committed entries without the source grant. If an uncommitted tail might hold the only copy, reconnect the folder before cutting it. |
 | Disk full | `NoSpace` pauses the run with the numbers, as on the desktop. |
 | App killed or phone restarted | Resume above. Power loss is the one case the emulator can't test. |
 | The person deletes the `.hatchzip-packing` file in a Files app | The files already removed are gone with it. Continue refuses and names them. Nothing prevents this; the Progress screen and notification name the file. |
-| App uninstalled mid-pack | Journal and archive stay in `Download/HatchZip`; reinstall and Continue, or finish it on a computer. |
+| App uninstalled mid-pack | Keep the journal and unfinished archive together and finish on a computer. The private selection is gone. |
 | A file the provider can't open (cloud placeholder, no `FLAG_SUPPORTS_DELETE`) | Left out, listed by the plan. |
 
 ### Screens

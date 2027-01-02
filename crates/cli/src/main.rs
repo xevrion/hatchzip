@@ -212,7 +212,7 @@ fn given(secret: &Secret) -> bool {
 fn new_pack_password(mut secret: Secret, resuming: bool) -> Result<pack::Password> {
     resolve(&mut secret)?;
     if resuming {
-        eprintln!("No file is encrypted yet, so every file gets the password given now.");
+        eprintln!("No encrypted file is committed yet, so every file gets the password given now.");
     }
     if let Some(p) = secret.password.take() {
         return pack::Password::new(&p);
@@ -706,6 +706,7 @@ fn run(mut command: Command) -> Result<u8> {
             restore,
             into,
             finish,
+            salvage,
             encrypt,
             password,
             password_file,
@@ -837,8 +838,17 @@ fn run(mut command: Command) -> Result<u8> {
             if restore {
                 return pack_restore(&folder, into.as_deref(), keep_free, secret);
             }
+            if let Some(output) = salvage {
+                let packed = pack::remove::salvage(&folder, &output, &STOP)?;
+                say!(
+                    "Copied {} to {}. The interrupted pack and its journal are unchanged.",
+                    count(packed, "file or link", "files and links"),
+                    shown_path(&output)
+                );
+                return Ok(0);
+            }
             if finish {
-                return pack_finish(&folder, into.as_deref());
+                return pack_finish(&folder, into.as_deref(), secret);
             }
             if !keep_source && !remove_sources {
                 bail!(
@@ -2747,8 +2757,17 @@ fn already_handled(e: ctrlc::Error) -> Result<(), ctrlc::Error> {
 }
 
 /// `pack --finish`: complete the archive as it is and remove nothing more.
-fn pack_finish(archive: &Path, into: Option<&Path>) -> Result<u8> {
-    let done = pack::remove::finish(archive, into, &STOP)?;
+fn pack_finish(archive: &Path, into: Option<&Path>, secret: Secret) -> Result<u8> {
+    // A fully committed batch needs no password. Only ask when there
+    // are encrypted bytes to compare with a source before cutting.
+    let done = match pack::remove::finish(archive, into, &STOP) {
+        Err(e) if e.is::<PasswordNeeded>() => {
+            let password =
+                known_pack_password(secret, |p| pack::remove::check_restore_password(archive, p))?;
+            pack::remove::finish_with_password(archive, into, Some(&password), &STOP)?
+        }
+        other => other?,
+    };
     if done.packed == 0 {
         say!(
             "{GOOD}Pack discarded.{GOOD:#} Nothing had been packed, and {} was not changed.",

@@ -19,6 +19,7 @@
 //! own LZMA2 block so extraction can free it as it goes.
 
 mod aes;
+mod continuity;
 #[cfg(debug_assertions)]
 pub mod inplace;
 mod journal;

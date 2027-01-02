@@ -827,8 +827,8 @@ pub enum Command {
             file before the file is removed. The password is never stored: the journal only \
             says the pack encrypts, so resuming the pack or putting the files back with \
             --restore asks for it again, and a password that does not decrypt a file already \
-            packed is refused before anything is changed. Until a file is packed any password \
-            is taken for the whole ZIP, so a resume asks for it twice.\n\n\
+            packed is refused before anything is changed. Before the first encrypted entry is written, a new password \
+            is requested twice. An unfinished encrypted batch needs the original password.\n\n\
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
@@ -914,6 +914,10 @@ pub enum Command {
             conflicts_with_all = ["keep_source", "remove_sources", "check", "store", "level", "output", "restore"]
         )]
         finish: bool,
+        /// With --finish, copy verified committed files to a separate new ZIP.
+        /// Leave the interrupted pack and its journal intact, even with a torn tail
+        #[arg(long, requires = "finish", conflicts_with = "into", value_name = "NEW_ZIP", value_hint = ValueHint::FilePath)]
+        salvage: Option<PathBuf>,
         /// Protect every file with a password (WinZip AES-256 for ZIP, 7z AES-256 for 7z).
         /// Asked twice on a terminal unless given another way
         #[arg(long, conflicts_with_all = ["restore", "finish"])]
@@ -926,7 +930,7 @@ pub enum Command {
             short,
             long,
             value_name = "PASSWORD",
-            conflicts_with_all = ["password_file", "password_stdin", "finish"]
+            conflicts_with_all = ["password_file", "password_stdin"]
         )]
         password: Option<String>,
         /// Read the password from the first line of this file; implies
@@ -936,13 +940,13 @@ pub enum Command {
             long,
             value_name = "PATH",
             value_hint = ValueHint::FilePath,
-            conflicts_with_all = ["password_stdin", "finish"]
+            conflicts_with_all = ["password_stdin"]
         )]
         password_file: Option<PathBuf>,
         /// Read the password from the first line of standard input; implies
         /// --encrypt. HatchZip then never prompts for one, so a wrong
         /// password ends the run with status 5; --remove-sources needs --yes
-        #[arg(long, conflicts_with = "finish")]
+        #[arg(long)]
         password_stdin: bool,
     },
     /// Re-pack an archive into a ZIP, removing the archive as it goes

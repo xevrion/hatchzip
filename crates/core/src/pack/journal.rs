@@ -33,11 +33,13 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-use super::Method;
 use super::writer::LOCAL_FIXED;
+use super::{Method, continuity};
 use crate::engine::crash_due;
 use crate::platform::Identity;
 use crate::{fsutil, platform};
+use sha2::{Digest, Sha256};
+use std::fs::File;
 
 const KIND: &str = "hatchzip-pack";
 const VERSION: u32 = 2;
@@ -90,6 +92,10 @@ pub(super) struct Entry {
     /// The source as it was when it was read. A record only: a resume
     /// compares bytes, never this.
     pub source: Identity,
+    /// Paired packs bind each contiguous region of the committed prefix to
+    /// its record, including the local header as well as compressed bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_hash: Option<[u8; 32]>,
 }
 
 /// A folder as it was before the run removed anything from it. Its entry is
@@ -235,6 +241,17 @@ pub(super) struct Journal {
     pub own: Option<Own>,
     /// The archive's name once it is complete.
     pub archive: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_inode: Option<u64>,
+    /// The first local header holds a journal checkpoint.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paired: bool,
+    #[serde(skip)]
+    head: Cell<continuity::Head>,
+    #[serde(skip)]
+    hash: std::cell::RefCell<Sha256>,
+    #[serde(skip)]
+    continuity: Cell<Option<(Identity, u32)>>,
     method: String,
     level: u32,
     /// Every ZIP64 field is written, for the tests.
@@ -257,6 +274,9 @@ pub(super) struct Journal {
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_len: Option<u64>,
+    /// Paired packs also bind the folder headers, directory and end records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_hash: Option<[u8; 32]>,
     /// `pack --restore` was started: the run only ends by putting the files
     /// back, never by packing more.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -336,6 +356,41 @@ fn fail_after_save(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn snapshot_suffix(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    let tag = u128::from_le_bytes(digest[..16].try_into().unwrap());
+    format!(".{tag:032x}.tmp")
+}
+
+/// The private run record survives a kill even before the first journal
+/// rename. Only reclaim the exact temporary name that run reserved.
+pub(super) fn reclaim_snapshot(path: &Path, id: &str) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(snapshot_suffix(id));
+    let tmp = PathBuf::from(tmp);
+    let mut file = match platform::open_read_no_follow(&tmp) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("checking {}", tmp.display())),
+    };
+    let encoded = serde_json::to_string(id)?;
+    let mut prefix = Vec::new();
+    Read::by_ref(&mut file)
+        .take(128 + encoded.len() as u64)
+        .read_to_end(&mut prefix)?;
+    drop(file);
+    let ours = [VERSION, ENCRYPTED_VERSION, ITEMS_VERSION]
+        .into_iter()
+        .any(|version| {
+            let head = format!(r#"{{"kind":"{KIND}","version":{version},"id":{encoded},"#);
+            prefix.starts_with(head.as_bytes()) || head.as_bytes().starts_with(&prefix)
+        });
+    if ours {
+        std::fs::remove_file(&tmp).with_context(|| format!("removing {}", tmp.display()))?;
+    }
+    Ok(())
+}
+
 /// A new id for a pack: 128 bits from the system's random source, by way of
 /// the keys the standard library seeds its hashers with.
 pub(crate) fn new_id() -> String {
@@ -350,7 +405,7 @@ pub(crate) fn new_id() -> String {
 
 /// Whether `name` is a path a journal may name: components below the source
 /// folder and nothing else, as the walk writes them.
-fn inside(name: &str) -> bool {
+pub(super) fn inside(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(['\\', ':', '\0'])
         && name
@@ -358,7 +413,26 @@ fn inside(name: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
+const TAIL: usize = 4096;
+
+fn journal_stamp(file: &mut std::fs::File) -> io::Result<(Identity, u32)> {
+    let id = platform::settled_identity(file, platform::file_identity(file)?);
+    let mut buf = [0; TAIL];
+    let n = id.size.min(TAIL as u64) as usize;
+    file.seek(SeekFrom::Start(id.size - n as u64))?;
+    file.read_exact(&mut buf[..n])?;
+    Ok((id, crc32fast::hash(&buf[..n])))
+}
+
 impl Journal {
+    pub fn check_continuity(&self, path: &Path) -> Result<Identity> {
+        let id = platform::path_identity(path)?;
+        if self.continuity.get().map(|s| s.0) != Some(id) {
+            bail!("The pack journal changed. Put the original back before continuing");
+        }
+        Ok(id)
+    }
+
     /// The pack takes only `items` of its folder, each a name directly in
     /// it, and leaves the folder itself.
     pub fn with_items(mut self, items: Vec<String>) -> Self {
@@ -392,6 +466,11 @@ impl Journal {
             source: source.to_path_buf(),
             source_id,
             archive: archive.to_path_buf(),
+            work_inode: None,
+            paired: false,
+            head: Cell::default(),
+            hash: Default::default(),
+            continuity: Cell::new(None),
             method: method.into(),
             level,
             zip64,
@@ -402,6 +481,7 @@ impl Journal {
             kept: Vec::new(),
             done: false,
             final_len: None,
+            index_hash: None,
             restoring: false,
             adopted: false,
             extracted: false,
@@ -421,11 +501,79 @@ impl Journal {
     /// Replaces the journal whole with a snapshot of this one, which drops
     /// the records appended to the old one.
     pub fn save(&self, path: &Path) -> Result<()> {
+        self.save_with(path, None)
+    }
+
+    pub fn checkpoint(&self) -> Option<continuity::Head> {
+        self.paired.then(|| self.head.get())
+    }
+
+    pub fn verify(&self, file: &File) -> Result<()> {
+        if self.paired && continuity::has_header(file)? {
+            continuity::check(file, self.head.get())?;
+        }
+        Ok(())
+    }
+
+    fn prepare<'a>(
+        &self,
+        file: Option<&'a File>,
+        hash: &Sha256,
+        len: u64,
+    ) -> Result<(continuity::Head, Option<continuity::Pending<'a>>)> {
+        let old = self.head.get();
+        let next = continuity::Head {
+            generation: old
+                .generation
+                .checked_add(1)
+                .context("journal generation overflow")?,
+            len,
+            hash: hash.clone().finalize().into(),
+        };
+        let pending = if self.paired
+            && let Some(file) = file
+            && continuity::has_header(file)?
+        {
+            Some(continuity::Pending::prepare(file, old, next)?)
+        } else {
+            None
+        };
+        Ok((next, pending))
+    }
+
+    pub fn save_with(&self, path: &Path, file: Option<&File>) -> Result<()> {
+        if self.paired && self.continuity.get().is_some() {
+            self.check_continuity(path)?;
+        }
         self.log_end.set(None);
         self.replayed.set(false);
         let mut bytes = serde_json::to_vec(self)?;
         bytes.push(b'\n');
-        fsutil::write_atomic(path, &bytes).with_context(|| format!("saving {}", path.display()))?;
+        let hash = Sha256::new().chain_update(&bytes);
+        let (next, pending) = self.prepare(file, &hash, bytes.len() as u64)?;
+        if self.paired || self.work_inode.is_some() {
+            // Reuse a private name for this run. The id can come from an
+            // external journal, so never put its text in a path.
+            let suffix = snapshot_suffix(&self.id);
+            reclaim_snapshot(path, &self.id)?;
+            fsutil::write_atomic_with_suffix(path, &bytes, &suffix)?;
+            let mut file = platform::open_read_no_follow(path)?;
+            let stamp = journal_stamp(&mut file)?;
+            if stamp.0.size != bytes.len() as u64
+                || stamp.1 != crc32fast::hash(&bytes[bytes.len().saturating_sub(TAIL)..])
+            {
+                bail!("The pack journal changed while saving. Nothing more was removed");
+            }
+            self.continuity.set(Some(stamp));
+        } else {
+            fsutil::write_atomic(path, &bytes)
+                .with_context(|| format!("saving {}", path.display()))?;
+        }
+        if let Some(pending) = pending {
+            pending.commit()?;
+        }
+        self.head.set(next);
+        self.hash.replace(hash);
         self.log_end.set(Some(bytes.len() as u64));
         fail_after_save(path)
     }
@@ -433,9 +581,9 @@ impl Journal {
     /// Saves the journal whole if its load took anything from the log, so
     /// that what it commits is on the disk before anything is removed on
     /// its word. A record found by a read was not necessarily flushed.
-    pub fn make_durable(&self, path: &Path) -> Result<()> {
+    pub fn make_durable(&self, path: &Path, file: &File) -> Result<()> {
         if self.replayed.get() {
-            self.save(path)?;
+            self.save_with(path, Some(file))?;
         }
         Ok(())
     }
@@ -446,9 +594,22 @@ impl Journal {
     /// a [`Journal::save`]. Returns once the records are flushed, and
     /// replaces the file whole instead when it does not know where the
     /// file's records end.
+    #[cfg(test)]
     pub fn append(&self, path: &Path, from: (usize, usize)) -> Result<()> {
+        self.append_with(path, from, None)
+    }
+
+    pub fn append_with(
+        &self,
+        path: &Path,
+        from: (usize, usize),
+        file: Option<&File>,
+    ) -> Result<()> {
         let Some(end) = self.log_end.take() else {
-            return self.save(path);
+            if self.work_inode.is_some() {
+                bail!("Reopen the unfinished pack before committing another batch");
+            }
+            return self.save_with(path, file);
         };
         let mut bytes = Vec::new();
         let new = &self.entries[from.0..];
@@ -470,8 +631,21 @@ impl Journal {
         for k in &self.kept[from.1..] {
             frame(&mut bytes, &Record::Kept(k.clone()))?;
         }
+        if self.paired {
+            self.check_continuity(path)?;
+        }
+        let hash = self.hash.borrow().clone().chain_update(&bytes);
+        let (next, pending) = self.prepare(file, &hash, end + bytes.len() as u64)?;
         let write = || -> io::Result<()> {
             let mut f = platform::open_existing_no_follow(path)?;
+            if self.paired || self.work_inode.is_some() {
+                let stamp = journal_stamp(&mut f)?;
+                if Some(stamp) != self.continuity.get() || stamp.0.size != end {
+                    return Err(io::Error::other(
+                        "the pack journal was replaced or changed. Put the original back before continuing",
+                    ));
+                }
+            }
             // A record torn by an earlier crash, which no load acted on,
             // is not left between the records that are and these.
             f.set_len(end)?;
@@ -484,9 +658,24 @@ impl Journal {
                 std::process::abort();
             }
             f.write_all(&bytes)?;
-            f.sync_all()
+            f.sync_all()?;
+            if self.paired || self.work_inode.is_some() {
+                let stamp = journal_stamp(&mut f)?;
+                if stamp.0.size != end + bytes.len() as u64
+                    || platform::path_identity(path)? != stamp.0
+                {
+                    return Err(io::Error::other("the pack journal changed during commit"));
+                }
+                self.continuity.set(Some(stamp));
+            }
+            Ok(())
         };
         write().with_context(|| format!("saving {}", path.display()))?;
+        if let Some(pending) = pending {
+            pending.commit()?;
+        }
+        self.head.set(next);
+        self.hash.replace(hash);
         self.log_end.set(Some(end + bytes.len() as u64));
         fail_after_save(path)
     }
@@ -495,9 +684,18 @@ impl Journal {
     /// describe an archive pack wrote. Whether this computer started the
     /// pack is the caller's to check.
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_with(path, None)
+    }
+
+    // A caller holding the work file locked must read the checkpoint
+    // through that handle. On Windows even our own second open cannot
+    // read the locked bytes.
+    pub fn load_with(path: &Path, locked: Option<&File>) -> Result<Self> {
         let mut bytes = Vec::new();
-        platform::open_read_no_follow(path)
-            .and_then(|mut f| f.read_to_end(&mut bytes))
+        let mut file = platform::open_read_no_follow(path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        let before = platform::settled_identity(&file, platform::file_identity(&file)?);
+        file.read_to_end(&mut bytes)
             .with_context(|| format!("reading {}", path.display()))?;
         let unreadable = || {
             anyhow!(
@@ -522,6 +720,40 @@ impl Journal {
             );
         }
         let mut journal: Self = serde_json::from_slice(snapshot).map_err(|_| unreadable())?;
+        let disk_len = bytes.len();
+        let opened;
+        let archive = if let Some(file) = locked {
+            continuity::has_header(file)?.then_some(file)
+        } else if journal.paired || path.extension().is_some_and(|s| s == "hatchzip-pack") {
+            opened = continuity::archive(path)?;
+            opened.as_ref()
+        } else {
+            None
+        };
+        if journal.paired {
+            let stamp = journal_stamp(&mut file)?;
+            if before != stamp.0 {
+                bail!("The journal changed while reading it. Reopen the pack");
+            }
+            journal.continuity.set(Some(stamp));
+            journal.check_continuity(path)?;
+            let generation = if let Some(file) = archive {
+                continuity::recover(file, &mut bytes)?
+            } else {
+                1
+            };
+            let hash = Sha256::new().chain_update(&bytes);
+            journal.head.set(continuity::Head {
+                generation,
+                len: bytes.len() as u64,
+                hash: hash.clone().finalize().into(),
+            });
+            journal.hash.replace(hash);
+        } else if let Some(file) = archive
+            && continuity::position(file).is_ok()
+        {
+            bail!("The journal has no matching checkpoint. Nothing was cut");
+        }
         let unlike = |why: String| {
             anyhow!(
                 "{} does not describe an archive pack wrote ({why}). Nothing was modified",
@@ -537,7 +769,12 @@ impl Journal {
             (_, Some(at)) => {
                 let end = journal.replay(&bytes, at + 1).map_err(unlike)?;
                 journal.log_end.set(Some(end as u64));
-                journal.replayed.set(end > at + 1);
+                journal
+                    .replayed
+                    .set(end > at + 1 || disk_len != bytes.len());
+                if disk_len != bytes.len() {
+                    journal.log_end.set(None);
+                }
             }
         }
         // The version says what the journal holds: version 1 is read as 2.
@@ -690,6 +927,7 @@ mod tests {
             mtime: Some(1_700_000_000),
             zip64: false,
             encrypted: false,
+            stored_hash: None,
             source: Identity {
                 size: compressed,
                 mtime: (0, 0),
@@ -729,6 +967,25 @@ mod tests {
         j.entries.push(entry("docs/b.txt", 100, 20));
         j.committed_len = 200;
         j
+    }
+
+    #[test]
+    fn a_retried_snapshot_reuses_only_its_own_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip.hatchzip-pack");
+        let mut j = journal();
+        j.paired = true;
+        j.save(&path).unwrap();
+        let tmp = dir
+            .path()
+            .join(format!("a.zip.hatchzip-pack{}", snapshot_suffix(&j.id)));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&tmp, &bytes[..bytes.len() / 2]).unwrap();
+        j.save(&path).unwrap();
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, b"unrelated").unwrap();
+        assert!(j.save(&path).is_err());
+        assert_eq!(std::fs::read(tmp).unwrap(), b"unrelated");
     }
 
     #[test]

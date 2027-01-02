@@ -190,6 +190,8 @@ const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
 const ACL_FIRST_ENTRY: libc::c_int = 0;
 
 unsafe extern "C" {
+    fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+    fn acl_set_fd(fd: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
     fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
     fn acl_get_entry(
         acl: *mut libc::c_void,
@@ -197,6 +199,23 @@ unsafe extern "C" {
         entry: *mut *mut libc::c_void,
     ) -> libc::c_int;
     fn acl_free(obj: *mut libc::c_void) -> libc::c_int;
+}
+
+/// Inherited read grants can override mode 0600 on macOS. Replace the
+/// ACL on the open file before writing any private state.
+pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
+    let file = super::create_edit_file(path)?;
+    // SAFETY: the descriptor stays open and the empty ACL is freed once.
+    unsafe {
+        let acl = acl_init(0);
+        if acl.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let rc = acl_set_fd(file.as_raw_fd(), acl);
+        let error = (rc != 0).then(io::Error::last_os_error);
+        acl_free(acl);
+        error.map_or(Ok(file), Err)
+    }
 }
 
 fn has_acl(path: &Path) -> io::Result<bool> {
@@ -1115,6 +1134,23 @@ pub(crate) fn keychain_modifiers() -> &'static [(&'static str, &'static str)] {
 mod tests {
     use std::fs::File;
     use std::io::Write;
+
+    #[test]
+    fn private_pack_state_does_not_inherit_read_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read,file_inherit"])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let ordinary = dir.path().join("ordinary");
+        File::create(&ordinary).unwrap();
+        assert!(super::has_acl(&ordinary).unwrap());
+        let private = dir.path().join("private");
+        crate::platform::create_private_file(&private).unwrap();
+        assert!(!super::has_acl(&private).unwrap());
+    }
 
     fn noise(len: usize) -> Vec<u8> {
         let mut x: u64 = 0x9E37_79B9_7F4A_7C15;

@@ -258,6 +258,62 @@ pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
     other.is_ok_and(|other| volume(file).is_some_and(|v| Some(v) == volume(&other)))
 }
 
+/// A protected DACL grants only the owner access, even when the parent
+/// folder grants other users access to its children.
+pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{
+        GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let name = verbatim_wide(path)?;
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: the SDDL string is terminated and the output pointer is writable.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows_sys::w!("D:P(A;;FA;;;OW)"),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: the name and attributes live through CreateFileW. Free the
+    // descriptor once and transfer ownership of a successful handle to File.
+    unsafe {
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &attrs,
+            CREATE_NEW,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        );
+        let result = if handle == INVALID_HANDLE_VALUE {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(File::from_raw_handle(handle))
+        };
+        LocalFree(descriptor);
+        result
+    }
+}
+
 /// Creates `path` for reading and writing, failing if anything is already
 /// there. With `FILE_FLAG_OPEN_REPARSE_POINT` a symbolic link or junction at
 /// `path` counts as something there, never as the way to its target.

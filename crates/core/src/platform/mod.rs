@@ -23,6 +23,9 @@ pub(crate) fn create_edit_file(path: &Path) -> std::io::Result<fs::File> {
     Ok(file)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) use create_edit_file as create_private_file;
+
 #[cfg(windows)]
 pub(crate) use windows::create_new_no_follow as create_edit_file;
 

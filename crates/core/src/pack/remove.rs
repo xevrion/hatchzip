@@ -31,6 +31,8 @@
 //! name once it is complete. That is not the temporary name of a pack that
 //! keeps its sources, which the next such run removes as a leftover.
 
+pub mod held;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -39,6 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 
 use super::aes::{self, CheckFailed, Decrypt};
 pub use super::journal::FolderId;
@@ -231,21 +234,21 @@ impl Plan {
         self.encrypted && !self.resume.as_ref().is_some_and(|j| j.done)
     }
 
-    /// [`run`] encrypts the first file with whatever password it is given:
-    /// a new pack, or one stopped before it committed an encrypted file, so
-    /// nothing can tell a mistyped password from the one it began with. A
-    /// front end asks for it as for a new pack.
+    /// Whether to ask for a new password twice.
+    /// An uncommitted encrypted batch needs its original password unless
+    /// this conversion can independently check both copies.
     pub fn password_is_new(&self) -> bool {
-        self.needs_password() && !self.resume.as_ref().is_some_and(any_encrypted)
+        self.needs_password()
+            && !self
+                .resume
+                .as_ref()
+                .is_some_and(|j| needs_original_password(j, &self.work))
     }
 
     /// Checks `password` is the one an interrupted pack began with, by
     /// decrypting the smallest file it already committed and checking that
     /// entry's authentication code. Reads the archive and changes nothing.
-    /// A pack with nothing encrypted committed yet takes any password (see
-    /// [`Plan::password_is_new`]): what a crashed batch wrote past the
-    /// committed length is cut off, and nothing was encrypted with the old
-    /// one that stays.
+    /// Uncommitted entries are checked against the source before cutting.
     pub fn check_password(&self, password: &Password) -> Result<()> {
         self.pin_password(password).map(drop)
     }
@@ -272,6 +275,41 @@ impl Plan {
         };
         check_password_in(file, &journal.entries, password)
     }
+}
+
+fn needs_original_password(j: &Journal, work: &Path) -> bool {
+    if any_encrypted(j) {
+        return true;
+    }
+    if !j.encrypted || j.done || first_conversion_entry(j).is_some() {
+        return false;
+    }
+    // A link is stored in the clear. A nonempty tail alone cannot
+    // confirm a password. Ask once only if recovery will check encrypted
+    // data before allowing the pack to continue.
+    let Ok(file) = platform::open_read_no_follow(work) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    meta.len() > j.committed_len
+        && check_tail(
+            &file,
+            &Places::of(&j.source, &j.archive),
+            j,
+            meta.len(),
+            Tail::Password,
+        )
+        .is_err_and(|err| err.is::<PasswordNeeded>())
+}
+
+fn first_conversion_entry(j: &Journal) -> Option<chosen::FirstEntry> {
+    if !j.paired || !j.encrypted || j.committed_len != 0 || !j.entries.is_empty() {
+        return None;
+    }
+    chosen::first_entry(&j.archive, &j.source, &j.id)
+        .filter(|_| convert::is_packing(&j.archive, &j.source))
 }
 
 fn any_encrypted(journal: &Journal) -> bool {
@@ -443,13 +481,16 @@ pub(crate) fn room_for(
     folders: impl Iterator<Item = u64>,
     encrypted: bool,
 ) -> (u64, u64) {
-    let (mut index, mut journal_room) = (writer::END_RECORDS, 4096);
+    let (mut index, mut journal_room) = (
+        writer::END_RECORDS + super::continuity::WIDTH as u64 + 4,
+        4096,
+    );
     for name in names {
         index += writer::CENTRAL_FIXED + name + writer::EXTRA_MAX;
         if encrypted {
             index += aes::EXTRA;
         }
-        journal_room += 2 * name + 320;
+        journal_room += 2 * name + 464;
     }
     for name in folders {
         let name = name + 1;
@@ -1138,6 +1179,7 @@ fn packed(e: &Entry, r: &Record, id: Identity) -> journal::Entry {
         mtime: journal::secs(e.mtime),
         zip64: r.zip64_sizes,
         encrypted: r.aes,
+        stored_hash: None,
         source: id,
     }
 }
@@ -1204,7 +1246,7 @@ fn lock(file: &File, work: &Path) -> Result<()> {
 /// Opens the archive being packed, locked for this run, and cuts off what a
 /// crashed batch wrote past the journal's committed length: the sources of
 /// that batch were never touched.
-fn open_work(places: &Places, journal: &Journal) -> Result<File> {
+fn open_work(places: &Places, journal: &Journal, password: Option<&Password>) -> Result<File> {
     let file = match platform::open_existing_no_follow(&places.work) {
         Ok(file) => file,
         // Removed by hand before anything was in it.
@@ -1239,7 +1281,7 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
             journal.committed_len
         );
     }
-    refuse_stale(&file, places, journal, len)?;
+    refuse_stale(&file, places, journal, len, password)?;
     cut(&file, &places.work, journal.committed_len)
         .with_context(|| format!("cutting {} back", platform::shown_path(&places.work)))?;
     Ok(file)
@@ -1253,19 +1295,183 @@ fn open_work(places: &Places, journal: &Journal) -> Result<File> {
 /// cutting the archive back to it would cut away the only copy of files
 /// already removed. So before anything is cut, every entry found there is
 /// looked up in the folder, and one that is missing stops the run.
-fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64) -> Result<()> {
+fn refuse_stale(
+    archive: &File,
+    places: &Places,
+    journal: &Journal,
+    len: u64,
+    password: Option<&Password>,
+) -> Result<()> {
+    held::verify_prefix(archive, journal)?;
+    check_tail(archive, places, journal, len, Tail::Folder(password))
+}
+
+enum Tail<'a> {
+    Password,
+    Folder(Option<&'a Password>),
+    List(&'a mut Vec<(String, u64, u64)>),
+    Documents(&'a HashMap<String, u64>, &'a HashMap<String, [u8; 32]>),
+}
+
+fn content_hash(mut reader: impl Read, expected: Option<(u64, Option<u32>)>) -> Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let mut crc = crc32fast::Hasher::new();
+    let mut size = 0u64;
+    let mut buf = vec![0; 128 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            if expected.is_some_and(|(n, checksum)| {
+                n != size || checksum.is_some_and(|want| want != crc.finalize())
+            }) {
+                bail!("Invalid ZIP entry size or checksum. Nothing was cut");
+            }
+            return Ok(hash.finalize().into());
+        }
+        if expected.is_some() {
+            crc.update(&buf[..n]);
+            size += n as u64;
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
+// A kill can leave only the start of the last payload. Compare every
+// recoverable byte with the same prefix of a full-sized original. A full
+// payload still goes through the usual length and authentication checks.
+fn partial_payload(
+    mut archive: &File,
+    e: &Record,
+    password: Option<&Password>,
+) -> Result<Option<(u64, [u8; 32])>> {
+    let start = archive.stream_position()?;
+    let bytes = e.compressed;
+    if e.method == STORED && bytes >= e.size.saturating_add(if e.aes { aes::OVERHEAD } else { 0 }) {
+        return Ok(None);
+    }
+    let raw = if e.aes {
+        if bytes <= aes::HEAD {
+            return Ok(Some((0, content_hash(io::empty(), None)?)));
+        }
+        let mut head = [0; aes::HEAD as usize];
+        archive.read_exact(&mut head)?;
+        let len = bytes - aes::HEAD;
+        let len = if e.method == STORED {
+            len.min(e.size)
+        } else {
+            len
+        };
+        let password = password.ok_or(PasswordNeeded)?;
+        Raw::Aes(Box::new(
+            Decrypt::new(archive.take(len), password, &head).map_err(|_| WrongPassword)?,
+        ))
+    } else {
+        Raw::Plain(archive.take(bytes))
+    };
+    let mut decoder = if e.method == STORED {
+        Decoder::Stored(raw)
+    } else {
+        Decoder::Deflate(flate2::read::DeflateDecoder::new(raw))
+    };
+    let mut hash = Sha256::new();
+    let mut buf = vec![0; 128 * 1024];
+    let mut count = 0u64;
+    let incomplete = loop {
+        match decoder.read(&mut buf) {
+            Ok(0) => break e.method == STORED,
+            Ok(n) => {
+                count += n as u64;
+                if count > e.size {
+                    bail!("The unfinished entry exceeds its original size. Nothing was cut");
+                }
+                hash.update(&buf[..n]);
+            }
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && e.method == DEFLATED => {
+                break true;
+            }
+            Err(err) => return Err(err).context("reading the unfinished entry"),
+        }
+    };
+    let consumed = match decoder {
+        Decoder::Stored(_) => count,
+        Decoder::Deflate(d) => d.total_in(),
+    };
+    archive.seek(SeekFrom::Start(start))?;
+    let data = bytes - if e.aes { aes::HEAD } else { 0 };
+    // Accept an interrupted stream only at physical EOF. If the stream
+    // ended normally, all that can still be missing is part of the MAC.
+    if incomplete && consumed == data
+        || e.aes
+            && count == e.size
+            && data >= consumed
+            && data - consumed < aes::OVERHEAD - aes::HEAD
+    {
+        return Ok(Some((count, hash.finalize().into())));
+    }
+    Ok(None)
+}
+
+fn check_tail(
+    mut archive: &File,
+    places: &Places,
+    journal: &Journal,
+    len: u64,
+    mut listing: Tail<'_>,
+) -> Result<()> {
     let mut at = journal.committed_len;
     let mut missing = Vec::new();
+    let mut folders = journal.folders.iter();
+    let mut writing_folders = false;
+    if journal.paired {
+        journal.check_continuity(&places.journal)?;
+        journal.verify(archive)?;
+    }
+    // The first conversion batch covers a single file. The local record
+    // binds its work file to the source bytes read by the writer.
+    // A torn write can lose part of that entry. Never drop bytes beyond
+    // its recorded end or a different file, and always recheck the source.
+    if matches!(listing, Tail::Folder(_))
+        && let Some(first) = first_conversion_entry(journal)
+    {
+        // An empty work file may have just been recreated. There are no
+        // bytes to discard, but the source must still match below.
+        let same_work = len == 0
+            || match first.work {
+                Some(id) => len <= id.size && platform::file_identity(archive)?.file == id.file,
+                None => Some(held::stored_hash(archive, 0, len)?) == first.stored,
+            };
+        if !journal::inside(&first.name) || !same_work {
+            bail!("The first converted ZIP entry changed. Nothing was cut");
+        }
+        let path = places.source.join(name_path(&first.name));
+        let file = platform::open_read_no_follow(&path)
+            .with_context(|| format!("reopening {} before continuing", path.display()))?;
+        if content_hash(file, None)? != first.source {
+            bail!("{} differs from the archive. Nothing was cut", first.name);
+        }
+        return Ok(());
+    }
+    // Before checkpoints, nothing binds an unfinished batch to its journal.
+    // Only the complete index can independently account for a legacy tail.
+    if !journal.paired && len > at {
+        return verify_journal_index(archive, journal).context(
+            "Cannot account for the end of this older ZIP. Keep the unfinished ZIP and its journal. Nothing was cut"
+        );
+    }
     // A journal can say any length was committed, one past any file included.
     while len.saturating_sub(at) >= writer::LOCAL_FIXED {
         let mut fixed = [0u8; writer::LOCAL_FIXED as usize];
         let read = archive
             .seek(SeekFrom::Start(at))
             .and_then(|_| archive.read_exact(&mut fixed));
-        // Anything but an entry's header is the end of what can be told:
-        // the index, or the rest of an entry that was being written.
-        if read.is_err() || fixed[..4] != [0x50, 0x4b, 0x03, 0x04] {
+        read.context("reading the unfinished ZIP header")?;
+        if &fixed[..4] == b"PK\x01\x02" || &fixed[..4] == b"PK\x05\x06" {
+            verify_journal_index(archive, journal)?;
+            at = len;
             break;
+        }
+        if &fixed[..4] != b"PK\x03\x04" {
+            bail!("The unfinished ZIP header is damaged. Nothing was cut");
         }
         let u16_at = |i: usize| u64::from(u16::from_le_bytes([fixed[i], fixed[i + 1]]));
         let u32_at = |i: usize| {
@@ -1278,61 +1484,178 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
         };
         let (name_len, extra_len) = (u16_at(26), u16_at(28));
         let mut rest = vec![0u8; (name_len + extra_len) as usize];
-        if archive.read_exact(&mut rest).is_err() {
-            break;
+        archive
+            .read_exact(&mut rest)
+            .context("reading the unfinished ZIP name")?;
+        let (name, extra) = rest.split_at(name_len as usize);
+        let name = std::str::from_utf8(name).context("reading the unfinished ZIP name")?;
+        let mut entry = Writer::tail_record(&fixed, name, extra, at, journal.checkpoint())
+            .context("Invalid unfinished ZIP header. Nothing was cut")?;
+        // Only the final entry can still be waiting for its sizes. Require
+        // the entire available prefix to match the source.
+        let provisional = journal.paired && entry.compressed == 0 && entry.crc == writer::WRITING;
+        if provisional {
+            entry.compressed = len
+                .checked_sub(archive.stream_position()?)
+                .context("unfinished header past the end of the ZIP")?;
         }
-        let (name, mut extra) = rest.split_at(name_len as usize);
-        let Ok(name) = std::str::from_utf8(name) else {
-            break;
-        };
-        let (mut compressed, mut size) = (u32_at(18), u32_at(22));
-        if compressed == u64::from(u32::MAX) || size == u64::from(u32::MAX) {
-            let mut found = false;
-            while extra.len() >= 4 {
-                let tag = u16::from_le_bytes([extra[0], extra[1]]);
-                let field_len = usize::from(u16::from_le_bytes([extra[2], extra[3]]));
-                let Some(field) = extra.get(4..4 + field_len) else {
-                    break;
-                };
-                if tag == 0x0001 && field_len >= 16 {
-                    size = u64::from_le_bytes(field[..8].try_into().expect("8 bytes"));
-                    compressed = u64::from_le_bytes(field[8..16].try_into().expect("8 bytes"));
-                    found = true;
-                    break;
-                }
-                extra = &extra[4 + field_len..];
-            }
-            if !found {
-                break;
-            }
+        let (compressed, size) = (entry.compressed, entry.size);
+        if entry.aes && !journal.encrypted
+            || entry.method == DEFLATED && journal.method() == Method::Store
+        {
+            bail!("The unfinished ZIP entry does not match the pack options. Nothing was cut");
         }
         let Some(next) = at
             .checked_add(writer::LOCAL_FIXED + name_len + extra_len)
             .and_then(|n| n.checked_add(compressed))
         else {
-            break;
+            bail!("Invalid ZIP entry size. Nothing was cut");
         };
-        // A folder's entry: folders are only ever removed at the very end.
-        let folder = name.ends_with('/');
-        if !folder && !name.is_empty() {
-            let path = places.source.join(name_path(name));
-            match fs::symlink_metadata(&path) {
-                Ok(m) => {
-                    // An entry that was being written when the run stopped
-                    // has no sizes in its header yet, and its data follows.
-                    // Its file is in the folder with something in it.
-                    if compressed == 0 && size == 0 && m.is_file() && m.len() > 0 {
-                        break;
+        if name.is_empty() || !journal::inside(name.strip_suffix('/').unwrap_or(name)) {
+            bail!("Invalid ZIP entry name. Nothing was cut");
+        }
+        if let Some(folder) = name.strip_suffix('/') {
+            writing_folders = true;
+            if folders.next().map(|f| f.name.as_str()) != Some(folder)
+                || size != 0
+                || compressed != 0
+                || u32_at(14) != 0
+                || u16_at(8) != u64::from(STORED)
+                || u16_at(6) != u64::from(writer::FLAGS)
+            {
+                bail!("Invalid ZIP folder header. Nothing was cut");
+            }
+        } else {
+            if writing_folders || (entry.aes && !provisional && entry.crc != 0) {
+                bail!("Invalid ZIP file header. Nothing was cut");
+            }
+            let partial = if provisional && !matches!(listing, Tail::Password) {
+                let password = match &listing {
+                    Tail::Folder(p) => *p,
+                    _ => None,
+                };
+                partial_payload(archive, &entry, password)?
+            } else {
+                None
+            };
+            let source = match &mut listing {
+                Tail::Password => {
+                    // Inspect headers only. The prompt must not open source
+                    // paths from a journal before the run is authorized.
+                    if entry.aes && (!provisional || compressed > aes::HEAD) {
+                        return Err(PasswordNeeded.into());
+                    }
+                    None
+                }
+                Tail::List(names) => {
+                    names.push((name.to_owned(), size, partial.map_or(size, |(n, _)| n)));
+                    None
+                }
+                Tail::Documents(files, hashes) => match files.get(name) {
+                    None => {
+                        missing.push(name.to_owned());
+                        None
+                    }
+                    Some(actual) if *actual != size => {
+                        bail!("{name} changed size. Nothing was cut")
+                    }
+                    Some(_) => Some(
+                        *hashes
+                            .get(name)
+                            .with_context(|| format!("Reopen {name} before continuing"))?,
+                    ),
+                },
+                Tail::Folder(password) => {
+                    let path = places.source.join(name_path(name));
+                    match fs::symlink_metadata(&path) {
+                        Ok(m) if m.is_file() => {
+                            let mut source = platform::open_read_no_follow(&path)?;
+                            if let Some((n, hash)) = partial {
+                                if source.metadata()?.len() != size
+                                    || content_hash(source.take(n), Some((n, None)))? != hash
+                                {
+                                    bail!("{name} differs from the archive. Nothing was cut");
+                                }
+                                at = next;
+                                continue;
+                            }
+                            if entry.aes && password.is_none() {
+                                return Err(PasswordNeeded.into());
+                            }
+                            if decode_record(
+                                archive,
+                                &entry,
+                                next - compressed,
+                                Some(&mut source),
+                                *password,
+                                !provisional,
+                            )?
+                            .is_some()
+                            {
+                                bail!("{name} differs from the archive. Nothing was cut");
+                            }
+                            None
+                        }
+                        Ok(_) if entry.aes => bail!("Cannot verify {name}. Nothing was cut"),
+                        Ok(m) if m.is_symlink() => {
+                            let target = platform::zip_link_target(&fs::read_link(path)?)
+                                .context("reading link target")?;
+                            Some(content_hash(target.as_bytes(), None)?)
+                        }
+                        _ => {
+                            missing.push(name.to_owned());
+                            None
+                        }
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(name.to_owned()),
-                Err(_) => {}
+            };
+            if let Some(source) = source {
+                if next > len {
+                    bail!("Incomplete ZIP entry {name}. Nothing was cut");
+                }
+                if let Some((_, hash)) = partial {
+                    if source != hash {
+                        bail!("{name} differs from the archive. Nothing was cut");
+                    }
+                    at = next;
+                    continue;
+                }
+                let raw = archive.take(compressed);
+                let expected = Some((size, (!provisional).then_some(entry.crc)));
+                let stored = match u16_at(8) {
+                    0 => content_hash(raw, expected)?,
+                    8 => {
+                        let mut decoder = flate2::read::DeflateDecoder::new(raw);
+                        let hash =
+                            content_hash((&mut decoder).take(size.saturating_add(1)), expected)?;
+                        if decoder.total_in() != compressed {
+                            bail!("Invalid compressed length for {name}. Nothing was cut");
+                        }
+                        hash
+                    }
+                    _ => bail!("Cannot verify {name}. Nothing was cut"),
+                };
+                if stored != source {
+                    bail!("{name} differs from the archive. Nothing was cut");
+                }
             }
         }
-        if next > len {
-            break;
-        }
         at = next;
+    }
+    if at != len
+        && len >= journal.committed_len
+        && !(at == 0 && len == 22 && !super::continuity::has_header(archive)?)
+    {
+        if journal.entries.is_empty() || (!journal.paired && any_encrypted(journal)) {
+            bail!(
+                "Incomplete ZIP header. Nothing was cut. Keep the unfinished ZIP and its journal"
+            );
+        }
+        bail!(
+            "Incomplete ZIP header. Nothing was cut. To copy the verified files to a new ZIP, \
+             run `hatchzip pack --finish {} --salvage saved.zip`",
+            platform::shown_path(&places.archive)
+        );
     }
     let [one, ..] = missing.as_slice() else {
         return Ok(());
@@ -1367,7 +1690,7 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
          journal would cut that file away, so nothing was cut and nothing was removed. Keep \
          {work} as it is: it may be the only copy. A tool that reads a ZIP without its index, \
          such as `zip -FF`, can read the files out of a copy of it. If you removed '{one}' \
-         from the folder yourself, put an empty file at its path and run the same command \
+         from the folder yourself, put the original file back at its path and run the same command \
          again",
         work = platform::shown_path(&places.work),
         more = match missing.len() - 1 {
@@ -1378,6 +1701,19 @@ fn refuse_stale(mut archive: &File, places: &Places, journal: &Journal, len: u64
         committed = journal.committed_len,
         source = platform::shown_path(&places.source),
     )
+}
+
+// Use the locked handle so this test also runs on Windows.
+fn after_removal(file: &File) {
+    if let Some(change) = knob("HATCHZIP_PACK_CHANGE_TAIL") {
+        let at = file.metadata().unwrap().len() - 1;
+        match change.as_str() {
+            "truncate" => platform::set_len_now(file, at).unwrap(),
+            "overwrite" => platform::write_all_at(file, b"!", at).unwrap(),
+            _ => {}
+        }
+    }
+    crash_point("pack-after-remove");
 }
 
 /// Lets the test suite change a source at a named moment, as another
@@ -1549,14 +1885,25 @@ fn fill(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 /// [`WrongPassword`]. Meanwhile compares the bytes with `source`, read from
 /// where it is to its end, and returns why they differ if they do.
 fn decode_and_compare(
-    mut archive: &File,
+    archive: &File,
     e: &journal::Entry,
     data_at: u64,
-    mut source: Option<&mut File>,
+    source: Option<&mut dyn Read>,
     password: Option<&Password>,
 ) -> Result<Option<String>> {
+    decode_record(archive, &record(e), data_at, source, password, true)
+}
+
+fn decode_record(
+    mut archive: &File,
+    e: &Record,
+    data_at: u64,
+    mut source: Option<&mut dyn Read>,
+    password: Option<&Password>,
+    check_crc: bool,
+) -> Result<Option<String>> {
     archive.seek(SeekFrom::Start(data_at))?;
-    let (raw, data_len) = if e.encrypted {
+    let (raw, data_len) = if e.aes {
         let Some(password) = password else {
             return Err(PasswordNeeded.into());
         };
@@ -1627,7 +1974,7 @@ fn decode_and_compare(
             }
         }
         Raw::Plain(_) => {
-            if crc.finalize() != e.crc {
+            if check_crc && crc.finalize() != e.crc {
                 bail!("its checksum does not match");
             }
         }
@@ -1717,8 +2064,14 @@ fn compare(
         }
     };
     let before = source.as_ref().map(platform::file_identity).transpose();
-    let differs =
-        decode_and_compare(archive, e, data_at, source.as_mut(), password).map_err(unreadable)?;
+    let differs = decode_and_compare(
+        archive,
+        e,
+        data_at,
+        source.as_mut().map(|f| f as &mut dyn Read),
+        password,
+    )
+    .map_err(unreadable)?;
     let Some(source) = source else {
         return Ok(Compared::Gone);
     };
@@ -1818,6 +2171,32 @@ fn flush_folders(source: &Path, folders: &BTreeSet<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+// Deflate may rewind and write the file again stored. Hash the bytes
+// that actually went into the final entry, starting over on that rewind.
+struct FirstSource<'a> {
+    file: &'a mut File,
+    hash: Sha256,
+}
+
+impl Read for FirstSource<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.hash.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+impl Seek for FirstSource<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let pos = self.file.seek(to)?;
+        if pos != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.hash.reset();
+        Ok(pos)
+    }
+}
+
 struct Run<'a> {
     places: &'a Places,
     journal: Journal,
@@ -1850,21 +2229,203 @@ struct Pending {
     gone: bool,
 }
 
+/// Writes the folder entries, the central directory and the end records
+/// after the last committed entry, from the journal, flushes them and
+/// reads the index back. Returns the archive's length.
+///
+/// The central directory lists the folders ahead of what is in them.
+/// Info-ZIP `unzip` goes by its order, and sets no permissions or time
+/// on a folder it already made for a file inside it.
+fn write_index(writer: &mut Writer, journal: &mut Journal) -> Result<u64> {
+    writer.checkpoint = journal.checkpoint();
+    writer.reposition()?;
+    let (_, folders_at) = writer.mark();
+    for f in &journal.folders {
+        writer
+            .add_dir(&Meta {
+                name: &format!("{}/", f.name),
+                mode: f.mode,
+                mtime: journal::time(f.mtime),
+            })
+            .context("writing the archive's folder entries")?;
+    }
+    let len = writer
+        .index(folders_at)
+        .context("writing the archive's index")?;
+    let archive = writer.file();
+    archive.sync_all().context("flushing the archive to disk")?;
+    verify_journal_index(archive, journal)?;
+    if journal.paired {
+        journal.index_hash = Some(held::stored_hash(archive, journal.committed_len, len)?);
+    }
+    Ok(len)
+}
+
+fn verify_journal_index(archive: &File, journal: &Journal) -> Result<()> {
+    let expected: Vec<(&str, ArchiveKind)> = journal
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), ArchiveKind::Dir))
+        .chain(journal.entries.iter().map(|e| {
+            let kind = if e.link {
+                ArchiveKind::Symlink
+            } else {
+                ArchiveKind::File
+            };
+            (e.name.as_str(), kind)
+        }))
+        .collect();
+    super::verify_index(archive, &expected)?;
+    if !journal.paired {
+        verify_legacy_index(archive, journal)?;
+    }
+    Ok(())
+}
+
+/// The journal accounts for contiguous file records through committed_len.
+/// Only folder headers can lie between that boundary and the directory.
+fn verify_legacy_index(archive: &File, journal: &Journal) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(archive)?;
+    let mut at = journal.committed_len;
+    for (i, folder) in journal.folders.iter().enumerate() {
+        let entry = zip.by_index_raw(i)?;
+        let name = format!("{}/", folder.name);
+        let record = Record::known(&Known {
+            meta: Meta {
+                name: &name,
+                mode: folder.mode,
+                mtime: journal::time(folder.mtime),
+            },
+            method: STORED,
+            crc: 0,
+            size: 0,
+            compressed: 0,
+            offset: at,
+            zip64_sizes: journal.zip64,
+            aes: false,
+        });
+        check_encoding(archive, &record, entry.central_header_start())?;
+        let expected = Writer::local_header(&record, None)?;
+        let mut header = vec![0; expected.len()];
+        platform::read_exact_at(archive, &mut header, at)?;
+        // DOS dates depend on the machine's local time zone.
+        if header[..10] != expected[..10]
+            || header[14..] != expected[14..]
+            || entry.header_start() != at
+            || entry.name_raw() != name.as_bytes()
+            || entry.crc32() != 0
+            || entry.size() != 0
+            || entry.compressed_size() != 0
+        {
+            bail!("The folder header for {name} differs from the ZIP index or journal");
+        }
+        at = at
+            .checked_add(header.len() as u64)
+            .context("invalid folder offset")?;
+    }
+    if at != zip.central_directory_start() {
+        bail!("The ZIP index does not follow the recorded entries");
+    }
+    for (i, e) in journal.entries.iter().enumerate() {
+        let entry = zip.by_index_raw(journal.folders.len() + i)?;
+        check_encoding(archive, &record(e), entry.central_header_start())?;
+        if entry.header_start() != e.offset
+            || entry.name_raw() != e.name.as_bytes()
+            || entry.crc32() != e.crc
+            || entry.size() != e.size
+            || entry.compressed_size() != e.compressed
+        {
+            bail!("The ZIP index differs from the journal for {}", e.name);
+        }
+    }
+    Ok(())
+}
+
+/// A ZIP reader can normalize encryption and compression when exposing
+/// metadata. Compare the two on-disk fields with the writer's exact values.
+fn check_encoding(file: &File, record: &Record, central: u64) -> Result<()> {
+    let mut expected = [0; 4];
+    expected[..2].copy_from_slice(&writer::flags(record).to_le_bytes());
+    expected[2..].copy_from_slice(&writer::header_method(record).to_le_bytes());
+    for (offset, field) in [(record.offset, 6), (central, 8)] {
+        let mut actual = [0; 4];
+        let at = offset
+            .checked_add(field)
+            .context("invalid ZIP header offset")?;
+        platform::read_exact_at(file, &mut actual, at).context("reading ZIP flags and method")?;
+        if actual != expected {
+            bail!("The ZIP flags or compression method differ from the pack journal");
+        }
+    }
+    Ok(())
+}
+
+fn entry_hash(file: &File, e: &journal::Entry, paired: bool) -> Result<[u8; 32]> {
+    let end = read_header(file, e)?
+        .checked_add(e.compressed)
+        .context("invalid ZIP entry length")?;
+    held::range_hash(file, e.offset, end, paired)
+}
+
+/// The work file stays open across a batch. Check the entry again at the
+/// point its source can be released, then check the name after the read.
+fn check_before_removal(
+    file: &File,
+    places: &Places,
+    journal: &Journal,
+    entry: &journal::Entry,
+    expected: [u8; 32],
+) -> Result<()> {
+    let actual = entry_hash(file, entry, journal.paired)
+        .with_context(|| format!("checking {} before removing its source", entry.name))?;
+    if actual != expected
+        || file
+            .metadata()
+            .context("checking the unfinished ZIP length")?
+            .len()
+            < journal.committed_len
+    {
+        bail!("The unfinished ZIP changed. Nothing more was removed");
+    }
+    if journal.paired {
+        journal.check_continuity(&places.journal)?;
+        journal.verify(file)?;
+    }
+    check_work_name(file, &places.work)
+}
+
+fn check_work_name(file: &File, path: &Path) -> Result<()> {
+    let held = platform::file_identity(file).context("checking the open ZIP")?;
+    let named = platform::path_identity(path)
+        .with_context(|| format!("checking {}", platform::shown_path(path)))?;
+    if (held.volume, held.file) != (named.volume, named.file) {
+        bail!(
+            "{} was replaced. Nothing more was removed",
+            platform::shown_path(path)
+        );
+    }
+    Ok(())
+}
+
 impl Run<'_> {
     fn save(&self) -> Result<()> {
-        self.journal.save(&self.places.journal)
+        self.journal
+            .save_with(&self.places.journal, Some(self.writer.file()))
     }
 
     /// Appends to the journal what it holds from `from` on (see
-    /// [`Journal::append`]).
+    /// [`Journal::append_with`]).
     fn append(&self, from: (usize, usize)) -> Result<()> {
-        self.journal.append(&self.places.journal, from)
+        self.journal
+            .append_with(&self.places.journal, from, Some(self.writer.file()))
     }
 
     /// Drops whatever was written past the last commit, unless a failed
     /// save left it unknown where that is.
     fn cut_back(&mut self) {
-        if self.unsure {
+        if self.unsure
+            || (self.journal.paired && self.journal.check_continuity(&self.places.journal).is_err())
+        {
             return;
         }
         let mark = (self.journal.committed_len, self.journal.entries.len());
@@ -1873,6 +2434,16 @@ impl Run<'_> {
         {
             let _ = cut(file, &self.places.work, mark.0);
         }
+    }
+
+    // A crash can separate the durable commit from this cleanup. Repeat
+    // it on resume before any committed source is removed.
+    fn clear_first_entry(&self) -> Result<()> {
+        let p = self.places;
+        if chosen::first_entry(&p.archive, &p.source, &self.journal.id).is_some() {
+            chosen::remember_pack(&p.archive, &p.source, &self.journal.id)?;
+        }
+        Ok(())
     }
 
     /// For every committed entry whose source is still in the folder,
@@ -1885,10 +2456,15 @@ impl Run<'_> {
         // Nothing is removed on the word of records that may only be in
         // memory: a power cut would take them, and the archive would be cut
         // back below files already gone.
-        self.journal.make_durable(&places.journal)?;
+        self.journal
+            .make_durable(&places.journal, self.writer.file())?;
+        if any_encrypted(&self.journal) {
+            self.clear_first_entry()?;
+        }
         crash_point("pack-after-durable");
         let source = &places.source;
         let archive = self.writer.settle()?;
+        touch("settling", source, None);
         let mut real = RealFolders::new(source);
         let mut kept = Vec::new();
         let mut touched = BTreeSet::new();
@@ -1906,6 +2482,13 @@ impl Run<'_> {
                 kept.push(keep("its folder is now a link".into(), false));
                 continue;
             }
+            let expected = if self.journal.paired {
+                e.stored_hash.context("missing ZIP entry checksum")?
+            } else {
+                // A legacy journal has no checkpoint. Bind this comparison
+                // to the bytes in the open file for this removal only.
+                entry_hash(archive, e, false)?
+            };
             match compare(archive, e, &path, None, self.password.as_ref()).with_context(|| {
                 format!(
                     "{} does not hold what its journal says. Nothing more was removed",
@@ -1925,11 +2508,12 @@ impl Run<'_> {
                         kept.push(keep("it has another hard link".into(), true));
                         continue;
                     }
+                    check_before_removal(archive, places, &self.journal, e, expected)?;
                     match remove_source(source, &e.name, &id) {
                         Removal::Kept(why, same) => kept.push(keep(why, same)),
                         Removal::Removed => {
                             touched.extend(path.parent().map(Path::to_path_buf));
-                            crash_point("pack-after-remove");
+                            after_removal(archive);
                         }
                         Removal::Gone => {}
                     }
@@ -2006,10 +2590,21 @@ impl Run<'_> {
                 ))
                 .into());
             }
+            // One private record covers the first encrypted conversion
+            // entry. After its commit the ZIP password is fixed.
+            if self.first_conversion_batch() {
+                end = next + 1;
+            }
             self.batch(&todo[next..end], progress)?;
             next = end;
         }
         Ok(())
+    }
+
+    fn first_conversion_batch(&self) -> bool {
+        self.password.is_some()
+            && self.journal.entries.is_empty()
+            && convert::is_packing(&self.places.archive, &self.places.source)
     }
 
     /// Writes one entry, or says why its source is left out. An error is
@@ -2054,9 +2649,26 @@ impl Run<'_> {
                 let listed = &platform::settled_identity(&src, *listed);
                 let mark = self.writer.mark();
                 touch("reading", source, Some(&e.name));
-                let added =
+                let mut digest = None;
+                let added = if self.first_conversion_batch() {
+                    let mut input = FirstSource {
+                        file: &mut src,
+                        hash: Sha256::new(),
+                    };
+                    let result = self.writer.add_file(
+                        &meta,
+                        &mut input,
+                        listed.size,
+                        self.method,
+                        stop,
+                        read,
+                    );
+                    digest = Some(input.hash.finalize().into());
+                    result
+                } else {
                     self.writer
-                        .add_file(&meta, &mut src, listed.size, self.method, stop, read);
+                        .add_file(&meta, &mut src, listed.size, self.method, stop, read)
+                };
                 if let Err(err) = added {
                     let inner = |err: &io::Error| err.get_ref().map(|i| i.is::<Changed>());
                     if inner(&err) == Some(true) {
@@ -2077,6 +2689,24 @@ impl Run<'_> {
                     self.writer.rewind(mark)?;
                     return Ok(Err("it changed while it was read".into()));
                 }
+                if let Some(hash) = digest {
+                    let archive = self.writer.settle()?;
+                    archive
+                        .sync_all()
+                        .context("flushing the first converted entry")?;
+                    let work = platform::file_identity(archive)?;
+                    chosen::remember_first(
+                        &self.places.archive,
+                        source,
+                        &self.journal.id,
+                        chosen::FirstEntry {
+                            name: e.name.clone(),
+                            source: hash,
+                            stored: None,
+                            work: Some(work),
+                        },
+                    )?;
+                }
                 Ok(Ok(*listed))
             }
         }
@@ -2085,6 +2715,7 @@ impl Run<'_> {
     fn batch(&mut self, batch: &[Entry], progress: &mut Progress) -> Result<()> {
         let places = self.places;
         let source = &places.source;
+        self.writer.checkpoint = self.journal.checkpoint();
         self.writer.reposition()?;
         let mut pending: Vec<Pending> = Vec::new();
         for e in batch {
@@ -2120,6 +2751,7 @@ impl Run<'_> {
         for p in &mut pending {
             let path = source.join(name_path(&p.entry.name));
             let password = self.password.as_ref();
+            p.entry.stored_hash = Some(entry_hash(archive, &p.entry, self.journal.paired)?);
             match compare(archive, &p.entry, &path, Some(&p.id), password).with_context(|| {
                 "the archive did not read back as it was written, so the batch was dropped and \
                  nothing of it was removed"
@@ -2144,34 +2776,52 @@ impl Run<'_> {
             self.unsure = true;
             return Err(e);
         }
+        if before.1 == 0 && pending.iter().any(|p| p.entry.encrypted) {
+            self.clear_first_entry()?;
+        }
         crash_point("pack-after-journal");
         touch("committed", source, None);
+        if self.journal.paired {
+            self.journal.check_continuity(&places.journal)?;
+            self.journal.verify(self.writer.file())?;
+        }
 
         let mut real = RealFolders::new(source);
         let mut touched = BTreeSet::new();
         let mut kept = Vec::new();
         for p in pending {
-            let name = p.entry.name;
+            let name = &p.entry.name;
             if p.gone {
                 continue;
             }
             let (why, same) = match p.keep {
                 Some(why) => (why, p.same),
-                None if !real.hold(&name) => ("its folder is now a link".into(), false),
+                None if !real.hold(name) => ("its folder is now a link".into(), false),
                 None => {
-                    let path = source.join(name_path(&name));
-                    match remove_source(source, &name, &p.id) {
+                    let path = source.join(name_path(name));
+                    check_before_removal(
+                        self.writer.file(),
+                        places,
+                        &self.journal,
+                        &p.entry,
+                        p.entry.stored_hash.context("missing ZIP entry checksum")?,
+                    )?;
+                    match remove_source(source, name, &p.id) {
                         Removal::Kept(why, same) => (why, same),
                         Removal::Removed => {
                             touched.extend(path.parent().map(Path::to_path_buf));
-                            crash_point("pack-after-remove");
+                            after_removal(self.writer.file());
                             continue;
                         }
                         Removal::Gone => continue,
                     }
                 }
             };
-            kept.push(Kept { name, why, same });
+            kept.push(Kept {
+                name: p.entry.name,
+                why,
+                same,
+            });
         }
         if !kept.is_empty() {
             let from = (self.journal.entries.len(), self.journal.kept.len());
@@ -2184,53 +2834,10 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Writes the folder entries, the central directory and the end records
-    /// after the last committed entry, from the journal, flushes them and
-    /// reads the index back. Returns the archive's length.
-    ///
-    /// The central directory lists the folders ahead of what is in them.
-    /// Info-ZIP `unzip` goes by its order, and sets no permissions or time
-    /// on a folder it already made for a file inside it.
-    fn write_index(&mut self) -> Result<u64> {
-        self.writer.reposition()?;
-        let (_, folders_at) = self.writer.mark();
-        for f in &self.journal.folders {
-            self.writer
-                .add_dir(&Meta {
-                    name: &format!("{}/", f.name),
-                    mode: f.mode,
-                    mtime: journal::time(f.mtime),
-                })
-                .context("writing the archive's folder entries")?;
-        }
-        let len = self
-            .writer
-            .index(folders_at)
-            .context("writing the archive's index")?;
-        let archive = self.writer.file();
-        archive.sync_all().context("flushing the archive to disk")?;
-        let expected: Vec<(&str, ArchiveKind)> = self
-            .journal
-            .folders
-            .iter()
-            .map(|f| (f.name.as_str(), ArchiveKind::Dir))
-            .chain(self.journal.entries.iter().map(|e| {
-                let kind = if e.link {
-                    ArchiveKind::Symlink
-                } else {
-                    ArchiveKind::File
-                };
-                (e.name.as_str(), kind)
-            }))
-            .collect();
-        super::verify_index(archive, &expected)?;
-        Ok(len)
-    }
-
     /// Finishes the archive: the index, then the journal's word that only
     /// the name and the cleanup are left.
     fn finish_archive(&mut self, point: &str) -> Result<()> {
-        let len = self.write_index()?;
+        let len = write_index(&mut self.writer, &mut self.journal)?;
         crash_point(&format!("{point}-after-index"));
         self.journal.done = true;
         self.journal.final_len = Some(len);
@@ -2383,6 +2990,14 @@ fn complete(
     let len = journal
         .final_len
         .context("the journal holds no final length")?;
+    if journal.paired {
+        journal.check_continuity(&places.journal)?;
+    }
+    if let Some(file) = &held {
+        held::verify_file(file, journal)?;
+    } else {
+        held::verify_complete(places, journal)?;
+    }
     name_archive(places, len)?;
     drop(held);
     crash_point("pack-after-rename");
@@ -2474,7 +3089,7 @@ struct Begin {
 
 /// Creates the archive under its working name and saves the journal that
 /// names it, for a pack this computer has just recorded.
-fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
+fn begin(places: &Places, mut journal: Journal) -> Result<(Journal, File), Begin> {
     let unheld = |error: anyhow::Error| Begin { error, held: false };
     let file = match platform::create_new_no_follow(&places.work) {
         Ok(file) => file,
@@ -2507,6 +3122,7 @@ fn begin(places: &Places, journal: Journal) -> Result<(Journal, File), Begin> {
     let held = |error: anyhow::Error| Begin { error, held: true };
     fsutil::sync_dir(places.folder()).map_err(held)?;
     crash_point("pack-after-create");
+    journal.paired = true;
     journal.save(&places.journal).map_err(held)?;
     crash_point("pack-after-start");
     Ok((journal, file))
@@ -2554,7 +3170,12 @@ pub fn run(
             return Ok(Outcome::Finished(report));
         }
         Some(journal) => {
-            let file = open_work(&places, &journal)?;
+            let file = open_work(&places, &journal, password.as_ref())?;
+            if first_conversion_entry(&journal).is_some() {
+                // The old entry has been cut. A kill while rewriting it
+                // must never leave a proof for the previous attempt.
+                chosen::remember_pack(&places.archive, &places.source, &journal.id)?;
+            }
             (journal, file)
         }
         None => {
@@ -2563,6 +3184,9 @@ pub fn run(
             // own, so neither is touched.
             refuse_if_held(&places.work)?;
             let before = chosen::pack_record(&places.archive);
+            if let Some((_, id)) = &before {
+                journal::reclaim_snapshot(&places.journal, id)?;
+            }
             // The record before anything a resume would act on, and the
             // archive before the journal that names it.
             let id = journal::new_id();
@@ -2730,7 +3354,7 @@ fn named(archive: &Path) -> Result<Places> {
 /// Ends a pack that committed nothing. Nothing was removed then, and
 /// whatever the archive holds is a batch that never finished, unless the
 /// journal is older than the archive, which [`refuse_stale`] tells.
-fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
+fn discard_empty(places: &Places, journal: &Journal, password: Option<&Password>) -> Result<()> {
     match platform::open_existing_no_follow(&places.work) {
         Ok(file) => {
             lock(&file, &places.work)?;
@@ -2738,7 +3362,7 @@ fn discard_empty(places: &Places, journal: &Journal) -> Result<()> {
                 .metadata()
                 .with_context(|| format!("reading {}", platform::shown_path(&places.work)))?
                 .len();
-            refuse_stale(&file, places, journal, len)?;
+            refuse_stale(&file, places, journal, len, password)?;
             fs::remove_file(&places.work)
                 .with_context(|| format!("removing {}", platform::shown_path(&places.work)))?;
         }
@@ -2766,7 +3390,7 @@ fn finish_as_it_is(
     stop: &AtomicBool,
     point: &str,
 ) -> Result<Journal> {
-    let file = open_work(places, &journal)?;
+    let file = open_work(places, &journal, password)?;
     let records = journal.entries.iter().map(record).collect();
     let writer = Writer::resume(file, journal.committed_len, records, journal.zip64)
         .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
@@ -2861,10 +3485,10 @@ pub fn check_restore_password(archive: &Path, password: &Password) -> Result<()>
 /// Whether the pack into `archive` holds encrypted files, so that putting
 /// them back with [`restore`] needs the password.
 pub fn protected(archive: &Path) -> bool {
-    named(archive)
-        .ok()
-        .and_then(|places| Journal::load(&places.journal).ok())
-        .is_some_and(|j| any_encrypted(&j) && !j.extracted)
+    named(archive).ok().is_some_and(|places| {
+        Journal::load(&places.journal)
+            .is_ok_and(|j| needs_original_password(&j, &places.work) && !j.extracted)
+    })
 }
 
 /// Whether a restore of the pack into `archive` was started and has not
@@ -2887,6 +3511,66 @@ pub struct Finished {
     pub source: PathBuf,
 }
 
+/// Copy only verified, committed entries into a separate ZIP. The work
+/// file, including any unreadable tail, and the journal stay intact.
+pub fn salvage(archive: &Path, output: &Path, stop: &AtomicBool) -> Result<u64> {
+    let places = named(archive)?;
+    let output = in_real_folder(output).context("choose a new ZIP in an existing folder")?;
+    if output == places.archive || output.try_exists()? {
+        bail!("Choose a new ZIP name separate from the interrupted pack");
+    }
+    let mut input = platform::open_existing_no_follow(&places.work)
+        .with_context(|| format!("opening {}", platform::shown_path(&places.work)))?;
+    lock(&input, &places.work)?;
+    let mut journal = Journal::load_with(&places.journal, Some(&input))?;
+    if journal.restoring || journal.done || journal.entries.is_empty() {
+        bail!("Salvage needs an unfinished pack with committed files");
+    }
+    if !journal.paired && any_encrypted(&journal) {
+        bail!("This older encrypted pack cannot be verified without its password");
+    }
+    held::verify_prefix(&input, &journal)?;
+    input.rewind()?;
+    let folder = output.parent().context("missing destination folder")?;
+    let temp = folder.join(format!(".{}.hatchzip-salvage", journal::new_id()));
+    let mut copy = platform::create_new_no_follow(&temp)
+        .with_context(|| format!("creating {}", platform::shown_path(&temp)))?;
+    let created = platform::file_identity(&copy)?;
+    let result = (|| -> Result<()> {
+        let mut left = journal.committed_len;
+        while left > 0 {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Stopped.into());
+            }
+            let n = io::copy(&mut (&mut input).take(left.min(1024 * 1024)), &mut copy)
+                .context("copying committed ZIP entries")?;
+            if n == 0 {
+                bail!("The unfinished ZIP became shorter during salvage");
+            }
+            left -= n;
+        }
+        let records = journal.entries.iter().map(record).collect();
+        let mut writer = Writer::resume(copy, journal.committed_len, records, journal.zip64)?;
+        journal.work_inode = None;
+        journal.final_len = Some(write_index(&mut writer, &mut journal)?);
+        held::verify_file(writer.file(), &journal)?;
+        check_work_name(writer.file(), &temp)?;
+        drop(writer);
+        platform::rename_no_replace(&temp, &output)
+            .with_context(|| format!("publishing {}", platform::shown_path(&output)))?;
+        Ok(())
+    })();
+    if result.is_err()
+        && platform::path_identity(&temp)
+            .is_ok_and(|id| (id.volume, id.file) == (created.volume, created.file))
+    {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    fsutil::sync_dir(folder)?;
+    Ok(journal.entries.len() as u64)
+}
+
 /// Stops a pack where it is and removes nothing: the archive becomes a
 /// complete ZIP of the files packed so far, under its own name, and the
 /// journal and the record go. Whatever is still in the folder stays there,
@@ -2899,6 +3583,16 @@ pub struct Finished {
 /// for a pack whose folder was moved: it is only looked at, to tell an
 /// unfinished batch from files the journal does not record.
 pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<Finished> {
+    finish_with_password(archive, into, None, stop)
+}
+
+/// Check an interrupted encrypted batch before discarding its uncommitted bytes.
+pub fn finish_with_password(
+    archive: &Path,
+    into: Option<&Path>,
+    password: Option<&Password>,
+    stop: &AtomicBool,
+) -> Result<Finished> {
     let mut places = named(archive)?;
     let Some((mut journal, recorded)) = load_journal(&places)? else {
         bail!(
@@ -2924,7 +3618,7 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
     };
     let packed = journal.entries.len() as u64;
     if journal.entries.is_empty() && !journal.done {
-        discard_empty(&places, &journal)?;
+        discard_empty(&places, &journal, password)?;
         return Ok(Finished {
             archive: places.archive,
             size: 0,
@@ -2933,11 +3627,12 @@ pub fn finish(archive: &Path, into: Option<&Path>, stop: &AtomicBool) -> Result<
         });
     }
     if !journal.done {
-        journal = finish_as_it_is(&places, journal, false, None, 0, stop, "pack-finish")?;
+        journal = finish_as_it_is(&places, journal, false, password, 0, stop, "pack-finish")?;
     }
     let size = journal
         .final_len
         .context("the journal holds no final length")?;
+    held::verify_complete(&places, &journal)?;
     name_archive(&places, size)?;
     crash_point("pack-finish-named");
     if recorded {
@@ -3137,16 +3832,33 @@ fn put_back(
         && let Ok(file) = platform::open_existing_no_follow(&places.work)
         && let Ok(meta) = file.metadata()
     {
-        refuse_stale(&file, places, &journal, meta.len())?;
+        refuse_stale(&file, places, &journal, meta.len(), password)?;
     }
     if !journal.restoring || !recorded {
+        let path = if present(&places.work)? {
+            &places.work
+        } else {
+            &places.archive
+        };
+        let file = if journal.paired
+            && present(path)?
+            && !present(&suffixed(&places.archive, ".hatchzip"))?
+        {
+            let f = platform::open_existing_no_follow(path)?;
+            if journal.done {
+                held::verify_file(&f, &journal)?;
+            }
+            Some(f)
+        } else {
+            None
+        };
         journal.restoring = true;
-        journal.save(&places.journal)?;
+        journal.save_with(&places.journal, file.as_ref())?;
     }
     crash_point("pack-restore-marked");
 
     if journal.entries.is_empty() && !journal.done {
-        discard_empty(places, &journal)?;
+        discard_empty(places, &journal, password)?;
         return Ok((journal, Back::Empty));
     }
     if recorded {
@@ -3182,6 +3894,9 @@ fn put_back(
     // Once the extraction has begun, the archive is shorter than it was, or
     // gone, and its own journal says where it is.
     if !extracting {
+        // Marking a restore does not start extraction. The original ZIP
+        // must still be intact until the extraction journal takes over.
+        held::verify_complete(places, &journal)?;
         name_archive(places, len)?;
     }
     crash_point("pack-restore-named");
@@ -3210,6 +3925,11 @@ fn put_back(
                 journal.entries.len(),
                 platform::shown_path(&places.source)
             );
+        }
+        // The journal may have been unlinked just before a kill. Finish
+        // removing its side files only for the extraction recorded here.
+        if recorded && chosen::chose(&primary, &places.source) {
+            warning = paths.remove_shared(true)?;
         }
     } else {
         let reads = Arc::default();
@@ -3316,7 +4036,8 @@ mod tests {
         let mut h = Vec::new();
         h.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         h.extend_from_slice(&45u16.to_le_bytes());
-        h.extend_from_slice(&[0u8; 12]);
+        h.extend_from_slice(&writer::FLAGS.to_le_bytes());
+        h.extend_from_slice(&[0u8; 10]);
         h.extend_from_slice(&u32::MAX.to_le_bytes());
         h.extend_from_slice(&u32::MAX.to_le_bytes());
         h.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -3334,7 +4055,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("src");
         fs::create_dir(&source).unwrap();
-        fs::write(source.join("nested.zip"), b"not empty").unwrap();
+        let nested = zip64_local(b"inner/only-inside.txt", 4, 4);
+        fs::write(source.join("nested.zip"), &nested).unwrap();
         let archive = tmp.path().join("out.zip");
         let places = Places {
             source: source.clone(),
@@ -3356,21 +4078,44 @@ mod tests {
             None,
         );
 
-        let mut work = zip64_local(b"nested.zip", 0, 0);
-        work.extend_from_slice(&zip64_local(b"inner/only-inside.txt", 4, 4));
+        let mut journal = journal;
+        journal.paired = true;
+        journal.save(&places.journal).unwrap();
+        let first = |compressed, size| {
+            let mut h = zip64_local(b"nested.zip", compressed, size);
+            let start = h.len();
+            super::super::continuity::extra(&mut h, journal.checkpoint().unwrap());
+            let extra = (20 + h.len() - start) as u16;
+            h[28..30].copy_from_slice(&extra.to_le_bytes());
+            h
+        };
+        let mut work = first(0, nested.len() as u64);
+        work[14..18].copy_from_slice(&writer::WRITING.to_le_bytes());
+        work.extend_from_slice(&nested);
         fs::write(&places.work, &work).unwrap();
         let file = File::open(&places.work).unwrap();
-        refuse_stale(&file, &places, &journal, work.len() as u64).unwrap();
+        refuse_stale(&file, &places, &journal, work.len() as u64, None).unwrap();
 
-        let overflow = zip64_local(b"nested.zip", u64::MAX, 1);
+        let overflow = first(u64::MAX, 1);
         fs::write(&places.work, &overflow).unwrap();
         let file = File::open(&places.work).unwrap();
-        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+        let err = refuse_stale(&file, &places, &journal, overflow.len() as u64, None).unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid ZIP entry size"),
+            "{err:#}"
+        );
 
         // A journal with no record can say any length was committed. There is
         // nothing past one no file has.
-        let mut journal = journal;
         journal.committed_len = u64::MAX;
-        refuse_stale(&file, &places, &journal, overflow.len() as u64).unwrap();
+        check_tail(
+            &file,
+            &places,
+            &journal,
+            overflow.len() as u64,
+            Tail::Folder(None),
+        )
+        .unwrap();
+        assert!(refuse_stale(&file, &places, &journal, overflow.len() as u64, None).is_err());
     }
 }

@@ -736,11 +736,7 @@ impl Paths {
             .any(|p| fs::symlink_metadata(p).is_ok())
     }
 
-    pub fn remove(&self) -> Result<()> {
-        // Another run's record would be lost, and it can't be resumed.
-        if self.beside_archive() {
-            crate::chosen::forget(&self.archive);
-        }
+    fn unlink_journal(&self) -> Result<()> {
         // The journal goes before the tail: a journal left behind without
         // its tail cannot be loaded, while a tail left behind is never
         // read again, since nothing points at it. The stub is last for a
@@ -752,6 +748,47 @@ impl Paths {
         // file's own entry reached the disk.
         fsutil::sync_dir(self.journal.parent().unwrap_or(Path::new(".")))?;
         crate::engine::crash_point("removed-journal");
+        Ok(())
+    }
+
+    // Shared ZIP extraction never creates decoder snapshots. Even a tail
+    // or folder list can have been replaced since extraction began.
+    pub(crate) fn remove_shared(&self, retry: bool) -> Result<Option<String>> {
+        if !retry {
+            self.unlink_journal()?;
+        }
+        let [tail, folders] = crate::chosen::helpers(&self.archive).unwrap_or_default();
+        let mut left = Vec::new();
+        for (path, expected) in [
+            (&self.tail, tail),
+            (&self.folders, folders),
+            (&self.state[0], None),
+            (&self.state[1], None),
+        ] {
+            match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Ok(meta)
+                    if meta.is_file()
+                        && expected.is_some()
+                        && helper_identity(path).ok() == expected =>
+                {
+                    remove_one(path)?
+                }
+                _ => left.push(path.display().to_string()),
+            }
+        }
+        crate::chosen::forget(&self.archive);
+        crate::engine::crash_point("forgot-extraction");
+        Ok((!left.is_empty()).then(|| {
+            format!(
+                "Could not confirm these files belong to this restore. Left them in place: {}",
+                left.join(", ")
+            )
+        }))
+    }
+
+    pub fn remove(&self) -> Result<()> {
+        self.unlink_journal()?;
         for p in [&self.tail, &self.folders].into_iter().chain(&self.state) {
             remove_one(p)?;
         }
@@ -759,7 +796,14 @@ impl Paths {
         if let Some(identity) = &self.identity {
             remove_one(identity)?;
         }
-        self.remove_stub()
+        self.remove_stub()?;
+        // A surviving journal still needs its local record to authorize
+        // recovery. Forget it only after the journal's removal is durable.
+        if self.beside_archive() {
+            crate::chosen::forget(&self.archive);
+            crate::engine::crash_point("forgot-extraction");
+        }
+        Ok(())
     }
 }
 
@@ -1280,6 +1324,11 @@ impl Paths {
 }
 
 /// Removes one progress file, taking its absence as already done.
+fn helper_identity(path: &Path) -> Result<crate::platform::Identity> {
+    let file = crate::platform::open_read_no_follow(path)?;
+    crate::platform::file_identity(&file).with_context(|| format!("identifying {}", path.display()))
+}
+
 fn remove_one(p: &Path) -> Result<()> {
     match fs::remove_file(p) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
@@ -1679,6 +1728,17 @@ impl Journal {
         r.read_to_end(&mut tail)?;
         fsutil::write_atomic(&paths.tail, &tail)?;
         let folders = crate::folders::save(&paths.folders, &plan.folders)?;
+        if plan.shared && paths.beside_archive() {
+            crate::chosen::remember_helpers(
+                &paths.archive,
+                [
+                    Some(helper_identity(&paths.tail)?),
+                    folders
+                        .map(|_| helper_identity(&paths.folders))
+                        .transpose()?,
+                ],
+            )?;
+        }
         let journal = Self {
             watch_id: storage.reads().watch.as_ref().map(|w| w.id.clone()),
             version,

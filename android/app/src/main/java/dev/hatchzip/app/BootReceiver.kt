@@ -13,7 +13,7 @@ import android.os.Build
 import android.util.Log
 
 /**
- * After the phone restarts, says once that an extraction is paused, if one
+ * After the phone restarts, says once that a run is paused, if one
  * is. It never continues the run: Android 15 does not let BOOT_COMPLETED
  * start a dataSync service, and a run that goes on unseen is not wanted for
  * a tool that destroys its input. Tapping opens HatchZip on the Start
@@ -22,7 +22,7 @@ import android.util.Log
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!hasPausedRun(context) && !QueueStore.unfinishedIn(queueFile(context))) return
+        if (!packFile(context).isFile && !hasPausedRun(context) && !QueueStore.unfinishedIn(queueFile(context))) return
         if (!mayNotify(context)) {
             Log.i(TAG, "a run is paused, but notifications are not allowed")
             return
@@ -60,7 +60,7 @@ class BootReceiver : BroadcastReceiver() {
             )
             val n = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_hatchzip)
-                .setContentTitle(context.getString(R.string.boot_paused))
+                .setContentTitle(context.getString(if (packFile(context).isFile) R.string.notification_paused else R.string.boot_paused))
                 .setAutoCancel(true)
                 .setContentIntent(open)
                 .build()

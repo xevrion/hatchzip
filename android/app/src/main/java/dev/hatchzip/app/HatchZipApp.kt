@@ -22,7 +22,7 @@ class HatchZipApp : Application() {
 
     val documents: Documents by lazy { Documents(contentResolver, grants) }
 
-    val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) { queue.grantUris() } }
+    val orphanGrants: OrphanGrants by lazy { OrphanGrants(engine, grants) { queue.grantUris() + packs.grantUris() } }
 
     val outputs: OutputFolder by lazy { OutputFolder(outputParent()) { File(it).exists() } }
 
@@ -33,6 +33,8 @@ class HatchZipApp : Application() {
 
     /** Lives as long as the process, like the run it watches. */
     private val processScope: CoroutineScope = MainScope()
+
+    internal val packs by lazy { PackController(this, processScope) }
 
     val runs: RunController by lazy {
         RunController(
@@ -61,6 +63,7 @@ class HatchZipApp : Application() {
             Dispatchers.IO,
             processScope,
             startService = { ExtractionService.start(this) },
+            packing = { packs.state.value.running },
         ) { ExtractionService.showQueueEnd(this, it) }
     }
 
@@ -69,6 +72,7 @@ class HatchZipApp : Application() {
      * notification, Android's time limit, the service refused.
      */
     fun pause() {
+        packs.pause()
         queue.pause()
         runs.pause()
     }

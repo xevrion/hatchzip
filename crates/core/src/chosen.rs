@@ -48,6 +48,9 @@ struct Record {
         skip_serializing_if = "Vec::is_empty"
     )]
     volume_replacements: Vec<(usize, PathBuf)>,
+    // A restore can lose its extraction journal before its side files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    helpers: Option<[Option<platform::Identity>; 2]>,
 }
 
 /// The state folder a front end named, which wins over the system's.
@@ -160,6 +163,7 @@ pub(crate) fn remember(
         volume_bindings: volume_bindings.map(<[VolumeBinding]>::to_vec),
         kept_volume_samples,
         volume_replacements: Vec::new(),
+        helpers: None,
     };
     let bytes = serde_json::to_vec(&record)?;
     let parent = file.parent().unwrap_or(Path::new("."));
@@ -256,6 +260,20 @@ pub(crate) fn remember_volume_replacements(
     Ok(())
 }
 
+pub(crate) fn remember_helpers(
+    archive: &Path,
+    helpers: [Option<platform::Identity>; 2],
+) -> Result<()> {
+    let (path, mut record) = read(archive).context("Cannot find the local restore record")?;
+    record.helpers = Some(helpers);
+    fsutil::write_atomic(&path, &serde_json::to_vec(&record)?)
+        .with_context(|| format!("recording restore files in {}", path.display()))
+}
+
+pub(crate) fn helpers(archive: &Path) -> Option<[Option<platform::Identity>; 2]> {
+    read(archive)?.1.helpers
+}
+
 pub(crate) fn forget(archive: &Path) {
     for h in dedup([hash(archive), lexical_hash(archive), legacy_hash(archive)]) {
         if let Some(file) = file_for(h)
@@ -272,6 +290,8 @@ pub(crate) fn forget(archive: &Path) {
 /// kind ever vouches for a journal of the other.
 #[derive(Serialize, Deserialize)]
 struct PackRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<FirstEntry>,
     archive: PathBuf,
     source: PathBuf,
     /// The id the pack's journal holds too, so this vouches for that
@@ -300,6 +320,7 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
         )
     })?;
     let record = PackRecord {
+        first: None,
         archive: archive.to_path_buf(),
         source: source.to_path_buf(),
         id: id.to_owned(),
@@ -308,7 +329,7 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
     let parent = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(anyhow::Error::from)
-        .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| fsutil::write_private(&file, &bytes))
         .and_then(|()| Ok(platform::flush_renamed(&file)?))
         .with_context(|| {
             format!(
@@ -319,17 +340,49 @@ pub(crate) fn remember_pack(archive: &Path, source: &Path, id: &str) -> Result<(
         })
 }
 
+/// A conversion can choose a new password until its first commit. Keep
+/// the source digest private, bound to this pack, never beside the ZIP.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct FirstEntry {
+    pub name: String,
+    pub source: [u8; 32],
+    // Old records bound the entire entry and cannot identify a torn one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<[u8; 32]>,
+    #[serde(default)]
+    pub work: Option<platform::Identity>,
+}
+
+fn local_pack(archive: &Path, source: &Path, id: &str) -> Option<(PathBuf, PackRecord)> {
+    let path = pack_file(archive)?;
+    let record: PackRecord = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    (fsutil::same_path(&record.archive, archive)
+        && fsutil::same_path(&record.source, source)
+        && record.id == id)
+        .then_some((path, record))
+}
+
+pub(crate) fn remember_first(
+    archive: &Path,
+    source: &Path,
+    id: &str,
+    first: FirstEntry,
+) -> Result<()> {
+    let (path, mut record) =
+        local_pack(archive, source, id).context("Cannot confirm the original pack")?;
+    record.first = Some(first);
+    fsutil::write_private(&path, &serde_json::to_vec(&record)?)
+        .with_context(|| format!("recording the first converted entry in {}", path.display()))
+}
+
+pub(crate) fn first_entry(archive: &Path, source: &Path, id: &str) -> Option<FirstEntry> {
+    local_pack(archive, source, id)?.1.first
+}
+
 /// Whether this computer recorded starting the pack of `source` into
 /// `archive` whose journal holds `id`.
 pub(crate) fn packing(archive: &Path, source: &Path, id: &str) -> bool {
-    pack_file(archive)
-        .and_then(|f| fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice::<PackRecord>(&b).ok())
-        .is_some_and(|r| {
-            fsutil::same_path(&r.archive, archive)
-                && fsutil::same_path(&r.source, source)
-                && r.id == id
-        })
+    local_pack(archive, source, id).is_some()
 }
 
 /// The id of the pack into `archive` that this computer recorded starting
@@ -415,7 +468,7 @@ pub(crate) fn remember_convert(archive: &Path, out: &Path, id: &str) -> Result<(
     let parent = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
         .map_err(anyhow::Error::from)
-        .and_then(|()| fsutil::write_atomic(&file, &bytes))
+        .and_then(|()| fsutil::write_private(&file, &bytes))
         .and_then(|()| Ok(platform::flush_renamed(&file)?))
         .with_context(|| {
             format!(
@@ -777,6 +830,7 @@ mod tests {
                 volume_bindings: None,
                 kept_volume_samples: Vec::new(),
                 volume_replacements: Vec::new(),
+                helpers: None,
             })
             .unwrap();
             fs::write(&legacy_file, bytes).unwrap();

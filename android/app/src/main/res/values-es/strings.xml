@@ -216,4 +216,21 @@
         <item quantity="many">Has elegido %d archivos. Extraer varios uno tras otro forma parte de HatchZip Pro. Un archivo cada vez sigue siendo gratis.</item>
         <item quantity="other">Has elegido %d archivos. Extraer varios uno tras otro forma parte de HatchZip Pro. Un archivo cada vez sigue siendo gratis.</item>
     </plurals>
+    <string name="pack_folder">Empaquetar una carpeta</string>
+    <string name="pack_progress">Empaquetando</string>
+    <string name="pack_primary">Elige la misma carpeta en el almacenamiento interno. Guarda el ZIP fuera de ella.</string>
+    <string name="pack_regrant">Volver a elegir la carpeta</string>
+    <string name="pack_finish">Finalizar aquí</string>
+    <string name="pack_compress">Comprimir</string>
+    <string name="pack_remove">Eliminar originales</string>
+    <string name="pack_and_remove">Empaquetar y eliminar</string>
+    <string name="pack_keep">Empaquetar y conservar originales</string>
+    <string name="pack_files">Archivos: %1$d · %2$s</string>
+    <string name="pack_both">Archivos restaurados con nombres numerados para conservar ambas copias: %1$d</string>
+    <string name="pack_removed">Archivos eliminados: %1$d</string>
+    <string name="pack_skipped">Se omiten %1$d elementos de la papelera, pendientes, metadatos ocultos o que no se pueden eliminar.</string>
+    <string name="pack_changed">%1$s cambió y se conservó.</string>
+    <string name="pack_delete_failed">No se pudo eliminar %1$s. Se conservan ambas copias.</string>
+    <string name="pack_missing">No se pudo volver a abrir %1$s.</string>
+    <string name="pack_warning">Cada archivo se elimina permanentemente tras verificar su copia en el ZIP. Desaparece de la galería sin pasar por la papelera. Sin respaldo, el ZIP es la única copia. Conserva el archivo incompleto.</string>
 </resources>

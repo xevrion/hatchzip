@@ -33,7 +33,10 @@ const DEFLATED: u16 = 8;
 
 /// The name is UTF-8. Nothing else is set: sizes are known before the next
 /// entry starts, so bit 3 (data descriptor) stays clear.
-const FLAGS: u16 = 1 << 11;
+pub(super) const FLAGS: u16 = 1 << 11;
+/// With zero compressed bytes a completed entry always has CRC zero.
+/// patch_local replaces this provisional value along with the sizes.
+pub(super) const WRITING: u32 = u32::from_le_bytes(*b"HZwp");
 /// Made on Unix (3), spec 6.3, so readers take the mode from the upper half
 /// of the external attributes whatever system the archive was made on.
 const MADE_BY: u16 = (3 << 8) | 63;
@@ -280,6 +283,7 @@ impl std::fmt::Display for SourceRead {
 impl std::error::Error for SourceRead {}
 
 pub struct Writer {
+    pub(super) checkpoint: Option<super::continuity::Head>,
     out: BufWriter<File>,
     /// Where the next byte goes.
     pos: u64,
@@ -294,6 +298,7 @@ pub struct Writer {
 impl Writer {
     pub fn new(file: File, force_zip64: bool) -> Self {
         Self {
+            checkpoint: None,
             out: BufWriter::with_capacity(1 << 20, file),
             pos: 0,
             records: Vec::new(),
@@ -317,6 +322,7 @@ impl Writer {
     ) -> io::Result<Self> {
         file.seek(SeekFrom::Start(pos))?;
         Ok(Self {
+            checkpoint: None,
             out: BufWriter::with_capacity(1 << 20, file),
             pos,
             records,
@@ -428,7 +434,7 @@ impl Writer {
     pub fn add_file(
         &mut self,
         meta: &Meta,
-        src: &mut File,
+        src: &mut (impl Read + Seek),
         size: u64,
         method: Method,
         stop: &AtomicBool,
@@ -438,12 +444,16 @@ impl Writer {
         let mut record = self.write_file(meta, src, size, method, stop, read)?;
         let overhead = if record.aes { aes::OVERHEAD } else { 0 };
         if method != Method::Store && record.compressed > size + overhead {
-            // Overwritten in place; `finish` cuts off whatever is left
-            // past the end. The bytes were counted once already.
+            // Overwritten in place. The bytes were counted once already.
             self.out.seek(SeekFrom::Start(start))?;
             self.pos = start;
             src.seek(SeekFrom::Start(0))?;
             record = self.write_file(meta, src, size, Method::Store, stop, &mut |_| {})?;
+            // A resumed pack must never have to guess whether leftover
+            // deflate bytes are the start of another local header.
+            if self.checkpoint.is_some() {
+                self.settle()?;
+            }
         }
         self.records.push(record);
         Ok(())
@@ -452,7 +462,7 @@ impl Writer {
     fn write_file(
         &mut self,
         meta: &Meta,
-        src: &mut File,
+        src: &mut dyn Read,
         size: u64,
         method: Method,
         stop: &AtomicBool,
@@ -470,9 +480,13 @@ impl Writer {
             dos_date,
             unix_time: unix_time(meta.mtime),
             ntfs_time: ntfs_time(meta.mtime),
-            crc: 0,
+            crc: if self.checkpoint.is_some() {
+                WRITING
+            } else {
+                0
+            },
             compressed: 0,
-            size: 0,
+            size,
             offset: self.pos,
             external: meta.mode << 16,
             zip64_sizes: self.force_zip64 || needs_zip64_sizes(size, method, password.is_some()),
@@ -522,6 +536,10 @@ impl Writer {
         record.crc = if record.aes { 0 } else { crc.finalize() };
         record.size = total;
         record.compressed = compressed;
+        if crate::engine::crash_due("pack-before-patch") {
+            self.out.flush()?;
+            std::process::abort();
+        }
         self.patch_local(&record)?;
         self.pos = data_start + compressed;
         self.out.seek(SeekFrom::Start(self.pos))?;
@@ -531,6 +549,84 @@ impl Writer {
     /// Writes the local header at the current end, sizes and CRC as the
     /// record has them so far, and returns where the data starts.
     fn write_local(&mut self, r: &Record) -> io::Result<u64> {
+        let h = Self::local_header(r, self.checkpoint)?;
+        self.out.write_all(&h)?;
+        Ok(r.offset + h.len() as u64)
+    }
+
+    /// Uncommitted entries have no central directory. Parse only the
+    /// fields this writer emits, then reproduce the complete local header.
+    pub(super) fn tail_record(
+        fixed: &[u8; LOCAL_FIXED as usize],
+        name: &str,
+        mut extra: &[u8],
+        offset: u64,
+        checkpoint: Option<super::continuity::Head>,
+    ) -> Option<Record> {
+        let encoded = extra;
+        let word = |at: usize| u16::from_le_bytes([fixed[at], fixed[at + 1]]);
+        let long = |at: usize| u32::from_le_bytes(fixed[at..at + 4].try_into().unwrap());
+        let zip64_sizes = long(18) == u32::MAX || long(22) == u32::MAX;
+        let (size, compressed) = if zip64_sizes {
+            let field = extra.get(..20)?;
+            extra = &extra[20..];
+            (
+                u64::from_le_bytes(field[4..12].try_into().ok()?),
+                u64::from_le_bytes(field[12..20].try_into().ok()?),
+            )
+        } else {
+            (u64::from(long(22)), u64::from(long(18)))
+        };
+        let mut unix_time = None;
+        let mut ntfs_time = None;
+        if extra.starts_with(&TIME_TAG.to_le_bytes()) {
+            unix_time = Some(u32::from_le_bytes(extra.get(5..9)?.try_into().ok()?));
+            extra = &extra[9..];
+        } else if extra.starts_with(&NTFS_TAG.to_le_bytes()) {
+            ntfs_time = Some(u64::from_le_bytes(extra.get(12..20)?.try_into().ok()?));
+            extra = extra.get(36..)?;
+        }
+        let aes = word(6) & 1 != 0;
+        let method = if aes {
+            u16::from_le_bytes(extra.get(9..11)?.try_into().ok()?)
+        } else {
+            word(8)
+        };
+        if !matches!(method, STORED | DEFLATED) {
+            return None;
+        }
+        let record = Record {
+            name: name.as_bytes().to_vec(),
+            method,
+            dos_time: word(10),
+            dos_date: word(12),
+            unix_time,
+            ntfs_time,
+            crc: long(14),
+            compressed,
+            size,
+            offset,
+            external: 0,
+            zip64_sizes,
+            aes,
+        };
+        let header = Self::local_header(&record, checkpoint).ok()?;
+        let variable = if offset == 0 && checkpoint.is_some() {
+            super::continuity::WIDTH
+        } else {
+            0
+        };
+        // The changing checkpoint slots have already been checked by the journal.
+        let end = encoded.len().checked_sub(variable)?;
+        (header[..30] == fixed[..]
+            && header[30 + name.len()..header.len() - variable] == encoded[..end])
+            .then_some(record)
+    }
+
+    pub(super) fn local_header(
+        r: &Record,
+        checkpoint: Option<super::continuity::Head>,
+    ) -> io::Result<Vec<u8>> {
         let dir = r.name.ends_with(b"/");
         let mut extra = Vec::with_capacity(EXTRA_MAX as usize);
         if r.zip64_sizes {
@@ -541,6 +637,11 @@ impl Writer {
         }
         time_field(&mut extra, r);
         aes_field(&mut extra, r);
+        if r.offset == 0
+            && let Some(head) = checkpoint
+        {
+            super::continuity::extra(&mut extra, head);
+        }
         let (csize, size) = if r.zip64_sizes {
             (U32_MAX, U32_MAX)
         } else {
@@ -560,8 +661,7 @@ impl Writer {
         put16(&mut h, extra.len() as u16);
         h.extend_from_slice(&r.name);
         h.extend_from_slice(&extra);
-        self.out.write_all(&h)?;
-        Ok(r.offset + h.len() as u64)
+        Ok(h)
     }
 
     /// Puts the CRC and sizes into a local header already written.
@@ -716,7 +816,7 @@ impl Writer {
 
 /// Copies `src` to its end into `sink`, adding what it reads to `crc`.
 fn copy(
-    src: &mut File,
+    src: &mut dyn Read,
     sink: &mut dyn Write,
     crc: &mut crc32fast::Hasher,
     stop: &AtomicBool,
@@ -774,11 +874,11 @@ fn aes_field(extra: &mut Vec<u8>, r: &Record) {
 }
 
 /// Bit 0 marks an encrypted entry.
-fn flags(r: &Record) -> u16 {
+pub(super) fn flags(r: &Record) -> u16 {
     FLAGS | u16::from(r.aes)
 }
 
-fn header_method(r: &Record) -> u16 {
+pub(super) fn header_method(r: &Record) -> u16 {
     if r.aes { aes::METHOD } else { r.method }
 }
 

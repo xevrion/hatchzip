@@ -228,4 +228,21 @@
         <item quantity="many">Вы выбрали %d архивов. Извлечение нескольких архивов подряд входит в HatchZip Pro. Один архив за раз остаётся бесплатным.</item>
         <item quantity="other">Вы выбрали %d архива. Извлечение нескольких архивов подряд входит в HatchZip Pro. Один архив за раз остаётся бесплатным.</item>
     </plurals>
+    <string name="pack_folder">Упаковать папку</string>
+    <string name="pack_progress">Упаковка</string>
+    <string name="pack_primary">Выберите ту же папку во внутренней памяти. Сохраните ZIP вне её.</string>
+    <string name="pack_regrant">Выбрать папку снова</string>
+    <string name="pack_finish">Завершить здесь</string>
+    <string name="pack_compress">Сжимать</string>
+    <string name="pack_remove">Удалять оригиналы</string>
+    <string name="pack_and_remove">Упаковать и удалить</string>
+    <string name="pack_keep">Упаковать и сохранить оригиналы</string>
+    <string name="pack_files">Файлов: %1$d · %2$s</string>
+    <string name="pack_both">Восстановлено с номером в имени для сохранения обеих копий: %1$d</string>
+    <string name="pack_removed">Удалено файлов: %1$d</string>
+    <string name="pack_skipped">Пропущено объектов: %1$d. Это корзина, незавершённые или служебные файлы и объекты без права удаления.</string>
+    <string name="pack_changed">Файл %1$s изменился и оставлен на месте.</string>
+    <string name="pack_delete_failed">Не удалось удалить %1$s. Обе копии сохранены.</string>
+    <string name="pack_missing">Не удалось снова открыть %1$s.</string>
+    <string name="pack_warning">После проверки в ZIP каждый файл удаляется навсегда. Он исчезает из галереи, минуя корзину. Без резервной копии ZIP остаётся единственным экземпляром. Берегите незавершённый архив.</string>
 </resources>

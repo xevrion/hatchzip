@@ -3,12 +3,15 @@ package dev.hatchzip.app.engine
 /**
  * The external functions of libhatchzip_android.so (crates/android). Each
  * returns JSON, `{"ok": value}` or `{"err": {"kind", "message"}}`, which
- * [NativeEngine] reads; nothing else calls these.
+ * [NativeEngine] or the pack controller reads.
  */
 internal object Native {
     init {
         System.loadLibrary("hatchzip_android")
     }
+
+    /** Owns fd when nonnegative, including on refusal. */
+    @JvmStatic external fun pack(operation: String, argument: String, fd: Int): String
 
     /** Names the folder for run records. Only the first call counts. */
     @JvmStatic external fun init(stateDir: String): String

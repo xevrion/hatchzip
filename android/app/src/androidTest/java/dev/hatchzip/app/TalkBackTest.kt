@@ -52,6 +52,13 @@ class TalkBackTest {
     private val clickable = SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)
 
     @Test
+    fun removeOriginalsHasOneNamedSwitch() {
+        show { dev.hatchzip.app.ui.PackOption(R.string.pack_remove, false) {} }
+        val switch = SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Switch)
+        compose.onAllNodes(hasText(text(R.string.pack_remove)) and switch and clickable).assertCountEquals(1)
+    }
+
+    @Test
     fun homeNamesEachRunsButtonsByTheRun() {
         val runs = listOf("game.zip", "photos.7z").mapIndexed { i, name ->
             UnfinishedRun(RunId("$i"), name, "content://x/$i", "/out/$name", 1_000_000, 3_000_000)

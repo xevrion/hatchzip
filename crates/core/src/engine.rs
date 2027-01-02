@@ -6757,7 +6757,7 @@ impl Run<'_> {
             download_mark::join(set_folders(&self.journal, &self.paths, out)?, link_warning);
         activity.set(Activity::Finishing);
         let warning = download_mark::join(warning, self.job.mark.warning());
-        let done = Finished::of(&self.journal, warning, out, beside, renamed);
+        let mut done = Finished::of(&self.journal, warning, out, beside, renamed);
         if self.journal.keep {
             // The archive stays as it was; only the progress files go.
             self.paths.remove()?;
@@ -6804,7 +6804,6 @@ impl Run<'_> {
         // What is left is at most a self-extractor stub in front of the
         // first entry. The saved index goes with it.
         journal.check_merge_input()?;
-        let mut done = done;
         if let Some(volumes) = &journal.volumes_out {
             let parts = storage.record();
             let first = storage
@@ -6815,7 +6814,11 @@ impl Run<'_> {
         } else {
             storage.remove()?;
         }
-        paths.remove()?;
+        if journal.shared && paths.beside_archive() {
+            done.warning = download_mark::join(done.warning, paths.remove_shared(false)?);
+        } else {
+            paths.remove()?;
+        }
         Ok(done)
     }
 }
@@ -7752,7 +7755,11 @@ fn finish_orphaned_with(
             }
         }
     }
-    paths.remove()?;
+    if journal.shared && paths.beside_archive() {
+        done.warning = download_mark::join(done.warning, paths.remove_shared(false)?);
+    } else {
+        paths.remove()?;
+    }
     Ok(done)
 }
 

@@ -22,10 +22,10 @@ class ProTest {
         assertTrue(Pro.allows(ProFeature.Share, owned = false))
     }
 
-    /** Nothing that isn't built yet is listed on the Pro screen. */
     @Test
-    fun unbuiltFeaturesAreNotSold() {
-        assertFalse(ProFeature.Pack in Pro.unlocks)
+    fun startingAPackRequiresPro() {
+        assertFalse(Pro.allows(ProFeature.Pack, owned = false))
+        assertTrue(Pro.allows(ProFeature.Pack, owned = true))
     }
 
     /** Starting a queue of several archives is Pro; one archive at a time is not gated at all. */

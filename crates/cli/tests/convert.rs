@@ -1343,6 +1343,54 @@ fn the_zips_password_is_never_the_archives() {
     }
 }
 
+#[test]
+fn a_changed_source_or_extra_bytes_stop_the_first_encrypted_commit() {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("game/photo".into(), b"original".to_vec())]);
+    let archive = tar_of(tmp.path(), "game.tar", &files);
+    let zip = tmp.path().join("game.zip");
+    let pw = password_file(tmp.path(), "pw", &PW_OUT);
+    let other = password_file(tmp.path(), "other", &WRONG);
+    let killed = convert(
+        &archive,
+        &["--encrypt-password-file", s(&pw)],
+        &[("HATCHZIP_CRASH_AT", "pack-after-entry")],
+    );
+    assert!(aborted(&killed), "{}", text(&killed));
+    let photo = work(&zip).join("game/photo");
+    let partial = suffixed(&zip, ".hatchzip-packing");
+    let bytes = fs::read(&partial).unwrap();
+    let record = suffixed(&zip, ".hatchzip-pack");
+    let saved = fs::read(&record).unwrap();
+    let mut extra = bytes.clone();
+    extra.push(1);
+    for (contents, current) in [
+        (b"replaced", bytes.as_slice()),
+        (b"replaced", &[]),
+        (b"original", &extra),
+    ] {
+        fs::write(&photo, contents).unwrap();
+        fs::write(&partial, current).unwrap();
+        for args in [&["--restore"][..], &["--encrypt-password-file", s(&other)]] {
+            let run = convert(&archive, args, &[]);
+            assert_not_converted(&run, &zip, "changed before first commit");
+            assert_eq!(fs::read(&partial).unwrap(), current);
+            assert_eq!(fs::read(&record).unwrap(), saved);
+        }
+    }
+    // Damage confined to this uncommitted entry is recoverable from
+    // the original source, even with a different ZIP password.
+    let mut damaged = bytes;
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&partial, damaged).unwrap();
+    assert_ok(&convert(
+        &archive,
+        &["--encrypt-password-file", s(&other)],
+        &[],
+    ));
+    assert_zip(&zip, &files, Some(&WRONG));
+}
+
 /// Until the pack has committed an encrypted file, no password can be told
 /// from a mistyped one, so it is asked for twice; one from a file is taken
 /// and said to be the ZIP's now. After that only the first one goes on.
@@ -2129,5 +2177,152 @@ fn a_kill_while_it_is_set_up_goes_on() {
         crash_at(&archive, point, "0");
         assert_ok(&convert(&archive, &[], &[]));
         assert_converted(&archive, &zip, &files);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn first_conversion_link_cannot_confirm_a_password() {
+    let tmp = TempDir::new().unwrap();
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut link = tar::Header::new_gnu();
+    link.set_entry_type(tar::EntryType::Symlink);
+    link.set_size(0);
+    link.set_mode(0o777);
+    tar.append_link(&mut link, "a", "b").unwrap();
+    for name in ["b", "c"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(5);
+        h.set_mode(0o600);
+        tar.append_data(&mut h, name, &b"photo"[..]).unwrap();
+    }
+    let archive = tmp.path().join("game.tar");
+    fs::write(&archive, tar.into_inner().unwrap()).unwrap();
+    let zip = tmp.path().join("game.zip");
+    let pw = password_file(tmp.path(), "pw", &PW_OUT);
+    let killed = convert(
+        &archive,
+        &["--encrypt-password-file", s(&pw)],
+        &[
+            ("HATCHZIP_CRASH_AT", "pack-after-verify"),
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+        ],
+    );
+    assert!(aborted(&killed), "{}", text(&killed));
+    let before = manifest(&work(&zip));
+    let args = ["convert", s(&archive), "--keep-free", "0", "--yes"];
+    let ask = [("HATCHZIP_ASK_ANYWAY", "1")];
+    let typo = hatchzip_input(&args, &ask, &format!("{TYPO}\n"));
+    assert_not_converted(&typo, &zip, "single password");
+    assert_eq!(manifest(&work(&zip)), before);
+    assert_ok(&hatchzip_input(
+        &args,
+        &ask,
+        &format!("{PW_OUT}\n{PW_OUT}\n"),
+    ));
+    let files = zip_contents(&zip, Some(&PW_OUT));
+    for name in ["b", "c"] {
+        assert_eq!(files[name].as_deref(), Some(&b"photo"[..]));
+    }
+}
+
+fn first_conversion_crash(point: &str) -> (TempDir, PathBuf, PathBuf, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let files = Files::from([("game/photo".into(), b"original".to_vec())]);
+    let archive = tar_of(tmp.path(), "game.tar", &files);
+    let zip = tmp.path().join("game.zip");
+    let pw = password_file(tmp.path(), "pw", &PW_OUT);
+    let killed = convert(
+        &archive,
+        &["--encrypt-password-file", s(&pw)],
+        &[("HATCHZIP_CRASH_AT", point)],
+    );
+    assert!(aborted(&killed), "{}", text(&killed));
+    (tmp, archive, zip, pw)
+}
+
+fn local_pack_record(zip: &Path) -> (PathBuf, serde_json::Value) {
+    let archive = zip
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .join("game.zip");
+    fs::read_dir(state_dir().join("packs"))
+        .unwrap()
+        .flatten()
+        .find_map(|e| {
+            let v: serde_json::Value = serde_json::from_slice(&fs::read(e.path()).ok()?).ok()?;
+            (v["archive"].as_str() == archive.to_str()).then(|| (e.path(), v))
+        })
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn first_conversion_digest_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, _, zip, _) = first_conversion_crash("pack-after-entry");
+    let (path, v) = local_pack_record(&zip);
+    assert!(v["first"]["source"].is_array());
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn first_conversion_digest_is_gone_before_removal() {
+    let (_tmp, _, zip, _) = first_conversion_crash("pack-after-remove");
+    assert!(!work(&zip).join("game/photo").exists());
+    assert!(local_pack_record(&zip).1.get("first").is_none());
+}
+
+#[test]
+fn first_conversion_torn_entry_can_be_recovered() {
+    recover_first_entry(|_, path| {
+        let mut data = fs::read(path).unwrap();
+        data.pop().unwrap();
+        fs::write(path, data).unwrap();
+    });
+}
+
+#[test]
+fn first_conversion_missing_work_file_can_be_recreated() {
+    recover_first_entry(|_, path| {
+        fs::rename(path, path.with_extension("saved")).unwrap();
+    });
+}
+
+#[test]
+fn first_conversion_empty_work_file_with_legacy_digest_can_be_recovered() {
+    recover_first_entry(|zip, path| {
+        let (record, mut value) = local_pack_record(zip);
+        let first = value["first"].as_object_mut().unwrap();
+        first.remove("work").unwrap();
+        // Any digest of a nonempty entry differs from that of an empty file.
+        first.insert("stored".into(), serde_json::to_value([1u8; 32]).unwrap());
+        fs::write(record, serde_json::to_vec(&value).unwrap()).unwrap();
+        fs::write(path, []).unwrap();
+    });
+}
+
+fn recover_first_entry(damage: impl Fn(&Path, &Path)) {
+    for restore in [false, true] {
+        let (tmp, archive, zip, pw) = first_conversion_crash("pack-after-entry");
+        damage(&zip, &suffixed(&zip, ".hatchzip-packing"));
+        let mut args = vec!["--encrypt-password-file", s(&pw)];
+        if restore {
+            args.push("--restore");
+        }
+        assert_ok(&convert(&archive, &args, &[]));
+        if restore {
+            assert_eq!(
+                fs::read(tmp.path().join("game/game/photo")).unwrap(),
+                b"original"
+            );
+        } else {
+            assert_eq!(
+                zip_contents(&zip, Some(&PW_OUT))["game/photo"].as_deref(),
+                Some(&b"original"[..])
+            );
+        }
     }
 }

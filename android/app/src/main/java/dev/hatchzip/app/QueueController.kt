@@ -46,6 +46,7 @@ class QueueController(
     private val scope: CoroutineScope,
     /** Starts the foreground service; false when Android refused (the app is not in front). */
     private val startService: () -> Boolean = { true },
+    private val packing: () -> Boolean = { false },
     /** Told once when the last archive of a queue has ended, for the notification. */
     private val onFinished: (Queue) -> Unit = {},
 ) {
@@ -154,7 +155,7 @@ class QueueController(
         val q = _state.value ?: return
         // Not while a run still winds down to its pause: the queue would
         // go on and then see that run stop.
-        if (q.finished || q.going || runs.going != null) return
+        if (q.finished || q.going || runs.going != null || packing()) return
         continues++
         _state.value = q.copy(started = true, paused = false)
         if (!startService()) {

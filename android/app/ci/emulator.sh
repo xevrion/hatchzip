@@ -81,6 +81,7 @@ adb logcat -d >"$out/logcat-grant-routes.txt"
 # don't use: they run FakeEngine.
 adb logcat -c
 instrument NativeExtractTest native-extract || status=1
+instrument NativePackTest native-pack || status=1
 lines native_extract | tee "$out/native-extract.jsonl"
 adb logcat -d >"$out/logcat-native-extract.txt"
 

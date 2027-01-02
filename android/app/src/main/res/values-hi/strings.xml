@@ -204,4 +204,21 @@
         <item quantity="one">आपने %d आर्काइव चुना। कई आर्काइव एक के बाद एक एक्सट्रैक्ट करना HatchZip Pro का हिस्सा है। एक बार में एक आर्काइव मुफ़्त रहता है।</item>
         <item quantity="other">आपने %d आर्काइव चुने। कई आर्काइव एक के बाद एक एक्सट्रैक्ट करना HatchZip Pro का हिस्सा है। एक बार में एक आर्काइव मुफ़्त रहता है।</item>
     </plurals>
+    <string name="pack_folder">फ़ोल्डर पैक करें</string>
+    <string name="pack_progress">पैक हो रहा है</string>
+    <string name="pack_primary">इंटरनल स्टोरेज में वही फ़ोल्डर चुनें। ZIP उसके बाहर सेव करें।</string>
+    <string name="pack_regrant">फ़ोल्डर फिर से चुनें</string>
+    <string name="pack_finish">यहीं पूरा करें</string>
+    <string name="pack_compress">कंप्रेस करें</string>
+    <string name="pack_remove">मूल फ़ाइलें हटाएँ</string>
+    <string name="pack_and_remove">पैक करके हटाएँ</string>
+    <string name="pack_keep">पैक करें और मूल फ़ाइलें रखें</string>
+    <string name="pack_files">फ़ाइलें: %1$d · %2$s</string>
+    <string name="pack_both">दोनों प्रतियाँ रखने के लिए क्रमांकित नामों से बहाल की गई फ़ाइलें: %1$d</string>
+    <string name="pack_removed">हटाई गई फ़ाइलें: %1$d</string>
+    <string name="pack_skipped">ट्रैश, लंबित, छिपे मीडिया मेटाडेटा या न हटाए जा सकने वाले %1$d आइटम छोड़े गए।</string>
+    <string name="pack_changed">%1$s बदल गई थी, इसलिए इसे रखा गया।</string>
+    <string name="pack_delete_failed">%1$s नहीं हटाई जा सकी। दोनों कॉपी मौजूद हैं।</string>
+    <string name="pack_missing">%1$s फिर से नहीं खोली जा सकी।</string>
+    <string name="pack_warning">ZIP में जाँच के बाद हर फ़ाइल हमेशा के लिए हट जाती है। यह गैलरी से गायब हो जाती है और ट्रैश में नहीं जाती। बैकअप न हो तो ZIP ही एकमात्र कॉपी है। अधूरी ZIP सुरक्षित रखें।</string>
 </resources>

@@ -865,6 +865,13 @@ fn killed_after_a_batch_is_verified() {
 }
 
 #[test]
+fn killed_while_pairing_a_journal_with_the_archive() {
+    for point in ["pack-checkpoint-prepared", "pack-checkpoint-written"] {
+        crash_and_resume(point, &[0, 1]);
+    }
+}
+
+#[test]
 fn killed_after_the_journal_commits_a_batch() {
     crash_and_resume("pack-after-journal", &[0, 1, 2]);
 }
@@ -966,6 +973,22 @@ fn killed_after_the_log_is_made_durable() {
     assert_packed(&t, "pack-after-durable#0");
 }
 
+/// Model a pack from before journal checkpoints. Replace the first
+/// header's private field with padding so the original offsets still fit.
+fn legacy_snapshot(t: &Tree) -> serde_json::Value {
+    let mut j = journal_of(&t.journal).0;
+    j.as_object_mut().unwrap().remove("paired");
+    let mut work = fs::read(&t.work).unwrap();
+    let n = |at| usize::from(u16::from_le_bytes([work[at], work[at + 1]]));
+    let end = 30 + n(26) + n(28);
+    let at = end - 108;
+    assert_eq!(&work[at..at + 4], &[0x5a, 0x48, 104, 0]);
+    work[at..at + 2].copy_from_slice(&0xffff_u16.to_le_bytes());
+    work[at + 4..end].fill(0);
+    fs::write(&t.work, work).unwrap();
+    j
+}
+
 /// A journal written before the log, version 1, is resumed: the files it
 /// commits are compared and removed, and the rest are packed.
 #[test]
@@ -973,7 +996,7 @@ fn a_version_1_journal_is_resumed() {
     for point in ["pack-after-journal", "pack-after-remove"] {
         let t = tree();
         crashed(&t, point, 1);
-        let mut journal = journal_of(&t.journal).0;
+        let mut journal = legacy_snapshot(&t);
         assert!(!journal["entries"].as_array().unwrap().is_empty());
         journal["version"] = 1.into();
         fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -1186,6 +1209,7 @@ fn restore_killed_at_every_step_completes_on_the_next_run() {
         ("after-extract", 2),
         ("after-journal", 0),
         ("after-journal", 3),
+        ("removed-journal", 0),
         ("pack-restore-extracted", 0),
     ] {
         let t = tree();
@@ -1707,7 +1731,7 @@ fn a_journal_this_computer_did_not_write_is_refused() {
     let made = tree();
     crashed(&made, "pack-after-journal", 1);
     let t = tree();
-    let mut journal = journal_of(&made.journal).0;
+    let mut journal = legacy_snapshot(&made);
     journal["source"] = s(&fs::canonicalize(&t.src).unwrap()).into();
     journal["archive"] = s(&fs::canonicalize(t.tmp.path()).unwrap().join("site.zip")).into();
     fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -2149,7 +2173,7 @@ fn a_journal_that_does_not_match_the_archive_removes_nothing() {
         // One batch committed, none of its sources removed yet.
         crashed(&t, "pack-after-journal", 0);
         let folder = manifest(&t.src);
-        let mut journal = journal_of(&t.journal).0;
+        let mut journal = legacy_snapshot(&t);
         edit(&mut journal);
         fs::write(&t.journal, serde_json::to_vec(&journal).unwrap()).unwrap();
         let out = pack(&t, &[], &[]);
@@ -2824,7 +2848,7 @@ mod unix {
         let t = tree();
         crashed(&t, "pack-after-journal", 1);
         lose_record(&t.archive);
-        let mut journal = journal_of(&t.journal).0;
+        let mut journal = legacy_snapshot(&t);
         let (name, bytes) = journal["entries"]
             .as_array()
             .unwrap()
@@ -3940,4 +3964,559 @@ fn an_item_that_is_a_cloud_folder_is_refused() {
     assert!(!out.status.success(), "{out:?}");
     assert!(text(&out.stderr).contains("cloud service"), "{out:?}");
     assert_eq!(holdings(t.tmp.path()), before);
+}
+
+#[test]
+fn finish_requires_journal_continuity() {
+    let t = tree();
+    crashed(&t, "pack-after-start", 0);
+    let initial = fs::read(&t.journal).unwrap();
+    crashed(&t, "pack-after-remove", 0);
+    for name in t.held.keys() {
+        let file = t.src.join(name);
+        if fs::symlink_metadata(&file).is_err() {
+            fs::write(file, b"another photo").unwrap();
+        }
+    }
+    fs::write(&t.journal, &initial).unwrap();
+    let work = fs::read(&t.work).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), work);
+    assert_eq!(fs::read(t.journal).unwrap(), initial);
+}
+
+#[test]
+fn finish_checks_the_index_after_restart() {
+    let t = tree();
+    crashed(&t, "pack-after-done", 0);
+    let mut bytes = fs::read(&t.work).unwrap();
+    let at = bytes.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+    bytes[at] = 0;
+    fs::write(&t.work, &bytes).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), bytes);
+    assert!(t.journal.exists());
+    assert!(!t.archive.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_checks_work_name_before_removal() {
+    for resumed in [false, true] {
+        let t = tree();
+        let moment = if resumed {
+            crashed(&t, "pack-after-journal", 0);
+            "settling"
+        } else {
+            "committed"
+        };
+        let touch = format!("{moment}:replace:../site.zip.hatchzip-packing");
+        let out = pack(&t, &[], &[("HATCHZIP_PACK_TOUCH", &touch)]);
+        assert!(!out.status.success());
+        assert_eq!(manifest(&t.src), t.before);
+    }
+}
+
+fn recovery_pair() -> Tree {
+    let mut t = tree();
+    fs::remove_dir_all(&t.src).unwrap();
+    fs::create_dir(&t.src).unwrap();
+    fs::write(t.src.join("a"), b"").unwrap();
+    fs::write(t.src.join("b"), b"photo").unwrap();
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    t
+}
+
+#[test]
+fn recovery_checks_legacy_empty_entries() {
+    let t = recovery_pair();
+    crashed(&t, "pack-after-start", 0);
+    let mut initial = journal_of(&t.journal).0;
+    initial.as_object_mut().unwrap().remove("paired");
+    crashed(&t, "pack-after-remove", 1);
+    legacy_snapshot(&t);
+    fs::write(&t.journal, serde_json::to_vec(&initial).unwrap()).unwrap();
+    fs::write(t.src.join("a"), b"new").unwrap();
+    let work = fs::read(&t.work).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), work);
+    assert!(t.journal.exists());
+}
+
+#[test]
+fn recovery_salvages_a_verified_prefix() {
+    let t = recovery_pair();
+    fs::write(t.src.join("a"), b"first").unwrap();
+    let killed = pack(
+        &t,
+        &[],
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "1"),
+            ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+        ],
+    );
+    assert!(!killed.status.success());
+    assert!(!t.src.join("a").exists());
+    let mut bytes = fs::read(&t.work).unwrap();
+    bytes.extend_from_slice(b"PK\x03\x04abcdefghij");
+    fs::write(&t.work, &bytes).unwrap();
+    let j = fs::read(&t.journal).unwrap();
+    let source = manifest(&t.src);
+    assert!(!finish(&t).status.success());
+    assert!(!pack(&t, &[], &[]).status.success());
+    assert!(!restore(&t, &[]).status.success());
+    let dest = t.tmp.path().join("saved.zip");
+    let save = || {
+        hatchzip(
+            &["pack", "--finish", s(&t.archive), "--salvage", s(&dest)],
+            &[],
+        )
+    };
+    let mut damaged = bytes.clone();
+    let last = damaged.len() - 15;
+    damaged[last] ^= 1;
+    fs::write(&t.work, &damaged).unwrap();
+    assert!(!save().status.success());
+    assert!(!dest.exists());
+    fs::write(&t.work, &bytes).unwrap();
+    assert_ok(&save());
+    assert!(!save().status.success());
+    let mut zip = zip::ZipArchive::new(fs::File::open(&dest).unwrap()).unwrap();
+    let mut actual = Vec::new();
+    zip.by_name("a").unwrap().read_to_end(&mut actual).unwrap();
+    assert_eq!(actual, b"first");
+    assert!(zip.by_name("b").is_err());
+    assert_eq!(manifest(&t.src), source);
+    assert_eq!(fs::read(&t.work).unwrap(), bytes);
+    assert_eq!(fs::read(&t.journal).unwrap(), j);
+}
+
+#[test]
+fn recovery_advice_requires_the_original_file() {
+    let t = recovery_pair();
+    crashed(&t, "pack-after-compress", 0);
+    fs::remove_file(t.src.join("a")).unwrap();
+    fs::remove_file(t.src.join("b")).unwrap();
+    let out = finish(&t);
+    assert!(!out.status.success());
+    let msg = text(&out.stderr);
+    assert!(
+        msg.contains("original") && !msg.contains("empty file"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn removal_checks_each_committed_range() {
+    for resumed in [false, true] {
+        for how in ["truncate", "overwrite"] {
+            let t = recovery_pair();
+            if resumed {
+                crashed(&t, "pack-after-journal", 0);
+            }
+            let out = pack(&t, &[], &[("HATCHZIP_PACK_CHANGE_TAIL", how)]);
+            assert!(!out.status.success(), "{how}, resumed={resumed}");
+            assert!(!t.src.join("a").exists());
+            assert_eq!(fs::read(t.src.join("b")).unwrap(), b"photo");
+            assert!(t.work.exists() && t.journal.exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_validates_directory_headers() {
+    let mut t = recovery_pair();
+    fs::rename(t.src.join("b"), t.src.join("photo")).unwrap();
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    crashed(&t, "pack-after-start", 0);
+    let mut initial = journal_of(&t.journal).0;
+    initial.as_object_mut().unwrap().remove("paired");
+    crashed(&t, "pack-after-remove", 1);
+    let j = legacy_snapshot(&t);
+    let offset = j["entries"][1]["offset"].as_u64().unwrap() as usize;
+    let mut bytes = fs::read(&t.work).unwrap();
+    assert_eq!(&bytes[offset + 30..offset + 35], b"photo");
+    bytes[offset + 34] = b'/';
+    fs::write(&t.work, &bytes).unwrap();
+    fs::write(&t.journal, serde_json::to_vec(&initial).unwrap()).unwrap();
+    fs::write(t.src.join("a"), b"").unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(t.work).unwrap(), bytes);
+    assert!(t.journal.exists());
+}
+
+#[test]
+fn recovery_requires_independent_legacy_entry_boundaries() {
+    let mut t = recovery_pair();
+    fs::remove_file(t.src.join("b")).unwrap();
+    fs::write(t.src.join("photo"), [7; 20]).unwrap();
+    t.before = manifest(&t.src);
+    t.held = holdings(&t.src);
+    let run = |point, after| {
+        pack(
+            &t,
+            &["--store"],
+            &[
+                ("HATCHZIP_CRASH_AT", point),
+                ("HATCHZIP_CRASH_AFTER", after),
+            ],
+        )
+    };
+    assert!(!run("pack-after-start", "0").status.success());
+    let mut initial = journal_of(&t.journal).0;
+    initial.as_object_mut().unwrap().remove("paired");
+    assert!(!run("pack-after-remove", "1").status.success());
+    assert!(!t.src.join("photo").exists());
+    let mut work = fs::read(&t.work).unwrap();
+    // Recreate the pre-checkpoint layout with no private extra field.
+    let extra = u16::from_le_bytes(work[28..30].try_into().unwrap()) as usize;
+    assert_eq!(extra, 9 + 108);
+    work.drain(31 + 9..31 + extra);
+    assert_eq!(&work[40..44], b"PK\x03\x04");
+    assert_eq!(work.len(), 40 + 64);
+    work[28] = 9 ^ 64;
+    let journal = serde_json::to_vec(&initial).unwrap();
+    fs::write(&t.work, &work).unwrap();
+    fs::write(&t.journal, &journal).unwrap();
+    fs::write(t.src.join("a"), b"").unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(&t.work).unwrap(), work);
+    assert_eq!(fs::read(&t.journal).unwrap(), journal);
+}
+
+#[test]
+fn recovery_matches_the_legacy_index_to_the_journal() {
+    let t = tree();
+    crashed(&t, "pack-after-index", 0);
+    let journal = serde_json::to_vec(&legacy_snapshot(&t)).unwrap();
+    fs::write(&t.journal, &journal).unwrap();
+    let good = fs::read(&t.work).unwrap();
+    let mut index = zip::ZipArchive::new(std::io::Cursor::new(&good)).unwrap();
+    let i = (0..index.len())
+        .find(|&i| !index.by_index_raw(i).unwrap().is_dir())
+        .unwrap();
+    let at = index.by_index_raw(i).unwrap().central_header_start() as usize;
+    let mut changed = good.clone();
+    changed[at + 16] ^= 1;
+    fs::write(&t.work, &changed).unwrap();
+    assert!(!finish(&t).status.success());
+    assert_eq!(fs::read(&t.work).unwrap(), changed);
+    assert_eq!(fs::read(&t.journal).unwrap(), journal);
+    fs::write(&t.work, &good).unwrap();
+    assert_ok(&finish(&t));
+    assert!(t.archive.exists());
+}
+
+#[test]
+fn recovery_checks_entries_after_an_empty_file() {
+    for op in ["resume", "finish", "restore"] {
+        let t = recovery_pair();
+        fs::rename(t.src.join("b"), t.src.join("photo")).unwrap();
+        fs::write(t.src.join("0"), b"zero").unwrap();
+        fs::write(t.src.join("1"), b"one").unwrap();
+        let killed = pack(
+            &t,
+            &["--store"],
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "2"),
+                ("HATCHZIP_CRASH_AT", "pack-after-verify"),
+                ("HATCHZIP_CRASH_AFTER", "1"),
+            ],
+        );
+        assert!(!killed.status.success());
+        let work = fs::read(&t.work).unwrap();
+        assert!(work.ends_with(b"photo"));
+        let journal = fs::read(&t.journal).unwrap();
+        fs::write(t.src.join("a"), b"new").unwrap();
+        fs::remove_file(t.src.join("photo")).unwrap();
+        let out = match op {
+            "resume" => pack(&t, &["--store"], &[]),
+            "finish" => finish(&t),
+            _ => restore(&t, &[]),
+        };
+        assert!(!out.status.success(), "{op}");
+        assert_eq!(fs::read(&t.work).unwrap(), work);
+        assert_eq!(fs::read(&t.journal).unwrap(), journal);
+    }
+}
+
+#[test]
+fn recovery_checks_legacy_flags_and_methods() {
+    for delta in [8, 10] {
+        for resume in [false, true] {
+            let t = recovery_pair();
+            let out = pack(
+                &t,
+                &["--store"],
+                &[("HATCHZIP_CRASH_AT", "pack-after-done")],
+            );
+            assert!(!out.status.success());
+            let journal = serde_json::to_vec(&legacy_snapshot(&t)).unwrap();
+            fs::write(&t.journal, &journal).unwrap();
+            let mut work = fs::read(&t.work).unwrap();
+            let cd = work.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+            work[cd + delta] ^= if delta == 8 { 1 } else { 8 };
+            fs::write(&t.work, &work).unwrap();
+            let out = if resume {
+                pack(&t, &["--store"], &[])
+            } else {
+                finish(&t)
+            };
+            assert!(!out.status.success(), "delta={delta}, resume={resume}");
+            assert_eq!(fs::read(&t.work).unwrap(), work);
+            assert_eq!(fs::read(&t.journal).unwrap(), journal);
+            assert!(!t.archive.exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_stops_at_the_writers_provisional_header() {
+    for zip64 in [false, true] {
+        let t = recovery_pair();
+        let data = b"PK\x03\x04a nested archive header is just data";
+        fs::write(t.src.join("b"), data).unwrap();
+        let mut env = vec![
+            ("HATCHZIP_CRASH_AT", "pack-before-patch"),
+            ("HATCHZIP_CRASH_AFTER", "1"),
+        ];
+        if zip64 {
+            env.push(("HATCHZIP_PACK_ZIP64", "1"));
+        }
+        let killed = pack(&t, &["--store"], &env);
+        assert!(!killed.status.success());
+        assert!(fs::read(&t.work).unwrap().ends_with(data));
+        assert_ok(&pack(&t, &["--store"], &[]));
+        let mut zip = zip::ZipArchive::new(fs::File::open(&t.archive).unwrap()).unwrap();
+        let mut actual = Vec::new();
+        zip.by_name("b").unwrap().read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, data);
+    }
+}
+
+fn verified_tail(encrypted: bool) -> Tree {
+    interrupted_tail(encrypted, "pack-after-verify", "1")
+}
+
+fn interrupted_tail(encrypted: bool, point: &str, after: &str) -> Tree {
+    let t = recovery_pair();
+    fs::remove_file(t.src.join("b")).unwrap();
+    fs::write(t.src.join("0"), b"zero").unwrap();
+    fs::write(t.src.join("1"), b"one").unwrap();
+    fs::write(t.src.join("photo"), [b'P'; 20]).unwrap();
+    let args: &[&str] = if encrypted {
+        &["--store", "--password", "test"]
+    } else {
+        &["--store"]
+    };
+    let killed = pack(
+        &t,
+        args,
+        &[
+            ("HATCHZIP_BATCH_ENTRIES", "2"),
+            ("HATCHZIP_CRASH_AT", point),
+            ("HATCHZIP_CRASH_AFTER", after),
+        ],
+    );
+    assert!(!killed.status.success());
+    assert!(!t.src.join("1").exists());
+    t
+}
+
+fn assert_tail_preserved(t: &Tree, encrypted: bool) {
+    let work = fs::read(&t.work).unwrap();
+    let journal = fs::read(&t.journal).unwrap();
+    let password: &[(&str, &str)] = if encrypted {
+        &[("HATCHZIP_PASSWORD", "test")]
+    } else {
+        &[]
+    };
+    for op in ["resume", "finish", "restore"] {
+        let out = match op {
+            "resume" => pack(t, &["--store"], password),
+            "finish" => finish(t),
+            _ => restore(t, password),
+        };
+        assert!(!out.status.success(), "{op}");
+        assert_eq!(fs::read(&t.work).unwrap(), work);
+        assert_eq!(fs::read(&t.journal).unwrap(), journal);
+    }
+}
+
+#[test]
+fn recovery_compares_encrypted_tail_contents() {
+    for replacement in [&b""[..], &[b'X'; 20]] {
+        let t = verified_tail(true);
+        fs::write(t.src.join("photo"), replacement).unwrap();
+        assert_tail_preserved(&t, true);
+    }
+}
+
+#[test]
+fn recovery_checks_the_entire_extra_field() {
+    let t = verified_tail(false);
+    let mut work = fs::read(&t.work).unwrap();
+    let at = journal_of(&t.journal).0["committed_len"].as_u64().unwrap() as usize;
+    assert_eq!(&work[at + 28..at + 31], &[9, 0, b'a']);
+    work[at + 28] ^= 64;
+    fs::write(&t.work, work).unwrap();
+    fs::remove_file(t.src.join("photo")).unwrap();
+    assert_tail_preserved(&t, false);
+}
+
+#[test]
+fn provisional_entries_require_matching_bytes() {
+    for encrypted in [false, true] {
+        let t = interrupted_tail(encrypted, "pack-before-patch", "3");
+        fs::write(t.src.join("photo"), [b'X'; 20]).unwrap();
+        assert_tail_preserved(&t, encrypted);
+    }
+}
+
+#[test]
+fn restore_retries_extraction_cleanup() {
+    let t = tree();
+    crashed(&t, "pack-after-journal", 1);
+    let killed = restore(&t, &[("HATCHZIP_CRASH_AT", "forgot-extraction")]);
+    assert!(!killed.status.success());
+    assert_ok(&restore(&t, &[]));
+    assert_restored(&t, "extraction cleanup");
+}
+
+#[test]
+fn retry_reclaims_the_first_snapshot() {
+    let t = tree();
+    let other = t
+        .tmp
+        .path()
+        .join("site.zip.hatchzip-pack.1234567890abcdef1234567890abcdef.tmp");
+    fs::write(&other, b"unrelated").unwrap();
+    let killed = pack(&t, &[], &[("HATCHZIP_CRASH_AT", "pack-snapshot-written")]);
+    assert!(!killed.status.success());
+    let temp = fs::read_dir(t.tmp.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p != &other && p.extension().is_some_and(|s| s == "tmp"))
+        .unwrap();
+    assert_ok(&pack(&t, &[], &[]));
+    assert!(!temp.exists());
+    assert_eq!(fs::read(other).unwrap(), b"unrelated");
+}
+
+#[test]
+fn restore_cleanup_leaves_unrelated_files() {
+    for encrypted in [false, true] {
+        let t = recovery_pair();
+        let args: &[&str] = if encrypted {
+            &["--password", "test"]
+        } else {
+            &[]
+        };
+        let killed = pack(
+            &t,
+            args,
+            &[
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "pack-after-remove"),
+            ],
+        );
+        assert!(!killed.status.success());
+        let killed = restore(
+            &t,
+            &[
+                ("HATCHZIP_PASSWORD", "test"),
+                ("HATCHZIP_CRASH_AT", "removed-journal"),
+            ],
+        );
+        assert!(!killed.status.success());
+        let files = ["folders", "state-0", "state-1"]
+            .map(|suffix| t.tmp.path().join(format!("site.zip.hatchzip-{suffix}")));
+        for p in &files {
+            assert!(!p.exists());
+            fs::write(p, BYSTANDER).unwrap();
+        }
+        let tail = t.tmp.path().join("site.zip.hatchzip-tail");
+        assert!(tail.exists());
+        if encrypted {
+            fs::write(&tail, BYSTANDER).unwrap();
+        }
+        let out = restore(&t, &[("HATCHZIP_PASSWORD", "test")]);
+        assert_ok(&out);
+        for p in files {
+            assert_eq!(fs::read(&p).unwrap(), BYSTANDER);
+            assert!(text(&out.stderr).contains(p.file_name().unwrap().to_str().unwrap()));
+        }
+        if encrypted {
+            assert_eq!(fs::read(tail).unwrap(), BYSTANDER);
+            assert!(text(&out.stderr).contains("site.zip.hatchzip-tail"));
+        } else {
+            assert!(!tail.exists());
+        }
+    }
+}
+
+#[test]
+fn recovery_retries_a_partial_provisional_entry() {
+    for encrypted in [false, true] {
+        for op in ["resume", "restore", "finish"] {
+            let t = interrupted_tail(encrypted, "pack-before-patch", "3");
+            let file = fs::OpenOptions::new().write(true).open(&t.work).unwrap();
+            file.set_len(file.metadata().unwrap().len() - if encrypted { 21 } else { 11 })
+                .unwrap();
+            drop(file);
+            let env: &[(&str, &str)] = if encrypted {
+                &[("HATCHZIP_PASSWORD", "test")]
+            } else {
+                &[]
+            };
+            if encrypted && op == "finish" {
+                let before = fs::read(&t.work).unwrap();
+                let wrong = hatchzip(
+                    &["pack", "--finish", s(&t.archive), "--password", "wrong"],
+                    &[],
+                );
+                assert!(!wrong.status.success());
+                assert_eq!(fs::read(&t.work).unwrap(), before);
+            }
+            let out = match op {
+                "resume" => pack(&t, &["--store"], env),
+                "restore" => restore(&t, env),
+                _ => hatchzip(&["pack", "--finish", s(&t.archive)], env),
+            };
+            assert_ok(&out);
+            if op == "resume" {
+                assert_ok(&hatchzip(&["test", s(&t.archive)], env));
+            } else {
+                assert_eq!(fs::read(t.src.join("photo")).unwrap(), [b'P'; 20]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_partial_deflate_stream_must_match_the_original_prefix() {
+    for encrypted in [false, true] {
+        let t = recovery_pair();
+        fs::remove_file(t.src.join("a")).unwrap();
+        let original = vec![b'P'; 128 * 1024];
+        fs::write(t.src.join("b"), &original).unwrap();
+        let args: &[&str] = if encrypted {
+            &["--password", "test"]
+        } else {
+            &[]
+        };
+        let killed = pack(&t, args, &[("HATCHZIP_CRASH_AT", "pack-before-patch")]);
+        assert!(!killed.status.success());
+        let mut bytes = fs::read(&t.work).unwrap();
+        bytes.truncate(bytes.len() - 60);
+        fs::write(&t.work, &bytes).unwrap();
+        fs::write(t.src.join("b"), vec![b'X'; original.len()]).unwrap();
+        assert!(!pack(&t, args, &[]).status.success());
+        assert_eq!(fs::read(&t.work).unwrap(), bytes);
+        fs::write(t.src.join("b"), &original).unwrap();
+        assert_ok(&pack(&t, args, &[]));
+    }
 }

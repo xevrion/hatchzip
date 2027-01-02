@@ -236,4 +236,21 @@
         <item quantity="one">You picked %d archive. Extracting several one after another is part of HatchZip Pro. One archive at a time stays free.</item>
         <item quantity="other">You picked %d archives. Extracting several one after another is part of HatchZip Pro. One archive at a time stays free.</item>
     </plurals>
+    <string name="pack_folder">Pack a folder</string>
+    <string name="pack_progress">Packing</string>
+    <string name="pack_primary">Choose the same folder on internal storage. Save the ZIP outside it.</string>
+    <string name="pack_regrant">Select the folder again</string>
+    <string name="pack_finish">Finish here</string>
+    <string name="pack_compress">Compress</string>
+    <string name="pack_remove">Remove originals</string>
+    <string name="pack_and_remove">Pack and remove</string>
+    <string name="pack_keep">Pack and keep originals</string>
+    <string name="pack_files">Files: %1$d · %2$s</string>
+    <string name="pack_both">Restored with numbered names to keep both copies: %1$d</string>
+    <string name="pack_removed">Files removed: %1$d</string>
+    <string name="pack_skipped">Skipped %1$d items marked as trash, pending, hidden media metadata or unavailable for removal.</string>
+    <string name="pack_changed">%1$s changed and was left alone.</string>
+    <string name="pack_delete_failed">Could not delete %1$s. Both copies remain.</string>
+    <string name="pack_missing">Could not reopen %1$s.</string>
+    <string name="pack_warning">Each file is permanently removed after its ZIP entry is verified. It disappears from the gallery and skips the trash. Without a backup, the ZIP is the only copy. Keep the unfinished archive safe.</string>
 </resources>

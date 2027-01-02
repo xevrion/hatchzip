@@ -21,6 +21,11 @@ When a version is tagged, the release workflow publishes its section below as th
 - **COSMIC Files** can extract and test archives and pack folders from the right-click menu. Enable it in Settings under Integration.
 - The [Steam Deck guide](https://hatchzip.dev/steam-deck.html) explains where to find downloads and how to extract a game on a microSD card.
 - **Recover what can be read** in the desktop app saves complete files from a damaged or cut-off ZIP in a new folder, lists skipped entries and leaves the archive unchanged.
+- **Android can pack a folder into a ZIP.** Keep the originals or permanently remove each file after its copy has been flushed, compared and journaled. An interrupted pack can continue, finish with the files already packed, or restore them. Starting a pack requires Pro on Google Play. Recovery is always available. (#938)
+
+### Fixed
+
+- **Recover a pack interrupted while writing a file.** Resume, Restore and Finish check the available bytes against the original file. Retrying Restore leaves unrelated files at the extraction helper paths in place and reports them. (#938)
 
 ### Changed
 

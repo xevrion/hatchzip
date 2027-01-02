@@ -129,6 +129,8 @@ fun HomeScreen(
     onContinueQueue: () -> Unit = {},
     onSeePro: () -> Unit = {},
     onDismissPro: () -> Unit = {},
+    onPack: (() -> Unit)? = null,
+    packActions: (@Composable () -> Unit)? = null,
 ) {
     state.askPro?.let { count ->
         AlertDialog(
@@ -180,6 +182,10 @@ fun HomeScreen(
         snackbar = snackbar,
         bottomBar = {
             BottomActions {
+                onPack?.let {
+                    BigButton(stringResource(R.string.pack_folder), it, icon = R.drawable.ic_inventory_2,
+                        emphasis = Emphasis.Tonal, enabled = !state.opening)
+                }
                 BigButton(
                     stringResource(R.string.home_pick),
                     onPick,
@@ -206,6 +212,7 @@ fun HomeScreen(
             // place, so runs listed a moment after the hero would otherwise
             // be inserted above the screen, out of sight.
             item(key = "top") { Spacer(Modifier.height(1.dp)) }
+            if (packActions != null) item(key = "pack") { packActions() }
             if (queue != null && queue.started) {
                 item(key = "queue") {
                     QueueCard(queue, onOpenQueue, onContinueQueue, if (LocalStill.current) width else width.animateItem())

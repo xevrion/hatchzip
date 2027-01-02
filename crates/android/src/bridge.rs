@@ -7,6 +7,8 @@
 //! document URI, next to a record of the URI, its name and the output
 //! folder, so a run can be listed and reopened after the app is killed.
 
+mod pack;
+
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
@@ -166,7 +168,9 @@ impl BridgeError {
             .chain()
             .any(|c| c.downcast_ref::<std::io::Error>().is_some());
         // Every kind carries its detail code, the password ones included.
-        let kind = if e.chain().any(|c| c.is::<archive::PasswordNeeded>()) {
+        let kind = if e.is::<hatchzip_core::pack::NoSpace>() {
+            ErrorKind::NotEnoughSpace
+        } else if e.chain().any(|c| c.is::<archive::PasswordNeeded>()) {
             ErrorKind::PasswordNeeded
         } else if e.chain().any(|c| c.is::<archive::WrongPassword>()) {
             ErrorKind::WrongPassword
@@ -800,6 +804,8 @@ impl Slot {
 /// an entry, never across a file operation, so [`Bridge::progress`] and
 /// [`Bridge::cancel`] never wait for an open, a plan or a journal flush.
 pub struct Bridge {
+    packing: Mutex<Option<pack::Active>>,
+    pause_pack: AtomicBool,
     state_dir: PathBuf,
     archives: Mutex<HashMap<i64, Arc<Archive>>>,
     runs: Mutex<HashMap<String, Arc<Slot>>>,
@@ -817,6 +823,8 @@ impl Bridge {
     pub fn new(state_dir: PathBuf) -> Self {
         session::set_state_dir(state_dir.clone());
         Self {
+            packing: Mutex::new(None),
+            pause_pack: AtomicBool::new(false),
             state_dir,
             archives: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),

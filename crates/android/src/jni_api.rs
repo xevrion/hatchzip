@@ -343,3 +343,21 @@ pub extern "system" fn Java_dev_hatchzip_app_engine_Native_release<'caller>(
         })))
     })
 }
+
+/// Own the detached document even if decoding the argument fails.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_hatchzip_app_engine_Native_pack<'caller>(
+    env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    operation: JString<'caller>,
+    arg: JString<'caller>,
+    fd: jint,
+) -> JString<'caller> {
+    // SAFETY: Kotlin detached this descriptor and never uses it again.
+    let file = (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) });
+    reply(env, |env| {
+        let op = operation.try_to_string(env)?;
+        let arg = arg.try_to_string(env)?;
+        Ok(answer(with_bridge(|b| b.pack(&op, &arg, file))))
+    })
+}

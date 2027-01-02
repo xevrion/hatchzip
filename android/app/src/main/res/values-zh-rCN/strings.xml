@@ -192,4 +192,21 @@
     <plurals name="queue_pro_text">
         <item quantity="other">你选择了 %d 个压缩包。逐个解压多个压缩包是 HatchZip Pro 的功能。一次解压一个压缩包仍然免费。</item>
     </plurals>
+    <string name="pack_folder">打包文件夹</string>
+    <string name="pack_progress">正在打包</string>
+    <string name="pack_primary">请选择内部存储中的原文件夹，并将 ZIP 保存到该文件夹之外。</string>
+    <string name="pack_regrant">重新选择文件夹</string>
+    <string name="pack_finish">到此结束</string>
+    <string name="pack_compress">压缩</string>
+    <string name="pack_remove">删除原文件</string>
+    <string name="pack_and_remove">打包并删除</string>
+    <string name="pack_keep">打包并保留原文件</string>
+    <string name="pack_files">文件数：%1$d · %2$s</string>
+    <string name="pack_both">为保留两个副本而以编号名称恢复的文件数：%1$d</string>
+    <string name="pack_removed">已删除文件数：%1$d</string>
+    <string name="pack_skipped">已跳过 %1$d 项，包括回收站内容、未完成的文件、隐藏的媒体元数据或无法删除的项目。</string>
+    <string name="pack_changed">%1$s 已更改，未删除。</string>
+    <string name="pack_delete_failed">无法删除 %1$s，已保留两份副本。</string>
+    <string name="pack_missing">无法重新打开 %1$s。</string>
+    <string name="pack_warning">每个文件在 ZIP 中验证后都会永久删除，从图库中消失且不会进入回收站。如果没有备份，ZIP 就是唯一的副本。请妥善保管未完成的压缩包。</string>
 </resources>

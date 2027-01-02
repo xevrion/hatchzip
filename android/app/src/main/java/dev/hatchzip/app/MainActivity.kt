@@ -174,6 +174,8 @@ private sealed interface Screen {
 
     data object Pro : Screen
 
+    data object Pack : Screen
+
     data object Queue : Screen
 
     data class Check(val picked: PickedArchive) : Screen
@@ -260,6 +262,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     }
     val top = nav.stack.last()
 
+    val pack by app.packs.state.collectAsStateWithLifecycle()
     val queue by app.queue.state.collectAsStateWithLifecycle()
 
     // Back in the app while the service is extracting: show that run, not
@@ -267,6 +270,10 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { app.queue.load() }
         if (nav.stack.size != 1) return@LaunchedEffect
+        if (app.packs.state.value.running) {
+            nav.push(Screen.Pack)
+            return@LaunchedEffect
+        }
         if (app.queue.state.value?.going == true) {
             nav.push(Screen.Queue)
             return@LaunchedEffect
@@ -311,7 +318,10 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     val startIfIdle = { start: () -> Unit ->
         // Also while the queue is still letting go of an archive it was
         // opening when paused: a run started then would be a second one.
-        if (app.queue.state.value?.going == true || app.queue.working.value) {
+        if (app.packs.state.value.running) {
+            if (nav.stack.last().screen != Screen.Pack) nav.push(Screen.Pack)
+            false
+        } else if (app.queue.state.value?.going == true || app.queue.working.value) {
             showQueue()
             false
         } else {
@@ -352,6 +362,39 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
     // A split set's volumes are opened through one grant on their folder.
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         homeVm.folderChosen(uri?.toString())
+    }
+
+    val packPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            app.packs.pick(uri)
+            if (nav.stack.last().screen != Screen.Pack) nav.push(Screen.Pack)
+        }
+    }
+    val packDestination = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        val job = app.packs.state.value.job
+        if (it != null && job != null) app.packs.options(job.remove, job.compress, destination = it)
+    }
+    val pickPack = {
+        launchOr({ homeVm.showMessage(it) }) {
+            packPicker.launch(android.provider.DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:DCIM"))
+        }
+    }
+    val startPack: (PackAction) -> Unit = { action ->
+        startIfIdle {
+            if (app.packs.state.value.job?.allowed(app.pro.state.value.owned) == false) {
+                nav.push(Screen.Pro)
+                return@startIfIdle
+            }
+            if (nav.stack.last().screen != Screen.Pack) nav.push(Screen.Pack)
+            if (Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            app.packs.start(action)
+        }
+    }
+    LaunchedEffect(top, pack.busy) {
+        if (top.screen == Screen.Home && !pack.busy && !pack.running && pack.job?.resume == false) app.packs.dismiss()
     }
 
     // Back follows the finger (predictive back): the screen below is drawn
@@ -400,6 +443,15 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
             LaunchedEffect(entry, active?.running) { homeVm.refresh() }
             HomeScreen(
                 state = homeState,
+                onPack = if (pack.busy || pack.job?.resume == true && !pack.done) null else ({
+                    startIfIdle {
+                        if (Pro.allows(ProFeature.Pack, app.pro.state.value.owned)) pickPack() else nav.push(Screen.Pro)
+                    }
+                    Unit
+                }),
+                packActions = if (pack.job?.resume == true && !pack.done) ({
+                    dev.hatchzip.app.ui.PackCard(pack, startPack, { nav.push(Screen.Pack) }, pickPack)
+                }) else null,
                 onPick = {
                     startIfIdle {
                         launchOr({ homeVm.showMessage(it) }) { picker.launch(Incoming.PICK_TYPES) }
@@ -421,7 +473,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onAbout = { nav.push(Screen.About) },
                 onMessageShown = homeVm::messageShown,
                 queue = queue,
-                onOpenQueue = showQueue,
+                onOpenQueue = { startIfIdle { showQueue() } },
                 onContinueQueue = {
                     startIfIdle {
                         app.queue.start()
@@ -435,6 +487,11 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                 onDismissPro = homeVm::proAsked,
             )
         }
+        Screen.Pack -> dev.hatchzip.app.ui.PackScreen(
+            pack, app.packs, startPack, pickPack,
+            onDestination = { launchOr({ homeVm.showMessage(it) }) { packDestination.launch(null) } },
+            onBack = { app.packs.dismiss(); nav.pop() },
+        )
         Screen.About -> {
             val pro by app.pro.state.collectAsStateWithLifecycle()
             AboutScreen(
@@ -538,7 +595,7 @@ private fun App(app: HatchZipApp, version: String, shared: Shared?, onSharedTake
                             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                         // A single run going (from Check) is shown instead.
-                        app.runs.startIfIdle(showGoing) { app.queue.start() }
+                        startIfIdle { app.queue.start() }
                     },
                     onPause = app::pause,
                     onStop = {
