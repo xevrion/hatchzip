@@ -1782,6 +1782,98 @@ fn a_split_zip_paused_resumes_after_a_restart_without_its_deleted_part() {
 }
 
 #[test]
+fn restoring_a_paused_in_place_split_run_refuses_with_split_cannot_restore_and_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Download");
+    fs::create_dir_all(&folder).unwrap();
+    let whole = dir.path().join("whole.zip");
+    let _files = make_zip(&whole, 3000);
+    let bytes = fs::read(&whole).unwrap();
+    fs::remove_file(&whole).unwrap();
+    let segments = split_zip_segments(&bytes, bytes.len() / 2);
+    for (seg, name) in segments.iter().zip(["game.z01", "game.z02", "game.zip"]) {
+        fs::write(folder.join(name), seg).unwrap();
+    }
+    let state = dir.path().join("state");
+    let out = dir.path().join("out");
+    let names = volume_names("game.z01", &listing(&folder))
+        .unwrap()
+        .unwrap();
+
+    let mut bridge = Bridge::new(state);
+    bridge.in_place = true;
+    let (first, later) = parts(&folder, &names);
+    let opened = bridge.open_set(first, later, TREE, true).unwrap();
+    let run = bridge
+        .start(opened.handle, &out, None, None, false)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while bridge.progress(&run).parts_emptied.is_empty() {
+        assert!(Instant::now() < deadline, "no part was ever emptied");
+        thread::sleep(Duration::from_millis(1));
+    }
+    bridge.cancel(&run);
+    let end = wait(&bridge, &run);
+    assert_eq!(end.state, RunState::Paused, "{:?}", end.error);
+
+    // Restoring while the split set is still open refuses with SplitCannotRestore
+    // and keeps the run untouched.
+    let while_open = bridge.restore(&run, None).unwrap_err();
+    assert_eq!(while_open.kind, ErrorKind::Refused, "{while_open:?}");
+    assert_eq!(
+        while_open.detail,
+        Some(Detail::SplitCannotRestore),
+        "{while_open:?}"
+    );
+    assert!(
+        crate::jni_api::answer::<()>(Err(while_open)).contains(r#""code":"splitCannotRestore""#)
+    );
+    assert_eq!(bridge.list_runs().len(), 1);
+
+    // Restoring after closing the archive (no open handle) also refuses with
+    // SplitCannotRestore instead of the generic "not open" refusal.
+    bridge.release(opened.handle);
+    let while_closed = bridge.restore(&run, None).unwrap_err();
+    assert_eq!(while_closed.kind, ErrorKind::Refused, "{while_closed:?}");
+    assert_eq!(
+        while_closed.detail,
+        Some(Detail::SplitCannotRestore),
+        "{while_closed:?}"
+    );
+    assert_eq!(bridge.list_runs().len(), 1);
+
+    // A kept split run still discards its progress cleanly on restore.
+    let kept_dir = tempfile::tempdir().unwrap();
+    let kept_folder = kept_dir.path().join("Download");
+    fs::create_dir_all(&kept_folder).unwrap();
+    for (seg, name) in segments.iter().zip(["kept.z01", "kept.z02", "kept.zip"]) {
+        fs::write(kept_folder.join(name), seg).unwrap();
+    }
+    let kept_names = volume_names("kept.z01", &listing(&kept_folder))
+        .unwrap()
+        .unwrap();
+    let kept_bridge = Bridge::new(kept_dir.path().join("state"));
+    let (kfirst, klater) = parts(&kept_folder, &kept_names);
+    let kopened = kept_bridge.open_set(kfirst, klater, TREE, false).unwrap();
+    let krun = kept_bridge
+        .start(
+            kopened.handle,
+            &kept_dir.path().join("out"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+    kept_bridge.cancel(&krun);
+    let kend = wait(&kept_bridge, &krun);
+    assert_eq!(kend.state, RunState::Paused, "{:?}", kend.error);
+    kept_bridge.release(kopened.handle);
+    let report = kept_bridge.restore(&krun, None).unwrap();
+    assert_eq!(report.how, Restored::Forgotten);
+    assert!(kept_bridge.list_runs().is_empty());
+}
+
+#[test]
 fn a_stray_part_past_the_end_of_a_set_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("Download");

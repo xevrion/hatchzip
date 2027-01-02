@@ -11,6 +11,9 @@ keywords = ["zip", "7z", "extract", "archive", "disk-space"]
 categories = ["compression", "filesystem"]
 
 [dependencies]
+lzfse_rust = { version = "=0.2.1", optional = true }
+hfsplus = { version = "=0.7.0", optional = true }
+apfs = { version = "=0.6.0", optional = true }
 anyhow.workspace = true
 bzip2 = "0.6.1"
 crc32fast = "1.5.3"
@@ -97,6 +100,9 @@ tempfile.workspace = true
 lzma-rust2 = { version = "=0.26.0", default-features = false, features = ["std", "optimization", "encoder", "xz"] }
 
 [features]
+# Enabled by the CLI and desktop app. Keep the disk readers out of Android.
+dmg = ["dep:apfs", "dep:hfsplus", "dep:lzfse_rust"]
+
 # Which 7z coders this build decodes. Each one turns on the decoder in
 # sevenz-rust2 and lets `archive::sevenz` accept the method, so a coder can
 # never be accepted without a decoder behind it. The workspace dependency
@@ -149,7 +155,7 @@ zbus-secret-service-keyring-store = { version = "1.0.1", default-features = fals
 libc = "0.2.191"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_RestartManager", "Win32_System_Time"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_RestartManager", "Win32_System_SystemInformation", "Win32_System_Time"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 xattr = "1.6.1"

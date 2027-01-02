@@ -183,19 +183,30 @@ fun Engine.openPicked(picked: PickedArchive): EngineResult<OpenedArchive> = when
  * plain `.rar` likewise, so a set named `.rar`, `.r00`, ... is picked by its
  * `.r00` or a later volume.
  */
-fun isSplitSetPart(displayName: String): Boolean =
-    NUMBERED_PART.matches(displayName) || ZIP_SEGMENT.matches(displayName) ||
-        RAR_PART.matches(displayName) || isOldRarVolume(displayName)
+fun isSplitSetPart(displayName: String): Boolean {
+    val base = displayName.substringAfterLast('/')
+    return NUMBERED_PART.matches(base) || ZIP_SEGMENT.matches(base) ||
+        RAR_PART.matches(base) || isOldRarVolume(base)
+}
 
 /**
  * `game.r00` to `game.r99`, the volumes after `game.rar` in RAR's old naming.
  * A set of more than 101 volumes goes on in `.s00` and beyond, names other
  * files have too (`setup.x64`), so those are not taken by name.
  */
-fun isOldRarVolume(displayName: String): Boolean = OLD_RAR_VOLUME.matches(displayName)
+fun isOldRarVolume(displayName: String): Boolean =
+    OLD_RAR_VOLUME.matches(displayName.substringAfterLast('/'))
 
-private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.\d{3,}""")
-private val RAR_PART = Regex("""[^/]*[^./][^/]*\.part\d+\.rar""", RegexOption.IGNORE_CASE)
+/**
+ * `game.part0.rar`, `game.part00.rar`: RAR parts start at 1, so a zero part
+ * is not a valid archive even though its name ends in `.rar`.
+ */
+fun isZeroRarPart(displayName: String): Boolean =
+    ZERO_RAR_PART.matches(displayName.substringAfterLast('/'))
+
+private val NUMBERED_PART = Regex("""[^/]*[^./][^/]*\.[^./]+\.(?!0+$)\d{3,}""")
+private val RAR_PART = Regex("""[^/]*[^./][^/]*\.part0*[1-9]\d*\.rar""", RegexOption.IGNORE_CASE)
+private val ZERO_RAR_PART = Regex(""".*\.part0+\.rar""", RegexOption.IGNORE_CASE)
 private val OLD_RAR_VOLUME = Regex("""[^/]*[^./][^/]*\.[rR]\d\d""")
 // `.z01` to `.z99`, then `.z100` with no padding, as the core reads them.
 private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
@@ -205,8 +216,10 @@ private val ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ](0[1-9]|[1-9]\d+)""")
  * writes (`.z00`, `.z001`). Split ZIP segments are `.z01`, `.z02`, ...,
  * then `.z100` with no padding, and the set ends with its `.zip`.
  */
-fun isMisnamedSplitZipPart(displayName: String): Boolean =
-    BAD_ZIP_SEGMENT.matches(displayName) && !ZIP_SEGMENT.matches(displayName)
+fun isMisnamedSplitZipPart(displayName: String): Boolean {
+    val base = displayName.substringAfterLast('/')
+    return BAD_ZIP_SEGMENT.matches(base) && !ZIP_SEGMENT.matches(base)
+}
 
 private val BAD_ZIP_SEGMENT = Regex("""[^/]*[^./][^/]*\.[zZ]0\d*""")
 

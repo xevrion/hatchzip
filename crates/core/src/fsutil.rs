@@ -212,22 +212,37 @@ pub fn existing_ancestor(path: &Path) -> PathBuf {
 /// Write `bytes` to `path` so that after a crash the file holds either the
 /// old contents or the new ones, never a mix.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_with_suffix(path, bytes, ".tmp")
+    write_atomic_from(path, &mut |to| Ok(to.write_all(bytes)?))
+}
+
+/// [`write_atomic`] for what is not held in memory: `write` writes it.
+pub(crate) fn write_atomic_from(path: &Path, write: crate::archive::StateWriter<'_>) -> Result<()> {
+    write_atomic_using(path, write, ".tmp", platform::create_new_no_follow)
 }
 
 /// A held pack shares its destination with other apps. Use a fresh suffix
 /// there so an existing temporary file is never claimed as ours.
 pub(crate) fn write_atomic_with_suffix(path: &Path, bytes: &[u8], suffix: &str) -> Result<()> {
-    write_atomic_using(path, bytes, suffix, platform::create_new_no_follow)
+    write_atomic_using(
+        path,
+        &mut |to| Ok(to.write_all(bytes)?),
+        suffix,
+        platform::create_new_no_follow,
+    )
 }
 
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_using(path, bytes, ".tmp", platform::create_private_file)
+    write_atomic_using(
+        path,
+        &mut |to| Ok(to.write_all(bytes)?),
+        ".tmp",
+        platform::create_private_file,
+    )
 }
 
 fn write_atomic_using(
     path: &Path,
-    bytes: &[u8],
+    write: crate::archive::StateWriter<'_>,
     suffix: &str,
     create: fn(&Path) -> std::io::Result<fs::File>,
 ) -> Result<()> {
@@ -262,9 +277,8 @@ fn write_atomic_using(
         .map_or_else(|| create(&tmp), Err)
         .with_context(|| format!("creating {}", platform::shown_path(&tmp)))
         .map_err(|e| e.context(NotReplaced(path.to_path_buf())))?;
-    let written = f
-        .write_all(bytes)
-        .and_then(|()| f.sync_all())
+    let written = write(&mut f)
+        .and_then(|()| Ok(f.sync_all()?))
         .with_context(|| format!("writing {}", platform::shown_path(&tmp)));
     if written.is_ok() {
         log_step("full-flush", &tmp);

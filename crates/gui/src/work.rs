@@ -878,7 +878,7 @@ fn extract(
             if !keep {
                 counters.sample_space(&output);
             }
-            let parent_primary = session::locate(archive).ok().map(|(p, _)| p);
+            let parent_primary = primary;
             // A damaged entry is saved as NAME.damaged, so nothing of it is
             // at its own path.
             let lost: HashSet<&Path> = done.damaged.iter().map(|d| d.path.as_path()).collect();
@@ -896,7 +896,7 @@ fn extract(
                     // and only when the run wrote all of it; the parent
                     // archive is never offered back.
                     let primary = session::nested_offer(&output.join(path), &written)?;
-                    if parent_primary.as_ref() == Some(&primary) || !seen.insert(primary.clone()) {
+                    if parent_primary == primary || !seen.insert(primary.clone()) {
                         return None;
                     }
                     Some(primary)

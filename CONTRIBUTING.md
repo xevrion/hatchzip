@@ -107,6 +107,7 @@ Debug builds read these environment variables. Release builds ignore them. `HATC
 | `HATCHZIP_RAR_FLIP=<volume file name>:<offset>[:<header>]` | Change one byte of a RAR volume once the archive is opened and checked; with `<header>`, write that RAR 5 header's CRC-32 anew |
 | `HATCHZIP_RAR_FLIP_RENAME=1` | With `HATCHZIP_RAR_FLIP`, rename a changed copy over the volume instead of writing it in place |
 | `HATCHZIP_RAR_SWAP=<volume file name>` | Replace that RAR volume with a copy of the same bytes after its headers are parsed |
+| `HATCHZIP_MEMORY_KIB=<n>` | Act as if the computer had that much memory when a solid RAR is opened, whose resume points hold two dictionaries |
 | `HATCHZIP_WRITERS_AUTO=<n>` | Give `--writers auto` `n` writers on a system where it has none |
 | `HATCHZIP_WRITER_PANIC=<prefix>` | Make a writer panic at every file whose name starts with that prefix |
 | `HATCHZIP_WRITER_DRAG=<file name>` | Slow the writer of that file by 20 ms a chunk |

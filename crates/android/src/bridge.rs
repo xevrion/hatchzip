@@ -98,6 +98,9 @@ pub enum Detail {
     /// Restore was refused because every entry is already out: only
     /// finishing the run, which Continue does, is left.
     AllExtracted,
+    /// Restore was refused because a split archive extracted in place can't
+    /// be rebuilt here: Continue finishes the run instead.
+    SplitCannotRestore,
 }
 
 /// `T` as a context layer or anywhere in the error's source chain.
@@ -141,6 +144,9 @@ impl Detail {
         }
         if find::<hatchzip_core::restore::AllExtracted>(e).is_some() {
             return Some(Self::AllExtracted);
+        }
+        if find::<hatchzip_core::restore::SplitCannotRestore>(e).is_some() {
+            return Some(Self::SplitCannotRestore);
         }
         None
     }
@@ -1306,6 +1312,19 @@ impl Bridge {
             None if record.keep => {
                 core(session::discard_held(&paths))?;
                 RestoreReport::only(Restored::Forgotten)
+            }
+            None if record.parts.len() > 1 => {
+                return Err(BridgeError {
+                    detail: Some(Detail::SplitCannotRestore),
+                    ..BridgeError::new(
+                        ErrorKind::Refused,
+                        format!(
+                            "{} is a split archive that can't be given back what is left of it on \
+                             this device. Continue the extraction instead. Nothing was modified",
+                            record.name
+                        ),
+                    )
+                });
             }
             None => {
                 return Err(BridgeError::new(
