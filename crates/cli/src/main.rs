@@ -528,7 +528,17 @@ impl Reading {
     }
 }
 
-fn run(mut command: Command) -> Result<u8> {
+fn run(command: Command) -> Result<u8> {
+    if let Command::Pack {
+        threads: Some(n), ..
+    } = &command
+    {
+        return pack::with_thread_limit(usize::from(*n), || run_command(command));
+    }
+    run_command(command)
+}
+
+fn run_command(mut command: Command) -> Result<u8> {
     // Before any password is read: --password-stdin would take the
     // archive's first line.
     if let Command::Extract { target, .. } = &command
@@ -687,6 +697,7 @@ fn run(mut command: Command) -> Result<u8> {
             restore(&archive, output.as_deref(), secret)
         }
         Command::Pack {
+            threads: _,
             folder,
             more,
             format,

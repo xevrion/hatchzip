@@ -111,6 +111,72 @@ fn level_nine_round_trip_is_byte_identical() {
 }
 
 #[test]
+fn invalid_thread_counts_are_refused_before_packing() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    let before = manifest(&src);
+    for n in ["0", "17"] {
+        let out = hatchzip(
+            &["pack", s(&src), "--remove-sources", "--yes", "--threads", n],
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(manifest(&src), before);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+}
+
+/// The same folder gives the same bytes however many threads compress it,
+/// a file in many pieces included, and that archive extracts in place.
+#[test]
+fn the_number_of_cores_does_not_change_the_archive() {
+    let tmp = TempDir::new().unwrap();
+    let src = sample(tmp.path());
+    // Longer than one piece of a ZIP entry, and it compresses.
+    let log: Vec<u8> = (0..150_000u32)
+        .flat_map(|i| format!("{i} {:x}\n", i.wrapping_mul(0x9E37_79B1)).into_bytes())
+        .collect();
+    assert!(log.len() > 2 << 20);
+    fs::write(src.join("deep/large.log"), &log).unwrap();
+    let zip_tree = manifest(&src);
+    let seven_src = tmp.path().join("seven");
+    fs::create_dir(&seven_src).unwrap();
+    for i in 0..12usize {
+        fs::write(
+            seven_src.join(format!("{i:02}")),
+            &log[i * 1000..i * 20_000 + 5000],
+        )
+        .unwrap();
+    }
+    let seven_tree = manifest(&seven_src);
+    for (src, tree, format) in [(&src, zip_tree, "zip"), (&seven_src, seven_tree, "7z")] {
+        let mut first: Option<Vec<u8>> = None;
+        for cores in ["1", "2", "7"] {
+            let archive = tmp.path().join(format!("{cores}.{format}"));
+            assert_ok(&pack(
+                &[
+                    s(src),
+                    "--format",
+                    format,
+                    "-o",
+                    s(&archive),
+                    "--threads",
+                    cores,
+                ],
+                &[("HATCHZIP_CORES", "7")],
+            ));
+            let bytes = fs::read(&archive).unwrap();
+            let same = *first.get_or_insert_with(|| bytes.clone()) == bytes;
+            assert!(same, "{format} differs on {cores} cores");
+            let back = tmp.path().join(format!("back-{format}-{cores}"));
+            assert_ok(&extract(&archive, &back, &[]));
+            assert!(!archive.exists());
+            assert_eq!(manifest(&back), tree, "{format} on {cores} cores");
+        }
+    }
+}
+
+#[test]
 fn zst_frames_are_sized_checked_and_independently_decodable() {
     let tmp = TempDir::new().unwrap();
     let src = tmp.path().join("dump.sql");

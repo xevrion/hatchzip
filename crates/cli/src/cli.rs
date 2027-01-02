@@ -832,6 +832,9 @@ pub enum Command {
             --check prints what would be packed and the space required, and writes nothing."
     )]
     Pack {
+        /// Maximum compression threads for ZIP and 7z (1 to 16, default up to one per core)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=16), conflicts_with_all = ["restore", "finish"])]
+        threads: Option<u8>,
         /// The folder to pack, or a single file for zst. With --restore or --finish, the archive of
         /// the pack to stop
         #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]

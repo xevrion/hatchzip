@@ -385,6 +385,19 @@ pub const MAX_LINK_TARGET: usize = 4095;
 #[cfg(target_os = "linux")]
 pub const SYNC_EACH_FILE: bool = false;
 
+/// Linux and Android report reclaimable cache in MemAvailable.
+pub(crate) fn available_memory() -> Option<u64> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = info
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    kb.split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)
+}
+
 /// How much memory a compressed tar's walk may give to blocks decoded ahead
 /// on other threads: their output, their decoders' dictionaries and the
 /// block being handed out, all counted. A 32-bit build gets half.

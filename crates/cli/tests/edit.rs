@@ -17,6 +17,57 @@ fn s(p: &Path) -> &str {
     p.to_str().unwrap()
 }
 
+/// Files added in several pieces, one of them written a second time because
+/// deflate makes it larger: both stay inside the space reserved ahead of
+/// the ownership trailer, and the ZIP is the same on any number of cores.
+#[test]
+fn large_additions_are_the_same_on_any_number_of_cores() {
+    let d = tempdir().unwrap();
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    w.start_file("kept", SimpleFileOptions::default()).unwrap();
+    w.write_all(b"kept as it is").unwrap();
+    let original = w.finish().unwrap().into_inner();
+    let text: Vec<u8> = (0..250_000u32)
+        .flat_map(|i| format!("{i} {:x}\n", i.wrapping_mul(0x9E37_79B1)).into_bytes())
+        .collect();
+    let noise = common::noise((2 << 20) + 77, 5);
+    assert!(text.len() > 3 << 20);
+    let (log, bin) = (d.path().join("log"), d.path().join("bin"));
+    fs::write(&log, &text).unwrap();
+    fs::write(&bin, &noise).unwrap();
+    let mut first: Option<Vec<u8>> = None;
+    for cores in ["1", "4"] {
+        let path = d.path().join(format!("{cores}.zip"));
+        fs::write(&path, &original).unwrap();
+        assert_ok(&hatchzip(
+            &["edit", s(&path), "--add", s(&bin), "--add", s(&log), "-y"],
+            &[("HATCHZIP_CORES", cores)],
+        ));
+        let edited = fs::read(&path).unwrap();
+        let same = *first.get_or_insert_with(|| edited.clone()) == edited;
+        assert!(same, "the ZIP differs on {cores} cores");
+        let mut zip = ZipArchive::new(Cursor::new(edited)).unwrap();
+        for (name, data, method) in [
+            ("kept", &b"kept as it is"[..], None),
+            ("bin", &noise, Some(zip::CompressionMethod::Stored)),
+            ("log", &text, Some(zip::CompressionMethod::Deflated)),
+        ] {
+            let mut e = zip.by_name(name).unwrap();
+            assert!(method.is_none_or(|m| e.compression() == m), "{name}");
+            let mut got = Vec::new();
+            e.read_to_end(&mut got).unwrap();
+            assert!(got == data, "{name} differs on {cores} cores");
+        }
+        for e in fs::read_dir(d.path()).unwrap() {
+            let name = e.unwrap().file_name().into_string().unwrap();
+            assert!(
+                ["log", "bin", "1.zip", "4.zip"].contains(&name.as_str()),
+                "{name} is left"
+            );
+        }
+    }
+}
+
 #[test]
 fn stream_descriptors_comments_and_raw_data_survive() {
     for wide in [false, true] {

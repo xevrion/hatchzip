@@ -413,6 +413,33 @@ pub const MAX_LINK_TARGET: usize = 1023;
 /// [`sync_batch`].
 pub const SYNC_EACH_FILE: bool = true;
 
+/// Count free and inactive pages, leaving wired and active pages alone.
+pub(crate) fn available_memory() -> Option<u64> {
+    // Keep a single send right to the host for the life of the process.
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    #[allow(deprecated)]
+    // SAFETY: mach_host_self takes no arguments and returns our host port.
+    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
+    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: the flavor and word count describe exactly this output buffer.
+    let stats = unsafe {
+        if libc::host_statistics64(
+            host,
+            libc::HOST_VM_INFO64,
+            stats.as_mut_ptr().cast(),
+            &mut count,
+        ) != libc::KERN_SUCCESS
+        {
+            return None;
+        }
+        stats.assume_init()
+    };
+    // SAFETY: sysconf reads this process's page size.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    (u64::from(stats.free_count) + u64::from(stats.inactive_count)).checked_mul(page)
+}
+
 /// How much memory a compressed tar's walk may give to blocks decoded ahead
 /// on other threads: their output, their decoders' dictionaries and the
 /// block being handed out, all counted. A 32-bit build gets half.

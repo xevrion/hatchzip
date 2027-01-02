@@ -209,7 +209,6 @@ pub struct Lzma2Writer<W: Write> {
     pending_size: u32,
     chunk_size: Option<u64>,
     uncompressed_size: u64,
-    force_independent_chunk: bool,
     options: Lzma2Options,
 }
 
@@ -251,16 +250,7 @@ impl<W: Write> Lzma2Writer<W> {
             pending_size: 0,
             chunk_size,
             uncompressed_size: 0,
-            force_independent_chunk: false,
             options,
-        }
-    }
-
-    fn should_start_independent_chunk(&self) -> bool {
-        if let Some(chunk_size) = self.chunk_size {
-            self.uncompressed_size >= chunk_size
-        } else {
-            false
         }
     }
 
@@ -272,7 +262,6 @@ impl<W: Write> Lzma2Writer<W> {
             self.write_chunk()?;
         }
 
-        self.force_independent_chunk = true;
         self.dict_reset_needed = true;
         self.state_reset_needed = true;
         self.props_needed = true;
@@ -299,8 +288,8 @@ impl<W: Write> Lzma2Writer<W> {
     }
 
     fn write_lzma(&mut self, uncompressed_size: u32, compressed_size: u32) -> crate::Result<()> {
-        let mut control = if self.props_needed || self.force_independent_chunk {
-            if self.dict_reset_needed || self.force_independent_chunk {
+        let mut control = if self.props_needed {
+            if self.dict_reset_needed {
                 0x80 + (3 << 5)
             } else {
                 0x80 + (2 << 5)
@@ -329,7 +318,6 @@ impl<W: Write> Lzma2Writer<W> {
         self.props_needed = false;
         self.state_reset_needed = false;
         self.dict_reset_needed = false;
-        self.force_independent_chunk = false;
         Ok(())
     }
 
@@ -444,11 +432,19 @@ impl<W: Write> Write for Lzma2Writer<W> {
 
         let mut off = 0;
         while len > 0 {
-            if self.should_start_independent_chunk() {
-                self.start_independent_chunk()?;
+            // Count the input still in the match finder as well as the
+            // bytes already emitted. No lookahead may cross a chunk boundary.
+            let mut take = len;
+            if let Some(size) = self.chunk_size {
+                let mut left = size - self.uncompressed_size - u64::from(self.pending_size);
+                if left == 0 {
+                    self.start_independent_chunk()?;
+                    left = size;
+                }
+                take = left.min(len as u64) as usize;
             }
 
-            let used = self.lzma.lz.fill_window(&buf[off..(off + len)]);
+            let used = self.lzma.lz.fill_window(&buf[off..(off + take)]);
             off += used;
             len -= used;
             self.pending_size += used as u32;

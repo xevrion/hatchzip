@@ -1,8 +1,9 @@
 # lzma-rust2 0.26.0, modified for HatchZip
 
 This is [lzma-rust2](https://crates.io/crates/lzma-rust2) 0.26.0 as
-published on crates.io, with one addition: an `Lzma2Reader` can be saved
-between two chunks and restored later. The workspace uses it through
+published on crates.io, with two changes. An `Lzma2Reader` can be saved
+between two chunks and restored later. The single-threaded LZMA2 writer
+also respects exact chunk boundaries. The workspace uses it through
 `[patch.crates-io]` in the root `Cargo.toml` (and in `fuzz/Cargo.toml`), so
 every build of HatchZip from this repository compiles this copy.
 
@@ -12,7 +13,15 @@ refused for in-place extraction. Restoring the decoder inside the block is
 what lets it be freed as it extracts. `docs/how-it-works.md` ("Inside one xz
 block or zstd frame") has the design and the measurements.
 
-## The change
+## Encoder chunk boundaries
+
+`src/enc/lzma2_writer.rs` limits input to the remaining space in the
+current chunk, including pending lookahead. The first stored packet
+already resets the dictionary, so a later compressed packet must keep
+that dictionary. The pack tests compare the result with the parallel
+writer and decode a chunk that starts with incompressible bytes.
+
+## Decoder snapshots
 
 - `src/lzma2_reader/snapshot.rs`: `Lzma2Reader::chunk_remaining`,
   `at_chunk_boundary`, `snapshot` and `restore`, and the snapshot format.

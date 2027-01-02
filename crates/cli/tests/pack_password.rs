@@ -316,6 +316,50 @@ fn killed_halfway(t: &Tree) {
     assert_journal_holds_no_secret(t);
 }
 
+/// The first batch is already gone when the next encrypted entry is
+/// interrupted. Both recovery paths must discard the unfinished entry.
+#[test]
+fn encrypted_pieces_can_be_resumed_or_restored_on_another_core_count() {
+    for undo in [false, true] {
+        let t = tree();
+        let first = t.src.join("00-first.log");
+        let second = t.src.join("01-second.bin");
+        fs::write(&first, b"first entry\n").unwrap();
+        let mut data = common::noise(2 << 20, 42);
+        data.resize(3 << 20, 0);
+        fs::write(&second, data).unwrap();
+        let files = files_of(&t.src);
+        let before = manifest(&t.src);
+        let out = remove(
+            &t,
+            &["--encrypt"],
+            &[
+                ("HATCHZIP_PASSWORD", &*PW),
+                ("HATCHZIP_CORES", "4"),
+                ("HATCHZIP_BATCH_ENTRIES", "1"),
+                ("HATCHZIP_CRASH_AT", "pack-after-piece"),
+            ],
+        );
+        assert!(!out.status.success(), "should have crashed: {out:?}");
+        assert!(!first.exists() && t.journal.exists());
+        assert!(fs::read(&second).unwrap() == files["01-second.bin"]);
+        // The interrupted entry has ciphertext on disk beyond the commit.
+        assert!(fs::metadata(&t.work).unwrap().len() > 1 << 20);
+
+        let env = [("HATCHZIP_PASSWORD", &*PW), ("HATCHZIP_CORES", "1")];
+        if undo {
+            assert_ok(&restore(&t, &env));
+        } else {
+            assert_ok(&remove(&t, &[], &env));
+            assert!(!t.src.exists());
+            assert_encrypted(&t.archive, &files);
+            assert_ok(&extract(&t.archive, &t.src, &env));
+        }
+        assert_eq!(manifest(&t.src), before);
+        assert!(!t.journal.exists() && !t.work.exists() && !t.archive.exists());
+    }
+}
+
 #[test]
 fn a_resume_needs_the_same_password_and_changes_nothing_without_it() {
     let t = tree();

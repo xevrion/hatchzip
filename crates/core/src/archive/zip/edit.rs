@@ -811,7 +811,7 @@ pub fn edit(
             writer.protect(Some(pack::Password::new(password.unwrap())?));
         }
         for ((src, name), listed) in changes.add.iter().zip(sources) {
-            let mut input = platform::open_read_no_follow(src)
+            let input = platform::open_read_no_follow(src)
                 .with_context(|| format!("opening {}", src.display()))?;
             ensure!(
                 platform::file_identity(&input)? == listed,
@@ -825,21 +825,8 @@ pub fn edit(
                 mode: platform::zip_mode(&meta),
                 mtime: meta.modified().ok(),
             };
-            writer
-                .add_file(&entry, &mut input, meta.len(), method, stop, &mut |_| {})
-                .map_err(|e| {
-                    if e.get_ref().is_some_and(|cause| cause.is::<pack::Stopped>()) {
-                        anyhow::Error::from(pack::Stopped)
-                    } else {
-                        e.into()
-                    }
-                })
-                .with_context(|| format!("adding {}", src.display()))?;
-            ensure!(
-                platform::file_identity(&input)? == listed,
-                "{} changed while being added",
-                src.display()
-            );
+            // Fails if the file is not `listed` any more once it is read.
+            pack::add_open(&mut writer, &entry, src, input, listed, method, stop)?;
             engine::crash_point("edit-copy");
         }
         let (output, len) = writer.finish_edit(records, count, &index.comment)?;
