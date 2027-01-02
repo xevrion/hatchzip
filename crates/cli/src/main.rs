@@ -26,7 +26,7 @@ use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::{Reads, Storage};
 use hatchzip_core::archive::{
     BlockRestarts, DamageFound, Damaged, DamagedParts, Kind, MissingVolume, NameRefused,
-    PasswordNeeded, Restarts, WrongPassword,
+    PasswordNeeded, Restarts, WrongPassword, nested_kind,
 };
 use hatchzip_core::engine::nested;
 use hatchzip_core::engine::{self, Job, Outcome, Progress, Run};
@@ -3752,6 +3752,14 @@ fn extract_all(target: Target, mut opts: Options) -> Result<u8> {
                         nested.len(),
                         shown_path(archive)
                     );
+                }
+                // A DMG cannot be extracted in place, so one found inside is
+                // kept. Refusing it would stop the run here, with the parent
+                // already gone and any archive after it not extracted.
+                let mut nested_opts = nested_opts.clone();
+                if !nested_opts.keep && nested_kind(archive) == Some("dmg") {
+                    say!("A DMG can only be extracted with the image kept, so this one is kept.");
+                    nested_opts.keep = true;
                 }
                 let ended =
                     match extract_waiting(archive, None, target.secret.clone(), &nested_opts) {

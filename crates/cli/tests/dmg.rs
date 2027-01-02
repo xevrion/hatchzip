@@ -174,3 +174,40 @@ fn streams_large_files_and_refuses_parent_components() {
         assert_no_side_files(&image);
     }
 }
+
+#[test]
+fn nested_keeps_an_image_it_cannot_extract_in_place() {
+    let tmp = TempDir::new().unwrap();
+    let inner = zip_of(
+        tmp.path(),
+        "b.zip",
+        &Files::from([("b.txt".to_string(), b"b".to_vec())]),
+    );
+    let files = Files::from([
+        ("a.dmg".to_string(), MULTI.to_vec()),
+        ("b.zip".to_string(), fs::read(&inner).unwrap()),
+    ]);
+    let archive = zip_of(tmp.path(), "outer.zip", &files);
+    let out = tmp.path().join("out");
+
+    let s = |p: &Path| p.to_str().unwrap().to_string();
+    assert_ok(&hatchzip(
+        &[
+            "extract",
+            &s(&archive),
+            "-o",
+            &s(&out),
+            "--nested",
+            "--yes",
+            "--keep-free",
+            "0",
+        ],
+        &[],
+    ));
+
+    assert_eq!(fs::read(out.join("a.dmg")).unwrap(), MULTI);
+    assert_no_side_files(&out.join("a.dmg"));
+    assert!(out.join("a").is_dir());
+    assert!(!out.join("b.zip").exists());
+    assert_eq!(fs::read(out.join("b/b.txt")).unwrap(), b"b");
+}
