@@ -22,6 +22,7 @@
     <string name="error_case_clash">Two names in this archive differ only in case, and Android can\'t keep them apart. Rename one of them and try again, or extract with another app.</string>
     <string name="error_unsupported">This archive uses something HatchZip can\'t extract.</string>
     <string name="error_all_extracted">Everything is already extracted. Tap Continue to finish.</string>
+    <string name="error_split_cannot_restore">This split archive can\'t be restored here. Tap Continue to finish.</string>
     <string name="open_failed">The archive could not be opened.</string>
     <string name="open_not_archive">HatchZip can\'t open %1$s. It extracts zip, 7z, rar and tar archives, including .tar.gz, .tar.bz2, .tar.xz and .tar.zst.</string>
     <string name="share_file_path">That app handed over a file path, which HatchZip can\'t open without a storage permission. Use Pick an archive instead.</string>

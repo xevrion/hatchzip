@@ -264,7 +264,6 @@ HatchZip recognises these formats by their signature and refuses them before any
 
 | Format | Signature HatchZip looks for | A tool that extracts it |
 |---|---|---|
-| `.dmg` | A UDIF `koly` block, version 4, in the last 512 bytes | 7-Zip (`7zz x`, checked with 7-Zip 26.05), or `hdiutil attach` on macOS |
 | `.cab` | `MSCF` followed by four zero bytes at the start | 7-Zip lists Cab among the formats it reads (`7zz i`); not checked on a sample |
 | `.lz4` (a plain file, or `.tar.lz4`) | The LZ4 frame magic `04 22 4D 18` at the start | `lz4 -d`, then HatchZip on the `.tar` if it holds one |
 | `.wim` | `MSWIM` and three zero bytes at the start | 7-Zip or wimlib |
@@ -274,12 +273,11 @@ HatchZip recognises these formats by their signature and refuses them before any
 | `.lzh`, `.lha` | `-lh` at byte 2, a method of `0` to `7` or `d`, and `-` at byte 6 | `lha x`, or 7-Zip |
 | `.arj` | `60 EA` at the start, then a main header (file type 2) of at most 2600 bytes | 7-Zip, or `arj x` |
 
-Checked with `hatchzip check` built from main on macOS 27.0, on an image made with `hdiutil create -format UDZO` and a file compressed with `lz4` 1.11.1. No sample `.cab` was checked, as no tool that writes one was installed; the tests use a crafted header.
+Checked with `hatchzip check` built from main on macOS 27.0, on a file compressed with `lz4` 1.11.1. No sample `.cab` was checked, as no tool that writes one was installed; the tests use a crafted header.
 
 The later signatures were checked the same way on macOS 27.0 with files made by the tools installed there: cpio archives in the `newc`, `odc` and `bin` formats and a `.xar` from `xar -cf`, a `.pkg` from `pkgbuild`, a `.wim` from `7zz a -twim` (7-Zip 26.05) and a `.tar.Z` from `compress`. No `.lzh` or `.arj` sample was checked, as no tool that writes one was installed; the tests use crafted headers. The messages:
 
 ```text
-error: game.dmg is a disk image (.dmg), which HatchZip doesn't extract yet. 7-Zip can extract it, and on macOS hdiutil attach opens it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 error: notes.lz4 is LZ4-compressed (.lz4), which HatchZip doesn't extract yet. Decompress it with lz4 -d first; if it holds a tar, HatchZip can extract that; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 error: t.wim is a Windows image (.wim), which HatchZip doesn't extract yet. 7-Zip or wimlib can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 error: t.pkg is a xar archive (.xar or .pkg), which HatchZip doesn't extract yet. xar -x extracts it, and on macOS pkgutil --expand opens a .pkg; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
@@ -289,9 +287,13 @@ error: old.lzh is an LHA archive (.lzh or .lha), which HatchZip doesn't extract 
 error: old.arj is an ARJ archive (.arj), which HatchZip doesn't extract yet. 7-Zip or arj x can extract it; see github.com/xevrion/hatchzip/blob/main/docs/formats.md. Nothing was modified
 ```
 
-A `.cab` gets the `.dmg` message's form, "is a cabinet file (.cab)", naming 7-Zip. A `1F 9D`, `60 EA` or binary cpio magic without the structure that follows it in the real format gets the ZIP reader's message, not a wrong name. A file that also ends with a ZIP end record whose comment runs to the end of the file, such as an ISO with a ZIP appended, is still read as a ZIP, as before. ar archives, `.deb` and `.rpm` packages and ISO 9660 and UDF images are no longer refused: see [Packages and disc images](#packages-and-disc-images). A file with none of these signatures still gets the ZIP reader's message, `this is not a ZIP archive HatchZip can read`. Research on `.dmg` support is in [Disk images (.dmg)](dmg.md).
+A `.cab` gets the message, "is a cabinet file (.cab)", naming 7-Zip. A `1F 9D`, `60 EA` or binary cpio magic without the structure that follows it in the real format gets the ZIP reader's message, not a wrong name. A file that also ends with a ZIP end record whose comment runs to the end of the file, such as an ISO with a ZIP appended, is still read as a ZIP, as before. ar archives, `.deb` and `.rpm` packages and ISO 9660 and UDF images are no longer refused: see [Packages and disc images](#packages-and-disc-images). A file with none of these signatures still gets the ZIP reader's message, `this is not a ZIP archive HatchZip can read`. Research on `.dmg` support is in [Disk images (.dmg)](dmg.md).
 
 ## Packages and disc images
+
+The CLI and desktop app enable the `dmg` feature of `hatchzip-core`. Android leaves it disabled. A Mac disk image (`.dmg`) is recognized by the UDIF `koly` trailer. Use `hatchzip list image.dmg` to see the files and `hatchzip extract image.dmg --keep-archive` to extract them. The image stays intact. No mounting or Apple software is required.
+
+The reader decodes raw, zero, zlib, bzip2, LZFSE and LZMA (XZ) chunks on demand. It reads HFS+, HFSX and APFS volumes, skipping partition maps and unrelated partitions. A single volume extracts directly into the destination. Multiple volumes get separate folders named `Volume 1`, `Volume 2` and so on. Files retain modes and modification times where supported. Symbolic links follow the same rules as in other archives. Resource forks and extended attributes are not restored. Encrypted images, encrypted APFS volumes, HFS+ hard links and ADC compression are unsupported.
 
 An ar archive (`archive/ar.rs`), which a `.deb` is, stores its members one after another with a 60-byte header in front of each and nothing at the end, so it is extracted like a tar: one unit a member, the archive cut behind each. GNU long names (`//` table, `/N`) and BSD names (`#1/N`, the name in front of the data) are read; symbol tables (`/`, `__.SYMDEF`) are skipped. A member cut short is `CutShort`; bytes after the last member that are not a member are refused.
 
@@ -307,7 +309,7 @@ Tested on Android (aarch64, Termux) with the release build of `hatchzip`: a `.de
 
 All candidate crates are permissive: zip (MIT), flate2 (MIT or Apache), zlib-rs and libz-rs-sys (Zlib), zstd and zstd-safe (BSD-3), ruzstd (MIT), lzma-rust2 (Apache-2.0), liblzma (MIT or Apache, building only the 0BSD liblzma sources), sevenz-rust2 (Apache-2.0), lz4_flex (MIT), brotli (BSD-3-Clause and MIT), brotli-decompressor (BSD-3-Clause or MIT), zesven (MIT or Apache), tar (MIT or Apache), bzip2 and libbz2-rs-sys (MIT or Apache), encoding_rs ((Apache-2.0 or MIT) and BSD-3-Clause). No GPL-only, LGPL-only or non-commercial terms appear in any dependency tree.
 
-The exception is UnRAR. The `unrar-ng-sys` crate is MIT or Apache, but the bundled C++ code is under the UnRAR freeware license: it may be used to extract RAR archives in any software free of charge, but not to build a RAR-compatible archiver. Distributing it requires the full text of that license, which is in `LICENSE-UNRAR`. HatchZip builds a modified copy (`vendor/unrar-ng-sys`, used through `[patch.crates-io]`) that can read a volume from a descriptor, for the Android app, and save the decoder of a solid RAR 5 archive between two files, which only tests use so far ([design](design/solid-rar.md)); the license allows distributing modified source when the full text of its second paragraph is in the documentation and in the source comments of the changed files, which `vendor/unrar-ng-sys/HATCHZIP.md` and those files carry. Desktop builds open volumes by name as before. This reading is not legal advice.
+The exception is UnRAR. The `unrar-ng-sys` crate is MIT or Apache, but the bundled C++ code is under the UnRAR freeware license: it may be used to extract RAR archives in any software free of charge, but not to build a RAR-compatible archiver. Distributing it requires the full text of that license, which is in `LICENSE-UNRAR`. HatchZip builds a modified copy (`vendor/unrar-ng-sys`, used through `[patch.crates-io]`) that can read a volume from a descriptor, for the Android app, and save the decoder of a solid RAR 5 archive between two files, to free one as it is extracted ([design](design/solid-rar.md)); the license allows distributing modified source when the full text of its second paragraph is in the documentation and in the source comments of the changed files, which `vendor/unrar-ng-sys/HATCHZIP.md` and those files carry. Desktop builds open volumes by name as before. This reading is not legal advice.
 
 So UnRAR is optional: the `rar` cargo feature of `hatchzip-core`, `hatchzip` and `hatchzip-gui` compiles it in, and it is off by default. `cargo install hatchzip`, crates.io and distribution builds stay open source throughout, need no C++ compiler, and refuse a RAR archive before touching it, naming the release builds. The release workflow turns the feature on for every target and puts `LICENSE-UNRAR` in every download: the `.tar.gz` and `.zip` archives, the Windows setup, the `.dmg` (inside the app's `Resources`), the `.deb` and `.rpm`, and the AppImage. The Android app's build turns on the `rar` feature of `hatchzip-android` and shows the license on its Licences screen ([Android: RAR](android.md#rar)). CI tests both builds.
 

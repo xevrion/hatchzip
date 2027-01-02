@@ -341,6 +341,16 @@ class RunControllerTest {
         }
     }
 
+    /** A split archive extracted in place can't be rebuilt here: Continue finishes it. */
+    private class SplitRefused(listed: List<UnfinishedRun>) : Finished(listed = listed) {
+        override fun restore(run: RunId): EngineResult<Restored> {
+            calls += "restore ${run.id}"
+            return EngineResult.Err(
+                EngineError(ErrorKind.Refused, "game.z01 is a split archive that can't be given back", ErrorDetail.SplitCannotRestore),
+            )
+        }
+    }
+
     @Test
     fun restoringARunWhoseEntriesAreAllOutSaysContinueAndKeepsIt() {
         val engine = AllOut(listOf(cut))
@@ -350,6 +360,64 @@ class RunControllerTest {
             advanceUntilIdle()
             assertNull("offered to forget a run Continue finishes", home.state.value.forgetting)
             assertEquals(Message.Text(R.string.error_all_extracted), home.state.value.message)
+            assertEquals(listOf(cut), home.state.value.runs)
+            assertTrue(cut.documentUri in grants.held)
+            assertTrue(engine.calls.none { it.startsWith("forget") })
+        }
+    }
+
+    @Test
+    fun restoringAnInPlaceSplitRunSaysContinueAndKeepsItWithoutOpening() {
+        val split = UnfinishedRun(
+            RunId("s"),
+            "game.z01",
+            "content://tree/doc/game.z01",
+            "/out/game",
+            5,
+            10,
+            inPlace = true,
+            treeUri = "content://tree/game",
+            partNames = listOf("game.z01", "game.z02", "game.zip"),
+        )
+        val engine = Finished(listed = listOf(split))
+        val grants = TestGrants(split.treeUri!!)
+        val gone = IllegalStateException("no grant", java.io.FileNotFoundException("tree document"))
+        val documents = Opener(gone)
+        home(engine, grants, documents) { home ->
+            home.restore(split)
+            advanceUntilIdle()
+            assertNull("offered to forget a paused split run", home.state.value.forgetting)
+            assertEquals(Message.Text(R.string.error_split_cannot_restore), home.state.value.message)
+            assertEquals(listOf(split), home.state.value.runs)
+            assertTrue(split.treeUri in grants.held)
+            assertTrue(documents.opened.isEmpty())
+            assertTrue(engine.calls.none { it.startsWith("forget") || it.startsWith("restore") })
+        }
+
+        // Kept split runs still drop their progress cleanly on restore.
+        val keptSplit = split.copy(run = RunId("ks"), inPlace = false)
+        val keptEngine = Finished(listed = listOf(keptSplit))
+        val keptGrants = TestGrants(keptSplit.treeUri!!)
+        val keptDocuments = Opener(gone)
+        home(keptEngine, keptGrants, keptDocuments) { home ->
+            home.restore(keptSplit)
+            advanceUntilIdle()
+            assertNull(home.state.value.forgetting)
+            assertTrue("restore ks" in keptEngine.calls)
+            assertTrue(keptDocuments.opened.isEmpty())
+            assertTrue(keptSplit.treeUri !in keptGrants.held)
+        }
+    }
+
+    @Test
+    fun restoringARunRefusedAsSplitCannotRestoreSaysContinueAndKeepsIt() {
+        val engine = SplitRefused(listOf(cut))
+        val grants = TestGrants(cut.documentUri)
+        home(engine, grants, Opener()) { home ->
+            home.restore(cut)
+            advanceUntilIdle()
+            assertNull("offered to forget a split run Continue finishes", home.state.value.forgetting)
+            assertEquals(Message.Text(R.string.error_split_cannot_restore), home.state.value.message)
             assertEquals(listOf(cut), home.state.value.runs)
             assertTrue(cut.documentUri in grants.held)
             assertTrue(engine.calls.none { it.startsWith("forget") })

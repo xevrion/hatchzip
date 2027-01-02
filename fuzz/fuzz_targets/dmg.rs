@@ -4,8 +4,7 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use libfuzzer_sys::fuzz_target;
 
-/// No format detection uses the UDIF reader yet, so it is compiled here by
-/// path, as crates/core/tests/dmg.rs does. See docs/dmg.md.
+// Keep direct disk seek coverage alongside the public file-system reader.
 #[allow(dead_code)]
 #[path = "../../crates/core/src/archive/dmg.rs"]
 mod dmg;
@@ -23,6 +22,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(mut disk) = dmg::Disk::open(Cursor::new(data)) else {
         return;
     };
+    hatchzip_fuzz::check("a.dmg", data);
     let len = disk.len();
     let sectors: u64 = disk.chunks().iter().map(|c| c.sector_count).sum();
     assert_eq!(sectors * 512, len, "the chunks do not cover the disk");

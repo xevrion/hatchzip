@@ -1,6 +1,6 @@
 # Disk images (.dmg)
 
-Research on whether HatchZip can read and extract `.dmg` disk images, and whether it can do so in place. Nothing here is implemented. Crate facts were read from crates.io and the crates' repositories on 2026-12-12. The image measurements were made on macOS 27.0 with `hdiutil`.
+Research on whether HatchZip can read and extract `.dmg` disk images, and whether it can do so in place. Listing and extraction with `--keep-archive` are implemented. See [Packages and disc images](formats.md#packages-and-disc-images) for current support. The following research predates the implementation. Crate facts were read from crates.io and the crates' repositories on 2026-12-12. The image measurements were made on macOS 27.0 with `hdiutil`.
 
 ## Summary
 

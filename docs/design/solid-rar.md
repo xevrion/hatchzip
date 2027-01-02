@@ -1,6 +1,6 @@
 # Solid RAR in place
 
-Status: approved. Step 1 of section 10, the decoder, is in the tree (`vendor/unrar-ng-sys`, `crates/core/src/archive/rar/snapshot.rs`) and nothing uses it yet: a solid RAR is still refused in place. The rest is a plan. Section 9 says what was tested.
+Status: approved. Steps 1 and 2 of section 10 are in the tree: the decoder (`vendor/unrar-ng-sys`, `crates/core/src/archive/rar/snapshot.rs`) and the engine (`crates/core/src/archive/rar/solid.rs`, `crates/core/src/archive/rar_volumes.rs`, `Run::stream_solid`). Step 3, the front ends and the rest of the documentation, is a plan. Section 9 says what was tested, and section 11 where the engine differs from this text.
 
 In a solid RAR every file is compressed together with the files before it, so it decodes only front to back. HatchZip refuses it in place because UnRAR could not save its decoder. The patched UnRAR saves it between two files and restores it into a fresh one, so a solid RAR can be freed from the front like a compressed tar ("Inside one xz block or zstd frame" in [how it works](../how-it-works.md)). This document follows that design and says where RAR differs.
 
@@ -75,13 +75,13 @@ The extracting pass checks every checksum again, and a point covers only files t
 ## 5. A point, step by step
 
 1. **Snapshot.** Save the decoder to the snapshot file the journal does not name (`<archive>.hatchzip-state-0` or `-1`), through a temporary name, flushed, with its SHA-256 computed on the way. The window is written in 1 MiB pieces, with no copy of it in memory.
-2. **Check it.** Read the file back into a second decoder. Its length and SHA-256 must match, saving the second decoder again must give the same SHA-256, and it must decode the next compressed file's first 1 MiB to the SHA-256 recorded in section 4. Then it is closed.
+2. **Check it.** Read the file back into a second decoder. The snapshot file must end exactly where the decoder stops reading. Its length and SHA-256 must match, saving the second decoder again must give the same SHA-256, and it must decode the next compressed file's first 1 MiB to the SHA-256 recorded in section 4. Then it is closed.
 3. **Files.** Flush the output files and folders, and read the files back.
-4. **Journal.** Record the point: the archive byte, the snapshot file with its length and SHA-256, the window size, the length and SHA-256 of the output checked in step 2, and the SHA-256 of each piece about to be punched (section 6).
+4. **Journal.** Record the point: the archive byte, the snapshot file with its length and SHA-256, the window size, the length and SHA-256 of the output checked in step 2, the SHA-256 of each piece about to be punched and a digest of the consumed bytes outside those pieces (section 6).
 5. **Punch** up to the point, piece by piece.
 6. **Delete** the other snapshot file.
 
-If step 2 fails, the point is not taken and no later one is. Memory for the second decoder is settled before the run starts (section 7), so this is left for damage and failed reads.
+If step 2 fails, extraction stops without freeing any more bytes. The previous point and its snapshot remain available for a retry. Memory for the second decoder is settled before the run starts (section 7), so this is left for damage and failed reads.
 
 A point skips steps 1 and 2, whatever the dictionary, only when the next file that is really decompressed is not solid, or none is left. The file right after the point does not decide this: if it is stored and its solid flag is off, the solid file after it still needs the decoder from before the point, and the bytes that led to it are punched (section 1).
 
@@ -95,9 +95,7 @@ A point skips steps 1 and 2, whatever the dictionary, only when the next file th
 | 6 | New point, both snapshots | The unnamed one is deleted |
 | Commit | Everything is out | Volumes, snapshots and journal are deleted, as today |
 
-**Files that are not the run's.** Someone may write a file at one of those names after the run stopped, or while it runs. So a resume removes nothing it cannot tell for its own, and a finished file gets its name only where nothing has it, never by replacing what appeared there. The resume code for every other format is getting the same rule. This builds on that fix and adds no removal of its own.
-
-**When a point cannot be taken**, because step 2 failed, the run goes on only if the space free by then holds the rest of the output with nothing more freed. Otherwise it stops at the last point, from which it can be resumed.
+**Files that are not the run's.** Someone may write a file at one of those names after the run stopped, or while it runs. So a resume removes nothing it cannot tell for its own, and a finished file gets its name only where nothing has it, never by replacing what appeared there. A resumed solid RAR uses its saved decoder to compare these files with the archive before removing them.
 
 **One handle at a time.** `archive/rar.rs` allows one open UnRAR handle, since UnRAR keeps state in globals. Step 2 opens a second while the first waits between two files. They never run at the same time, so both belong to one turn. On Android, UnRAR's descriptor is a copy that shares its file position with the original, so the second handle would move the first one's position. The position has to be saved before step 2 and put back after it, and this needs its own test.
 
@@ -113,25 +111,31 @@ A point skips steps 1 and 2, whatever the dictionary, only when the next file th
 
 The first and last blocks of a volume, which the kept archive's check uses, are not enough here: the first is partly freed, and two sets can share both ends.
 
-A resume compares all of it before anything is punched, deleted or written:
+The initial journal also records the SHA-256 of each complete volume. Computing these digests costs one full read of the archive before extraction starts. Before the first point, both resume and restore compare the length, header records and complete digest. A later volume copied back byte for byte can have a new file ID. The run uses that ID on its next save. The first volume keeps its identity, as do all volumes in older initial journals without complete digests. A mismatch stops the run before any output is removed. At the first point the checkpoint replaces these initial records.
 
-| Volume | Must match | If it does not |
-|---|---|---|
-| After the point | Length, kept headers, other headers | Refused with nothing changed. The message names the volume and says to put the right one back |
-| The point's | Length, kept headers, the headers from the point on | The same |
-| Before the point | File ID, length, kept headers, and the freed range: every piece of it reads as zeros or as its original bytes | Nothing in it is needed, so the run goes on. The volume is neither punched nor deleted, and the end of the run names it as left in place |
+| Volume | What resume checks after a point |
+|---|---|
+| After the point | Length, kept headers and all remaining headers |
+| At the point | Length, kept headers, the consumed prefix as described below and the headers from the point on |
+| Before the point | The consumed prefix of each volume still at its original length. A missing or shortened volume is left alone |
 
-**The freed range of a volume before the point.** The ID, the length and the kept headers can all match a file that is not the run's. On Unix the ID is only the inode, which stays when a file is overwritten in place, the volumes of a set share one length, and a set made again has the same main headers. So the volume's freed range is read as well. It is punched in pieces of 16 MiB, or less at the ends, and the point records the SHA-256 of each piece's original bytes before it is punched: 32 bytes for every 16 MiB, 2 MiB of journal for 1 TiB of archive. A run killed while punching leaves some pieces as zeros and the rest as they were, and a power cut may bring pieces back. Anything else, a piece that is partly zeros included, means the volume is left alone. That can leave one of the run's own volumes in place after a power cut, and what it still takes up counts as space that will not be freed. Blocks shared with bytes that are kept are not punched and not compared.
+**Interrupted punches.** A set overwritten in place can keep its file IDs, lengths and first headers. Each point therefore records a SHA-256 digest for each piece to be freed, up to 16 MiB per piece. A separate digest covers the consumed bytes outside those pieces, including alignment gaps. It covers the whole consumed prefix if the volume is too small to punch. A missing or mismatched digest for these bytes stops the run.
 
-This check runs on resume before anything is punched, and again right before each of these volumes is deleted, since the file may have been overwritten in between. Holes read quickly, and the recorded hashes are needed only for pieces that are not zeros.
+A power loss can leave some blocks of a piece punched and others still allocated. Before punching, the journal also records a SHA-256 for each 4 KiB chunk of the piece. This is the smallest punch alignment HatchZip uses and divides the larger alignments. The space plan counts 64 hexadecimal bytes per chunk for the largest packed range between consecutive points, including the alignment overlap. It follows the file boundaries because one large file can exceed the output step.
 
-A volume from the point on whose file ID alone differs was copied or moved, and its new ID is recorded. What the hashes leave open, data changed under unchanged headers, is caught by the check pass, which runs before anything is freed. During the run each volume is punched through the handle that was checked, and one is deleted only if its name still leads to that file ID.
+Only the latest point keeps chunk digests. Before saving the next point, a resumed run retries any outstanding original pieces while the old journal still covers them. HatchZip flushes the affected volumes and reads the pieces back. Each must be all zeros or match its original digest. Otherwise the old journal stays in force. Earlier pieces keep their offsets and whole digests through cleanup. The final commit also flushes and checks the last punches before dropping their chunk digests.
+
+A piece that reads as zeros or matches its original digest passes. For a mixed piece, every chunk must read as zeros or match its own digest. A changed byte in any other chunk stops the run, as does a mixed piece from an older journal without chunk digests. HatchZip requires a matching stable device and file ID, length, kept headers and alignment gaps. It records the verified mixed bytes' digest in memory. The output for the entire piece was flushed, checked and journaled before punching began.
+
+The decoder checks the remaining data before extraction continues. Only a writable extraction finishes the interrupted punch. It rechecks the file identity, kept headers and mixed digest through the handle used to free the piece. A second interruption can retry from the same journal. The final deletion check still requires zeros or the original digest for every piece.
+
+After a checkpoint, a volume with recorded pieces must still have the same device and file ID where stable, even if every piece reads as zeros. An unpunched volume needed for decoding can still be copied back if its headers and recorded consumed bytes match and the remaining data passes the decoder check.
 
 **A hostile snapshot.** The journal's SHA-256 catches damage, but someone who can write the snapshot can write the journal, so the loader trusts nothing. The caller gives the length and the largest window allowed. The position, the saved length, the four distances, the match length and every code length are checked before the window is allocated or filled. The match length matters most, since UnRAR copies that many bytes without a check of its own. UnRAR checks on use that a distance stays inside the window, but it accepts 0, which would copy to the output what the window's memory held before. No archive can give that distance, and the loader refuses it.
 
 **Restore.** Before the first point `restore` works as it does for any archive that has not been cut. With a point in force it is refused, as for a compressed tar: the files before the point cannot be put back.
 
-**Journal version.** 20 while a point is in force, and 21 when the front end deletes the archive itself, as 17 and 18 are for compressed tars. Older builds refuse both as newer. They need new numbers because builds that read 17 know no such point in a RAR. Before the first point nothing is freed, so the journal keeps the version its other fields need. The numbers move if main takes 20 first.
+**Journal version.** In-place solid RAR runs use version 25 from the initial save through cleanup, or 26 when the front end deletes the archive itself. Older builds refuse both as newer. Initial journals written before volume records were added can still be read, but cannot establish the original set before the first point.
 
 **Builds without the patch.** `cargo install` ignores `[patch.crates-io]`. The vendored crate announces itself through `links` metadata, as the xz and zstd ones do, and `crates/core/build.rs` sets `cfg(rar_snapshot)`. Without it a solid RAR is refused in place as today.
 
@@ -193,7 +197,7 @@ All of these can still be extracted with `--keep-archive`, where they can today.
 - A dictionary over the limit, or two windows over half of the memory.
 - A file with no checksum.
 - A file that declares a larger window than the first one of its solid group. RAR does not write these; a straight decode may accept one that a restored decoder refuses.
-- What is refused or kept today: `--only`, `--skip-damaged`, volumes picked by hand, a hard-linked archive. RAR 5 hard links and file copies must still point to earlier regular files.
+- What is refused or kept today: `--only`, `--skip-damaged`, volumes picked by hand, a hard-linked archive. Solid RAR 5 archives with hard links or file copies require `--keep-archive` because a resume point can free the target header.
 
 ## 9. Evidence
 
@@ -212,13 +216,25 @@ All of these can still be extracted with `--keep-archive`, where they can today.
 
 The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. UnRAR's own unaligned loads were left out of the sanitizer run.
 
-**Not tested:** journaling, punching and crashes, which are not built; Android; the 1 MiB comparison of section 5; a 32-bit build; real archives from the wild.
+**The engine** (`crates/cli/tests/rar/solid.rs`): every set above, and larger ones the test builds from their compressed files with stored files in between, is extracted in place with a point every 40,000 bytes. Runs are killed at every step of section 5, of the check pass and of the cleanup, and after every single point in a row, then resumed and compared. Other tests put another set's volume in each of the three places of section 6, before the point also written over in place; delete or cut a volume before the point; copy back one after it; remove, cut and change the snapshot; have it read back wrong; damage the set before the run and between its two passes; and resume with too little memory for two windows and without the password.
+
+**Not tested:** Android; a 32-bit build; dictionaries over 32 MiB in the engine; real archives from the wild.
 
 ## 10. Steps
 
 1. **Decoder.** The vendored patch with its `links` metadata, a safe Rust wrapper, small fixtures, the boundary tests in `crates/core`, and a fuzz target for the loader. No change in behavior.
-2. **Engine.** The solid RAR walker, the check pass, points, journal versions 20 and 21, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. It waits for the fixes to the resume code. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
+2. **Engine.** The solid RAR walker, the check pass, points, journal versions 25 and 26, resume with the volume check of section 6, `restore`, the space plan, the memory check and the refusals. Tests kill a run at every step of section 5, in one file and in a volume set, plain and encrypted, then resume and compare. They also put a file of someone else's at an unfinished name, and another set's volume in each of the three places of section 6, before the point also by overwriting the volume in place. One set has a stored file that is not solid right after a point and a solid file after that, and one run is resumed with less memory than two windows need.
 3. **Front ends and documentation.** Messages, the app's refusal text, Android's shared descriptors, how it works, formats, README and site.
+
+## 11. Where the engine differs
+
+- **A set that fits whole next to its archive is not freed as it goes.** It is extracted in one pass and deleted at the end, as a 7z solid block that fits is. A crash before that starts over from the archive, which is all there. The check pass, the points and the snapshots are for sets that do not fit, from 512 MiB of output on.
+- **The check pass of a resumed run is part of opening the archive**, as it is for a compressed tar, so nothing the last run wrote is removed before it passed.
+- **A volume before the point may also be gone, or have another length.** Nothing in it is needed, so the run goes on.
+- **Pieces are aligned to the file system's freeing unit** (4 KiB or its block on Linux, 64 KiB on macOS and Windows), counted from the volume's start. What is left at either end of a volume's hole stays until the volume is deleted.
+- **The second decoder starts at the next file that is decompressed**, not at the point, so a large stored file behind the point is not read twice.
+- **The last commit records every volume at version 25**, including a single file and a run that took no points. Before deleting a volume, cleanup checks its length, device and file number where stable, first headers, and every piece freed. A final SHA-256 covers all bytes outside those pieces, including alignment gaps and the last file. Before extending a checkpoint digest, the run checks the bytes it already covers outside the freed pieces. A live run stops on a checksum mismatch and leaves the file in place. Cleanup after a restart leaves a replacement or a volume without that final digest in place and names it in the warning.
+- **Archives an app hands over open are refused**, until step 3 does the shared descriptors.
 
 ## Decided
 
@@ -226,3 +242,7 @@ The filters seen were delta, E8 and E8E9; none of the sets has an ARM filter. Un
 2. The step is the larger of 256 MiB and the window. A fixed 256 MiB would free sooner and could write four times the output in snapshots.
 3. FAT and exFAT are a follow-up. Shortening a finished volume to 0 bytes would free it there and keep its name, so the set would still be found, but it is a new kind of cut for the journal.
 4. RAR 5 alone is enough for the first release.
+
+## Known limitations
+
+HatchZip assumes nothing else writes to the archive or its volumes during extraction. HatchZip detects changes made between runs and stops with exit code 4.

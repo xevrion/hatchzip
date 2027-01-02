@@ -779,7 +779,13 @@ class ViewModelTest {
         ) {
             assertTrue(name, isSplitSetPart(name))
         }
-        for (name in listOf("game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.rar", "game.part.rar", ".r00", "game.s12", "setup.x64", "game.z001", "game.z00")) {
+        for (
+            name in listOf(
+                "game.7z", "game.zip", "report.001", "photos.2024.zip", ".z01", "game.rar",
+                "game.part.rar", ".r00", "game.s12", "setup.x64", "game.z001", "game.z00",
+                "game.zip.000", "game.7z.0000", "game.part0.rar", "game.part00.rar", "GAME.PART0.RAR",
+            )
+        ) {
             assertFalse(name, isSplitSetPart(name))
         }
         // Named like a split ZIP part no tool writes: said precisely.
@@ -809,7 +815,7 @@ class ViewModelTest {
         assertNotNull(home.takeOpened())
 
         // "Open with" on a volume asks for its folder the same way.
-        for (name in listOf("game.r00", "game.part2.rar")) {
+        for (name in listOf("game.r00", "game.part2.rar", "game.7z.001", "game.7z.002", "game.zip.001", "game.z01", "GAME.Z02")) {
             home.openShared("content://docs/$name", null)
             runCurrent()
             assertEquals(FolderAsk(name, "content://docs/$name"), home.state.value.askFolder)
@@ -821,6 +827,115 @@ class ViewModelTest {
         home.openShared("content://docs/game.rar", null)
         runCurrent()
         assertNull(home.state.value.askFolder)
+        assertNotNull(home.takeOpened())
+    }
+
+    @Test
+    fun aSharedSplitPartNotInTheResolvedSetOpensNothingWritable() = runTest(dispatcher) {
+        val grants = TestGrants()
+        val inner = TestDocumentOpener(grants, descriptors)
+        var folderFiles: Map<String, String> = emptyMap()
+        val openedSets = mutableListOf<List<String>>()
+        val documents = object : DocumentOpener by inner {
+            override fun listFolder(treeUri: String, takeGrant: Boolean): Folder {
+                if (takeGrant) grants.held += treeUri
+                return Folder(
+                    files = folderFiles,
+                    grantModesTaken = if (takeGrant) GRANT_READ_WRITE else 0,
+                )
+            }
+
+            override fun openSet(
+                treeUri: String,
+                parts: List<Pair<String, String?>>,
+                grantModesTaken: Int,
+                continuing: Boolean,
+            ): PickedArchive {
+                openedSets += parts.map { it.first }
+                return inner.open(
+                    uri = parts.first().second ?: "$treeUri/${parts.first().first}",
+                    takeGrant = false,
+                    continuing = continuing,
+                ).copy(
+                    displayName = parts.first().first,
+                    set = PickedSet(treeUri, emptyList()),
+                    grantModesTaken = grantModesTaken,
+                )
+            }
+        }
+        var resolvedVolumes: List<String>? = null
+        val stub = object : Engine by engine {
+            override fun volumeNames(picked: String, names: List<String>): EngineResult<List<String>?> =
+                EngineResult.Ok(resolvedVolumes)
+        }
+        val home = store.create { HomeViewModel(stub, grants, documents, OrphanGrants(stub, grants), dispatcher) }
+        runCurrent()
+
+        // Zero-numbered parts are refused on both share and pick before asking for a folder.
+        for (bad in listOf("game.zip.000", "game.part0.rar")) {
+            home.openShared("content://chat/$bad", null)
+            runCurrent()
+            assertNull(home.state.value.askFolder)
+            assertNull(home.takeOpened())
+            assertTrue(grants.held.isEmpty())
+            assertEquals(Message.Text(R.string.open_not_archive, listOf(bad)), home.state.value.message)
+            home.messageShown()
+
+            home.open("content://docs/$bad", takeGrant = true, continuing = false)
+            runCurrent()
+            assertNull(home.state.value.askFolder)
+            assertNull(home.takeOpened())
+            assertTrue(grants.held.isEmpty())
+            assertEquals(Message.Text(R.string.open_not_archive, listOf(bad)), home.state.value.message)
+            home.messageShown()
+        }
+
+        // A shared .z02 that is not in the chosen folder must not open that folder's .z01/.zip writable.
+        folderFiles = mapOf(
+            "game.z01" to "content://tree/other/game.z01",
+            "game.zip" to "content://tree/other/game.zip",
+        )
+        resolvedVolumes = listOf("game.z01", "game.zip")
+        home.openShared("content://chat/game.z02", null)
+        runCurrent()
+        assertEquals(FolderAsk("game.z02", "content://chat/game.z02"), home.state.value.askFolder)
+        home.folderChosen("content://tree/other")
+        runCurrent()
+        assertTrue(openedSets.isEmpty())
+        assertTrue(grants.held.isEmpty())
+        assertNull(home.takeOpened())
+        assertEquals(Message.Text(R.string.error_missing_part, listOf("game.z02")), home.state.value.message)
+        home.messageShown()
+
+        // Even when the file is in the folder, if the resolved set excludes it, open nothing writable.
+        folderFiles = mapOf(
+            "game.7z.001" to "content://tree/stray/game.7z.001",
+            "game.7z.002" to "content://tree/stray/game.7z.002",
+            "game.7z.008" to "content://tree/stray/game.7z.008",
+        )
+        resolvedVolumes = listOf("game.7z.001", "game.7z.002")
+        home.openShared("content://chat/game.7z.008", null)
+        runCurrent()
+        home.folderChosen("content://tree/stray")
+        runCurrent()
+        assertTrue(openedSets.isEmpty())
+        assertTrue(grants.held.isEmpty())
+        assertNull(home.takeOpened())
+        assertEquals(Message.Text(R.string.error_missing_part, listOf("game.7z.008")), home.state.value.message)
+        home.messageShown()
+
+        // When the shared part belongs to the resolved set in the chosen folder, it opens normally.
+        folderFiles = mapOf(
+            "game.z01" to "content://tree/game/game.z01",
+            "game.z02" to "content://tree/game/game.z02",
+            "game.zip" to "content://tree/game/game.zip",
+        )
+        resolvedVolumes = listOf("game.z01", "game.z02", "game.zip")
+        home.openShared("content://chat/game.z02", null)
+        runCurrent()
+        home.folderChosen("content://tree/game")
+        runCurrent()
+        assertEquals(listOf(listOf("game.z01", "game.z02", "game.zip")), openedSets)
         assertNotNull(home.takeOpened())
     }
 

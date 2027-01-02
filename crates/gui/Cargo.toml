@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 # The saved password list, in the system's password store.
-hatchzip-core = { workspace = true, features = ["keychain"] }
+hatchzip-core = { workspace = true, features = ["keychain", "dmg"] }
 hatchzip-shell = { path = "../shell" }
 anyhow.workspace = true
 # The dates in the contents list, in the computer's time zone; already in

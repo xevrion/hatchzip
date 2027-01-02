@@ -2887,6 +2887,12 @@ fn keeping_both(n: usize) -> String {
     )
 }
 
+fn report_volumes_left(volumes: &[PathBuf]) {
+    for path in volumes {
+        say!("Left {} in place.", shown_path(path));
+    }
+}
+
 /// Where `--keep-both` put the archive's copies, by the names they got.
 fn report_beside(beside: &[hatchzip_core::replace::Beside], output: &Path) {
     for b in beside.iter().take(10) {
@@ -4068,6 +4074,7 @@ fn extract(
             }
             report_beside(&done.beside, &journal.output);
             report_renamed_symlinks(&done.renamed_symlinks, &journal.output);
+            report_volumes_left(&done.volumes_left);
             events::done(&journal.output, journal.keep, done.damaged.len());
             return Ok(Ended::Extracted {
                 output: journal.output,
@@ -4404,26 +4411,28 @@ fn extract(
                 events::warning(warning);
             }
             let archive = if keep {
-                "The archive was kept."
+                " The archive was kept."
+            } else if !done.volumes_left.is_empty() {
+                ""
             } else {
-                "The archive was removed."
+                " The archive was removed."
             };
             if done.damaged.is_empty() {
                 say!(
-                    "{GOOD}Extraction complete:{GOOD:#} {} in {}. {archive}",
+                    "{GOOD}Extraction complete:{GOOD:#} {} in {}.{archive}",
                     entries(count),
                     shown_path(&output)
                 );
             } else {
                 report_damaged(&done, keep);
                 say!(
-                    "Extraction complete except for the damaged entries: the others are in {}. \
-                     {archive}",
+                    "Extraction complete except for the damaged entries: the others are in {}.{archive}",
                     shown_path(&output)
                 );
             }
             report_beside(&done.beside, &output);
             report_renamed_symlinks(&done.renamed_symlinks, &output);
+            report_volumes_left(&done.volumes_left);
             events::done(&output, keep, done.damaged.len());
             // The archive's copies renamed beside the person's files were
             // written by this run under names the archive doesn't list.
@@ -4482,7 +4491,13 @@ fn extract(
                 });
             }
             Ok(Ended::Stopped {
-                code: if wrong { EXIT_PASSWORD } else { EXIT_FAILURE },
+                code: if wrong {
+                    EXIT_PASSWORD
+                } else if e.is::<Damaged>() {
+                    EXIT_DAMAGED
+                } else {
+                    EXIT_FAILURE
+                },
                 saved: true,
             })
         }

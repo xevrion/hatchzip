@@ -56,6 +56,7 @@ class MessagesTest {
         assertEquals(Message.Text(R.string.error_case_clash), detail(ErrorDetail.CaseClash))
         assertEquals(Message.Text(R.string.error_unsupported), detail(ErrorDetail.Unsupported))
         assertEquals(Message.Text(R.string.error_all_extracted), detail(ErrorDetail.AllExtracted))
+        assertEquals(Message.Text(R.string.error_split_cannot_restore), detail(ErrorDetail.SplitCannotRestore))
     }
 
     /** A kind added to the bridge before the app has text for it shows the core's English alone. */
@@ -102,6 +103,10 @@ class MessagesTest {
         assertEquals(
             EngineResult.Err(EngineError(ErrorKind.Refused, "names differ only in case", ErrorDetail.CaseClash)),
             finishing("""{"err":{"kind":"Refused","message":"names differ only in case","detail":{"code":"caseClash"}}}"""),
+        )
+        assertEquals(
+            EngineResult.Err(EngineError(ErrorKind.Refused, "split archive", ErrorDetail.SplitCannotRestore)),
+            finishing("""{"err":{"kind":"Refused","message":"split archive","detail":{"code":"splitCannotRestore"}}}"""),
         )
         // A kind from a newer bridge is shown in its English alone.
         assertEquals(

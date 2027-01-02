@@ -30,6 +30,7 @@ object Incoming {
         ".tar.bz2", ".tbz2", ".tbz",
         ".tar.xz", ".txz",
         ".tar.zst", ".tzst",
+        ".7z.001", ".zip.001", ".z01",
     )
 
     /**
@@ -110,13 +111,16 @@ object Incoming {
 
     /**
      * A zip, 7z, RAR or tar archive by its name, or by its type when the name
-     * says nothing. A later RAR volume (`.r00`) is taken too: it opens the
-     * whole set through its folder, as a picked one does.
+     * says nothing. Split archive volumes (`.7z.001`, `.zip.001`, `.z01`,
+     * `.part2.rar`, `.r00` and later parts) are taken too: they open the whole
+     * set through their folder, as a picked one does.
      */
     fun supported(name: String, type: String?): Boolean {
-        val lower = name.lowercase()
-        if (SUFFIXES.any { lower.endsWith(it) } || isOldRarVolume(name)) return true
-        val hasSuffix = lower.substringAfterLast('/').contains('.')
+        val base = name.substringAfterLast('/')
+        if (isZeroRarPart(base)) return false
+        val lower = base.lowercase()
+        if (SUFFIXES.any { lower.endsWith(it) && lower.length > it.length } || isSplitSetPart(base)) return true
+        val hasSuffix = lower.contains('.')
         return !hasSuffix && type?.lowercase() in TYPES
     }
 
